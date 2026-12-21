@@ -17,12 +17,14 @@ public sealed class QueueAdministrationServer : IAsyncDisposable
     private const string AtomNamespace = "http://www.w3.org/2005/Atom";
     private const string ServiceBusNamespace = "http://schemas.microsoft.com/netservices/2010/10/servicebus/connect";
     private readonly WebApplication _app;
+    private readonly bool _ownsStore;
 
-    private QueueAdministrationServer(WebApplication app, QueueMetadataStore store, Uri endpoint)
+    private QueueAdministrationServer(WebApplication app, QueueMetadataStore store, Uri endpoint, bool ownsStore)
     {
         _app = app;
         Store = store;
         Endpoint = endpoint;
+        _ownsStore = ownsStore;
     }
 
     public QueueMetadataStore Store { get; }
@@ -34,6 +36,7 @@ public sealed class QueueAdministrationServer : IAsyncDisposable
         CancellationToken cancellationToken = default,
         int port = 0)
     {
+        var ownsStore = store is null;
         store ??= new QueueMetadataStore();
         var builder = WebApplication.CreateSlimBuilder();
         // Never pick up additional unauthenticated listeners from Kestrel configuration.
@@ -51,17 +54,40 @@ public sealed class QueueAdministrationServer : IAsyncDisposable
         }
         catch
         {
-            await app.DisposeAsync();
+            try
+            {
+                await app.DisposeAsync();
+            }
+            finally
+            {
+                if (ownsStore)
+                {
+                    store.Dispose();
+                }
+            }
             throw;
         }
 
         var addresses = app.Services.GetRequiredService<IServer>()
             .Features.Get<IServerAddressesFeature>()!.Addresses;
         var endpoint = new Uri(addresses.Single(address => address.StartsWith("http://", StringComparison.Ordinal)));
-        return new QueueAdministrationServer(app, store, endpoint);
+        return new QueueAdministrationServer(app, store, endpoint, ownsStore);
     }
 
-    public ValueTask DisposeAsync() => _app.DisposeAsync();
+    public async ValueTask DisposeAsync()
+    {
+        try
+        {
+            await _app.DisposeAsync();
+        }
+        finally
+        {
+            if (_ownsStore)
+            {
+                Store.Dispose();
+            }
+        }
+    }
 
     private static async Task HandleRequestAsync(HttpContext context, QueueMetadataStore store)
     {

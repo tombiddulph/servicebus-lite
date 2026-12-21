@@ -1,17 +1,64 @@
+using Microsoft.Data.Sqlite;
+
 namespace ServiceBusLite.Administration;
 
 public sealed record QueueMetadata(string Name, string DescriptionXml);
 
-public sealed class QueueMetadataStore
+public sealed class QueueMetadataStore : IDisposable
 {
     private readonly object _gate = new();
-    private readonly Dictionary<string, QueueMetadata> _queues = new(StringComparer.OrdinalIgnoreCase);
+    private readonly SqliteConnection _connection;
+
+    public QueueMetadataStore(string? databasePath = null)
+    {
+        if (databasePath is not null)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(databasePath);
+        }
+
+        _connection = new SqliteConnection(new SqliteConnectionStringBuilder
+        {
+            DataSource = databasePath ?? ":memory:",
+            Mode = SqliteOpenMode.ReadWriteCreate,
+            Pooling = false
+        }.ToString());
+        try
+        {
+            _connection.Open();
+            using var command = _connection.CreateCommand();
+            if (databasePath is not null)
+            {
+                command.CommandText = "PRAGMA journal_mode=WAL;";
+                command.ExecuteNonQuery();
+            }
+
+            command.CommandText = """
+                CREATE TABLE IF NOT EXISTS queue_metadata (
+                    normalized_name TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    description_xml TEXT NOT NULL
+                ) WITHOUT ROWID;
+                """;
+            command.ExecuteNonQuery();
+        }
+        catch
+        {
+            _connection.Dispose();
+            throw;
+        }
+    }
 
     public bool TryAdd(QueueMetadata queue)
     {
         lock (_gate)
         {
-            return _queues.TryAdd(queue.Name, queue);
+            using var command = _connection.CreateCommand();
+            command.CommandText = """
+                INSERT INTO queue_metadata (normalized_name, name, description_xml)
+                VALUES ($key, $name, $description) ON CONFLICT(normalized_name) DO NOTHING;
+                """;
+            AddParameters(command, queue);
+            return command.ExecuteNonQuery() == 1;
         }
     }
 
@@ -19,7 +66,13 @@ public sealed class QueueMetadataStore
     {
         lock (_gate)
         {
-            return _queues.GetValueOrDefault(name);
+            using var command = _connection.CreateCommand();
+            command.CommandText = """
+                SELECT name, description_xml FROM queue_metadata WHERE normalized_name = $key;
+                """;
+            command.Parameters.AddWithValue("$key", Normalize(name));
+            using var reader = command.ExecuteReader();
+            return reader.Read() ? new QueueMetadata(reader.GetString(0), reader.GetString(1)) : null;
         }
     }
 
@@ -27,7 +80,16 @@ public sealed class QueueMetadataStore
     {
         lock (_gate)
         {
-            return _queues.Values.OrderBy(queue => queue.Name, StringComparer.OrdinalIgnoreCase).ToArray();
+            using var command = _connection.CreateCommand();
+            command.CommandText = "SELECT name, description_xml FROM queue_metadata;";
+            using var reader = command.ExecuteReader();
+            var queues = new List<QueueMetadata>();
+            while (reader.Read())
+            {
+                queues.Add(new QueueMetadata(reader.GetString(0), reader.GetString(1)));
+            }
+
+            return queues.OrderBy(queue => queue.Name, StringComparer.OrdinalIgnoreCase).ToArray();
         }
     }
 
@@ -35,13 +97,13 @@ public sealed class QueueMetadataStore
     {
         lock (_gate)
         {
-            if (!_queues.ContainsKey(queue.Name))
-            {
-                return false;
-            }
-
-            _queues[queue.Name] = queue;
-            return true;
+            using var command = _connection.CreateCommand();
+            command.CommandText = """
+                UPDATE queue_metadata SET name = $name, description_xml = $description
+                WHERE normalized_name = $key;
+                """;
+            AddParameters(command, queue);
+            return command.ExecuteNonQuery() == 1;
         }
     }
 
@@ -49,7 +111,27 @@ public sealed class QueueMetadataStore
     {
         lock (_gate)
         {
-            return _queues.Remove(name);
+            using var command = _connection.CreateCommand();
+            command.CommandText = "DELETE FROM queue_metadata WHERE normalized_name = $key;";
+            command.Parameters.AddWithValue("$key", Normalize(name));
+            return command.ExecuteNonQuery() == 1;
         }
+    }
+
+    public void Dispose()
+    {
+        lock (_gate)
+        {
+            _connection.Dispose();
+        }
+    }
+
+    private static string Normalize(string name) => name.ToUpperInvariant();
+
+    private static void AddParameters(SqliteCommand command, QueueMetadata queue)
+    {
+        command.Parameters.AddWithValue("$key", Normalize(queue.Name));
+        command.Parameters.AddWithValue("$name", queue.Name);
+        command.Parameters.AddWithValue("$description", queue.DescriptionXml);
     }
 }
