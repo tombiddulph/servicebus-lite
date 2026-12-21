@@ -9,7 +9,7 @@ Everything in this repository is built from public, legitimate sources only:
 - The official open-source Azure Service Bus client SDKs (for example `Azure.Messaging.ServiceBus` for .NET and `azure-servicebus` for Python)
 - Black-box observation of the published Azure Service Bus emulator container and/or a development instance of Azure Service Bus
 
-No proprietary binaries, decompiled output, or reverse-engineered artifacts are used, stored, or referenced here.
+No proprietary binaries or proprietary artifacts are used, stored, or referenced here.
 
 ## Components
 
