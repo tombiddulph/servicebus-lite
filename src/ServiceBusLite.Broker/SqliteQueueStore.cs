@@ -119,24 +119,30 @@ internal sealed class SqliteQueueStore : IDisposable
 
     /// <summary>Rewrites the mutable fields of an existing row in place.</summary>
     public void Update(string queueName, long sequence, PersistedMessage message)
+        => UpdateBatch(queueName, [(sequence, message)]);
+
+    public void UpdateBatch(string queueName, IReadOnlyList<(long Sequence, PersistedMessage Message)> messages)
     {
         lock (_gate)
         {
             using var transaction = _connection.BeginTransaction();
-            using var command = _connection.CreateCommand();
-            command.Transaction = transaction;
-            command.CommandText = """
-                UPDATE queue_messages SET
-                    payload = $payload, message_id = $message_id, content_type = $content_type,
-                    correlation_id = $correlation_id, subject = $subject, partition_key = $partition_key,
-                    time_to_live_ticks = $ttl, user_properties = $user_properties, enqueued_at = $enqueued_at,
-                    expires_at = $expires_at, scheduled_for = $scheduled_for, state = $state,
-                    delivery_count = $delivery_count, lock_token = $lock_token, locked_until = $locked_until,
-                    dead_letter_reason = $dl_reason, dead_letter_description = $dl_description
-                WHERE queue_name = $queue AND sequence_number = $sequence;
-                """;
-            BindParameters(command, queueName, sequence, message);
-            command.ExecuteNonQuery();
+            foreach (var (sequence, message) in messages)
+            {
+                using var command = _connection.CreateCommand();
+                command.Transaction = transaction;
+                command.CommandText = """
+                    UPDATE queue_messages SET
+                        payload = $payload, message_id = $message_id, content_type = $content_type,
+                        correlation_id = $correlation_id, subject = $subject, partition_key = $partition_key,
+                        time_to_live_ticks = $ttl, user_properties = $user_properties, enqueued_at = $enqueued_at,
+                        expires_at = $expires_at, scheduled_for = $scheduled_for, state = $state,
+                        delivery_count = $delivery_count, lock_token = $lock_token, locked_until = $locked_until,
+                        dead_letter_reason = $dl_reason, dead_letter_description = $dl_description
+                    WHERE queue_name = $queue AND sequence_number = $sequence;
+                    """;
+                BindParameters(command, queueName, sequence, message);
+                command.ExecuteNonQuery();
+            }
             transaction.Commit();
         }
     }

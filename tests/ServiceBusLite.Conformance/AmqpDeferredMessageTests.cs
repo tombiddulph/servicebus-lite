@@ -77,6 +77,35 @@ public sealed class AmqpDeferredMessageTests
             receiveAndDeleteReceiver.ReceiveDeferredMessageAsync(received.SequenceNumber, ct));
     }
 
+    [Fact]
+    public async Task Receive_multiple_deferred_messages_is_atomic_when_one_sequence_is_missing()
+    {
+        var port = GetFreeLoopbackPort();
+        using var host = new AmqpHost(port);
+        host.Start();
+        await using var client = CreateClient(port);
+        await using var sender = client.CreateSender("orders");
+        await using var receiver = client.CreateReceiver("orders");
+
+        await sender.SendMessagesAsync([
+            new ServiceBusMessage("first"),
+            new ServiceBusMessage("second")
+        ]);
+        var received = await receiver.ReceiveMessagesAsync(2, TimeSpan.FromSeconds(5));
+        Assert.Equal(2, received.Count);
+        foreach (var message in received)
+            await receiver.DeferMessageAsync(message);
+
+        var exception = await Assert.ThrowsAsync<ServiceBusException>(() =>
+            receiver.ReceiveDeferredMessagesAsync([received[0].SequenceNumber, long.MaxValue]));
+        Assert.Equal(ServiceBusFailureReason.MessageNotFound, exception.Reason);
+
+        var deferred = await receiver.ReceiveDeferredMessagesAsync(
+            [received[1].SequenceNumber, received[0].SequenceNumber]);
+        Assert.Equal(2, deferred.Count);
+        Assert.Equal(new[] { "second", "first" }, deferred.Select(message => message.Body.ToString()));
+    }
+
     private static ServiceBusClient CreateClient(int port) =>
         new($"Endpoint=sb://127.0.0.1:{port};SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;",
             new ServiceBusClientOptions

@@ -58,6 +58,52 @@ public class DurableMessageQueueTests : IDisposable
     }
 
     [Fact]
+    public void Deferred_batch_retrieval_is_atomic_and_persisted()
+    {
+        long first;
+        long second;
+        using (var q = NewQueue())
+        {
+            first = q.Enqueue(MessageHelpers.New("first"));
+            second = q.Enqueue(MessageHelpers.New("second"));
+            q.Defer(q.Receive(ReceiveMode.PeekLock)!.LockToken!);
+            q.Defer(q.Receive(ReceiveMode.PeekLock)!.LockToken!);
+
+            Assert.Empty(q.RetrieveDeferred([first, long.MaxValue], ReceiveMode.PeekLock));
+        }
+
+        string[] tokens;
+        using (var q = NewQueue())
+        {
+            var received = q.RetrieveDeferred([second, first], ReceiveMode.PeekLock);
+            Assert.Equal(new[] { second, first }, received.Select(message => message.SequenceNumber));
+            tokens = received.Select(message => message.LockToken!).ToArray();
+        }
+
+        using (var q = NewQueue())
+        {
+            foreach (var token in tokens)
+                Assert.Equal(SettlementResult.Success, q.Complete(token));
+        }
+    }
+
+    [Fact]
+    public void Deferred_receive_and_delete_batch_is_persisted_atomically()
+    {
+        using (var q = NewQueue())
+        {
+            var sequences = new[] { q.Enqueue(MessageHelpers.New()), q.Enqueue(MessageHelpers.New()) };
+            foreach (var sequence in sequences)
+                q.Defer(q.Receive(ReceiveMode.PeekLock)!.LockToken!);
+
+            Assert.Equal(2, q.RetrieveDeferred(sequences, ReceiveMode.ReceiveAndDelete).Count);
+        }
+
+        using (var q = NewQueue())
+            Assert.Equal(0, q.Count);
+    }
+
+    [Fact]
     public void Reopen_restores_lock_and_token_so_complete_still_works()
     {
         string token;

@@ -84,8 +84,8 @@ internal sealed class QueueManagement(MessageQueue queue, bool scheduleOnly = fa
     private Map ReceiveBySequenceNumber(Map body, ApplicationProperties response)
     {
         var sequenceNumbers = ReadCollection(body, "sequence-numbers").Cast<long>().ToArray();
-        if (sequenceNumbers.Length != 1)
-            throw new ArgumentException("Exactly one deferred sequence number is supported.");
+        if (sequenceNumbers.Length == 0)
+            throw new ArgumentException("At least one deferred sequence number is required.");
 
         if (body["receiver-settle-mode"] is not { } settleMode)
             throw new ArgumentException("Missing receiver-settle-mode.");
@@ -95,8 +95,8 @@ internal sealed class QueueManagement(MessageQueue queue, bool scheduleOnly = fa
             1 => ReceiveMode.PeekLock,
             _ => throw new ArgumentException("Invalid receiver-settle-mode.")
         };
-        var received = queue.RetrieveDeferred(sequenceNumbers[0], mode);
-        if (received is null)
+        var receivedMessages = queue.RetrieveDeferred(sequenceNumbers, mode);
+        if (receivedMessages.Count == 0)
         {
             response["statusCode"] = 404;
             response["statusDescription"] = "The deferred message was not found.";
@@ -105,16 +105,16 @@ internal sealed class QueueManagement(MessageQueue queue, bool scheduleOnly = fa
             return new Map { ["messages"] = new List<Map>() };
         }
 
-        using var wireMessage = AmqpHost.DecodeDelivery(received);
-        var encoded = wireMessage.Encode();
-        var message = new Map
+        var messages = receivedMessages.Select(received =>
         {
-            ["message"] = encoded.Buffer.AsSpan(encoded.Offset, encoded.Length).ToArray()
-        };
-        if (received.LockToken is { } lockToken)
-            message["lock-token"] = new Guid(Convert.FromHexString(lockToken));
-
-        return new Map { ["messages"] = new List<Map> { message } };
+            using var wireMessage = AmqpHost.DecodeDelivery(received);
+            var encoded = wireMessage.Encode();
+            var message = new Map { ["message"] = encoded.Buffer.AsSpan(encoded.Offset, encoded.Length).ToArray() };
+            if (received.LockToken is { } lockToken)
+                message["lock-token"] = new Guid(Convert.FromHexString(lockToken));
+            return message;
+        }).ToList();
+        return new Map { ["messages"] = messages };
     }
 
     private Map UpdateDisposition(Map body, ApplicationProperties response)

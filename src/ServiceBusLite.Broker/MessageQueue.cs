@@ -461,14 +461,51 @@ public sealed class MessageQueue : IDisposable
 
     /// <summary>Locks or removes a deferred message by sequence number, per the receive mode.</summary>
     public ReceivedMessage? RetrieveDeferred(long sequenceNumber, ReceiveMode mode)
+        => RetrieveDeferred([sequenceNumber], mode).FirstOrDefault();
+
+    /// <summary>Atomically retrieves deferred messages, or none if any requested sequence is unavailable.</summary>
+    public IReadOnlyList<ReceivedMessage> RetrieveDeferred(IReadOnlyList<long> sequenceNumbers, ReceiveMode mode)
     {
+        if (sequenceNumbers.Distinct().Count() != sequenceNumbers.Count)
+            throw new ArgumentException("Deferred sequence numbers must be unique.", nameof(sequenceNumbers));
+
         lock (_sync)
         {
             ProcessDue();
-            if (!_messages.TryGetValue(sequenceNumber, out var entry) || entry.State != MessageState.Deferred)
-                return null;
+            var entries = sequenceNumbers.Select(sequenceNumber =>
+                _messages.TryGetValue(sequenceNumber, out var entry) && entry.State == MessageState.Deferred ? entry : null).ToArray();
+            if (entries.Any(entry => entry is null))
+                return [];
 
-            return Deliver(entry, mode);
+            var validEntries = entries.Select(entry => entry!).ToArray();
+            if (mode == ReceiveMode.ReceiveAndDelete)
+            {
+                _store?.DeleteBatch(_storageKey, sequenceNumbers);
+                foreach (var entry in validEntries)
+                    _messages.Remove(entry.SequenceNumber);
+                return validEntries.Select(entry => ToReceived(entry, MessageState.Active, null, null)).ToArray();
+            }
+
+            if (!IsDeadLetterQueue && validEntries.FirstOrDefault(entry => entry.DeliveryCount >= Options.MaxDeliveryCount) is { } exhausted)
+            {
+                TransferToDeadLetter(exhausted, "MaxDeliveryCountExceeded",
+                    $"Maximum delivery count of {Options.MaxDeliveryCount} exceeded.");
+                return [];
+            }
+
+            var until = AddDuration(_time.GetUtcNow(), Options.LockDuration);
+            var deliveries = validEntries.Select(entry =>
+                (Entry: entry, Token: NewToken(), Count: entry.DeliveryCount + 1)).ToArray();
+            _store?.UpdateBatch(_storageKey, deliveries.Select(item =>
+                (item.Entry.SequenceNumber, ToPersisted(item.Entry, MessageState.Locked, item.Count, item.Token, until))).ToArray());
+            foreach (var item in deliveries)
+            {
+                item.Entry.State = MessageState.Locked;
+                item.Entry.DeliveryCount = item.Count;
+                item.Entry.LockToken = item.Token;
+                item.Entry.LockedUntil = until;
+            }
+            return deliveries.Select(item => ToReceived(item.Entry, MessageState.Locked, item.Token, until)).ToArray();
         }
     }
 

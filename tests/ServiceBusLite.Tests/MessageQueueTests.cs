@@ -141,6 +141,38 @@ public class MessageQueueTests
         Assert.Equal(0, q.Count);
     }
 
+    [Fact]
+    public void RetrieveDeferredBatch_WithMissingSequenceLeavesAllMessagesDeferred()
+    {
+        var q = NewQueue(new FakeTimeProvider(DateTimeOffset.UtcNow));
+        var first = q.Enqueue(MessageHelpers.New("first"));
+        var second = q.Enqueue(MessageHelpers.New("second"));
+        q.Defer(q.Receive(ReceiveMode.PeekLock)!.LockToken!);
+        q.Defer(q.Receive(ReceiveMode.PeekLock)!.LockToken!);
+
+        Assert.Throws<ArgumentException>(() => q.RetrieveDeferred([first, first], ReceiveMode.PeekLock));
+        Assert.Empty(q.RetrieveDeferred([first, long.MaxValue], ReceiveMode.PeekLock));
+        var received = q.RetrieveDeferred([second, first], ReceiveMode.PeekLock);
+
+        Assert.Equal(new[] { second, first }, received.Select(message => message.SequenceNumber));
+    }
+
+    [Fact]
+    public void RetrieveDeferredBatch_DeadLettersAnExhaustedMessageWithoutLockingItsPeer()
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        using var q = NewQueue(clock, new QueueOptions { MaxDeliveryCount = 2 });
+        var exhausted = q.Enqueue(MessageHelpers.New());
+        Assert.Equal(SettlementResult.Success, q.Abandon(q.Receive(ReceiveMode.PeekLock)!.LockToken!));
+        Assert.Equal(SettlementResult.Success, q.Defer(q.Receive(ReceiveMode.PeekLock)!.LockToken!));
+        var peer = q.Enqueue(MessageHelpers.New());
+        Assert.Equal(SettlementResult.Success, q.Defer(q.Receive(ReceiveMode.PeekLock)!.LockToken!));
+
+        Assert.Empty(q.RetrieveDeferred([peer, exhausted], ReceiveMode.PeekLock));
+        Assert.Equal("MaxDeliveryCountExceeded", q.DeadLetterQueue.Receive(ReceiveMode.ReceiveAndDelete)?.DeadLetterReason);
+        Assert.NotNull(q.RetrieveDeferred(peer, ReceiveMode.PeekLock));
+    }
+
     // ---- Dead-letter ----
 
     [Fact]
