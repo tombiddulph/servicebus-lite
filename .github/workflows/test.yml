@@ -8,40 +8,99 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: test-${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   dotnet:
-    runs-on: ubuntu-latest
+    runs-on: servicebus-lite-runners
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+      - name: Check pre-installed .NET 11 SDK
+        id: dotnet-check
+        shell: bash
+        run: |
+          if command -v dotnet >/dev/null 2>&1 && dotnet --list-sdks | grep -q '^11\.0\.'; then
+            echo "installed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "installed=false" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        if: steps.dotnet-check.outputs.installed != 'true'
         with:
           dotnet-version: 11.0.x
-      - run: dotnet restore
+      - name: Restore .NET dependencies
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          deps_hash="$(cat global.json src/ServiceBusLite/ServiceBusLite.csproj src/ServiceBusLite.Broker/ServiceBusLite.Broker.csproj tests/ServiceBusLite.Tests/ServiceBusLite.Tests.csproj tests/ServiceBusLite.Conformance/ServiceBusLite.Conformance.csproj | tr -d '\r' | sha256sum | awk '{print $1}')"
+          if [[ -d /opt/ci-cache/nuget && -f /opt/ci-cache/dotnet-deps.sha256 ]] && [[ "$(cat /opt/ci-cache/dotnet-deps.sha256)" == "$deps_hash" ]]; then
+            dotnet restore --source /opt/ci-cache/nuget
+          else
+            dotnet restore
+          fi
       - run: dotnet build --no-restore -c Release -warnaserror
       - run: dotnet test --no-build -c Release --blame-hang-timeout 60s
 
   polyglot-smoke:
-    runs-on: ubuntu-latest
+    runs-on: servicebus-lite-runners
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+      - name: Check pre-installed .NET 11 SDK
+        id: dotnet-check
+        shell: bash
+        run: |
+          if command -v dotnet >/dev/null 2>&1 && dotnet --list-sdks | grep -q '^11\.0\.'; then
+            echo "installed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "installed=false" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        if: steps.dotnet-check.outputs.installed != 'true'
         with:
           dotnet-version: 11.0.x
-      - run: dotnet restore
-      - run: dotnet build --no-restore -c Release -warnaserror
-      - name: Install smoke-test dependencies
+      - name: Restore broker .NET dependencies
+        shell: bash
         run: |
-          python3 -m venv "$RUNNER_TEMP/python-venv"
-          "$RUNNER_TEMP/python-venv/bin/pip" install -r tests/python/requirements.txt
-          npm ci --prefix tests/javascript
+          set -Eeuo pipefail
+          deps_hash="$(cat global.json src/ServiceBusLite/ServiceBusLite.csproj src/ServiceBusLite.Broker/ServiceBusLite.Broker.csproj tests/ServiceBusLite.Tests/ServiceBusLite.Tests.csproj tests/ServiceBusLite.Conformance/ServiceBusLite.Conformance.csproj | tr -d '\r' | sha256sum | awk '{print $1}')"
+          if [[ -d /opt/ci-cache/nuget && -f /opt/ci-cache/dotnet-deps.sha256 ]] && [[ "$(cat /opt/ci-cache/dotnet-deps.sha256)" == "$deps_hash" ]]; then
+            dotnet restore --source /opt/ci-cache/nuget src/ServiceBusLite/ServiceBusLite.csproj
+          else
+            dotnet restore src/ServiceBusLite/ServiceBusLite.csproj
+          fi
+      - run: dotnet build src/ServiceBusLite/ServiceBusLite.csproj --no-restore -c Release -warnaserror
+      - name: Prepare smoke-test dependencies
+        id: smoke-deps
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          req_hash="$(tr -d '\r' < tests/python/requirements.txt | sha256sum | awk '{print $1}')"
+          if [[ -x /opt/ci-cache/python-venv/bin/python && -f /opt/ci-cache/requirements.sha256 ]] && [[ "$(cat /opt/ci-cache/requirements.sha256)" == "$req_hash" ]]; then
+            echo "python=/opt/ci-cache/python-venv/bin/python" >> "$GITHUB_OUTPUT"
+          else
+            python3 -m venv "$RUNNER_TEMP/python-venv"
+            "$RUNNER_TEMP/python-venv/bin/pip" install -r tests/python/requirements.txt
+            echo "python=$RUNNER_TEMP/python-venv/bin/python" >> "$GITHUB_OUTPUT"
+          fi
+
+          lock_hash="$(tr -d '\r' < tests/javascript/package-lock.json | sha256sum | awk '{print $1}')"
+          if [[ -d /opt/ci-cache/javascript/node_modules && -f /opt/ci-cache/package-lock.sha256 ]] && [[ "$(cat /opt/ci-cache/package-lock.sha256)" == "$lock_hash" ]]; then
+            ln -sfn /opt/ci-cache/javascript/node_modules tests/javascript/node_modules
+          else
+            npm ci --prefix tests/javascript
+          fi
       - name: Run SDK smoke tests
         shell: bash
+        env:
+          SMOKE_PYTHON: ${{ steps.smoke-deps.outputs.python }}
         run: |
           set -Eeuo pipefail
           run_smoke() {
@@ -57,7 +116,7 @@ jobs:
             trap cleanup EXIT
 
             local ready=0
-            for _ in $(seq 1 60); do
+            for _ in $(seq 1 600); do
               if curl --silent --fail http://127.0.0.1:5300/health >/dev/null 2>&1; then
                 ready=1
                 break
@@ -66,7 +125,7 @@ jobs:
                 cat "$log"
                 exit 1
               fi
-              sleep 1
+              sleep 0.1
             done
             if [[ "$ready" != 1 ]]; then
               cat "$log"
@@ -79,5 +138,5 @@ jobs:
             trap - EXIT
           }
 
-          run_smoke python "$RUNNER_TEMP/python-venv/bin/python" tests/python/smoke_test.py
+          run_smoke python "$SMOKE_PYTHON" tests/python/smoke_test.py
           run_smoke javascript npm --prefix tests/javascript run smoke
