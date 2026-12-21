@@ -160,8 +160,8 @@ public sealed class ConfigJsonParserTests
         var duplicateSubscriptions = """{"UserConfig":{"Namespaces":[{"Name":"ns","Topics":[{"Name":"t","Subscriptions":[{"Name":"Events"},{"Name":"events"}]}]}]}}""";
         var duplicateRules = """
             {"UserConfig":{"Namespaces":[{"Name":"ns","Topics":[{"Name":"t","Subscriptions":[{"Name":"s","Rules":[
-              {"Name":"Match","Properties":{"FilterType":"Sql","SqlFilter":{"SqlExpression":"true"}}},
-              {"Name":"match","Properties":{"FilterType":"Sql","SqlFilter":{"SqlExpression":"false"}}}
+              {"Name":"Match","Properties":{"FilterType":"Sql","SqlFilter":{"SqlExpression":"a = 1"}}},
+              {"Name":"match","Properties":{"FilterType":"Sql","SqlFilter":{"SqlExpression":"a = 2"}}}
             ]}]}]}]}}
             """;
 
@@ -191,5 +191,15 @@ public sealed class ConfigJsonParserTests
 
         Assert.Contains("FilterType", exception.Message);
         Assert.Contains("supported values are Correlation and Sql", exception.Message);
+    }
+
+    [Fact]
+    public void RejectsUnsupportedSqlAtItsConfigurationPath()
+    {
+        var exception = Assert.Throws<ConfigurationParseException>(() => ConfigJsonParser.Parse(
+            """{"UserConfig":{"Namespaces":[{"Name":"ns","Topics":[{"Name":"t","Subscriptions":[{"Name":"s","Rules":[{"Name":"r","Properties":{"FilterType":"Sql","SqlFilter":{"SqlExpression":"user.Name + 1 = 2"}}}]}]}]}]}}"""));
+
+        Assert.Contains("$.UserConfig.Namespaces[0].Topics[0].Subscriptions[0].Rules[0].Properties.SqlFilter.SqlExpression", exception.Message);
+        Assert.Contains("invalid SQL", exception.Message);
     }
 }

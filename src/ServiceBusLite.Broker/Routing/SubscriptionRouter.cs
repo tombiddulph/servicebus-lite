@@ -1,9 +1,37 @@
+using System.Text.Json;
+using ServiceBusLite.Broker.Configuration;
+using ServiceBusLite.Broker.Filters;
+
 namespace ServiceBusLite.Broker.Routing;
 
 public sealed class SubscriptionRouter
 {
     private readonly object _rulesGate = new();
     private readonly List<Rule> _rules = [Rule.Default];
+
+    public static SubscriptionRouter FromConfiguration(SubscriptionConfiguration subscription)
+    {
+        ArgumentNullException.ThrowIfNull(subscription);
+
+        var router = new SubscriptionRouter();
+        if (subscription.Rules.Count > 0)
+            router.RemoveRule(Rule.DefaultName);
+
+        foreach (RuleConfiguration configuredRule in subscription.Rules)
+        {
+            Rule rule = configuredRule.Filter switch
+            {
+                CorrelationRuleFilter filter => CreateCorrelationRule(configuredRule.Name, filter),
+                SqlRuleFilter filter => CreateSqlRule(configuredRule),
+                _ => throw new ArgumentException(
+                    $"Rule '{configuredRule.Name}' has an unsupported filter type '{configuredRule.Filter.GetType().Name}'.",
+                    nameof(subscription))
+            };
+            router.AddRule(rule);
+        }
+
+        return router;
+    }
 
     public IReadOnlyList<Rule> Rules
     {
@@ -81,6 +109,56 @@ public sealed class SubscriptionRouter
         properties.ToDictionary(
             pair => pair.Key,
             pair => pair.Value is byte[] bytes ? bytes.ToArray() : pair.Value);
+
+    private static Rule CreateCorrelationRule(string name, CorrelationRuleFilter configured)
+    {
+        var filter = new CorrelationFilter
+        {
+            CorrelationId = configured.CorrelationId,
+            ContentType = configured.ContentType,
+            Label = configured.Label,
+            MessageId = configured.MessageId,
+            ReplyTo = configured.ReplyTo,
+            ReplyToSessionId = configured.ReplyToSessionId,
+            SessionId = configured.SessionId,
+            To = configured.To,
+            ApplicationProperties = configured.Properties.ToDictionary(
+                pair => pair.Key,
+                pair => Scalar(pair.Value),
+                StringComparer.Ordinal)
+        };
+        return new Rule(name, filter.Matches);
+    }
+
+    private static Rule CreateSqlRule(RuleConfiguration configured)
+    {
+        var filter = SqlFilter.Parse(((SqlRuleFilter)configured.Filter).Expression);
+        SqlAction? action = configured.ActionExpression is null
+            ? null
+            : SqlAction.Parse(configured.ActionExpression);
+        return new Rule(configured.Name, filter.Matches, action is null
+            ? null
+            : (system, application) =>
+            {
+                Dictionary<string, object?> changed = action.Apply(system, application);
+                application.Clear();
+                foreach (var pair in changed)
+                    application.Add(pair.Key, pair.Value);
+            });
+    }
+
+    private static object? Scalar(JsonElement value) => value.ValueKind switch
+    {
+        JsonValueKind.String => value.GetString(),
+        JsonValueKind.True => true,
+        JsonValueKind.False => false,
+        JsonValueKind.Number when value.TryGetInt32(out int integer) => integer,
+        JsonValueKind.Number when value.TryGetInt64(out long integer) => integer,
+        JsonValueKind.Number when value.TryGetDecimal(out decimal number) => number,
+        JsonValueKind.Number => value.GetDouble(),
+        JsonValueKind.Null => null,
+        _ => throw new ArgumentException($"Correlation property value '{value.ValueKind}' is not a JSON scalar.")
+    };
 }
 
 public sealed record RoutedMessage(

@@ -1,3 +1,4 @@
+using ServiceBusLite.Broker.Configuration;
 using ServiceBusLite.Broker.Routing;
 using Xunit;
 
@@ -9,6 +10,44 @@ public sealed class SubscriptionRouterTests
         new Dictionary<string, object?> { ["Subject"] = "notice" };
     private static readonly IReadOnlyDictionary<string, object?> ApplicationProperties =
         new Dictionary<string, object?> { ["kind"] = "alert", ["source"] = "test" };
+
+    [Fact]
+    public void Parsed_subscription_rules_route_correlation_and_sql_with_independent_actions()
+    {
+        var configuration = ConfigJsonParser.Parse("""
+            {"UserConfig":{"Namespaces":[{"Name":"ns","Topics":[{"Name":"events","Subscriptions":[
+              {"Name":"alerts","Rules":[
+                {"Name":"west","Properties":{"FilterType":"Correlation","CorrelationFilter":{"Label":"notice","Properties":{"region":"west"}}}},
+                {"Name":"important","Properties":{"FilterType":"Sql","SqlFilter":{"SqlExpression":"user.Priority >= 2"},"Action":{"SqlExpression":"SET category = 'important'"}}},
+                {"Name":"regional","Properties":{"FilterType":"Sql","SqlFilter":{"SqlExpression":"user.Region = 'west'"},"Action":{"SqlExpression":"SET zone = 'west'"}}}
+              ]}
+            ]}]}]}}
+            """);
+        var router = SubscriptionRouter.FromConfiguration(configuration.Topics[0].Subscriptions[0]);
+        var system = new Dictionary<string, object?> { ["Subject"] = "notice" };
+        var application = new Dictionary<string, object?> { ["region"] = "west", ["Priority"] = 2, ["Region"] = "west" };
+
+        var routed = router.Route(system, application);
+
+        Assert.Equal(3, routed.Count);
+        Assert.Equal("west", routed[0].ApplicationProperties["region"]);
+        Assert.False(routed[0].ApplicationProperties.ContainsKey("category"));
+        Assert.Equal("important", routed[1].ApplicationProperties["category"]);
+        Assert.False(routed[1].ApplicationProperties.ContainsKey("zone"));
+        Assert.Equal("west", routed[2].ApplicationProperties["zone"]);
+        Assert.False(routed[2].ApplicationProperties.ContainsKey("category"));
+        Assert.Empty(router.Route(system, new Dictionary<string, object?> { ["region"] = "east", ["Priority"] = 1, ["Region"] = "east" }));
+    }
+
+    [Fact]
+    public void Parsed_subscription_without_rules_keeps_default_match()
+    {
+        var configuration = ConfigJsonParser.Parse(
+            """{"UserConfig":{"Namespaces":[{"Name":"ns","Topics":[{"Name":"events","Subscriptions":[{"Name":"all"}]}]}]}}""");
+        var router = SubscriptionRouter.FromConfiguration(configuration.Topics[0].Subscriptions[0]);
+
+        Assert.Single(router.Route(SystemProperties, ApplicationProperties));
+    }
 
     [Fact]
     public void Actionless_rules_are_or_combined_and_default_rule_matches_all()

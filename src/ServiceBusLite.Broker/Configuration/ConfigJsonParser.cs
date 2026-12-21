@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Xml;
+using ServiceBusLite.Broker.Filters;
 
 namespace ServiceBusLite.Broker.Configuration;
 
@@ -164,6 +165,10 @@ public static class ConfigJsonParser
                 {
                     if (property.Value.ValueKind is JsonValueKind.Null or JsonValueKind.Object or JsonValueKind.Array)
                         throw Error($"{filterPath}.Properties.{property.Name}", "must be a non-null JSON scalar");
+                    if (property.Value.ValueKind == JsonValueKind.Number
+                        && !property.Value.TryGetDecimal(out _)
+                        && (!property.Value.TryGetDouble(out var number) || !double.IsFinite(number)))
+                        throw Error($"{filterPath}.Properties.{property.Name}", "number is outside the supported finite range");
                     appProperties.Add(property.Name, property.Value.Clone());
                 }
             }
@@ -191,6 +196,7 @@ public static class ConfigJsonParser
             var filter = Object(Required(properties, "SqlFilter", propertiesPath), filterPath);
             Only(filter, filterPath, "SqlExpression");
             var expression = RequiredString(filter, "SqlExpression", filterPath);
+            ValidateSql(() => SqlFilter.Parse(expression), $"{filterPath}.SqlExpression", "filter");
             string? actionExpression = null;
             if (properties.TryGetProperty("Action", out var actionElement))
             {
@@ -198,6 +204,7 @@ public static class ConfigJsonParser
                 var action = Object(actionElement, actionPath);
                 Only(action, actionPath, "SqlExpression");
                 actionExpression = RequiredString(action, "SqlExpression", actionPath);
+                ValidateSql(() => SqlAction.Parse(actionExpression), $"{actionPath}.SqlExpression", "action");
             }
 
             return new RuleConfiguration(name, new SqlRuleFilter(expression), actionExpression);
@@ -352,4 +359,16 @@ public static class ConfigJsonParser
     }
 
     private static ConfigurationParseException Error(string path, string message) => new(message, path);
+
+    private static void ValidateSql(Action parse, string path, string kind)
+    {
+        try
+        {
+            parse();
+        }
+        catch (SqlParseException exception)
+        {
+            throw new ConfigurationParseException($"invalid SQL {kind}: {exception.Message}", path, exception);
+        }
+    }
 }
