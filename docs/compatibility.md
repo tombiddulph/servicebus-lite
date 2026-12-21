@@ -14,15 +14,15 @@ For entity administration use a separate [HTTP endpoint](https://learn.microsoft
 Endpoint=sb://localhost:5300;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;
 ```
 
-The goal is that unmodified official SDK code runs against `servicebus-lite` without special-casing. These are target capabilities. Record the tested package version and passing scenarios as each SDK is verified.
+The goal is that unmodified official SDK code runs against `servicebus-lite` without special-casing. The table distinguishes target capabilities from package versions and scenarios verified below.
 
 ## SDKs
 
 | SDK | Target | Verification |
 |---|---|---|
-| `Azure.Messaging.ServiceBus` (.NET) | Full MVP surface | Integration tests in CI |
-| `azure-servicebus` (Python) | Full MVP surface | Integration tests |
-| `@azure/service-bus` (JavaScript) | MVP surface, send/receive + admin | Integration tests |
+| `Azure.Messaging.ServiceBus` (.NET) | Full MVP surface | Conformance tests in CI |
+| `azure-servicebus` (Python) | Full MVP surface | 7.15.0 live smoke test |
+| `@azure/service-bus` (JavaScript) | MVP surface, send/receive + admin | 7.10.0 live smoke test |
 | `azure-messaging-servicebus` (Java) | Best effort | Manual/soon after |
 | Go (`azservicebus`) | Best effort | Manual |
 
@@ -36,7 +36,7 @@ Public emulator installer repository (config format and connection strings):
 
 ## Executable checks
 
-Run `dotnet test -c Release` from the repository root with the .NET 11 SDK. Tests start isolated loopback servers; no Azure account or emulator container is required.
+Run `dotnet test -c Release` from the repository root with the .NET 11 SDK. Tests start isolated loopback servers; no Azure account or emulator container is required. CI also runs each live SDK smoke test sequentially against its own local host process, waits for `/health` readiness, and stops the host afterward.
 
 | Package | Tested scenario |
 |---|---|
@@ -44,6 +44,8 @@ Run `dotnet test -c Release` from the repository root with the .NET 11 SDK. Test
 | `Azure.Messaging.ServiceBus` 7.21.0 | AMQP send, peek-lock receive, complete and empty receive. Create via HTTP, use via AMQP, delete and verify subsequent sends fail. |
 | `Azure.Messaging.ServiceBus` 7.21.0 | AMQP batch send, abandon/redelivery, receive-and-delete, and dead-letter receive. Publish to a configured topic and receive from default and SQL-filtered subscriptions, with SQL actions isolated to the matching subscription. |
 | `Azure.Messaging.ServiceBus` 7.21.0 | Queue peek of active messages, scheduling via send and the management API, scheduled message cancellation, and message lock renewal. |
+| `azure-servicebus` 7.15.0 | Live smoke: send, peek-lock receive, complete and empty receive on `orders`; create an HTTP-admin queue, use it over AMQP with different casing, delete it, and verify the SDK reports the missing entity. |
+| `@azure/service-bus` 7.10.0 | Live smoke: send, peek-lock receive, complete and empty receive on `orders`. |
 
 ## How we establish compatibility
 

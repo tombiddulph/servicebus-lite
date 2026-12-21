@@ -25,6 +25,7 @@ public sealed class AmqpHost : IDisposable
         var address = listenOnAllInterfaces ? "0.0.0.0" : "127.0.0.1";
         _host = new ContainerHost(new Address($"amqp://{address}:{port}"));
         _store = store;
+        _host.AddressResolver = (_, attach) => ResolveQueueAddress(attach);
         if (store is null)
         {
             RegisterQueue(new Broker.MessageQueue("orders"), allowSend: true);
@@ -37,7 +38,7 @@ public sealed class AmqpHost : IDisposable
             store.Updated += UpdateQueue;
             store.Removed += RemoveQueue;
         }
-        _host.RegisterRequestProcessor("$cbs", new CbsProcessor());
+        _host.RegisterLinkProcessor(new CbsLinkProcessor());
 
         foreach (var listener in _host.Listeners)
         {
@@ -65,8 +66,7 @@ public sealed class AmqpHost : IDisposable
         }
 
         var publisher = new TopicEndpoint(topic, subscriptions);
-        _host.RegisterMessageProcessor(topic.Name, publisher);
-        _host.RegisterMessageProcessor("/" + topic.Name, publisher);
+        _host.RegisterMessageProcessor("/" + topic.Name.ToUpperInvariant(), publisher);
     }
 
     private void AddQueue(QueueMetadata metadata) =>
@@ -99,15 +99,12 @@ public sealed class AmqpHost : IDisposable
         endpoint.DeadLetters = new QueueEndpoint(queue.DeadLetterQueue);
         var management = new QueueManagement(queue);
         _queues.Add(name, endpoint);
-        // SDKs differ on whether a link address starts with a slash.
-        foreach (var address in new[] { "/" + name, name })
-        {
-            if (allowSend)
-                _host.RegisterMessageProcessor(address, endpoint);
-            _host.RegisterMessageSource(address, endpoint);
-            _host.RegisterMessageSource(address + "/$DeadLetterQueue", endpoint.DeadLetters);
-            _host.RegisterRequestProcessor(address + "/$management", management);
-        }
+        var address = "/" + name.ToUpperInvariant();
+        if (allowSend)
+            _host.RegisterMessageProcessor(address, endpoint);
+        _host.RegisterMessageSource(address, endpoint);
+        _host.RegisterMessageSource(address + "/$DEADLETTERQUEUE", endpoint.DeadLetters);
+        _host.RegisterRequestProcessor(address + "/$MANAGEMENT", management);
     }
 
     private void RemoveQueue(string name)
@@ -116,13 +113,31 @@ public sealed class AmqpHost : IDisposable
             return;
         endpoint.Deleted = true;
         endpoint.DeadLetters!.Deleted = true;
-        foreach (var address in new[] { "/" + name, name })
+        var address = "/" + name.ToUpperInvariant();
+        _host.UnregisterMessageProcessor(address);
+        _host.UnregisterMessageSource(address);
+        _host.UnregisterMessageSource(address + "/$DEADLETTERQUEUE");
+        _host.UnregisterRequestProcessor(address + "/$MANAGEMENT");
+    }
+
+    private static string? ResolveQueueAddress(Attach attach)
+    {
+        var address = attach.Role
+            ? (attach.Source as Source)?.Address
+            : (attach.Target as Target)?.Address;
+        if (string.IsNullOrWhiteSpace(address) || address == "$cbs")
+            return null;
+
+        if (Uri.TryCreate(address, UriKind.Absolute, out var uri) &&
+            uri.Scheme is "amqp" or "amqps")
         {
-            _host.UnregisterMessageProcessor(address);
-            _host.UnregisterMessageSource(address);
-            _host.UnregisterMessageSource(address + "/$DeadLetterQueue");
-            _host.UnregisterRequestProcessor(address + "/$management");
+            address = uri.AbsolutePath;
         }
+
+        var name = Uri.UnescapeDataString(address.Trim('/'));
+        return name.Length > 0 && !name.Equals("$cbs", StringComparison.OrdinalIgnoreCase)
+            ? "/" + name.ToUpperInvariant()
+            : null;
     }
 
     public void Start()
@@ -153,20 +168,6 @@ public sealed class AmqpHost : IDisposable
         }
         _host.Close();
         _disposed = true;
-    }
-
-    private sealed class CbsProcessor : IRequestProcessor
-    {
-        public int Credit => 10;
-
-        public void Process(RequestContext requestContext)
-        {
-            var response = new Message();
-            response.ApplicationProperties = new ApplicationProperties();
-            response.ApplicationProperties["status-code"] = 202;
-            response.ApplicationProperties["status-description"] = "Accepted";
-            requestContext.Complete(response);
-        }
     }
 
     private sealed class DeliveryTagHandler : IHandler
@@ -235,8 +236,7 @@ public sealed class AmqpHost : IDisposable
                 messageContext.Complete(new Error(ErrorCode.NotFound) { Description = "The messaging entity could not be found." });
                 return;
             }
-            var encoded = messageContext.Message.Encode();
-            if (encoded.Length > 256 * 1024)
+            if (messageContext.Message.Encode().Length > 256 * 1024)
             {
                 messageContext.Complete(new Error("amqp:link:message-size-exceeded"));
                 return;
@@ -248,7 +248,12 @@ public sealed class AmqpHost : IDisposable
                 for (var index = 0; index < messages.Count; index++)
                 {
                     var message = messages[index];
-                    var bytes = message == messageContext.Message ? encoded : message.Encode();
+                    if (message.Properties?.GetMessageId() is null)
+                    {
+                        message.Properties ??= new Properties();
+                        message.Properties.SetMessageId(Guid.NewGuid().ToString("N"));
+                    }
+                    var bytes = message.Encode();
                     var pending = new Broker.Message
                     {
                         Payload = bytes.Buffer.AsSpan(bytes.Offset, bytes.Length).ToArray(),

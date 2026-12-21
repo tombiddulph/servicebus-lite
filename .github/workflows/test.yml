@@ -22,3 +22,63 @@ jobs:
       - run: dotnet restore
       - run: dotnet build --no-restore -c Release -warnaserror
       - run: dotnet test --no-build -c Release --blame-hang-timeout 60s
+
+  polyglot-smoke:
+    needs: dotnet
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          dotnet-version: 11.0.x
+      - run: dotnet restore
+      - run: dotnet build --no-restore -c Release -warnaserror
+      - name: Install smoke-test dependencies
+        run: |
+          python3 -m venv "$RUNNER_TEMP/python-venv"
+          "$RUNNER_TEMP/python-venv/bin/pip" install -r tests/python/requirements.txt
+          npm ci --prefix tests/javascript
+      - name: Run SDK smoke tests
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          run_smoke() {
+            local name="$1"
+            shift
+            local log="$RUNNER_TEMP/servicebus-lite-$name.log"
+            dotnet src/ServiceBusLite/bin/Release/net11.0/ServiceBusLite.dll >"$log" 2>&1 &
+            local host_pid=$!
+            cleanup() {
+              kill -TERM "$host_pid" 2>/dev/null || true
+              wait "$host_pid" 2>/dev/null || true
+            }
+            trap cleanup EXIT
+
+            local ready=0
+            for _ in $(seq 1 60); do
+              if curl --silent --fail http://127.0.0.1:5300/health >/dev/null 2>&1; then
+                ready=1
+                break
+              fi
+              if ! kill -0 "$host_pid" 2>/dev/null; then
+                cat "$log"
+                exit 1
+              fi
+              sleep 1
+            done
+            if [[ "$ready" != 1 ]]; then
+              cat "$log"
+              echo "Host readiness timed out after 60 seconds."
+              exit 1
+            fi
+
+            "$@"
+            cleanup
+            trap - EXIT
+          }
+
+          run_smoke python "$RUNNER_TEMP/python-venv/bin/python" tests/python/smoke_test.py
+          run_smoke javascript npm --prefix tests/javascript run smoke

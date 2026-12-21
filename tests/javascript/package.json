@@ -1,0 +1,13 @@
+{
+  "name": "servicebus-lite-smoke",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Live smoke test: official @azure/service-bus SDK against servicebus-lite on localhost:5672",
+  "main": "smoke.js",
+  "scripts": {
+    "smoke": "node smoke.js"
+  },
+  "dependencies": {
+    "@azure/service-bus": "7.10.0"
+  }
+}
