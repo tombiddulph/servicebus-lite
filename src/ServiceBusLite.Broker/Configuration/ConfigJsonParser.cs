@@ -8,7 +8,8 @@ public static class ConfigJsonParser
     private static readonly JsonDocumentOptions JsonOptions = new()
     {
         CommentHandling = JsonCommentHandling.Skip,
-        AllowTrailingCommas = true
+        AllowTrailingCommas = true,
+        AllowDuplicateProperties = false
     };
 
     public static BrokerConfiguration Parse(string json)
@@ -54,7 +55,7 @@ public static class ConfigJsonParser
         var queues = ReadArray(obj, "Queues", path, ParseQueue);
         var topics = ReadArray(obj, "Topics", path, ParseTopic);
 
-        var names = new HashSet<string>(StringComparer.Ordinal);
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var queue in queues)
             AddUnique(names, queue.Name, $"{path}.Queues");
         foreach (var topic in topics)
@@ -76,9 +77,9 @@ public static class ConfigJsonParser
 
         var result = new QueueProperties(
             OptionalBoolean(properties, "DeadLetteringOnMessageExpiration", $"{path}.Properties"),
-            OptionalDuration(properties, "DefaultMessageTimeToLive", $"{path}.Properties"),
+            OptionalDuration(properties, "DefaultMessageTimeToLive", $"{path}.Properties", mustBePositive: true),
             OptionalDuration(properties, "DuplicateDetectionHistoryTimeWindow", $"{path}.Properties"),
-            OptionalDuration(properties, "LockDuration", $"{path}.Properties"),
+            OptionalDuration(properties, "LockDuration", $"{path}.Properties", mustBePositive: true),
             OptionalInteger(properties, "MaxDeliveryCount", $"{path}.Properties"),
             OptionalBoolean(properties, "RequiresDuplicateDetection", $"{path}.Properties"),
             OptionalBoolean(properties, "RequiresSession", $"{path}.Properties"),
@@ -100,7 +101,7 @@ public static class ConfigJsonParser
         var properties = OptionalObject(obj, "Properties", path);
         Only(properties, $"{path}.Properties", "DefaultMessageTimeToLive", "DuplicateDetectionHistoryTimeWindow", "RequiresDuplicateDetection");
         var topicProperties = new TopicProperties(
-            OptionalDuration(properties, "DefaultMessageTimeToLive", $"{path}.Properties"),
+            OptionalDuration(properties, "DefaultMessageTimeToLive", $"{path}.Properties", mustBePositive: true),
             OptionalDuration(properties, "DuplicateDetectionHistoryTimeWindow", $"{path}.Properties"),
             OptionalBoolean(properties, "RequiresDuplicateDetection", $"{path}.Properties"));
         RejectEnabled(topicProperties.RequiresDuplicateDetection, $"{path}.Properties.RequiresDuplicateDetection");
@@ -121,8 +122,8 @@ public static class ConfigJsonParser
             "ForwardTo", "LockDuration", "MaxDeliveryCount", "RequiresSession");
         var subscriptionProperties = new SubscriptionProperties(
             OptionalBoolean(properties, "DeadLetteringOnMessageExpiration", $"{path}.Properties"),
-            OptionalDuration(properties, "DefaultMessageTimeToLive", $"{path}.Properties"),
-            OptionalDuration(properties, "LockDuration", $"{path}.Properties"),
+            OptionalDuration(properties, "DefaultMessageTimeToLive", $"{path}.Properties", mustBePositive: true),
+            OptionalDuration(properties, "LockDuration", $"{path}.Properties", mustBePositive: true),
             OptionalInteger(properties, "MaxDeliveryCount", $"{path}.Properties"),
             OptionalBoolean(properties, "RequiresSession", $"{path}.Properties"),
             OptionalString(properties, "ForwardDeadLetteredMessagesTo", $"{path}.Properties"),
@@ -235,10 +236,6 @@ public static class ConfigJsonParser
         if (element.ValueKind != JsonValueKind.Object)
             throw Error(path, "must be a JSON object");
 
-        var names = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var property in element.EnumerateObject())
-            if (!names.Add(property.Name))
-                throw Error($"{path}.{property.Name}", "is repeated");
         return element;
     }
 
@@ -303,7 +300,7 @@ public static class ConfigJsonParser
         return value;
     }
 
-    private static TimeSpan? OptionalDuration(JsonElement obj, string name, string path)
+    private static TimeSpan? OptionalDuration(JsonElement obj, string name, string path, bool mustBePositive = false)
     {
         if (!TryGet(obj, name, out var element))
             return null;
@@ -311,8 +308,8 @@ public static class ConfigJsonParser
         try
         {
             var duration = XmlConvert.ToTimeSpan(value);
-            if (duration < TimeSpan.Zero)
-                throw Error($"{path}.{name}", "must not be negative");
+            if (duration < TimeSpan.Zero || mustBePositive && duration == TimeSpan.Zero)
+                throw Error($"{path}.{name}", mustBePositive ? "must be greater than zero" : "must not be negative");
             return duration;
         }
         catch (Exception exception) when ((exception is FormatException or OverflowException) && exception is not ConfigurationParseException)
@@ -335,7 +332,7 @@ public static class ConfigJsonParser
 
     private static void EnsureUnique(IEnumerable<string> values, string path)
     {
-        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var value in values)
             AddUnique(seen, value, path);
     }

@@ -118,6 +118,60 @@ public sealed class ConfigJsonParserTests
         Assert.Contains(errorPath, exception.Message);
     }
 
+    [Theory]
+    [InlineData("""{"UserConfig":{"Namespaces":[{"Name":"ns","Queues":[{"Name":"q","Properties":{"DefaultMessageTimeToLive":"PT0S"}}]}]}}""", "DefaultMessageTimeToLive")]
+    [InlineData("""{"UserConfig":{"Namespaces":[{"Name":"ns","Queues":[{"Name":"q","Properties":{"LockDuration":"PT0S"}}]}]}}""", "LockDuration")]
+    [InlineData("""{"UserConfig":{"Namespaces":[{"Name":"ns","Topics":[{"Name":"t","Properties":{"DefaultMessageTimeToLive":"PT0S"}}]}]}}""", "DefaultMessageTimeToLive")]
+    [InlineData("""{"UserConfig":{"Namespaces":[{"Name":"ns","Topics":[{"Name":"t","Subscriptions":[{"Name":"s","Properties":{"DefaultMessageTimeToLive":"PT0S"}}]}]}]}}""", "DefaultMessageTimeToLive")]
+    [InlineData("""{"UserConfig":{"Namespaces":[{"Name":"ns","Topics":[{"Name":"t","Subscriptions":[{"Name":"s","Properties":{"LockDuration":"PT0S"}}]}]}]}}""", "LockDuration")]
+    public void RejectsZeroTtlAndLockDurations(string json, string durationName)
+    {
+        var exception = Assert.Throws<ConfigurationParseException>(() => ConfigJsonParser.Parse(json));
+
+        Assert.Contains(durationName, exception.Message);
+        Assert.Contains("greater than zero", exception.Message);
+    }
+
+    [Fact]
+    public void RejectsDuplicateJsonProperties()
+    {
+        var exception = Assert.Throws<ConfigurationParseException>(() => ConfigJsonParser.Parse(
+            """{"UserConfig":{"Namespaces":[{"Name":"first","Name":"second"}]}}"""));
+
+        Assert.Contains("Invalid JSON", exception.Message);
+    }
+
+    [Fact]
+    public void RejectsCaseInsensitiveDuplicateEntityNames()
+    {
+        var duplicateQueues = """{"UserConfig":{"Namespaces":[{"Name":"ns","Queues":[{"Name":"Orders"},{"Name":"orders"}]}]}}""";
+        var duplicateQueueAndTopic = """{"UserConfig":{"Namespaces":[{"Name":"ns","Queues":[{"Name":"Orders"}],"Topics":[{"Name":"orders"}]}]}}""";
+
+        foreach (var json in new[] { duplicateQueues, duplicateQueueAndTopic })
+        {
+            var exception = Assert.Throws<ConfigurationParseException>(() => ConfigJsonParser.Parse(json));
+            Assert.Contains("duplicate name", exception.Message);
+        }
+    }
+
+    [Fact]
+    public void RejectsCaseInsensitiveDuplicateSubscriptionAndRuleNames()
+    {
+        var duplicateSubscriptions = """{"UserConfig":{"Namespaces":[{"Name":"ns","Topics":[{"Name":"t","Subscriptions":[{"Name":"Events"},{"Name":"events"}]}]}]}}""";
+        var duplicateRules = """
+            {"UserConfig":{"Namespaces":[{"Name":"ns","Topics":[{"Name":"t","Subscriptions":[{"Name":"s","Rules":[
+              {"Name":"Match","Properties":{"FilterType":"Sql","SqlFilter":{"SqlExpression":"true"}}},
+              {"Name":"match","Properties":{"FilterType":"Sql","SqlFilter":{"SqlExpression":"false"}}}
+            ]}]}]}]}}
+            """;
+
+        foreach (var json in new[] { duplicateSubscriptions, duplicateRules })
+        {
+            var exception = Assert.Throws<ConfigurationParseException>(() => ConfigJsonParser.Parse(json));
+            Assert.Contains("duplicate name", exception.Message);
+        }
+    }
+
     [Fact]
     public void RejectsMultipleNamespaces()
     {
