@@ -10,7 +10,7 @@ The official Azure Service Bus emulator is a useful development tool, but it imp
 
 - works with the official SDKs (`.NET`, Python, JavaScript, Java, Go) over AMQP 1.0 TCP using `UseDevelopmentEmulator=true` connection strings
 - lets you declare entities in a config file or manage them with the official administration clients
-- has **no arbitrary caps** on namespaces, entity counts, subscriptions, filters, or concurrent connections (configurable, effectively unlimited by default)
+- supports one local namespace with no fixed count limits on entities, subscriptions, filters or concurrent connections
 - persists messages and entities across restarts (SQLite) with an optional pure in-memory mode
 - runs as a single process with no external database
 
@@ -29,6 +29,7 @@ See [docs/scope.md](docs/scope.md) for the detailed feature matrix.
 
 - [docs/scope.md](docs/scope.md) — in-scope features, explicit non-goals, quota policy
 - [docs/architecture.md](docs/architecture.md) — proposed components, tech choices, clean-room policy
+- [docs/message-lifecycle.md](docs/message-lifecycle.md) — delivery, settlement and recovery contract
 - [docs/compatibility.md](docs/compatibility.md) — SDK compatibility targets and how we verify them
 - [docs/roadmap.md](docs/roadmap.md) — milestones and exit criteria
 

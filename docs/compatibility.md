@@ -8,7 +8,13 @@ Clients connect with a connection string in the documented local emulator form, 
 Endpoint=sb://localhost;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;
 ```
 
-The goal is that unmodified official SDK code runs against `servicebus-lite` without special-casing.
+For entity administration use a separate [HTTP endpoint](https://learn.microsoft.com/azure/service-bus-messaging/test-locally-with-service-bus-emulator) with the administration client:
+
+```
+Endpoint=sb://localhost:5300;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;
+```
+
+The goal is that unmodified official SDK code runs against `servicebus-lite` without special-casing. These are target capabilities. Record the tested package version and passing scenarios as each SDK is verified.
 
 ## SDKs
 
@@ -31,8 +37,9 @@ Public emulator installer repository (config format and connection strings):
 ## How we establish compatibility
 
 1. Write a conformance scenario once (send/receive, peek-lock, dead-letter, subscription fan-out, filter matching, scheduled message, admin CRUD).
-2. Run it against the official local emulator or a development Azure Service Bus namespace to capture expected behaviour, error conditions and management responses.
+2. Use opt-in reference runs against isolated test entities. Resolve differences in order: published Azure contract, observed Azure behaviour, official emulator behaviour. Capture HTTP administration separately from AMQP messaging. Use synthetic payloads and redact secrets before sharing diagnostics.
 3. Run the same scenario against `servicebus-lite`; differences become issues or documented deviations.
+4. Pin SDK versions for required CI tests. Track pending scenarios separately and run SDK upgrade checks independently. Include batches, processor prefetch, competing consumers, and immediate AMQP use of an HTTP-created queue.
 
 ## Known deviations (planned)
 

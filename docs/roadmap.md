@@ -1,30 +1,15 @@
 # Roadmap
 
-## M0 — Research and harness
-- Capture the exact AMQP and management behaviour expected by the official SDKs (black-box against public docs and reference services)
-- Stand up the integration test harness and a CI pipeline
-- **Exit:** a failing conformance test suite checked in that exercises queues, topics and admin operations through the official SDK
+The [MVP epic](https://github.com/tombiddulph/servicebus-lite/issues/21) tracks delivery. Each stage adds passing tests to the previous stage.
 
-## M1 — Queues MVP
-- AMQP 1.0 listener with SAS/dev-auth acceptance
-- Queue engine: send, receive (peek-lock and receive-and-delete), complete, abandon, dead-letter, renew lock
-- In-memory store
-- **Exit:** .NET SDK round-trip send/receive passes; health endpoint reports ready
+| Stage | Exit criterion |
+|---|---|
+| M0 — AMQP feasibility (#23) | A pinned official .NET SDK sends to `orders`, receives in peek-lock, completes and observes an empty queue in CI. Record listener choice and limitations before expanding the broker. |
+| M1 — Queues (#2, #3, #24) | Both receive modes, settlement, locks, deferred retrieval, DLQ, batches and processor prefetch pass lifecycle and competing-consumer tests. Start testing SQLite transaction boundaries here. |
+| M2 — Durable preview (#8, #10, #11) | Startup config, readiness and crash recovery pass. Queue data survives restart. In-memory mode remains available. |
+| M3 — Administration (#9) | .NET administration CRUD over HTTP shares live entity state with AMQP. Extend CRUD to the entities and rules introduced in M4–M5. |
+| M4 — Publish/subscribe (#5, #6) | Atomic fan-out, default rules, correlation filters and subscription isolation pass. |
+| M5 — Advanced messaging (#4, #7) | Scheduled delivery, cancellation, TTL, expiry dead-lettering and the documented SQL filter/action subset pass. |
+| M6 — Release (#13, #14) | Pinned .NET, Python and JavaScript suites pass for their target features. Docker image and quick-start work from a clean machine. |
 
-## M2 — Topics, subscriptions, rules
-- Fan-out, correlation filters, SQL filter/action subset
-- TTL, max delivery count, scheduled messages
-- **Exit:** .NET and Python conformance scenarios pass for pub/sub and filters
-
-## M3 — Admin and config
-- `Config.json` loader and pre-declared entities
-- Official administration client CRUD for queues, topics, subscriptions, rules
-- **Exit:** .NET admin client can create, list, update and delete entities; restart from config works
-
-## M4 — Persistence and packaging
-- SQLite store, restart recovery, in-memory option
-- Docker image, sample config, quick-start docs
-- **Exit:** messages and entities survive a restart; image runs with a single command
-
-## M5 — Stretch (post-MVP)
-- Sessions, transactions, duplicate detection, forwarding, TLS/SAS validation, metrics
+Conformance (#1), error mapping (#12) and safe resource handling (#25) apply throughout. Use diagnostic tooling (#22) where needed. Sessions, transactions, duplicate detection, forwarding, production-style authentication and metrics remain post-MVP.

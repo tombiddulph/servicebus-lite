@@ -16,13 +16,15 @@ No proprietary binaries or proprietary artifacts are used, stored, or referenced
 ```
 Client SDKs (AMQP 1.0, TCP 5672)
             |
-        +---v-----------------------------+
+        +---v-----------------------------+   Admin SDKs (HTTP 5300)
         |  AmqpGateway (AMQP listener)   |
         |  - connection / session / link |
         |  - SAS / CBS handshake         |
-        |  - $management request handling|
-        +---+-----------------------------+
-            |
+        |  - $management messaging calls  |        |
+        +---+-----------------------------+   +----v----------+
+            |                                 | Admin API     |
+            |                                 | REST/Atom XML |
+            |<--------------------------------+---------------+
         +---v-----------------------------+
         |  Broker                        |
         |  - EntityManager (queues,      |
@@ -40,11 +42,23 @@ Client SDKs (AMQP 1.0, TCP 5672)
         +--------------------------------+
 ```
 
-- **AmqpGateway** — hosts the AMQP 1.0 listener. Handles link attach, credit/flow, delivery settlement, and the AMQP management node (`$management`) that the SDKs use for entity operations. Also exposes the small HTTP surface management clients require, if any.
+- **AmqpGateway** — handles link attach, credit, drain, delivery settlement and AMQP `$management` messaging operations such as peek, scheduling, deferred retrieval and lock renewal.
 - **Broker** — protocol-independent domain logic: entity model, routing, subscriptions, rule evaluation, message lifecycle (enqueue, lock, renew, complete, abandon, defer, dead-letter, expire), scheduled messages.
 - **Filters** — correlation filter evaluation and a SQL filter/action parser limited to the documented supported subset.
 - **Store** — pluggable persistence. In-memory for tests, SQLite for durability across restarts.
-- **Admin** — `Config.json` loader (same shape as the vendor emulator) plus management API handlers for the official administration clients.
+- **Admin** — Kestrel in the same process serves HTTP entity administration and health checks. Both protocols and the `Config.json` loader share the broker's entity state.
+
+## Local safety and overload
+
+Bind both listeners to loopback by default. External binding requires explicit opt-in and a warning: development authentication accepts placeholder credentials. Publish container ports on the host's loopback interface. Never log credentials, CBS tokens or message bodies by default.
+
+Bound buffered work with AMQP credit and frame/message size checks. Slow consumers and busy storage must apply backpressure. Report a failed write to the client without acknowledging the operation. Test oversized input, stalled consumers and a full disk.
+
+## Startup and recovery
+
+Validate the entire configuration before making changes. Reject enabled unsupported features. Apply missing entities and rules atomically. Preserve stored settings on conflicts and warn; removing an entry from config leaves its stored data intact. An entity deleted through the admin client and still in config will be recreated empty at startup. Data removal requires an explicit operation.
+
+In SQLite mode use WAL, short transactions and indexed availability and deadline queries. Recover outstanding work before reporting ready. See [message lifecycle](message-lifecycle.md) for transaction boundaries and recovery tests.
 
 ## Tech choices
 
