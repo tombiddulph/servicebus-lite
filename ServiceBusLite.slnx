@@ -1,0 +1,8 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/ServiceBusLite/ServiceBusLite.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/ServiceBusLite.Conformance/ServiceBusLite.Conformance.csproj" />
+  </Folder>
+</Solution>

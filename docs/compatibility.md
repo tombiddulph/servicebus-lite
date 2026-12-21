@@ -34,6 +34,14 @@ Official emulator overview and documented limitations:
 Public emulator installer repository (config format and connection strings):
 <https://github.com/Azure/azure-service-bus-emulator-installer>
 
+## Executable checks
+
+Run `dotnet test -c Release` from the repository root with the .NET 10 SDK. Tests start isolated loopback servers; no Azure account or emulator container is required.
+
+| Package | Tested scenario |
+|---|---|
+| `Azure.Messaging.ServiceBus` 7.21.0 | HTTP queue metadata create/get/list/update/delete and missing/duplicate errors, in memory. No connection to the message store yet. |
+
 ## How we establish compatibility
 
 1. Write a conformance scenario once (send/receive, peek-lock, dead-letter, subscription fan-out, filter matching, scheduled message, admin CRUD).
