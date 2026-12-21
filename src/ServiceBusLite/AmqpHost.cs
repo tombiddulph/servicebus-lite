@@ -75,6 +75,7 @@ public sealed class AmqpHost : IDisposable
         var name = queue.Name;
         var endpoint = new QueueEndpoint(queue);
         endpoint.DeadLetters = new QueueEndpoint(queue.DeadLetterQueue);
+        var management = new QueueManagement(queue);
         _queues.Add(name, endpoint);
         // SDKs differ on whether a link address starts with a slash.
         foreach (var address in new[] { "/" + name, name })
@@ -83,6 +84,7 @@ public sealed class AmqpHost : IDisposable
                 _host.RegisterMessageProcessor(address, endpoint);
             _host.RegisterMessageSource(address, endpoint);
             _host.RegisterMessageSource(address + "/$DeadLetterQueue", endpoint.DeadLetters);
+            _host.RegisterRequestProcessor(address + "/$management", management);
         }
     }
 
@@ -97,6 +99,7 @@ public sealed class AmqpHost : IDisposable
             _host.UnregisterMessageProcessor(address);
             _host.UnregisterMessageSource(address);
             _host.UnregisterMessageSource(address + "/$DeadLetterQueue");
+            _host.UnregisterRequestProcessor(address + "/$management");
         }
     }
 
@@ -163,6 +166,35 @@ public sealed class AmqpHost : IDisposable
         }
     }
 
+    internal static Message DecodeDelivery(Broker.ReceivedMessage received)
+    {
+        var message = Message.Decode(new ByteBuffer(received.Payload, 0, received.Payload.Length, received.Payload.Length));
+        message.Header ??= new Header();
+        message.Header.DeliveryCount = (uint)Math.Max(0, received.DeliveryCount - 1);
+        message.MessageAnnotations ??= new MessageAnnotations();
+        message.MessageAnnotations[new Amqp.Types.Symbol("x-opt-sequence-number")] = received.SequenceNumber;
+        message.MessageAnnotations[new Amqp.Types.Symbol("x-opt-enqueued-time")] = received.EnqueuedTime.UtcDateTime;
+        if (received.LockedUntil is { } deadline)
+            message.MessageAnnotations[new Amqp.Types.Symbol("x-opt-locked-until")] = deadline.UtcDateTime;
+        if (received.DeadLetterReason is { } reason)
+        {
+            message.ApplicationProperties ??= new ApplicationProperties();
+            message.ApplicationProperties["DeadLetterReason"] = reason;
+            if (received.DeadLetterDescription is { } description)
+                message.ApplicationProperties["DeadLetterErrorDescription"] = description;
+        }
+        return message;
+    }
+
+    internal static DateTimeOffset? ScheduledEnqueueTime(Message message) =>
+        message.MessageAnnotations?[new Amqp.Types.Symbol("x-opt-scheduled-enqueue-time")] switch
+        {
+            null => null,
+            DateTime dateTime => new DateTimeOffset(dateTime),
+            DateTimeOffset dateTimeOffset => dateTimeOffset,
+            _ => throw new InvalidDataException("Invalid scheduled enqueue time.")
+        };
+
     private sealed class QueueEndpoint(Broker.MessageQueue queue) : IMessageProcessor, IMessageSource
     {
         public volatile bool Deleted;
@@ -187,20 +219,26 @@ public sealed class AmqpHost : IDisposable
             try
             {
                 var messages = BatchDecoder.Decode(messageContext.Message);
-                foreach (var message in messages)
+                var scheduledTimes = messages.Select(ScheduledEnqueueTime).ToArray();
+                for (var index = 0; index < messages.Count; index++)
                 {
+                    var message = messages[index];
                     var bytes = message == messageContext.Message ? encoded : message.Encode();
-                    queue.Enqueue(new Broker.Message
+                    var pending = new Broker.Message
                     {
                         Payload = bytes.Buffer.AsSpan(bytes.Offset, bytes.Length).ToArray(),
                         TimeToLive = message.Header is { Ttl: > 0 and < uint.MaxValue } header
                             ? TimeSpan.FromMilliseconds(header.Ttl) : null
-                    });
+                    };
+                    if (scheduledTimes[index] is { } scheduledFor)
+                        queue.Schedule(pending, scheduledFor);
+                    else
+                        queue.Enqueue(pending);
                 }
             }
             catch (InvalidDataException)
             {
-                messageContext.Complete(new Error("amqp:decode-error") { Description = "Malformed batch." });
+                messageContext.Complete(new Error("amqp:decode-error") { Description = "Malformed message or batch." });
                 return;
             }
             messageContext.Complete();
@@ -223,22 +261,7 @@ public sealed class AmqpHost : IDisposable
         private static ReceiveContext Delivery(ListenerLink link, Broker.ReceivedMessage received)
         {
             using var operation = Telemetry.StartOperation("receive");
-            var message = Message.Decode(new ByteBuffer(received.Payload, 0, received.Payload.Length, received.Payload.Length));
-            message.Header ??= new Header();
-            message.Header.DeliveryCount = (uint)Math.Max(0, received.DeliveryCount - 1);
-            message.MessageAnnotations ??= new MessageAnnotations();
-            message.MessageAnnotations[new Amqp.Types.Symbol("x-opt-sequence-number")] = received.SequenceNumber;
-            message.MessageAnnotations[new Amqp.Types.Symbol("x-opt-enqueued-time")] = received.EnqueuedTime.UtcDateTime;
-            if (received.LockedUntil is { } deadline)
-                message.MessageAnnotations[new Amqp.Types.Symbol("x-opt-locked-until")] = deadline.UtcDateTime;
-            if (received.DeadLetterReason is { } reason)
-            {
-                message.ApplicationProperties ??= new ApplicationProperties();
-                message.ApplicationProperties["DeadLetterReason"] = reason;
-                if (received.DeadLetterDescription is { } description)
-                    message.ApplicationProperties["DeadLetterErrorDescription"] = description;
-            }
-            var context = new ReceiveContext(link, message) { UserToken = received.LockToken };
+            var context = new ReceiveContext(link, DecodeDelivery(received)) { UserToken = received.LockToken };
             operation?.Succeed();
             return context;
         }

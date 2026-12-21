@@ -177,7 +177,8 @@ public sealed class MessageQueue
                     throw new InvalidOperationException("A dead-letter queue cannot have another dead-letter queue.");
                 return _deadLetterQueue ??= new MessageQueue($"{Name}/$deadletterqueue",
                     new QueueOptions { MaxDeliveryCount = int.MaxValue, DeadLetterOnExpiration = false },
-                    _time, _sync, this) { IsDeadLetterQueue = true };
+                    _time, _sync, this)
+                { IsDeadLetterQueue = true };
             }
         }
     }
@@ -247,14 +248,14 @@ public sealed class MessageQueue
     }
 
     /// <summary>Reads up to <paramref name="maxMessages"/> active messages without locking them.</summary>
-    public IReadOnlyList<ReceivedMessage> Peek(int maxMessages = 100)
+    public IReadOnlyList<ReceivedMessage> Peek(int maxMessages = 100, long fromSequenceNumber = 0)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxMessages);
         lock (_sync)
         {
             ProcessDue();
             return _messages.Values
-                .Where(e => e.State == MessageState.Active)
+                .Where(e => e.State == MessageState.Active && e.SequenceNumber >= fromSequenceNumber)
                 .Take(maxMessages)
                 .Select(e => ToReceived(e, MessageState.Active, null, null))
                 .ToList();
