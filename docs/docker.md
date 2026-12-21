@@ -1,5 +1,7 @@
 # Docker
 
+To run without Docker, [build and install the .NET tool](dotnet-tool.md).
+
 Build from the repository root:
 
 ```sh

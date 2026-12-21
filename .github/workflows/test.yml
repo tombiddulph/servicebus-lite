@@ -102,8 +102,12 @@ jobs:
           else
             dotnet restore src/ServiceBusLite/ServiceBusLite.csproj
           fi
-      - name: Build servicebus-lite for SDK smoke tests
-        run: dotnet build src/ServiceBusLite/ServiceBusLite.csproj --no-restore -c Release -warnaserror
+      - name: Pack the servicebus-lite .NET tool
+        id: pack-tool
+        run: dotnet pack src/ServiceBusLite/ServiceBusLite.csproj --no-restore -c Release -warnaserror -o "$RUNNER_TEMP/servicebus-lite-feed"
+      - name: Install the tool from the local package
+        id: install-tool
+        run: dotnet tool install ServiceBusLite --prerelease --source "$RUNNER_TEMP/servicebus-lite-feed" --tool-path "$RUNNER_TEMP/servicebus-lite-tool"
       - name: Prepare smoke-test dependencies
         id: smoke-deps
         shell: bash
@@ -141,6 +145,8 @@ jobs:
 
           | Check | Result |
           | --- | --- |
+          | Pack .NET tool | ${{ steps.pack-tool.outcome || 'skipped' }} |
+          | Install .NET tool | ${{ steps.install-tool.outcome || 'skipped' }} |
           | Prepare smoke-test dependencies | ${{ steps.smoke-deps.outcome || 'skipped' }} |
           | Python SDK | ${{ steps.python.outcome || 'skipped' }} |
           | JavaScript SDK | ${{ steps.javascript.outcome || 'skipped' }} |

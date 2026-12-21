@@ -12,8 +12,8 @@ report_failure() {
   echo "::endgroup::"
 }
 
-echo "Starting a fresh servicebus-lite broker for the $sdk SDK."
-dotnet src/ServiceBusLite/bin/Release/net11.0/ServiceBusLite.dll >"$log" 2>&1 &
+echo "Starting a fresh servicebus-lite broker from the installed .NET tool for the $sdk SDK."
+"$RUNNER_TEMP/servicebus-lite-tool/servicebus-lite" >"$log" 2>&1 &
 host_pid=$!
 cleanup() {
   kill -TERM "$host_pid" 2>/dev/null || true
