@@ -12,6 +12,45 @@ public sealed class ServiceBusRoundTripTests
     private static readonly TimeSpan CallTimeout = TimeSpan.FromSeconds(10);
 
     [Fact]
+    public async Task AbandonRedeliversWithANewTokenAndDeadLetterMovesToSubqueue()
+    {
+        var port = GetFreeLoopbackPort();
+        using var host = new AmqpHost(port);
+        host.Start();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+        var ct = timeout.Token;
+        await using var client = new ServiceBusClient(ConnectionString(port), new ServiceBusClientOptions
+        {
+            RetryOptions = new ServiceBusRetryOptions { MaxRetries = 0, TryTimeout = CallTimeout }
+        });
+        await using var sender = client.CreateSender("orders");
+        await using var receiver = client.CreateReceiver("orders");
+        await sender.SendMessageAsync(new ServiceBusMessage("retry"), ct);
+        var first = await receiver.ReceiveMessageAsync(CallTimeout, ct);
+        Assert.NotNull(first);
+        Assert.Equal(1, first.DeliveryCount);
+        Assert.True(first.LockedUntil > DateTimeOffset.UtcNow);
+        await receiver.AbandonMessageAsync(first, cancellationToken: ct);
+        var second = await receiver.ReceiveMessageAsync(CallTimeout, ct);
+        Assert.NotNull(second);
+        Assert.Equal(first.SequenceNumber, second.SequenceNumber);
+        Assert.NotEqual(first.LockToken, second.LockToken);
+        Assert.Equal(2, second.DeliveryCount);
+        await receiver.DeadLetterMessageAsync(second, "invalid", "test reason", ct);
+        await using var dlq = client.CreateReceiver("orders", new ServiceBusReceiverOptions
+        {
+            SubQueue = SubQueue.DeadLetter,
+            ReceiveMode = ServiceBusReceiveMode.ReceiveAndDelete
+        });
+        var dead = await dlq.ReceiveMessageAsync(CallTimeout, ct);
+        Assert.NotNull(dead);
+        Assert.Equal("retry", dead.Body.ToString());
+        Assert.Equal("invalid", dead.DeadLetterReason);
+        Assert.Equal("test reason", dead.DeadLetterErrorDescription);
+        Assert.Null(await dlq.ReceiveMessageAsync(TimeSpan.FromSeconds(1), ct));
+    }
+
+    [Fact]
     public async Task AdminCreatedQueueIsImmediatelyAvailableAndDeletionInvalidatesTheSender()
     {
         var port = GetFreeLoopbackPort();

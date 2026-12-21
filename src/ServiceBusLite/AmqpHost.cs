@@ -47,13 +47,16 @@ public sealed class AmqpHost : IDisposable
 
     private void AddQueue(string name)
     {
-        var endpoint = new QueueEndpoint();
+        var queue = new Broker.MessageQueue(name);
+        var endpoint = new QueueEndpoint(queue);
+        endpoint.DeadLetters = new QueueEndpoint(queue.DeadLetterQueue);
         _queues.Add(name, endpoint);
         // SDKs differ on whether a link address starts with a slash.
         foreach (var address in new[] { "/" + name, name })
         {
             _host.RegisterMessageProcessor(address, endpoint);
             _host.RegisterMessageSource(address, endpoint);
+            _host.RegisterMessageSource(address + "/$DeadLetterQueue", endpoint.DeadLetters);
         }
     }
 
@@ -62,10 +65,12 @@ public sealed class AmqpHost : IDisposable
         if (!_queues.Remove(name, out var endpoint))
             return;
         endpoint.Deleted = true;
+        endpoint.DeadLetters!.Deleted = true;
         foreach (var address in new[] { "/" + name, name })
         {
             _host.UnregisterMessageProcessor(address);
             _host.UnregisterMessageSource(address);
+            _host.UnregisterMessageSource(address + "/$DeadLetterQueue");
         }
     }
 
@@ -120,7 +125,10 @@ public sealed class AmqpHost : IDisposable
         {
             if (protocolEvent.Id == EventId.SendDelivery)
             {
-                ((IDelivery)protocolEvent.Context).Tag = Guid.NewGuid().ToByteArray();
+                var delivery = (IDelivery)protocolEvent.Context;
+                delivery.Tag = delivery.UserToken is ReceiveContext { UserToken: string token }
+                    ? Convert.FromHexString(token)
+                    : Guid.NewGuid().ToByteArray();
             }
             else if (protocolEvent.Id == EventId.LinkLocalOpen)
             {
@@ -129,11 +137,10 @@ public sealed class AmqpHost : IDisposable
         }
     }
 
-    private sealed class QueueEndpoint : IMessageProcessor, IMessageSource
+    private sealed class QueueEndpoint(Broker.MessageQueue queue) : IMessageProcessor, IMessageSource
     {
         public volatile bool Deleted;
-        private readonly object _sync = new();
-        private readonly Queue<Message> _available = new();
+        public QueueEndpoint? DeadLetters { get; set; }
 
         public int Credit => 100;
 
@@ -151,9 +158,24 @@ public sealed class AmqpHost : IDisposable
                 messageContext.Complete(new Error("amqp:link:message-size-exceeded"));
                 return;
             }
-            lock (_sync)
+            try
             {
-                _available.Enqueue(Message.Decode(encoded));
+                var messages = BatchDecoder.Decode(messageContext.Message);
+                foreach (var message in messages)
+                {
+                    var bytes = message == messageContext.Message ? encoded : message.Encode();
+                    queue.Enqueue(new Broker.Message
+                    {
+                        Payload = bytes.Buffer.AsSpan(bytes.Offset, bytes.Length).ToArray(),
+                        TimeToLive = message.Header is { Ttl: > 0 and < uint.MaxValue } header
+                            ? TimeSpan.FromMilliseconds(header.Ttl) : null
+                    });
+                }
+            }
+            catch (InvalidDataException)
+            {
+                messageContext.Complete(new Error("amqp:decode-error") { Description = "Malformed batch." });
+                return;
             }
             messageContext.Complete();
             operation?.Succeed();
@@ -161,31 +183,36 @@ public sealed class AmqpHost : IDisposable
 
         public async Task<ReceiveContext> GetMessageAsync(ListenerLink link)
         {
-            lock (_sync)
-            {
-                if (!Deleted && _available.TryDequeue(out var message))
-                {
-                    return Delivery(link, message);
-                }
-            }
-
-            if (!link.IsDraining)
+            var mode = link.SettleOnSend ? Broker.ReceiveMode.ReceiveAndDelete : Broker.ReceiveMode.PeekLock;
+            var received = Deleted ? null : queue.Receive(mode);
+            if (received is null && !link.IsDraining)
             {
                 await Task.Delay(25).ConfigureAwait(false);
+                if (!Deleted && !link.IsClosed)
+                    received = queue.Receive(mode);
             }
-
-            lock (_sync)
-            {
-                return !Deleted && _available.TryDequeue(out var message)
-                    ? Delivery(link, message)
-                    : null!;
-            }
+            return received is null ? null! : Delivery(link, received);
         }
 
-        private static ReceiveContext Delivery(ListenerLink link, Message message)
+        private static ReceiveContext Delivery(ListenerLink link, Broker.ReceivedMessage received)
         {
             using var operation = Telemetry.StartOperation("receive");
-            var context = new ReceiveContext(link, message);
+            var message = Message.Decode(new ByteBuffer(received.Payload, 0, received.Payload.Length, received.Payload.Length));
+            message.Header ??= new Header();
+            message.Header.DeliveryCount = (uint)Math.Max(0, received.DeliveryCount - 1);
+            message.MessageAnnotations ??= new MessageAnnotations();
+            message.MessageAnnotations[new Amqp.Types.Symbol("x-opt-sequence-number")] = received.SequenceNumber;
+            message.MessageAnnotations[new Amqp.Types.Symbol("x-opt-enqueued-time")] = received.EnqueuedTime.UtcDateTime;
+            if (received.LockedUntil is { } deadline)
+                message.MessageAnnotations[new Amqp.Types.Symbol("x-opt-locked-until")] = deadline.UtcDateTime;
+            if (received.DeadLetterReason is { } reason)
+            {
+                message.ApplicationProperties ??= new ApplicationProperties();
+                message.ApplicationProperties["DeadLetterReason"] = reason;
+                if (received.DeadLetterDescription is { } description)
+                    message.ApplicationProperties["DeadLetterErrorDescription"] = description;
+            }
+            var context = new ReceiveContext(link, message) { UserToken = received.LockToken };
             operation?.Succeed();
             return context;
         }
@@ -193,17 +220,29 @@ public sealed class AmqpHost : IDisposable
         public void DisposeMessage(ReceiveContext receiveContext, DispositionContext dispositionContext)
         {
             using var operation = Telemetry.StartOperation("settlement");
-            var message = receiveContext.Message;
+            using var message = receiveContext.Message;
             var outcome = dispositionContext.DeliveryState ?? new Released();
-            dispositionContext.Link.DisposeMessage(message, outcome, true);
-            if (outcome is not Accepted)
+            if (receiveContext.UserToken is string token)
             {
-                lock (_sync)
+                var result = outcome switch
                 {
-                    _available.Enqueue(Message.Decode(message.Encode()));
+                    Accepted => queue.Complete(token),
+                    Rejected rejected => queue.DeadLetter(token,
+                        rejected.Error?.Info?[new Amqp.Types.Symbol("DeadLetterReason")] as string ?? "DeadLettered",
+                        rejected.Error?.Info?[new Amqp.Types.Symbol("DeadLetterErrorDescription")] as string),
+                    Modified { UndeliverableHere: true } => queue.Defer(token),
+                    _ => queue.Abandon(token)
+                };
+                if (result != Broker.SettlementResult.Success)
+                {
+                    dispositionContext.Link.DisposeMessage(message, new Rejected
+                    {
+                        Error = new Error("com.microsoft:message-lock-lost")
+                    }, true);
+                    return;
                 }
             }
-            message.Dispose();
+            dispositionContext.Link.DisposeMessage(message, new Accepted(), true);
             operation?.Succeed();
         }
     }
