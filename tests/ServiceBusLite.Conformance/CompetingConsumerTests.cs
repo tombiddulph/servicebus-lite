@@ -51,8 +51,10 @@ public sealed class CompetingConsumerTests
         Assert.Null(await secondReceiver.ReceiveMessageAsync(TimeSpan.FromSeconds(1), ct));
     }
 
-    [Fact]
-    public async Task Processor_dispatches_concurrently_and_completes_each_delivery()
+    [Theory]
+    [InlineData(0)]
+    [InlineData(4)]
+    public async Task Processor_dispatches_concurrently_and_completes_each_delivery(int prefetchCount)
     {
         int port = GetFreeLoopbackPort();
         using var host = new AmqpHost(port);
@@ -70,7 +72,8 @@ public sealed class CompetingConsumerTests
         await using var processor = client.CreateProcessor("orders", new ServiceBusProcessorOptions
         {
             AutoCompleteMessages = false,
-            MaxConcurrentCalls = 2
+            MaxConcurrentCalls = 2,
+            PrefetchCount = prefetchCount
         });
         processor.ProcessMessageAsync += async args =>
         {
