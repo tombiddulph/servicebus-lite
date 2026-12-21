@@ -20,5 +20,6 @@
 
   <ItemGroup>
     <ProjectReference Include="../../src/ServiceBusLite/ServiceBusLite.csproj" />
+    <None Include="../../samples/Config.json" Link="Config.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

@@ -14,16 +14,14 @@ public sealed class ServiceBusRoundTripTests
     [Fact]
     public async Task TopicRoutesMatchingMessagesWithoutMutatingTheDefaultSubscription()
     {
-        var topic = Broker.Configuration.ConfigJsonParser.Parse("""
-            {"UserConfig":{"Namespaces":[{"Name":"local","Topics":[{"Name":"events","Subscriptions":[
-                {"Name":"all"},
-                {"Name":"west","Rules":[{"Name":"western","Properties":{"FilterType":"Sql",
-                    "SqlFilter":{"SqlExpression":"region = 'west'"},"Action":{"SqlExpression":"SET routed = 'yes'"}}}]}
-            ]}]}]}}
-            """).Topics.Single();
+        var config = Broker.Configuration.ConfigJsonParser.Parse(
+            await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "Config.json")));
+        using var store = new QueueMetadataStore();
+        store.SeedQueues(config, _ => throw new InvalidOperationException("The sample must seed cleanly."));
+        Assert.NotNull(store.Get("orders"));
         var port = GetFreeLoopbackPort();
-        using var host = new AmqpHost(port);
-        host.AddTopic(topic);
+        using var host = new AmqpHost(port, store);
+        host.AddTopic(config.Topics.Single());
         host.Start();
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var ct = timeout.Token;

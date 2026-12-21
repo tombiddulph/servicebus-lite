@@ -13,6 +13,26 @@
           "RequiresDuplicateDetection": false,
           "RequiresSession": false
         }
+      }],
+      "Topics": [{
+        "Name": "events",
+        "Subscriptions": [{
+          "Name": "all"
+        }, {
+          "Name": "west",
+          "Rules": [{
+            "Name": "western",
+            "Properties": {
+              "FilterType": "Sql",
+              "SqlFilter": {
+                "SqlExpression": "region = 'west'"
+              },
+              "Action": {
+                "SqlExpression": "SET routed = 'yes'"
+              }
+            }
+          }]
+        }]
       }]
     }]
   }
