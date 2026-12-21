@@ -92,6 +92,8 @@ On 2026-12-21, `Azure.Messaging.ServiceBus` 7.21.0 passed the opt-in reference s
 
 This was a local Docker reference run. Normal CI does not start Microsoft's emulator or SQL Server. The run did not cover live Azure or compare every lifecycle edge case.
 
+See [local SDK reference traces](reference-traces.md) for a separate, reproducible breakdown of CBS, AMQP management and settlements, HTTP administration, and the observed SDK failures.
+
 ## How we establish compatibility
 
 1. Write a conformance scenario once (send/receive, peek-lock, dead-letter, subscription fan-out, filter matching, scheduled message, admin CRUD).
