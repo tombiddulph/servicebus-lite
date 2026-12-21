@@ -31,7 +31,7 @@ public sealed class CorrelationFilter
             && Matches(systemProperties, nameof(ContentType), ContentType)
             && ApplicationProperties.All(pair =>
                 applicationProperties.TryGetValue(pair.Key, out var value)
-                && Equals(pair.Value, value));
+                && ValuesEqual(pair.Value, value));
     }
 
     private static bool Matches(
@@ -39,4 +39,9 @@ public sealed class CorrelationFilter
         string key,
         string? expected) =>
         expected is null || properties.TryGetValue(key, out var value) && Equals(expected, value);
+
+    private static bool ValuesEqual(object? expected, object? actual) =>
+        expected is byte[] expectedBytes
+            ? actual is byte[] actualBytes && expectedBytes.AsSpan().SequenceEqual(actualBytes)
+            : Equals(expected, actual);
 }

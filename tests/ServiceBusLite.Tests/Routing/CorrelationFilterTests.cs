@@ -56,4 +56,20 @@ public sealed class CorrelationFilterTests
             new Dictionary<string, object?>(),
             new Dictionary<string, object?> { ["region"] = "west" }));
     }
+
+    [Fact]
+    public void Matches_binary_application_properties_by_value()
+    {
+        var filter = new CorrelationFilter
+        {
+            ApplicationProperties = new Dictionary<string, object?> { ["payload"] = new byte[] { 1, 2, 3 } }
+        };
+
+        Assert.True(filter.Matches(
+            new Dictionary<string, object?>(),
+            new Dictionary<string, object?> { ["payload"] = new byte[] { 1, 2, 3 } }));
+        Assert.False(filter.Matches(
+            new Dictionary<string, object?>(),
+            new Dictionary<string, object?> { ["payload"] = new byte[] { 1, 2, 4 } }));
+    }
 }

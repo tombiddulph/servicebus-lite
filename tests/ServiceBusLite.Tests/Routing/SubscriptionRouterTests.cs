@@ -75,4 +75,80 @@ public sealed class SubscriptionRouterTests
         Assert.Equal("notice", result[0].ApplicationProperties["subject-copy"]);
         Assert.False(result[0].ApplicationProperties.ContainsKey("wrong"));
     }
+
+    [Fact]
+    public void Rule_names_are_case_insensitive_for_add_and_remove()
+    {
+        var router = new SubscriptionRouter();
+        router.AddRule(new Rule("CaseSensitive", static (_, _) => true));
+
+        Assert.Throws<ArgumentException>(() => router.AddRule(new Rule("casesensitive", static (_, _) => true)));
+        Assert.True(router.RemoveRule("CASESENSITIVE"));
+        Assert.False(router.RemoveRule("casesensitive"));
+    }
+
+    [Fact]
+    public async Task Routing_uses_a_rule_snapshot_without_holding_the_lock_for_callbacks()
+    {
+        var router = new SubscriptionRouter();
+        router.RemoveRule(Rule.DefaultName);
+        using var callbackEntered = new ManualResetEventSlim();
+        using var continueCallback = new ManualResetEventSlim();
+        router.AddRule(new Rule("blocking", static (_, _) => true, (_, _) =>
+        {
+            callbackEntered.Set();
+            Assert.True(continueCallback.Wait(TimeSpan.FromSeconds(5)));
+        }));
+
+        var routing = Task.Run(() => router.Route(SystemProperties, ApplicationProperties));
+        Assert.True(callbackEntered.Wait(TimeSpan.FromSeconds(5)));
+        var mutation = Task.Run(() =>
+        {
+            router.AddRule(new Rule("added", static (_, _) => true));
+            Assert.True(router.RemoveRule("BLOCKING"));
+        });
+
+        try
+        {
+            await mutation.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        finally
+        {
+            continueCallback.Set();
+        }
+
+        Assert.Single(await routing);
+        Assert.Single(router.Route(SystemProperties, ApplicationProperties));
+        Assert.Equal("added", router.Rules.Single().Name);
+    }
+
+    [Fact]
+    public void Routed_copies_clone_mutable_binary_property_values()
+    {
+        var systemBytes = new byte[] { 1, 2 };
+        var applicationBytes = new byte[] { 3, 4 };
+        var system = new Dictionary<string, object?> { ["binary"] = systemBytes };
+        var application = new Dictionary<string, object?> { ["binary"] = applicationBytes };
+        var router = new SubscriptionRouter();
+        router.RemoveRule(Rule.DefaultName);
+        router.AddRule(new Rule("first", static (_, _) => true, (_, app) => app["tag"] = "first"));
+        router.AddRule(new Rule("second", static (_, _) => true, (_, app) => app["tag"] = "second"));
+
+        var result = router.Route(system, application);
+        var firstSystemBytes = (byte[])result[0].SystemProperties["binary"]!;
+        var secondSystemBytes = (byte[])result[1].SystemProperties["binary"]!;
+        var firstApplicationBytes = (byte[])result[0].ApplicationProperties["binary"]!;
+        var secondApplicationBytes = (byte[])result[1].ApplicationProperties["binary"]!;
+
+        Assert.NotSame(systemBytes, firstSystemBytes);
+        Assert.NotSame(firstSystemBytes, secondSystemBytes);
+        Assert.NotSame(applicationBytes, firstApplicationBytes);
+        Assert.NotSame(firstApplicationBytes, secondApplicationBytes);
+        firstSystemBytes[0] = 9;
+        firstApplicationBytes[0] = 9;
+        Assert.Equal(new byte[] { 1, 2 }, systemBytes);
+        Assert.Equal(new byte[] { 3, 4 }, applicationBytes);
+        Assert.Equal(new byte[] { 1, 2 }, secondSystemBytes);
+        Assert.Equal(new byte[] { 3, 4 }, secondApplicationBytes);
+    }
 }

@@ -2,26 +2,40 @@ namespace ServiceBusLite.Broker.Routing;
 
 public sealed class SubscriptionRouter
 {
+    private readonly object _rulesGate = new();
     private readonly List<Rule> _rules = [Rule.Default];
 
-    public IReadOnlyList<Rule> Rules => _rules.AsReadOnly();
+    public IReadOnlyList<Rule> Rules
+    {
+        get
+        {
+            lock (_rulesGate)
+                return _rules.ToArray();
+        }
+    }
 
     public void AddRule(Rule rule)
     {
         ArgumentNullException.ThrowIfNull(rule);
-        if (_rules.Any(existing => existing.Name == rule.Name))
-            throw new ArgumentException($"A rule named '{rule.Name}' already exists.", nameof(rule));
-        _rules.Add(rule);
+        lock (_rulesGate)
+        {
+            if (_rules.Any(existing => string.Equals(existing.Name, rule.Name, StringComparison.OrdinalIgnoreCase)))
+                throw new ArgumentException($"A rule named '{rule.Name}' already exists.", nameof(rule));
+            _rules.Add(rule);
+        }
     }
 
     public bool RemoveRule(string name)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
-        var index = _rules.FindIndex(rule => rule.Name == name);
-        if (index < 0)
-            return false;
-        _rules.RemoveAt(index);
-        return true;
+        lock (_rulesGate)
+        {
+            var index = _rules.FindIndex(rule => string.Equals(rule.Name, name, StringComparison.OrdinalIgnoreCase));
+            if (index < 0)
+                return false;
+            _rules.RemoveAt(index);
+            return true;
+        }
     }
 
     public IReadOnlyList<RoutedMessage> Route(
@@ -31,9 +45,13 @@ public sealed class SubscriptionRouter
         ArgumentNullException.ThrowIfNull(systemProperties);
         ArgumentNullException.ThrowIfNull(applicationProperties);
 
+        Rule[] rules;
+        lock (_rulesGate)
+            rules = _rules.ToArray();
+
         var routed = new List<RoutedMessage>();
         var actionlessRuleMatched = false;
-        foreach (var rule in _rules)
+        foreach (var rule in rules)
         {
             if (!rule.Filter(systemProperties, applicationProperties))
                 continue;
@@ -57,7 +75,12 @@ public sealed class SubscriptionRouter
     private static RoutedMessage Copy(
         IReadOnlyDictionary<string, object?> systemProperties,
         IReadOnlyDictionary<string, object?> applicationProperties) =>
-        new(new(systemProperties), new(applicationProperties));
+        new(CopyProperties(systemProperties), CopyProperties(applicationProperties));
+
+    private static Dictionary<string, object?> CopyProperties(IReadOnlyDictionary<string, object?> properties) =>
+        properties.ToDictionary(
+            pair => pair.Key,
+            pair => pair.Value is byte[] bytes ? bytes.ToArray() : pair.Value);
 }
 
 public sealed record RoutedMessage(
