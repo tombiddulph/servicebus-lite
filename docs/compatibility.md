@@ -40,7 +40,7 @@ Public emulator installer repository (config format and connection strings):
 
 ## Executable checks
 
-Run `dotnet test -c Release` from the repository root with the .NET 11 SDK. Tests start isolated loopback servers; no Azure account or emulator container is required. CI also runs each live SDK smoke test sequentially against its own local host process, waits for `/health` readiness, and stops the host afterward.
+Run `dotnet test -c Release` from the repository root with the .NET 11 SDK. Tests start isolated loopback servers; no Azure account or emulator container is required. CI runs Python and JavaScript smoke tests in parallel jobs alongside .NET. Each smoke job packs and installs the .NET tool locally, starts its own broker, waits for `/health` readiness, and stops the broker afterward. A failure in one SDK job does not cancel the other.
 
 | Package | Tested scenario |
 |---|---|

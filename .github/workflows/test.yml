@@ -71,6 +71,11 @@ jobs:
           EOF
 
   polyglot-smoke:
+    name: ${{ matrix.sdk }} SDK smoke
+    strategy:
+      fail-fast: false
+      matrix:
+        sdk: [Python, JavaScript]
     runs-on: servicebus-lite-runners
     timeout-minutes: 10
     steps:
@@ -108,8 +113,9 @@ jobs:
       - name: Install the tool from the local package
         id: install-tool
         run: dotnet tool install ServiceBusLite --prerelease --source "$RUNNER_TEMP/servicebus-lite-feed" --tool-path "$RUNNER_TEMP/servicebus-lite-tool"
-      - name: Prepare smoke-test dependencies
-        id: smoke-deps
+      - name: Prepare Python dependencies
+        if: matrix.sdk == 'Python'
+        id: Python-deps
         shell: bash
         run: |
           set -Eeuo pipefail
@@ -121,7 +127,12 @@ jobs:
             "$RUNNER_TEMP/python-venv/bin/pip" install -r tests/python/requirements.txt
             echo "python=$RUNNER_TEMP/python-venv/bin/python" >> "$GITHUB_OUTPUT"
           fi
-
+      - name: Prepare JavaScript dependencies
+        if: matrix.sdk == 'JavaScript'
+        id: JavaScript-deps
+        shell: bash
+        run: |
+          set -Eeuo pipefail
           lock_hash="$(tr -d '\r' < tests/javascript/package-lock.json | sha256sum | awk '{print $1}')"
           if [[ -d /opt/ci-cache/javascript/node_modules && -f /opt/ci-cache/package-lock.sha256 ]] && [[ "$(cat /opt/ci-cache/package-lock.sha256)" == "$lock_hash" ]]; then
             ln -sfn /opt/ci-cache/javascript/node_modules tests/javascript/node_modules
@@ -129,25 +140,25 @@ jobs:
             npm ci --prefix tests/javascript
           fi
       - name: Run Python SDK smoke test
-        id: python
+        if: matrix.sdk == 'Python'
+        id: Python
         env:
-          SMOKE_PYTHON: ${{ steps.smoke-deps.outputs.python }}
+          SMOKE_PYTHON: ${{ steps.Python-deps.outputs.python }}
         run: bash .github/scripts/sdk-smoke.sh Python "$SMOKE_PYTHON" tests/python/smoke_test.py
       - name: Run JavaScript SDK smoke test
-        id: javascript
-        if: ${{ !cancelled() && steps.smoke-deps.outcome == 'success' }}
+        id: JavaScript
+        if: matrix.sdk == 'JavaScript'
         run: bash .github/scripts/sdk-smoke.sh JavaScript npm --prefix tests/javascript run smoke
       - name: Summarize SDK smoke checks
         if: ${{ !cancelled() }}
         run: |
           cat >> "$GITHUB_STEP_SUMMARY" <<'EOF'
-          ### SDK smoke checks
+          ### ${{ matrix.sdk }} SDK smoke checks
 
           | Check | Result |
           | --- | --- |
           | Pack .NET tool | ${{ steps.pack-tool.outcome || 'skipped' }} |
           | Install .NET tool | ${{ steps.install-tool.outcome || 'skipped' }} |
-          | Prepare smoke-test dependencies | ${{ steps.smoke-deps.outcome || 'skipped' }} |
-          | Python SDK | ${{ steps.python.outcome || 'skipped' }} |
-          | JavaScript SDK | ${{ steps.javascript.outcome || 'skipped' }} |
+          | Prepare dependencies | ${{ steps[format('{0}-deps', matrix.sdk)].outcome || 'skipped' }} |
+          | Run smoke test | ${{ steps[matrix.sdk].outcome || 'skipped' }} |
           EOF
