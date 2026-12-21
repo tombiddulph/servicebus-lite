@@ -1,0 +1,43 @@
+# servicebus-lite
+
+A local, clean-room Azure Service Bus emulator for development and testing. It speaks AMQP 1.0 and works with the official Azure Service Bus SDKs, while avoiding the quota caps, restart data loss, and SQL Server dependency of the vendor emulator.
+
+**Status:** planning / pre-MVP. The backlog lives in [Issues](../../issues) and the milestone is **MVP**.
+
+## Why build this?
+
+The official Azure Service Bus emulator is a useful development tool, but it imposes quotas that get in the way of realistic tests and it does not persist state across restarts. `servicebus-lite` aims to be a drop-in local endpoint for day-to-day development that:
+
+- works with the official SDKs (`.NET`, Python, JavaScript, Java, Go) over AMQP 1.0 TCP using `UseDevelopmentEmulator=true` connection strings
+- lets you declare entities in a config file or manage them with the official administration clients
+- has **no arbitrary caps** on namespaces, entity counts, subscriptions, filters, or concurrent connections (configurable, effectively unlimited by default)
+- persists messages and entities across restarts (SQLite) with an optional pure in-memory mode
+- runs as a single process with no external database
+
+## Out of scope
+
+- production use, SLAs, high availability, geo-disaster recovery
+- partitioned entities
+- JMS
+- AMQP over WebSockets
+- Microsoft Entra ID / RBAC, virtual network, portal UI
+- management-plane Azure Resource Manager integration
+
+See [docs/scope.md](docs/scope.md) for the detailed feature matrix.
+
+## Documentation
+
+- [docs/scope.md](docs/scope.md) — in-scope features, explicit non-goals, quota policy
+- [docs/architecture.md](docs/architecture.md) — proposed components, tech choices, clean-room policy
+- [docs/compatibility.md](docs/compatibility.md) — SDK compatibility targets and how we verify them
+- [docs/roadmap.md](docs/roadmap.md) — milestones and exit criteria
+
+## How we work
+
+- Each piece of work is an issue with context, acceptance criteria and a clear owner.
+- Labels: `epic`, `protocol`, `broker`, `admin`, `storage`, `filters`, `tooling`, `docs`, `stretch`.
+- Issues in the **MVP** milestone are required for the first usable release; `stretch` issues are post-MVP.
+
+## License
+
+To be decided before the first release.
