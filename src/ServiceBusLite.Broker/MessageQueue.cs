@@ -278,12 +278,16 @@ public sealed class MessageQueue : IDisposable
         }
     }
 
-    internal static long[] EnqueueBatch(IReadOnlyList<(MessageQueue Queue, Message Message, DateTimeOffset? ScheduledFor)> batch)
+    internal static long[] EnqueueBatch(IReadOnlyList<(MessageQueue Queue, Message Message, DateTimeOffset? ScheduledFor)> batch) =>
+        EnqueueBatch(batch, null, null);
+
+    private static long[] EnqueueBatch(IReadOnlyList<(MessageQueue Queue, Message Message, DateTimeOffset? ScheduledFor)> batch,
+        MessageQueue? source, long? consumed)
     {
-        if (batch.Count == 0)
+        if (batch.Count == 0 && source is null)
             return [];
 
-        var first = batch[0].Queue;
+        var first = source ?? batch[0].Queue;
         if (first._store is null)
         {
             return batch.Select(item => item.ScheduledFor is { } due
@@ -307,7 +311,8 @@ public sealed class MessageQueue : IDisposable
                 persisted[index] = (queue._storageKey, ToPersisted(entry));
             }
 
-            var sequences = first._store.InsertBatch(persisted);
+            var sequences = first._store.InsertBatch(persisted,
+                consumed is { } sequence ? (first._storageKey, sequence) : null);
             for (var index = 0; index < batch.Count; index++)
             {
                 var queue = batch[index].Queue;
@@ -317,6 +322,26 @@ public sealed class MessageQueue : IDisposable
                 queue._sequence = entry.SequenceNumber;
             }
             return sequences;
+        }
+    }
+
+    internal void PublishDue(Func<Message, List<(MessageQueue Queue, Message Message, DateTimeOffset? ScheduledFor)>> route)
+    {
+        lock (_sync)
+        {
+            ThrowIfDisposed();
+            if (_messages.Count == 0)
+                return;
+            var now = _time.GetUtcNow();
+            // shortcut: scan pending schedules until backlog size warrants an enqueue-time index.
+            var due = _messages.Values.Where(entry => entry.ScheduledFor <= now)
+                .OrderBy(entry => entry.ScheduledFor).ToArray();
+            foreach (var entry in due)
+            {
+                var batch = route(entry.Message);
+                EnqueueBatch(batch, this, entry.SequenceNumber);
+                _messages.Remove(entry.SequenceNumber);
+            }
         }
     }
 
@@ -332,6 +357,23 @@ public sealed class MessageQueue : IDisposable
                 return true;
             }
             return false;
+        }
+    }
+
+    internal void CancelScheduledBatch(IEnumerable<long> sequenceNumbers)
+    {
+        lock (_sync)
+        {
+            ThrowIfDisposed();
+            var now = _time.GetUtcNow();
+            var pending = sequenceNumbers.Distinct().Where(sequence =>
+                _messages.TryGetValue(sequence, out var entry) && entry.State == MessageState.Scheduled &&
+                entry.ScheduledFor > now).ToArray();
+            if (pending.Length == 0)
+                return;
+            _store?.DeleteBatch(_storageKey, pending);
+            foreach (var sequence in pending)
+                _messages.Remove(sequence);
         }
     }
 

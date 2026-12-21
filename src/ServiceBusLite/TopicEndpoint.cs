@@ -13,15 +13,25 @@ using BrokerMessage = ServiceBusLite.Broker.Message;
 public sealed class TopicEndpoint : IMessageProcessor
 {
     private readonly IReadOnlyList<(MessageQueue Queue, SubscriptionRouter Router)> _subscriptions;
+    private readonly MessageQueue? _scheduled;
 
     public int Credit => 100;
 
     public TopicEndpoint(
         TopicConfiguration config,
         IReadOnlyDictionary<string, MessageQueue> subscriptions)
+        : this(config, subscriptions, null)
+    {
+    }
+
+    internal TopicEndpoint(
+        TopicConfiguration config,
+        IReadOnlyDictionary<string, MessageQueue> subscriptions,
+        MessageQueue? scheduled)
     {
         ArgumentNullException.ThrowIfNull(config);
         ArgumentNullException.ThrowIfNull(subscriptions);
+        _scheduled = scheduled;
 
         var queues = subscriptions.ToDictionary(
             pair => pair.Key,
@@ -47,7 +57,17 @@ public sealed class TopicEndpoint : IMessageProcessor
         {
             var prepared = new List<(MessageQueue Queue, BrokerMessage Message, DateTimeOffset? ScheduledFor)>();
             foreach (var message in BatchDecoder.Decode(messageContext.Message))
-                PrepareRoutes(message, prepared);
+            {
+                if (_scheduled is not null && AmqpHost.ScheduledEnqueueTime(message) is { } due)
+                {
+                    ReadProperties(message);
+                    prepared.Add((_scheduled, new BrokerMessage { Payload = Encode(message) }, due));
+                }
+                else
+                {
+                    PrepareRoutes(message, prepared);
+                }
+            }
             MessageQueue.EnqueueBatch(prepared);
         }
         catch (Microsoft.Data.Sqlite.SqliteException)
@@ -63,6 +83,15 @@ public sealed class TopicEndpoint : IMessageProcessor
         messageContext.Complete();
         operation?.Succeed();
     }
+
+    internal void PublishDue() => _scheduled?.PublishDue(pending =>
+    {
+        var bytes = pending.Payload;
+        using var message = AmqpMessage.Decode(new ByteBuffer(bytes, 0, bytes.Length, bytes.Length));
+        var prepared = new List<(MessageQueue Queue, BrokerMessage Message, DateTimeOffset? ScheduledFor)>();
+        PrepareRoutes(message, prepared);
+        return prepared;
+    });
 
     internal void ProcessMessage(AmqpMessage message)
     {
@@ -83,7 +112,7 @@ public sealed class TopicEndpoint : IMessageProcessor
         {
             foreach (RoutedMessage routed in router.Route(systemProperties, applicationProperties))
             {
-                var copy = AmqpMessage.Decode(new ByteBuffer(encoded, 0, encoded.Length, encoded.Length));
+                using var copy = AmqpMessage.Decode(new ByteBuffer(encoded, 0, encoded.Length, encoded.Length));
                 if (message.ApplicationProperties is not null || routed.ApplicationProperties.Count != 0)
                 {
                     copy.ApplicationProperties = new ApplicationProperties();

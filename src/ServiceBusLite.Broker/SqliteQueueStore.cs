@@ -142,6 +142,9 @@ internal sealed class SqliteQueueStore : IDisposable
     }
 
     public void Delete(string queueName, long sequence)
+        => DeleteBatch(queueName, [sequence]);
+
+    public void DeleteBatch(string queueName, IReadOnlyList<long> sequences)
     {
         lock (_gate)
         {
@@ -150,8 +153,12 @@ internal sealed class SqliteQueueStore : IDisposable
             command.Transaction = transaction;
             command.CommandText = "DELETE FROM queue_messages WHERE queue_name = $queue AND sequence_number = $sequence;";
             command.Parameters.AddWithValue("$queue", queueName);
-            command.Parameters.AddWithValue("$sequence", sequence);
-            command.ExecuteNonQuery();
+            var sequence = command.Parameters.Add("$sequence", SqliteType.Integer);
+            foreach (var id in sequences)
+            {
+                sequence.Value = id;
+                command.ExecuteNonQuery();
+            }
             transaction.Commit();
         }
     }
@@ -188,11 +195,22 @@ internal sealed class SqliteQueueStore : IDisposable
         }
     }
 
-    public long[] InsertBatch(IReadOnlyList<(string Queue, PersistedMessage Message)> messages)
+    public long[] InsertBatch(IReadOnlyList<(string Queue, PersistedMessage Message)> messages,
+        (string Queue, long Sequence)? consumed = null)
     {
         lock (_gate)
         {
             using var transaction = _connection.BeginTransaction();
+            if (consumed is { } source)
+            {
+                using var delete = _connection.CreateCommand();
+                delete.Transaction = transaction;
+                delete.CommandText = "DELETE FROM queue_messages WHERE queue_name = $queue AND sequence_number = $sequence;";
+                delete.Parameters.AddWithValue("$queue", source.Queue);
+                delete.Parameters.AddWithValue("$sequence", source.Sequence);
+                if (delete.ExecuteNonQuery() != 1)
+                    throw new InvalidOperationException("The scheduled message is no longer stored.");
+            }
             var sequences = new long[messages.Count];
             for (var index = 0; index < messages.Count; index++)
             {

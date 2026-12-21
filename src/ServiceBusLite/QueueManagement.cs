@@ -8,7 +8,7 @@ using ServiceBusLite.Broker;
 
 namespace ServiceBusLite;
 
-internal sealed class QueueManagement(MessageQueue queue) : IRequestProcessor
+internal sealed class QueueManagement(MessageQueue queue, bool scheduleOnly = false) : IRequestProcessor
 {
     public int Credit => 10;
 
@@ -28,12 +28,12 @@ internal sealed class QueueManagement(MessageQueue queue) : IRequestProcessor
 
             responseBody = operation switch
             {
-                "com.microsoft:peek-message" => Peek(body, properties),
-                "com.microsoft:receive-by-sequence-number" => ReceiveBySequenceNumber(body, properties),
+                "com.microsoft:peek-message" when !scheduleOnly => Peek(body, properties),
+                "com.microsoft:receive-by-sequence-number" when !scheduleOnly => ReceiveBySequenceNumber(body, properties),
                 "com.microsoft:schedule-message" => Schedule(body),
                 "com.microsoft:cancel-scheduled-message" => Cancel(body),
-                "com.microsoft:renew-lock" => RenewLock(body, properties),
-                "com.microsoft:update-disposition" => UpdateDisposition(body, properties),
+                "com.microsoft:renew-lock" when !scheduleOnly => RenewLock(body, properties),
+                "com.microsoft:update-disposition" when !scheduleOnly => UpdateDisposition(body, properties),
                 _ => throw new ArgumentException("Unsupported management operation."),
             };
         }
@@ -168,7 +168,7 @@ internal sealed class QueueManagement(MessageQueue queue) : IRequestProcessor
                 throw new ArgumentException("Invalid scheduled message payload.");
             var scheduledFor = AmqpHost.ScheduledEnqueueTime(decoded)
                 ?? throw new ArgumentException("Scheduled message is missing x-opt-scheduled-enqueue-time.");
-            var ttl = decoded.Header is { Ttl: > 0 and < uint.MaxValue } header
+            var ttl = !scheduleOnly && decoded.Header is { Ttl: > 0 and < uint.MaxValue } header
                 ? TimeSpan.FromMilliseconds(header.Ttl)
                 : (TimeSpan?)null;
             pending.Add((queue, new BrokerMessage { Payload = payload, TimeToLive = ttl }, scheduledFor));
@@ -180,8 +180,7 @@ internal sealed class QueueManagement(MessageQueue queue) : IRequestProcessor
     private Map Cancel(Map body)
     {
         var sequenceNumbers = ReadCollection(body, "sequence-numbers").Cast<long>().ToArray();
-        foreach (var sequenceNumber in sequenceNumbers)
-            queue.CancelScheduled(sequenceNumber);
+        queue.CancelScheduledBatch(sequenceNumbers);
         return new Map();
     }
 

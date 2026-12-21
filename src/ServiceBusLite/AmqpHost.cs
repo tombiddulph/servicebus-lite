@@ -15,6 +15,7 @@ public sealed class AmqpHost : IDisposable
     private readonly object _queueSync = new();
     private readonly Dictionary<string, QueueEndpoint> _queues = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, TopicRuntime> _topics = new(StringComparer.OrdinalIgnoreCase);
+    private Timer? _topicScheduler;
     private volatile bool _started;
     private bool _disposed;
 
@@ -68,12 +69,17 @@ public sealed class AmqpHost : IDisposable
 
     internal void AddTopic(Broker.Configuration.TopicConfiguration topic)
     {
-        RegisterTopic(topic);
+        lock (_queueSync)
+            RegisterTopic(topic, durable: true);
     }
 
-    private void AddTopic(TopicMetadata topic) => RegisterTopic(topic.Configuration);
+    private void AddTopic(TopicMetadata topic)
+    {
+        lock (_queueSync)
+            RegisterTopic(topic.Configuration, topic.IsConfigurationOwned);
+    }
 
-    private void RegisterTopic(Broker.Configuration.TopicConfiguration topic)
+    private void RegisterTopic(Broker.Configuration.TopicConfiguration topic, bool durable)
     {
         var subscriptions = new Dictionary<string, Broker.MessageQueue>(StringComparer.OrdinalIgnoreCase);
         foreach (var sub in topic.Subscriptions)
@@ -92,8 +98,9 @@ public sealed class AmqpHost : IDisposable
             subscriptions.Add(sub.Name, queue);
         }
 
-        var publisher = new TopicEndpoint(topic, subscriptions);
-        var runtime = new TopicRuntime(topic, publisher, subscriptions);
+        var scheduled = new Broker.MessageQueue($"{topic.Name}/$scheduled", null, durable ? _messageStore : null, _queueSync);
+        var publisher = new TopicEndpoint(topic, subscriptions, scheduled);
+        var runtime = new TopicRuntime(topic, publisher, subscriptions, scheduled);
         var address = "/" + topic.Name.ToUpperInvariant();
         _topics.Add(topic.Name, runtime);
         try
@@ -101,11 +108,14 @@ public sealed class AmqpHost : IDisposable
             foreach (var queue in subscriptions.Values)
                 RegisterQueue(queue, allowSend: false);
             _host.RegisterMessageProcessor(address, publisher);
+            _host.RegisterRequestProcessor(address + "/$MANAGEMENT", new QueueManagement(scheduled, scheduleOnly: true));
         }
         catch
         {
             _topics.Remove(topic.Name);
             _host.UnregisterMessageProcessor(address);
+            _host.UnregisterRequestProcessor(address + "/$MANAGEMENT");
+            scheduled.Dispose();
             foreach (var queue in subscriptions.Values)
                 RemoveQueue(queue.Name);
             throw;
@@ -114,27 +124,36 @@ public sealed class AmqpHost : IDisposable
 
     private void UpdateTopic(TopicMetadata topic)
     {
-        if (!_topics.TryGetValue(topic.Name, out var existing))
+        lock (_queueSync)
         {
-            RegisterTopic(topic.Configuration);
-            return;
-        }
+            if (!_topics.TryGetValue(topic.Name, out var existing))
+            {
+                RegisterTopic(topic.Configuration, topic.IsConfigurationOwned);
+                return;
+            }
 
-        var publisher = new TopicEndpoint(topic.Configuration, existing.Subscriptions);
-        var address = "/" + topic.Name.ToUpperInvariant();
-        _host.UnregisterMessageProcessor(address);
-        _host.RegisterMessageProcessor(address, publisher);
-        _topics[topic.Name] = existing with { Configuration = topic.Configuration, Publisher = publisher };
+            var publisher = new TopicEndpoint(topic.Configuration, existing.Subscriptions, existing.Scheduled);
+            var address = "/" + topic.Name.ToUpperInvariant();
+            _host.UnregisterMessageProcessor(address);
+            _host.RegisterMessageProcessor(address, publisher);
+            _topics[topic.Name] = existing with { Configuration = topic.Configuration, Publisher = publisher };
+        }
     }
 
     private void RemoveTopic(string name)
     {
-        if (!_topics.Remove(name, out var topic))
-            return;
+        lock (_queueSync)
+        {
+            if (!_topics.Remove(name, out var topic))
+                return;
 
-        _host.UnregisterMessageProcessor("/" + name.ToUpperInvariant());
-        foreach (var queue in topic.Subscriptions.Values)
-            RemoveQueue(queue.Name);
+            var address = "/" + name.ToUpperInvariant();
+            topic.Scheduled.Dispose();
+            _host.UnregisterMessageProcessor(address);
+            _host.UnregisterRequestProcessor(address + "/$MANAGEMENT");
+            foreach (var queue in topic.Subscriptions.Values)
+                RemoveQueue(queue.Name);
+        }
     }
 
     private void AddQueue(QueueMetadata metadata) =>
@@ -224,6 +243,34 @@ public sealed class AmqpHost : IDisposable
 
         _host.Open();
         _started = true;
+        _topicScheduler = new Timer(PublishScheduled, null, TimeSpan.Zero, TimeSpan.FromMilliseconds(50));
+    }
+
+    private void PublishScheduled(object? state)
+    {
+        if (!Monitor.TryEnter(_queueSync))
+            return;
+        try
+        {
+            if (!_started)
+                return;
+            foreach (var topic in _topics.Values)
+            {
+                try
+                {
+                    topic.Publisher.PublishDue();
+                }
+                catch (Exception ex) when (ex is Microsoft.Data.Sqlite.SqliteException or AmqpException or InvalidDataException or ArgumentException or InvalidOperationException)
+                {
+                    // Leave the scheduled row in place for retry after a failed publish.
+                    using var operation = Telemetry.StartOperation("publish");
+                }
+            }
+        }
+        finally
+        {
+            Monitor.Exit(_queueSync);
+        }
     }
 
     public void Dispose()
@@ -234,6 +281,7 @@ public sealed class AmqpHost : IDisposable
         }
 
         _started = false;
+        _topicScheduler?.Dispose();
         if (_store is not null)
         {
             _store.Added -= AddQueue;
@@ -254,6 +302,8 @@ public sealed class AmqpHost : IDisposable
             {
                 foreach (var queue in _queues.Values)
                     queue.Dispose();
+                foreach (var topic in _topics.Values)
+                    topic.Scheduled.Dispose();
                 _messageStore?.Dispose();
                 _disposed = true;
             }
@@ -447,5 +497,6 @@ public sealed class AmqpHost : IDisposable
     private sealed record TopicRuntime(
         Broker.Configuration.TopicConfiguration Configuration,
         TopicEndpoint Publisher,
-        Dictionary<string, Broker.MessageQueue> Subscriptions);
+        Dictionary<string, Broker.MessageQueue> Subscriptions,
+        Broker.MessageQueue Scheduled);
 }
