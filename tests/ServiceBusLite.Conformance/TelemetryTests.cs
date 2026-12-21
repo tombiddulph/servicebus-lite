@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
+using System.Text;
 using System.Xml.Linq;
 using Azure.Messaging.ServiceBus;
 using OpenTelemetry;
@@ -50,6 +51,53 @@ public sealed class TelemetryTests
             Assert.False(Telemetry.ActivitySource.HasListeners());
             Assert.False(Telemetry.MetricsEnabled);
         }
+    }
+
+    [Fact]
+    public async Task Opt_in_exports_protobuf_to_loopback_and_disabled_sends_nothing()
+    {
+        await using var server = new OtlpCaptureServer();
+        const string privateMarker = "private-marker-otlp-4381";
+        using (var environment = new TelemetryEnvironment(enabled: "true", otlpEndpoint: server.Endpoint))
+        {
+            using (var providers = Telemetry.StartIfEnabled())
+            {
+                Assert.NotNull(providers);
+                using var inbound = new Activity("incoming request");
+                inbound.SetTag("url.full", privateMarker);
+                inbound.AddBaggage("user", privateMarker);
+                inbound.Start();
+                using (var operation = Telemetry.StartOperation("publish"))
+                {
+                    Assert.NotNull(operation);
+                    operation.Succeed();
+                }
+                inbound.Stop();
+            }
+        }
+
+        await server.WaitForRequestsAsync(2, TimeSpan.FromSeconds(10));
+        var exports = server.Requests;
+        Assert.Equal(2, exports.Count);
+        Assert.Contains(exports, request => request.Path == "/v1/traces");
+        Assert.Contains(exports, request => request.Path == "/v1/metrics");
+        Assert.All(exports, request =>
+        {
+            Assert.Equal("application/x-protobuf", request.ContentType);
+            Assert.NotEmpty(request.Body);
+            Assert.DoesNotContain(Encoding.UTF8.GetBytes(privateMarker), request.Body);
+        });
+
+        using (var environment = new TelemetryEnvironment(enabled: null, otlpEndpoint: server.Endpoint))
+        using (var providers = Telemetry.StartIfEnabled())
+        {
+            Assert.Null(providers);
+            using var operation = Telemetry.StartOperation("publish");
+            operation?.Succeed();
+        }
+
+        await Task.Delay(TimeSpan.FromMilliseconds(500));
+        Assert.Equal(exports.Count, server.Requests.Count);
     }
 
     [Fact]
@@ -168,19 +216,124 @@ public sealed class TelemetryTests
 
     private sealed class TelemetryEnvironment : IDisposable
     {
-        private readonly string? _enabled = Environment.GetEnvironmentVariable("SERVICEBUSLITE_OTEL_ENABLED");
-        private readonly string? _sdkDisabled = Environment.GetEnvironmentVariable("OTEL_SDK_DISABLED");
+        private static readonly string[] Variables =
+        [
+            "SERVICEBUSLITE_OTEL_ENABLED",
+            "OTEL_SDK_DISABLED",
+            "OTEL_EXPORTER_OTLP_ENDPOINT",
+            "OTEL_EXPORTER_OTLP_PROTOCOL",
+            "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
+            "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT",
+            "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL",
+            "OTEL_EXPORTER_OTLP_METRICS_PROTOCOL"
+        ];
 
-        internal TelemetryEnvironment(string? enabled, string? sdkDisabled = null)
+        private readonly Dictionary<string, string?> _original = Variables.ToDictionary(
+            variable => variable, Environment.GetEnvironmentVariable);
+
+        internal TelemetryEnvironment(string? enabled, string? sdkDisabled = null, Uri? otlpEndpoint = null)
         {
             Environment.SetEnvironmentVariable("SERVICEBUSLITE_OTEL_ENABLED", enabled);
             Environment.SetEnvironmentVariable("OTEL_SDK_DISABLED", sdkDisabled);
+            Environment.SetEnvironmentVariable("OTEL_EXPORTER_OTLP_ENDPOINT", otlpEndpoint?.ToString());
+            Environment.SetEnvironmentVariable("OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf");
+            Environment.SetEnvironmentVariable("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", null);
+            Environment.SetEnvironmentVariable("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", null);
+            Environment.SetEnvironmentVariable("OTEL_EXPORTER_OTLP_TRACES_PROTOCOL", null);
+            Environment.SetEnvironmentVariable("OTEL_EXPORTER_OTLP_METRICS_PROTOCOL", null);
         }
 
         public void Dispose()
         {
-            Environment.SetEnvironmentVariable("SERVICEBUSLITE_OTEL_ENABLED", _enabled);
-            Environment.SetEnvironmentVariable("OTEL_SDK_DISABLED", _sdkDisabled);
+            foreach (var (variable, value) in _original)
+            {
+                Environment.SetEnvironmentVariable(variable, value);
+            }
         }
     }
+
+    private sealed class OtlpCaptureServer : IAsyncDisposable
+    {
+        private readonly HttpListener _listener = new();
+        private readonly CancellationTokenSource _stop = new();
+        private readonly List<CapturedExport> _requests = [];
+        private readonly Task _serve;
+
+        internal OtlpCaptureServer()
+        {
+            using var socket = new TcpListener(IPAddress.Loopback, 0);
+            socket.Start();
+            var port = ((IPEndPoint)socket.LocalEndpoint).Port;
+            socket.Stop();
+            Endpoint = new Uri($"http://127.0.0.1:{port}/");
+            _listener.Prefixes.Add(Endpoint.ToString());
+            _listener.Start();
+            _serve = ServeAsync();
+        }
+
+        internal Uri Endpoint { get; }
+        internal IReadOnlyList<CapturedExport> Requests
+        {
+            get
+            {
+                lock (_requests)
+                    return _requests.ToArray();
+            }
+        }
+
+        internal async Task WaitForRequestsAsync(int count, TimeSpan timeout)
+        {
+            using var timeoutSource = new CancellationTokenSource(timeout);
+            while (Requests.Count < count)
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(10), timeoutSource.Token);
+            }
+        }
+
+        private async Task ServeAsync()
+        {
+            while (!_stop.IsCancellationRequested)
+            {
+                HttpListenerContext context;
+                try
+                {
+                    context = await _listener.GetContextAsync().WaitAsync(_stop.Token);
+                }
+                catch (OperationCanceledException) when (_stop.IsCancellationRequested)
+                {
+                    return;
+                }
+
+                await using var body = new MemoryStream();
+                await context.Request.InputStream.CopyToAsync(body, _stop.Token);
+                lock (_requests)
+                {
+                    _requests.Add(new CapturedExport(
+                        context.Request.Url?.AbsolutePath ?? "",
+                        context.Request.ContentType ?? "",
+                        body.ToArray()));
+                }
+
+                context.Response.StatusCode = (int)HttpStatusCode.OK;
+                context.Response.Close();
+            }
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            _stop.Cancel();
+            _listener.Stop();
+            try
+            {
+                await _serve.WaitAsync(TimeSpan.FromSeconds(2));
+            }
+            finally
+            {
+                _listener.Close();
+                _stop.Dispose();
+            }
+        }
+    }
+
+    private sealed record CapturedExport(string Path, string ContentType, byte[] Body);
 }
