@@ -9,6 +9,7 @@ using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Hosting;
 
 namespace ServiceBusLite.Administration;
 
@@ -30,11 +31,13 @@ public sealed class QueueAdministrationServer : IAsyncDisposable
     public QueueMetadataStore Store { get; }
     public Uri Endpoint { get; }
     public int Port => Endpoint.Port;
+    public Task WaitForShutdownAsync() => _app.WaitForShutdownAsync();
 
     public static async Task<QueueAdministrationServer> StartAsync(
         QueueMetadataStore? store = null,
         CancellationToken cancellationToken = default,
-        int port = 0)
+        int port = 0,
+        Func<bool>? isReady = null)
     {
         var ownsStore = store is null;
         store ??= new QueueMetadataStore();
@@ -47,6 +50,11 @@ public sealed class QueueAdministrationServer : IAsyncDisposable
             options.Listen(IPAddress.Loopback, port);
         });
         var app = builder.Build();
+        app.MapGet("/health", () =>
+        {
+            var ready = isReady?.Invoke() == true;
+            return Results.Json(new { ready }, statusCode: ready ? 200 : 503);
+        });
         app.MapMethods("/{**path}", ["GET", "PUT", "DELETE"], context => HandleRequestAsync(context, store));
         try
         {
@@ -104,7 +112,8 @@ public sealed class QueueAdministrationServer : IAsyncDisposable
             return;
         }
 
-        if (string.IsNullOrEmpty(path) || path.Contains('/'))
+        if (string.IsNullOrWhiteSpace(path) || path.Contains('/') || path.StartsWith('$') ||
+            path.Equals("health", StringComparison.OrdinalIgnoreCase))
         {
             context.Response.StatusCode = StatusCodes.Status404NotFound;
             return;

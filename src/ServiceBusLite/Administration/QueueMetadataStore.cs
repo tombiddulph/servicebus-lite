@@ -9,6 +9,9 @@ public sealed class QueueMetadataStore : IDisposable
     private readonly object _gate = new();
     private readonly SqliteConnection _connection;
 
+    internal event Action<string>? Added;
+    internal event Action<string>? Removed;
+
     public QueueMetadataStore(string? databasePath = null)
     {
         if (databasePath is not null)
@@ -58,7 +61,10 @@ public sealed class QueueMetadataStore : IDisposable
                 VALUES ($key, $name, $description) ON CONFLICT(normalized_name) DO NOTHING;
                 """;
             AddParameters(command, queue);
-            return command.ExecuteNonQuery() == 1;
+            if (command.ExecuteNonQuery() == 0)
+                return false;
+            Added?.Invoke(queue.Name);
+            return true;
         }
     }
 
@@ -114,7 +120,10 @@ public sealed class QueueMetadataStore : IDisposable
             using var command = _connection.CreateCommand();
             command.CommandText = "DELETE FROM queue_metadata WHERE normalized_name = $key;";
             command.Parameters.AddWithValue("$key", Normalize(name));
-            return command.ExecuteNonQuery() == 1;
+            if (command.ExecuteNonQuery() == 0)
+                return false;
+            Removed?.Invoke(name);
+            return true;
         }
     }
 

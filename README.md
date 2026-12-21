@@ -2,7 +2,7 @@
 
 A local, clean-room Azure Service Bus emulator for development and testing. It speaks AMQP 1.0 and works with the official Azure Service Bus SDKs, while avoiding the quota caps, restart data loss, and SQL Server dependency of the vendor emulator.
 
-**Status: protocol prototype.** The executable serves one volatile `orders` queue on `127.0.0.1:5672`. It accepts development credentials without validating them. Use synthetic data only. Stopping the process discards messages.
+**Status: protocol prototype.** The executable serves AMQP on `127.0.0.1:5672` and queue administration on `127.0.0.1:5300`. It accepts development credentials without validating them. Use synthetic data only. Stopping the process discards messages.
 
 With the .NET 11 SDK, run:
 
@@ -12,6 +12,10 @@ dotnet run --project src/ServiceBusLite
 ```
 
 Connect with `Endpoint=sb://localhost;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;`. See [tested scenarios](docs/compatibility.md) and the [MVP backlog](../../issues/21) for the distinction between working features and targets.
+
+The `orders` queue is created on startup. Use the administration client with `Endpoint=sb://localhost:5300;` and the same credentials to create or delete additional queues. Set `SERVICEBUSLITE_METADATA_PATH` to a SQLite file in an existing directory to retain queue definitions across restarts. Queue settings currently round-trip as metadata. Messages remain in memory.
+
+`GET http://127.0.0.1:5300/health` returns `{"ready":true}` (200) when AMQP is listening and `{"ready":false}` (503) while the HTTP server is running without a ready AMQP listener.
 
 ## Why build this?
 

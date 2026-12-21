@@ -5,25 +5,35 @@ using Amqp.Framing;
 using Amqp.Handler;
 using Amqp.Listener;
 using Amqp.Sasl;
+using ServiceBusLite.Administration;
 
 public sealed class AmqpHost : IDisposable
 {
     private readonly ContainerHost _host;
-    private readonly OrdersQueue _queue = new();
-    private bool _started;
+    private readonly QueueMetadataStore? _store;
+    private readonly Dictionary<string, QueueEndpoint> _queues = new(StringComparer.OrdinalIgnoreCase);
+    private volatile bool _started;
     private bool _disposed;
 
-    public AmqpHost(int port)
+    public bool IsReady => _started;
+
+    public AmqpHost(int port, QueueMetadataStore? store = null)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(port);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(port, 65535);
 
         _host = new ContainerHost(new Address($"amqp://127.0.0.1:{port}"));
-        // SDKs differ on whether a link address starts with a slash.
-        foreach (var address in new[] { "/orders", "orders" })
+        _store = store;
+        if (store is null)
         {
-            _host.RegisterMessageProcessor(address, _queue);
-            _host.RegisterMessageSource(address, _queue);
+            AddQueue("orders");
+        }
+        else
+        {
+            foreach (var queue in store.GetAll())
+                AddQueue(queue.Name);
+            store.Added += AddQueue;
+            store.Removed += RemoveQueue;
         }
         _host.RegisterRequestProcessor("$cbs", new CbsProcessor());
 
@@ -32,6 +42,30 @@ public sealed class AmqpHost : IDisposable
             listener.SASL.EnableAnonymousMechanism = true;
             listener.SASL.EnableMechanism("MSSBCBS", SaslProfile.Anonymous);
             listener.HandlerFactory = _ => new DeliveryTagHandler();
+        }
+    }
+
+    private void AddQueue(string name)
+    {
+        var endpoint = new QueueEndpoint();
+        _queues.Add(name, endpoint);
+        // SDKs differ on whether a link address starts with a slash.
+        foreach (var address in new[] { "/" + name, name })
+        {
+            _host.RegisterMessageProcessor(address, endpoint);
+            _host.RegisterMessageSource(address, endpoint);
+        }
+    }
+
+    private void RemoveQueue(string name)
+    {
+        if (!_queues.Remove(name, out var endpoint))
+            return;
+        endpoint.Deleted = true;
+        foreach (var address in new[] { "/" + name, name })
+        {
+            _host.UnregisterMessageProcessor(address);
+            _host.UnregisterMessageSource(address);
         }
     }
 
@@ -54,6 +88,12 @@ public sealed class AmqpHost : IDisposable
             return;
         }
 
+        _started = false;
+        if (_store is not null)
+        {
+            _store.Added -= AddQueue;
+            _store.Removed -= RemoveQueue;
+        }
         _host.Close();
         _disposed = true;
     }
@@ -89,8 +129,9 @@ public sealed class AmqpHost : IDisposable
         }
     }
 
-    private sealed class OrdersQueue : IMessageProcessor, IMessageSource
+    private sealed class QueueEndpoint : IMessageProcessor, IMessageSource
     {
+        public volatile bool Deleted;
         private readonly object _sync = new();
         private readonly Queue<Message> _available = new();
 
@@ -98,6 +139,11 @@ public sealed class AmqpHost : IDisposable
 
         public void Process(MessageContext messageContext)
         {
+            if (Deleted)
+            {
+                messageContext.Complete(new Error(ErrorCode.NotFound) { Description = "The messaging entity could not be found." });
+                return;
+            }
             var encoded = messageContext.Message.Encode();
             if (encoded.Length > 256 * 1024)
             {
@@ -115,7 +161,7 @@ public sealed class AmqpHost : IDisposable
         {
             lock (_sync)
             {
-                if (_available.TryDequeue(out var message))
+                if (!Deleted && _available.TryDequeue(out var message))
                 {
                     return new ReceiveContext(link, message);
                 }
@@ -128,7 +174,7 @@ public sealed class AmqpHost : IDisposable
 
             lock (_sync)
             {
-                return _available.TryDequeue(out var message)
+                return !Deleted && _available.TryDequeue(out var message)
                     ? new ReceiveContext(link, message)
                     : null!;
             }

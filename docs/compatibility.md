@@ -40,8 +40,8 @@ Run `dotnet test -c Release` from the repository root with the .NET 11 SDK. Test
 
 | Package | Tested scenario |
 |---|---|
-| `Azure.Messaging.ServiceBus` 7.21.0 | HTTP queue metadata create/get/list/update/delete and missing/duplicate errors, in memory. No connection to the message store yet. |
-| `Azure.Messaging.ServiceBus` 7.21.0 | AMQP send, peek-lock receive, complete and empty receive against a single in-memory queue. |
+| `Azure.Messaging.ServiceBus` 7.21.0 | HTTP queue metadata create/get/list/update/delete, missing/duplicate errors and SQLite metadata reopen. |
+| `Azure.Messaging.ServiceBus` 7.21.0 | AMQP send, peek-lock receive, complete and empty receive. Create via HTTP, use via AMQP, delete and verify subsequent sends fail. |
 
 ## How we establish compatibility
 

@@ -1,6 +1,8 @@
 using System.Net;
 using System.Net.Sockets;
 using Azure.Messaging.ServiceBus;
+using Azure.Messaging.ServiceBus.Administration;
+using ServiceBusLite.Administration;
 using Xunit;
 
 namespace ServiceBusLite.Conformance;
@@ -10,15 +12,49 @@ public sealed class ServiceBusRoundTripTests
     private static readonly TimeSpan CallTimeout = TimeSpan.FromSeconds(10);
 
     [Fact]
+    public async Task AdminCreatedQueueIsImmediatelyAvailableAndDeletionInvalidatesTheSender()
+    {
+        var port = GetFreeLoopbackPort();
+        using var store = new QueueMetadataStore();
+        using var host = new AmqpHost(port, store);
+        await using var http = await QueueAdministrationServer.StartAsync(store, isReady: () => host.IsReady);
+        using var health = new HttpClient { BaseAddress = http.Endpoint };
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, (await health.GetAsync("health")).StatusCode);
+        host.Start();
+        Assert.Equal(HttpStatusCode.OK, (await health.GetAsync("health")).StatusCode);
+
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var admin = new ServiceBusAdministrationClient(ConnectionString(http.Port));
+        await admin.CreateQueueAsync("invoices", timeout.Token);
+        await using var client = new ServiceBusClient(ConnectionString(port), new ServiceBusClientOptions
+        {
+            RetryOptions = new ServiceBusRetryOptions { MaxRetries = 0, TryTimeout = CallTimeout }
+        });
+        await using var sender = client.CreateSender("invoices");
+        await using var receiver = client.CreateReceiver("invoices");
+        await sender.SendMessageAsync(new ServiceBusMessage("invoice"), timeout.Token);
+        var received = await receiver.ReceiveMessageAsync(TimeSpan.FromSeconds(5), timeout.Token);
+        Assert.NotNull(received);
+        Assert.Equal("invoice", received.Body.ToString());
+        await receiver.CompleteMessageAsync(received, timeout.Token);
+        await admin.DeleteQueueAsync("invoices", timeout.Token);
+        // Deletion detaches active links; a racing send can observe the detach first.
+        await Assert.ThrowsAsync<ServiceBusException>(() =>
+            sender.SendMessageAsync(new ServiceBusMessage("stale"), timeout.Token));
+        await using var fresh = client.CreateSender("invoices");
+        var missing = await Assert.ThrowsAsync<ServiceBusException>(() =>
+            fresh.SendMessageAsync(new ServiceBusMessage("missing"), timeout.Token));
+        Assert.Equal(ServiceBusFailureReason.MessagingEntityNotFound, missing.Reason);
+    }
+
+    [Fact]
     public async Task SendsReceivesCompletesAndLeavesQueueEmpty()
     {
         var port = GetFreeLoopbackPort();
         using var host = new AmqpHost(port);
         host.Start();
 
-        var connectionString =
-            $"Endpoint=sb://localhost:{port};SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;";
-        await using var client = new ServiceBusClient(connectionString, new ServiceBusClientOptions
+        await using var client = new ServiceBusClient(ConnectionString(port), new ServiceBusClientOptions
         {
             RetryOptions = new ServiceBusRetryOptions
             {
@@ -44,6 +80,9 @@ public sealed class ServiceBusRoundTripTests
         await receiver.CompleteMessageAsync(received, timeout.Token);
         Assert.Null(await receiver.ReceiveMessageAsync(TimeSpan.FromSeconds(1), timeout.Token));
     }
+
+    private static string ConnectionString(int port) =>
+        $"Endpoint=sb://localhost:{port};SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;";
 
     private static int GetFreeLoopbackPort()
     {
