@@ -102,6 +102,13 @@ public sealed class QueueAdministrationServer : IAsyncDisposable
     {
         using var operation = Telemetry.StartOperation("admin_http");
         var path = context.Request.Path.Value?.Trim('/');
+        if (await TopicAdministration.TryHandleAsync(context, store))
+        {
+            if (context.Response.StatusCode < StatusCodes.Status400BadRequest)
+                operation?.Succeed();
+            return;
+        }
+
         if (path == "$Resources/queues")
         {
             if (context.Request.Method != HttpMethods.Get)

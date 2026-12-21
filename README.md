@@ -19,6 +19,8 @@ Use the administration client with `Endpoint=sb://localhost:5300;` and the same 
 
 Storage is in memory by default. Set `SERVICEBUSLITE_METADATA_PATH` to a SQLite file in an existing directory to retain queue definitions and messages, including schedules and dead letters, across restarts. Keep the file and its SQLite WAL sidecars together and use one running emulator per file. Keep the same `Config.json` to recover configured subscription messages.
 
+The administration client can also create, list, update, and delete topics. Topics loaded from `Config.json` are read-only in the client. Admin-created topic definitions are in memory, and subscription and rule administration is still in progress.
+
 `GET http://127.0.0.1:5300/health` returns `{"ready":true}` (200) when AMQP is listening and `{"ready":false}` (503) while the HTTP server is running without a ready AMQP listener.
 
 [OpenTelemetry](docs/telemetry.md) is off by default. Set `SERVICEBUSLITE_OTEL_ENABLED=true` to export traces and metrics to an OTLP collector. Set `OTEL_EXPORTER_OTLP_ENDPOINT` to choose the endpoint.

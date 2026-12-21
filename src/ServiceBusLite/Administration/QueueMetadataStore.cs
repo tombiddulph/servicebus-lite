@@ -13,13 +13,17 @@ public sealed class QueueMetadataStore : IDisposable
         "http://schemas.microsoft.com/netservices/2010/10/servicebus/connect";
     private readonly object _gate = new();
     private readonly SqliteConnection _connection;
-    private HashSet<string> _topicNames = new(StringComparer.OrdinalIgnoreCase);
     internal string? DatabasePath { get; }
+    // shortcut: admin-created topic metadata is volatile until topic persistence is implemented.
+    private readonly Dictionary<string, TopicMetadata> _topics = new(StringComparer.OrdinalIgnoreCase);
 
     internal event Action<QueueMetadata>? Added;
     internal event Action<QueueMetadata>? Updated;
     internal event Action<string>? Removed;
     internal Func<string, Func<bool>, bool>? RemoveLiveQueue { get; set; }
+    internal event Action<TopicMetadata>? TopicAdded;
+    internal event Action<TopicMetadata>? TopicUpdated;
+    internal event Action<string>? TopicRemoved;
 
     public QueueMetadataStore(string? databasePath = null)
     {
@@ -67,7 +71,7 @@ public sealed class QueueMetadataStore : IDisposable
     {
         lock (_gate)
         {
-            if (_topicNames.Contains(queue.Name))
+            if (_topics.ContainsKey(queue.Name))
                 return false;
             using var command = _connection.CreateCommand();
             command.CommandText = """
@@ -97,9 +101,13 @@ public sealed class QueueMetadataStore : IDisposable
         }
 
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var configuredTopics = new List<TopicMetadata>(config.Topics.Count);
         foreach (var topic in config.Topics)
         {
+            if (topic is null)
+                throw new ArgumentException("Configuration contains a null topic.", nameof(config));
             ValidateQueueName(topic.Name, names);
+            configuredTopics.Add(TopicMetadataOptionsMapper.FromConfiguration(topic));
             var subscriptions = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var subscription in topic.Subscriptions)
             {
@@ -131,6 +139,12 @@ public sealed class QueueMetadataStore : IDisposable
             foreach (var topic in topics)
                 if (Get(topic) is not null)
                     throw new InvalidOperationException($"Topic '{topic}' conflicts with a persisted queue.");
+            foreach (var topic in configuredTopics)
+                if (_topics.TryGetValue(topic.Name, out var existing) && !existing.IsConfigurationOwned)
+                    throw new InvalidOperationException($"Configured topic '{topic.Name}' conflicts with an admin-created topic.");
+            foreach (var queue in queues)
+                if (_topics.ContainsKey(queue.Name))
+                    throw new InvalidOperationException($"Queue '{queue.Name}' conflicts with a topic.");
             using var transaction = _connection.BeginTransaction();
             try
             {
@@ -176,7 +190,8 @@ public sealed class QueueMetadataStore : IDisposable
                 }
 
                 transaction.Commit();
-                _topicNames = topics;
+                foreach (var topic in configuredTopics)
+                    _topics[topic.Name] = topic;
             }
             catch
             {
@@ -214,6 +229,91 @@ public sealed class QueueMetadataStore : IDisposable
             }
 
             return queues.OrderBy(queue => queue.Name, StringComparer.OrdinalIgnoreCase).ToArray();
+        }
+    }
+
+    internal TopicMetadata? GetTopic(string name)
+    {
+        lock (_gate)
+            return _topics.GetValueOrDefault(name);
+    }
+
+    internal IReadOnlyList<TopicMetadata> GetTopics()
+    {
+        lock (_gate)
+            return _topics.Values.OrderBy(topic => topic.Name, StringComparer.OrdinalIgnoreCase).ToArray();
+    }
+
+    internal TopicMutationResult TryAddTopic(TopicMetadata topic)
+    {
+        lock (_gate)
+        {
+            if (_topics.ContainsKey(topic.Name) || Get(topic.Name) is not null)
+                return TopicMutationResult.AlreadyExists;
+
+            _topics.Add(topic.Name, topic);
+            try
+            {
+                TopicAdded?.Invoke(topic);
+            }
+            catch
+            {
+                _topics.Remove(topic.Name);
+                TopicRemoved?.Invoke(topic.Name);
+                throw;
+            }
+
+            return TopicMutationResult.Success;
+        }
+    }
+
+    internal TopicMutationResult TryUpdateTopic(TopicMetadata topic)
+    {
+        lock (_gate)
+        {
+            if (!_topics.TryGetValue(topic.Name, out var existing))
+                return TopicMutationResult.NotFound;
+            if (existing.IsConfigurationOwned)
+                return TopicMutationResult.ConfigurationOwned;
+
+            _topics[topic.Name] = topic;
+            try
+            {
+                TopicUpdated?.Invoke(topic);
+            }
+            catch
+            {
+                _topics[topic.Name] = existing;
+                TopicUpdated?.Invoke(existing);
+                throw;
+            }
+
+            return TopicMutationResult.Success;
+        }
+    }
+
+    internal TopicMutationResult TryRemoveTopic(string name)
+    {
+        lock (_gate)
+        {
+            if (!_topics.TryGetValue(name, out var existing))
+                return TopicMutationResult.NotFound;
+            if (existing.IsConfigurationOwned)
+                return TopicMutationResult.ConfigurationOwned;
+
+            _topics.Remove(name);
+            try
+            {
+                TopicRemoved?.Invoke(name);
+            }
+            catch
+            {
+                _topics.Add(name, existing);
+                TopicAdded?.Invoke(existing);
+                throw;
+            }
+
+            return TopicMutationResult.Success;
         }
     }
 

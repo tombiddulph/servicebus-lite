@@ -14,6 +14,7 @@ public sealed class AmqpHost : IDisposable
     private readonly Broker.SqliteQueueStore? _messageStore;
     private readonly object _queueSync = new();
     private readonly Dictionary<string, QueueEndpoint> _queues = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, TopicRuntime> _topics = new(StringComparer.OrdinalIgnoreCase);
     private volatile bool _started;
     private bool _disposed;
 
@@ -39,6 +40,8 @@ public sealed class AmqpHost : IDisposable
             {
                 foreach (var queue in store.GetAll())
                     AddQueue(queue);
+                foreach (var topic in store.GetTopics())
+                    AddTopic(topic);
             }
             catch
             {
@@ -49,6 +52,9 @@ public sealed class AmqpHost : IDisposable
             store.Updated += UpdateQueue;
             store.Removed += RemoveQueue;
             store.RemoveLiveQueue = RemoveLiveQueue;
+            store.TopicAdded += AddTopic;
+            store.TopicUpdated += UpdateTopic;
+            store.TopicRemoved += RemoveTopic;
         }
         _host.RegisterLinkProcessor(new CbsLinkProcessor());
 
@@ -61,6 +67,13 @@ public sealed class AmqpHost : IDisposable
     }
 
     internal void AddTopic(Broker.Configuration.TopicConfiguration topic)
+    {
+        RegisterTopic(topic);
+    }
+
+    private void AddTopic(TopicMetadata topic) => RegisterTopic(topic.Configuration);
+
+    private void RegisterTopic(Broker.Configuration.TopicConfiguration topic)
     {
         var subscriptions = new Dictionary<string, Broker.MessageQueue>(StringComparer.OrdinalIgnoreCase);
         foreach (var sub in topic.Subscriptions)
@@ -77,11 +90,51 @@ public sealed class AmqpHost : IDisposable
                 DeadLetterOnExpiration = sub.Properties.DeadLetteringOnMessageExpiration ?? false
             });
             subscriptions.Add(sub.Name, queue);
-            RegisterQueue(queue, allowSend: false);
         }
 
         var publisher = new TopicEndpoint(topic, subscriptions);
-        _host.RegisterMessageProcessor("/" + topic.Name.ToUpperInvariant(), publisher);
+        var runtime = new TopicRuntime(topic, publisher, subscriptions);
+        var address = "/" + topic.Name.ToUpperInvariant();
+        _topics.Add(topic.Name, runtime);
+        try
+        {
+            foreach (var queue in subscriptions.Values)
+                RegisterQueue(queue, allowSend: false);
+            _host.RegisterMessageProcessor(address, publisher);
+        }
+        catch
+        {
+            _topics.Remove(topic.Name);
+            _host.UnregisterMessageProcessor(address);
+            foreach (var queue in subscriptions.Values)
+                RemoveQueue(queue.Name);
+            throw;
+        }
+    }
+
+    private void UpdateTopic(TopicMetadata topic)
+    {
+        if (!_topics.TryGetValue(topic.Name, out var existing))
+        {
+            RegisterTopic(topic.Configuration);
+            return;
+        }
+
+        var publisher = new TopicEndpoint(topic.Configuration, existing.Subscriptions);
+        var address = "/" + topic.Name.ToUpperInvariant();
+        _host.UnregisterMessageProcessor(address);
+        _host.RegisterMessageProcessor(address, publisher);
+        _topics[topic.Name] = existing with { Configuration = topic.Configuration, Publisher = publisher };
+    }
+
+    private void RemoveTopic(string name)
+    {
+        if (!_topics.Remove(name, out var topic))
+            return;
+
+        _host.UnregisterMessageProcessor("/" + name.ToUpperInvariant());
+        foreach (var queue in topic.Subscriptions.Values)
+            RemoveQueue(queue.Name);
     }
 
     private void AddQueue(QueueMetadata metadata) =>
@@ -187,6 +240,9 @@ public sealed class AmqpHost : IDisposable
             _store.Updated -= UpdateQueue;
             _store.Removed -= RemoveQueue;
             _store.RemoveLiveQueue = null;
+            _store.TopicAdded -= AddTopic;
+            _store.TopicUpdated -= UpdateTopic;
+            _store.TopicRemoved -= RemoveTopic;
         }
         try
         {
@@ -382,4 +438,9 @@ public sealed class AmqpHost : IDisposable
                 operation?.Succeed();
         }
     }
+
+    private sealed record TopicRuntime(
+        Broker.Configuration.TopicConfiguration Configuration,
+        TopicEndpoint Publisher,
+        Dictionary<string, Broker.MessageQueue> Subscriptions);
 }

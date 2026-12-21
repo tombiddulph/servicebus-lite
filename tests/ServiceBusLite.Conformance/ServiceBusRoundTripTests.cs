@@ -21,7 +21,6 @@ public sealed class ServiceBusRoundTripTests
         Assert.NotNull(store.Get("orders"));
         var port = GetFreeLoopbackPort();
         using var host = new AmqpHost(port, store);
-        host.AddTopic(config.Topics.Single());
         host.Start();
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var ct = timeout.Token;
