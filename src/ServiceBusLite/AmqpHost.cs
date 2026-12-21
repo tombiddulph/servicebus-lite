@@ -139,6 +139,7 @@ public sealed class AmqpHost : IDisposable
 
         public void Process(MessageContext messageContext)
         {
+            using var operation = Telemetry.StartOperation("publish");
             if (Deleted)
             {
                 messageContext.Complete(new Error(ErrorCode.NotFound) { Description = "The messaging entity could not be found." });
@@ -155,6 +156,7 @@ public sealed class AmqpHost : IDisposable
                 _available.Enqueue(Message.Decode(encoded));
             }
             messageContext.Complete();
+            operation?.Succeed();
         }
 
         public async Task<ReceiveContext> GetMessageAsync(ListenerLink link)
@@ -163,7 +165,7 @@ public sealed class AmqpHost : IDisposable
             {
                 if (!Deleted && _available.TryDequeue(out var message))
                 {
-                    return new ReceiveContext(link, message);
+                    return Delivery(link, message);
                 }
             }
 
@@ -175,13 +177,22 @@ public sealed class AmqpHost : IDisposable
             lock (_sync)
             {
                 return !Deleted && _available.TryDequeue(out var message)
-                    ? new ReceiveContext(link, message)
+                    ? Delivery(link, message)
                     : null!;
             }
         }
 
+        private static ReceiveContext Delivery(ListenerLink link, Message message)
+        {
+            using var operation = Telemetry.StartOperation("receive");
+            var context = new ReceiveContext(link, message);
+            operation?.Succeed();
+            return context;
+        }
+
         public void DisposeMessage(ReceiveContext receiveContext, DispositionContext dispositionContext)
         {
+            using var operation = Telemetry.StartOperation("settlement");
             var message = receiveContext.Message;
             var outcome = dispositionContext.DeliveryState ?? new Released();
             dispositionContext.Link.DisposeMessage(message, outcome, true);
@@ -193,6 +204,7 @@ public sealed class AmqpHost : IDisposable
                 }
             }
             message.Dispose();
+            operation?.Succeed();
         }
     }
 }

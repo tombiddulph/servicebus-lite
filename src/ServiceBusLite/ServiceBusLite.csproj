@@ -9,5 +9,7 @@
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <PackageReference Include="AMQPNetLite" Version="2.5.5" />
     <PackageReference Include="Microsoft.Data.Sqlite" Version="11.0.1" />
+    <PackageReference Include="OpenTelemetry.Exporter.OpenTelemetryProtocol" Version="1.22.0" />
+    <InternalsVisibleTo Include="ServiceBusLite.Conformance" />
   </ItemGroup>
 </Project>

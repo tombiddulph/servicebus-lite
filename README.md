@@ -17,6 +17,8 @@ The `orders` queue is created on startup. Use the administration client with `En
 
 `GET http://127.0.0.1:5300/health` returns `{"ready":true}` (200) when AMQP is listening and `{"ready":false}` (503) while the HTTP server is running without a ready AMQP listener.
 
+[OpenTelemetry](docs/telemetry.md) is off by default. Set `SERVICEBUSLITE_OTEL_ENABLED=true` to export traces and metrics to an OTLP collector. Set `OTEL_EXPORTER_OTLP_ENDPOINT` to choose the endpoint.
+
 ## Why build this?
 
 The official Azure Service Bus emulator is a useful development tool, but it imposes quotas that get in the way of realistic tests and it does not persist state across restarts. `servicebus-lite` aims to be a drop-in local endpoint for day-to-day development that:

@@ -1,6 +1,7 @@
 using ServiceBusLite;
 using ServiceBusLite.Administration;
 
+using var telemetry = Telemetry.StartIfEnabled();
 using var store = new QueueMetadataStore(Environment.GetEnvironmentVariable("SERVICEBUSLITE_METADATA_PATH"));
 store.TryAdd(new QueueMetadata("orders",
     """<QueueDescription xmlns="http://schemas.microsoft.com/netservices/2010/10/servicebus/connect"/>"""));

@@ -99,6 +99,7 @@ public sealed class QueueAdministrationServer : IAsyncDisposable
 
     private static async Task HandleRequestAsync(HttpContext context, QueueMetadataStore store)
     {
+        using var operation = Telemetry.StartOperation("admin_http");
         var path = context.Request.Path.Value?.Trim('/');
         if (path == "$Resources/queues")
         {
@@ -109,6 +110,7 @@ public sealed class QueueAdministrationServer : IAsyncDisposable
             }
 
             await WriteFeedAsync(context, store);
+            operation?.Succeed();
             return;
         }
 
@@ -141,6 +143,11 @@ public sealed class QueueAdministrationServer : IAsyncDisposable
                     ? StatusCodes.Status204NoContent
                     : StatusCodes.Status404NotFound;
                 break;
+        }
+
+        if (context.Response.StatusCode < StatusCodes.Status400BadRequest)
+        {
+            operation?.Succeed();
         }
     }
 

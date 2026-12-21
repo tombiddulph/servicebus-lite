@@ -17,6 +17,7 @@ Target: match the **documented feature surface of the official Azure Service Bus
 | Admin | Official administration client over HTTP (default port 5300) | Create/get/update/delete queues, topics, subscriptions and rules; list entities |
 | Packaging | Docker image | Publish local ports on loopback |
 | Ops | HTTP health endpoint | Reports readiness |
+| Ops | OpenTelemetry traces and metrics | Explicit opt-in; OTLP export; no payload or credential tags |
 | Persistence | SQLite store + in-memory mode | Messages, entities and subscriptions survive restarts in SQLite mode |
 
 ## In scope — post-MVP (`stretch`)
