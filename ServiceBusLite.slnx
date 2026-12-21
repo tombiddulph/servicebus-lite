@@ -1,8 +1,10 @@
 <Solution>
   <Folder Name="/src/">
     <Project Path="src/ServiceBusLite/ServiceBusLite.csproj" />
+    <Project Path="src/ServiceBusLite.Broker/ServiceBusLite.Broker.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/ServiceBusLite.Conformance/ServiceBusLite.Conformance.csproj" />
+    <Project Path="tests/ServiceBusLite.Tests/ServiceBusLite.Tests.csproj" />
   </Folder>
 </Solution>
