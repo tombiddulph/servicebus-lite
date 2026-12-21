@@ -2,7 +2,16 @@
 
 A local, clean-room Azure Service Bus emulator for development and testing. It speaks AMQP 1.0 and works with the official Azure Service Bus SDKs, while avoiding the quota caps, restart data loss, and SQL Server dependency of the vendor emulator.
 
-**Status:** planning / pre-MVP. The backlog lives in [Issues](../../issues) and the milestone is **MVP**.
+**Status: protocol prototype.** The executable serves one volatile `orders` queue on `127.0.0.1:5672`. It accepts development credentials without validating them. Use synthetic data only. Stopping the process discards messages.
+
+With the .NET 11 SDK, run:
+
+```sh
+dotnet test -c Release
+dotnet run --project src/ServiceBusLite
+```
+
+Connect with `Endpoint=sb://localhost;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;`. See [tested scenarios](docs/compatibility.md) and the [MVP backlog](../../issues/21) for the distinction between working features and targets.
 
 ## Why build this?
 

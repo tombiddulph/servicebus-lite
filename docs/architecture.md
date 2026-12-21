@@ -62,8 +62,8 @@ In SQLite mode use WAL, short transactions and indexed availability and deadline
 
 ## Tech choices
 
-- **.NET 10 (LTS)**, C#
-- **AmqpNetLite** (MIT) or **Microsoft.Azure.Amqp** (MIT) for AMQP 1.0 framing and link state machines
+- **.NET 11**, C#
+- **AMQPNetLite** for AMQP 1.0 framing and link state machines. Its listener supports the SDK's CBS handshake, GUID delivery tags and receiver drain.
 - **Microsoft.Data.Sqlite** for persistence
 - **xUnit** for unit tests; integration/conformance tests drive the official SDKs against a running instance
 - Single executable, no external services
