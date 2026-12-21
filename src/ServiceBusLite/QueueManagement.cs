@@ -29,9 +29,11 @@ internal sealed class QueueManagement(MessageQueue queue) : IRequestProcessor
             responseBody = operation switch
             {
                 "com.microsoft:peek-message" => Peek(body, properties),
+                "com.microsoft:receive-by-sequence-number" => ReceiveBySequenceNumber(body, properties),
                 "com.microsoft:schedule-message" => Schedule(body),
                 "com.microsoft:cancel-scheduled-message" => Cancel(body),
                 "com.microsoft:renew-lock" => RenewLock(body, properties),
+                "com.microsoft:update-disposition" => UpdateDisposition(body, properties),
                 _ => throw new ArgumentException("Unsupported management operation."),
             };
         }
@@ -66,6 +68,75 @@ internal sealed class QueueManagement(MessageQueue queue) : IRequestProcessor
         if (messages.Count == 0)
             response["statusCode"] = 204;
         return new Map { ["messages"] = messages };
+    }
+
+    private Map ReceiveBySequenceNumber(Map body, ApplicationProperties response)
+    {
+        var sequenceNumbers = ReadCollection(body, "sequence-numbers").Cast<long>().ToArray();
+        if (sequenceNumbers.Length != 1)
+            throw new ArgumentException("Exactly one deferred sequence number is supported.");
+
+        if (body["receiver-settle-mode"] is not { } settleMode)
+            throw new ArgumentException("Missing receiver-settle-mode.");
+        var mode = Convert.ToUInt32(settleMode) switch
+        {
+            0 => ReceiveMode.ReceiveAndDelete,
+            1 => ReceiveMode.PeekLock,
+            _ => throw new ArgumentException("Invalid receiver-settle-mode.")
+        };
+        var received = queue.RetrieveDeferred(sequenceNumbers[0], mode);
+        if (received is null)
+        {
+            response["statusCode"] = 404;
+            response["statusDescription"] = "The deferred message was not found.";
+            return new Map { ["messages"] = new List<Map>() };
+        }
+
+        using var wireMessage = AmqpHost.DecodeDelivery(received);
+        var encoded = wireMessage.Encode();
+        var message = new Map
+        {
+            ["message"] = encoded.Buffer.AsSpan(encoded.Offset, encoded.Length).ToArray()
+        };
+        if (received.LockToken is { } lockToken)
+            message["lock-token"] = new Guid(Convert.FromHexString(lockToken));
+
+        return new Map { ["messages"] = new List<Map> { message } };
+    }
+
+    private Map UpdateDisposition(Map body, ApplicationProperties response)
+    {
+        if (body.ContainsKey("properties-to-modify"))
+            throw new ArgumentException("Modifying message properties during disposition is not supported.");
+
+        var lockTokens = ReadCollection(body, "lock-tokens").Cast<Guid>().ToArray();
+        if (lockTokens.Length != 1)
+            throw new ArgumentException("Exactly one lock token is supported.");
+
+        var disposition = body["disposition-status"] as string
+            ?? throw new ArgumentException("Missing management disposition-status.");
+        var lockToken = Convert.ToHexString(lockTokens[0].ToByteArray());
+        var result = disposition switch
+        {
+            "completed" => queue.Complete(lockToken),
+            "abandoned" => queue.Abandon(lockToken),
+            "suspended" => queue.DeadLetter(lockToken,
+                OptionalString(body, "deadletter-reason") ?? "DeadLettered",
+                OptionalString(body, "deadletter-description")),
+            _ => throw new ArgumentException("Unsupported management disposition-status.")
+        };
+
+        if (result == SettlementResult.LockLost)
+        {
+            response["statusCode"] = 410;
+            response["statusDescription"] = "Message lock was lost.";
+        }
+        else if (result == SettlementResult.InvalidState)
+        {
+            throw new ArgumentException("The message cannot be settled in its current state.");
+        }
+
+        return new Map();
     }
 
     private Map Schedule(Map body)
@@ -121,6 +192,10 @@ internal sealed class QueueManagement(MessageQueue queue) : IRequestProcessor
         body[key] is IEnumerable values && values is not string
             ? values
             : throw new ArgumentException($"Missing management collection '{key}'.");
+
+    private static string? OptionalString(Map body, string key) =>
+        !body.ContainsKey(key) ? null
+            : body[key] as string ?? throw new ArgumentException($"Management field '{key}' must be a string.");
 
     private static byte[] Bytes(object? value) => value switch
     {
