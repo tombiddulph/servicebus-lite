@@ -1,0 +1,181 @@
+using System.Globalization;
+using System.Net;
+using System.Xml;
+using System.Xml.Linq;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Hosting.Server;
+using Microsoft.AspNetCore.Hosting.Server.Features;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Configuration;
+
+namespace ServiceBusLite.Administration;
+
+public sealed class QueueAdministrationServer : IAsyncDisposable
+{
+    private const string AtomNamespace = "http://www.w3.org/2005/Atom";
+    private const string ServiceBusNamespace = "http://schemas.microsoft.com/netservices/2010/10/servicebus/connect";
+    private readonly WebApplication _app;
+
+    private QueueAdministrationServer(WebApplication app, QueueMetadataStore store, Uri endpoint)
+    {
+        _app = app;
+        Store = store;
+        Endpoint = endpoint;
+    }
+
+    public QueueMetadataStore Store { get; }
+    public Uri Endpoint { get; }
+    public int Port => Endpoint.Port;
+
+    public static async Task<QueueAdministrationServer> StartAsync(
+        QueueMetadataStore? store = null,
+        CancellationToken cancellationToken = default,
+        int port = 0)
+    {
+        store ??= new QueueMetadataStore();
+        var builder = WebApplication.CreateSlimBuilder();
+        // Never pick up additional unauthenticated listeners from Kestrel configuration.
+        builder.Configuration.Sources.Clear();
+        builder.WebHost.ConfigureKestrel(options =>
+        {
+            options.Limits.MaxRequestBodySize = 256 * 1024;
+            options.Listen(IPAddress.Loopback, port);
+        });
+        var app = builder.Build();
+        app.MapMethods("/{**path}", ["GET", "PUT", "DELETE"], context => HandleRequestAsync(context, store));
+        try
+        {
+            await app.StartAsync(cancellationToken);
+        }
+        catch
+        {
+            await app.DisposeAsync();
+            throw;
+        }
+
+        var addresses = app.Services.GetRequiredService<IServer>()
+            .Features.Get<IServerAddressesFeature>()!.Addresses;
+        var endpoint = new Uri(addresses.Single(address => address.StartsWith("http://", StringComparison.Ordinal)));
+        return new QueueAdministrationServer(app, store, endpoint);
+    }
+
+    public ValueTask DisposeAsync() => _app.DisposeAsync();
+
+    private static async Task HandleRequestAsync(HttpContext context, QueueMetadataStore store)
+    {
+        var path = context.Request.Path.Value?.Trim('/');
+        if (path == "$Resources/queues")
+        {
+            if (context.Request.Method != HttpMethods.Get)
+            {
+                context.Response.StatusCode = StatusCodes.Status405MethodNotAllowed;
+                return;
+            }
+
+            await WriteFeedAsync(context, store);
+            return;
+        }
+
+        if (string.IsNullOrEmpty(path) || path.Contains('/'))
+        {
+            context.Response.StatusCode = StatusCodes.Status404NotFound;
+            return;
+        }
+
+        switch (context.Request.Method)
+        {
+            case "GET":
+                var existing = store.Get(path);
+                if (existing is null)
+                {
+                    context.Response.StatusCode = StatusCodes.Status404NotFound;
+                    return;
+                }
+
+                await WriteEntryAsync(context, existing);
+                break;
+
+            case "PUT":
+                await PutQueueAsync(context, store, path);
+                break;
+
+            case "DELETE":
+                context.Response.StatusCode = store.TryRemove(path)
+                    ? StatusCodes.Status204NoContent
+                    : StatusCodes.Status404NotFound;
+                break;
+        }
+    }
+
+    private static async Task PutQueueAsync(HttpContext context, QueueMetadataStore store, string name)
+    {
+        try
+        {
+            using var reader = XmlReader.Create(context.Request.Body, new XmlReaderSettings
+            {
+                Async = true,
+                DtdProcessing = DtdProcessing.Prohibit
+            });
+            var document = await XDocument.LoadAsync(reader, LoadOptions.None, context.RequestAborted);
+            XNamespace atom = AtomNamespace;
+            var descriptions = document.Elements(atom + "entry").Elements(atom + "content")
+                .Elements(XName.Get("QueueDescription", ServiceBusNamespace)).Take(2).ToArray();
+            if (descriptions.Length != 1)
+            {
+                context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                return;
+            }
+
+            var queue = new QueueMetadata(name, descriptions[0].ToString(SaveOptions.DisableFormatting));
+            var updating = context.Request.Headers.ContainsKey("If-Match");
+            var succeeded = updating ? store.TryUpdate(queue) : store.TryAdd(queue);
+            if (!succeeded)
+            {
+                context.Response.StatusCode = updating
+                    ? StatusCodes.Status404NotFound
+                    : StatusCodes.Status409Conflict;
+                return;
+            }
+
+            await WriteEntryAsync(context, queue);
+        }
+        catch (XmlException)
+        {
+            context.Response.StatusCode = StatusCodes.Status400BadRequest;
+        }
+    }
+
+    private static async Task WriteFeedAsync(HttpContext context, QueueMetadataStore store)
+    {
+        var queues = store.GetAll();
+        if (!int.TryParse(context.Request.Query["$skip"], NumberStyles.None, CultureInfo.InvariantCulture, out var skip))
+        {
+            skip = 0;
+        }
+
+        if (!int.TryParse(context.Request.Query["$top"], NumberStyles.None, CultureInfo.InvariantCulture, out var top))
+        {
+            top = 100;
+        }
+
+        var feed = new XElement(XName.Get("feed", AtomNamespace),
+            queues.Skip(skip).Take(top).Select(ToEntry));
+        context.Response.ContentType = "application/atom+xml;type=feed;charset=utf-8";
+        await context.Response.WriteAsync(new XDocument(feed).ToString(SaveOptions.DisableFormatting), context.RequestAborted);
+    }
+
+    private static Task WriteEntryAsync(HttpContext context, QueueMetadata queue)
+    {
+        context.Response.ContentType = "application/atom+xml;type=entry;charset=utf-8";
+        return context.Response.WriteAsync(ToEntry(queue).ToString(SaveOptions.DisableFormatting), context.RequestAborted);
+    }
+
+    private static XElement ToEntry(QueueMetadata queue) =>
+        new(XName.Get("entry", AtomNamespace),
+            new XElement(XName.Get("title", AtomNamespace), queue.Name),
+            new XElement(XName.Get("content", AtomNamespace),
+                new XAttribute("type", "application/xml"),
+                XElement.Parse(queue.DescriptionXml)));
+}

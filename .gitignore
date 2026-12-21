@@ -1,0 +1,11 @@
+**/bin/
+**/obj/
+**/TestResults/
+.vs/
+*.user
+*.db
+*.db-shm
+*.db-wal
+node_modules/
+.venv/
+__pycache__/
