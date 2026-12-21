@@ -71,7 +71,7 @@ internal sealed class QueueManagement(MessageQueue queue) : IRequestProcessor
         var messages = queue.Peek(count, from)
             .Select(message =>
             {
-                using var wireMessage = AmqpHost.DecodeDelivery(message);
+                using var wireMessage = AmqpHost.DecodeDelivery(message, peek: true);
                 var encoded = wireMessage.Encode();
                 return new Map { ["message"] = encoded.Buffer.AsSpan(encoded.Offset, encoded.Length).ToArray() };
             })

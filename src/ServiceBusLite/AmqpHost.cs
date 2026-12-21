@@ -280,7 +280,7 @@ public sealed class AmqpHost : IDisposable
         }
     }
 
-    internal static Message DecodeDelivery(Broker.ReceivedMessage received)
+    internal static Message DecodeDelivery(Broker.ReceivedMessage received, bool peek = false)
     {
         var message = Message.Decode(new ByteBuffer(received.Payload, 0, received.Payload.Length, received.Payload.Length));
         message.Header ??= new Header();
@@ -288,6 +288,11 @@ public sealed class AmqpHost : IDisposable
         message.MessageAnnotations ??= new MessageAnnotations();
         message.MessageAnnotations[new Amqp.Types.Symbol("x-opt-sequence-number")] = received.SequenceNumber;
         message.MessageAnnotations[new Amqp.Types.Symbol("x-opt-enqueued-time")] = received.EnqueuedTime.UtcDateTime;
+        if (received.ExpiresAt is { } expiry && (!peek || received.Message.TimeToLive is not null))
+        {
+            message.Properties ??= new Properties();
+            message.Properties.AbsoluteExpiryTime = expiry.UtcDateTime;
+        }
         if (received.LockedUntil is { } deadline)
             message.MessageAnnotations[new Amqp.Types.Symbol("x-opt-locked-until")] = deadline.UtcDateTime;
         if (received.DeadLetterReason is { } reason)

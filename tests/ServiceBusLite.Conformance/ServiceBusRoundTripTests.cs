@@ -140,6 +140,7 @@ public sealed class ServiceBusRoundTripTests
         await admin.CreateQueueAsync(new CreateQueueOptions("invoices")
         {
             LockDuration = TimeSpan.FromSeconds(30),
+            DefaultMessageTimeToLive = TimeSpan.FromMinutes(10),
             MaxDeliveryCount = 2
         }, ct);
         await using var client = new ServiceBusClient(ConnectionString(port), new ServiceBusClientOptions
@@ -153,9 +154,13 @@ public sealed class ServiceBusRoundTripTests
             SubQueue = SubQueue.DeadLetter
         });
 
-        await sender.SendMessageAsync(new ServiceBusMessage("retry"), ct);
+        await sender.SendMessageAsync(new ServiceBusMessage("retry") { TimeToLive = TimeSpan.FromHours(1) }, ct);
+        var peeked = await receiver.PeekMessageAsync(cancellationToken: ct);
+        Assert.NotNull(peeked);
+        Assert.Equal(TimeSpan.FromMinutes(10), peeked.ExpiresAt - peeked.EnqueuedTime);
         var message = await receiver.ReceiveMessageAsync(TimeSpan.FromSeconds(5), ct);
         Assert.NotNull(message);
+        Assert.Equal(peeked.ExpiresAt, message.ExpiresAt);
         Assert.InRange(message.LockedUntil - DateTimeOffset.UtcNow, TimeSpan.FromSeconds(20), TimeSpan.FromSeconds(31));
         var properties = (await admin.GetQueueAsync("invoices", ct)).Value;
         properties.MaxDeliveryCount = 1;
