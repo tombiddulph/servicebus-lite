@@ -15,8 +15,6 @@ namespace ServiceBusLite.Broker.Filters;
 /// </remarks>
 public sealed class SqlAction
 {
-    private const int MaximumLength = 4096;
-    private const int MaximumExpressions = 256;
 
     private readonly IReadOnlyList<Assignment> _assignments;
 
@@ -29,9 +27,9 @@ public sealed class SqlAction
         ArgumentNullException.ThrowIfNull(expression);
         ArgumentNullException.ThrowIfNull(options);
 
-        if (expression.Length > Math.Min(options.MaxLength, MaximumLength))
+        if (expression.Length > Math.Min(options.MaxLength, SqlOptions.SupportedMaxLength))
             throw new SqlParseException(
-                $"Expression length {expression.Length} exceeds the supported limit of {Math.Min(options.MaxLength, MaximumLength)}.");
+                $"Expression length {expression.Length} exceeds the supported limit of {Math.Min(options.MaxLength, SqlOptions.SupportedMaxLength)}.");
 
         List<Tok> tokens = Lexer.Lex(expression);
         int i = 0;
@@ -57,9 +55,9 @@ public sealed class SqlAction
 
             assignments.Add(new Assignment(target, ParseValue(tokens, ref i)));
 
-            if (assignments.Count > Math.Min(options.MaxExpressions, MaximumExpressions))
+            if (assignments.Count > Math.Min(options.MaxExpressions, SqlOptions.SupportedMaxExpressions))
                 throw new SqlParseException(
-                    $"Expression count exceeds the supported limit of {Math.Min(options.MaxExpressions, MaximumExpressions)}.");
+                    $"Expression count exceeds the supported limit of {Math.Min(options.MaxExpressions, SqlOptions.SupportedMaxExpressions)}.");
 
             if (tokens[i].Kind != TokKind.Semicolon && tokens[i].Kind != TokKind.End)
                 throw new SqlParseException("Expected ';' between SET clauses.", tokens[i].Pos);

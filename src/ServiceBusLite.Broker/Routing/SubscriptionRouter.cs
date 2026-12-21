@@ -10,8 +10,12 @@ public sealed class SubscriptionRouter
     private readonly List<Rule> _rules = [Rule.Default];
 
     public static SubscriptionRouter FromConfiguration(SubscriptionConfiguration subscription)
+        => FromConfiguration(subscription, new SqlOptions());
+
+    public static SubscriptionRouter FromConfiguration(SubscriptionConfiguration subscription, SqlOptions sqlOptions)
     {
         ArgumentNullException.ThrowIfNull(subscription);
+        ArgumentNullException.ThrowIfNull(sqlOptions);
 
         var router = new SubscriptionRouter();
         if (subscription.Rules.Count > 0 || !subscription.CreateDefaultRuleWhenEmpty)
@@ -22,7 +26,7 @@ public sealed class SubscriptionRouter
             Rule rule = configuredRule.Filter switch
             {
                 CorrelationRuleFilter filter => CreateCorrelationRule(configuredRule.Name, filter),
-                SqlRuleFilter filter => CreateSqlRule(configuredRule),
+                SqlRuleFilter filter => CreateSqlRule(configuredRule, sqlOptions),
                 _ => throw new ArgumentException(
                     $"Rule '{configuredRule.Name}' has an unsupported filter type '{configuredRule.Filter.GetType().Name}'.",
                     nameof(subscription))
@@ -130,12 +134,12 @@ public sealed class SubscriptionRouter
         return new Rule(name, filter.Matches);
     }
 
-    private static Rule CreateSqlRule(RuleConfiguration configured)
+    private static Rule CreateSqlRule(RuleConfiguration configured, SqlOptions sqlOptions)
     {
-        var filter = SqlFilter.Parse(((SqlRuleFilter)configured.Filter).Expression);
+        var filter = SqlFilter.Parse(((SqlRuleFilter)configured.Filter).Expression, sqlOptions);
         SqlAction? action = configured.ActionExpression is null
             ? null
-            : SqlAction.Parse(configured.ActionExpression);
+            : SqlAction.Parse(configured.ActionExpression, sqlOptions);
         return new Rule(configured.Name, filter.Matches, action is null
             ? null
             : (system, application) =>

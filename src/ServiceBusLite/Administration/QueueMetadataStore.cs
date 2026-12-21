@@ -1,5 +1,6 @@
 using Microsoft.Data.Sqlite;
 using ServiceBusLite.Broker.Configuration;
+using ServiceBusLite.Broker.Filters;
 using System.Xml;
 using System.Xml.Linq;
 
@@ -13,6 +14,7 @@ public sealed class QueueMetadataStore : IDisposable
         "http://schemas.microsoft.com/netservices/2010/10/servicebus/connect";
     private readonly object _gate = new();
     private readonly SqliteConnection _connection;
+    internal SqlOptions SqlOptions { get; }
     internal string? DatabasePath { get; }
     internal object QueueSync { get; } = new();
     private readonly Dictionary<string, TopicMetadata> _topics = new(StringComparer.OrdinalIgnoreCase);
@@ -25,8 +27,9 @@ public sealed class QueueMetadataStore : IDisposable
     internal Action<TopicMetadata, Action>? UpdateLiveTopic { get; set; }
     internal event Action<string>? TopicRemoved;
 
-    public QueueMetadataStore(string? databasePath = null)
+    public QueueMetadataStore(string? databasePath = null, SqlOptions? sqlOptions = null)
     {
+        SqlOptions = sqlOptions ?? new SqlOptions();
         if (databasePath is not null)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(databasePath);
@@ -142,7 +145,7 @@ public sealed class QueueMetadataStore : IDisposable
             {
                 ValidateQueueName(subscription.Name, subscriptions);
                 // Reject invalid predicates before making any persistent changes.
-                Broker.Routing.SubscriptionRouter.FromConfiguration(subscription);
+                Broker.Routing.SubscriptionRouter.FromConfiguration(subscription, SqlOptions);
             }
         }
         var topics = new HashSet<string>(names, StringComparer.OrdinalIgnoreCase);
@@ -564,7 +567,7 @@ public sealed class QueueMetadataStore : IDisposable
 
         return stored.Select(subscription =>
         {
-            var parsed = SubscriptionRuleXmlParser.ParseSubscription(subscription.Name, subscription.Description);
+            var parsed = SubscriptionRuleXmlParser.ParseSubscription(subscription.Name, subscription.Description, SqlOptions);
             return parsed with
             {
                 Rules = LoadAdminRules(topicKey, Normalize(subscription.Name)),
@@ -590,7 +593,7 @@ public sealed class QueueMetadataStore : IDisposable
                 stored.Add(reader.GetString(0));
         }
 
-        return stored.Select(SubscriptionRuleXmlParser.ParseRule).ToArray();
+        return stored.Select(description => SubscriptionRuleXmlParser.ParseRule(description, SqlOptions)).ToArray();
     }
 
     private SqliteTransaction? BeginMetadataTransaction() =>

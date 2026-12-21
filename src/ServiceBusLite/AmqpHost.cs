@@ -6,11 +6,13 @@ using Amqp.Handler;
 using Amqp.Listener;
 using Amqp.Sasl;
 using ServiceBusLite.Administration;
+using ServiceBusLite.Broker.Filters;
 
 public sealed class AmqpHost : IDisposable
 {
     private readonly ContainerHost _host;
     private readonly QueueMetadataStore? _store;
+    private readonly SqlOptions _sqlOptions;
     private readonly Broker.SqliteQueueStore? _messageStore;
     private readonly object _queueSync;
     private readonly Dictionary<string, QueueEndpoint> _queues = new(StringComparer.OrdinalIgnoreCase);
@@ -21,7 +23,7 @@ public sealed class AmqpHost : IDisposable
 
     public bool IsReady => _started;
 
-    public AmqpHost(int port, QueueMetadataStore? store = null, bool listenOnAllInterfaces = false)
+    public AmqpHost(int port, QueueMetadataStore? store = null, bool listenOnAllInterfaces = false, SqlOptions? sqlOptions = null)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(port);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(port, 65535);
@@ -29,6 +31,7 @@ public sealed class AmqpHost : IDisposable
         var address = listenOnAllInterfaces ? "0.0.0.0" : "127.0.0.1";
         _host = new ContainerHost(new Address($"amqp://{address}:{port}"));
         _store = store;
+        _sqlOptions = store?.SqlOptions ?? sqlOptions ?? new SqlOptions();
         _queueSync = store?.QueueSync ?? new object();
         _host.AddressResolver = (_, attach) => ResolveQueueAddress(attach);
         _messageStore = store?.DatabasePath is { } path ? new Broker.SqliteQueueStore(path) : null;
@@ -91,7 +94,7 @@ public sealed class AmqpHost : IDisposable
         }
 
         var scheduled = CreateQueue($"{topic.Name}/$scheduled", options: null);
-        var publisher = new TopicEndpoint(topic, subscriptions, _queueSync, scheduled);
+        var publisher = new TopicEndpoint(topic, subscriptions, _queueSync, scheduled, _sqlOptions);
         var runtime = new TopicRuntime(topic, publisher, subscriptions, scheduled);
         var address = "/" + topic.Name.ToUpperInvariant();
         _topics.Add(topic.Name, runtime);
@@ -138,7 +141,7 @@ public sealed class AmqpHost : IDisposable
                 subscriptions.Add(subscription.Name, queue);
             }
 
-            existing.Publisher.UpdateConfiguration(topic.Configuration, subscriptions, commit);
+            existing.Publisher.UpdateConfiguration(topic.Configuration, subscriptions, commit, _sqlOptions);
         }
         catch
         {

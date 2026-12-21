@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Xml;
 using System.Xml.Linq;
+using ServiceBusLite.Broker.Filters;
 
 namespace ServiceBusLite.Broker.Configuration;
 
@@ -12,8 +13,12 @@ public static class SubscriptionRuleXmlParser
     private static readonly XNamespace Xsd = "http://www.w3.org/2001/XMLSchema";
 
     public static SubscriptionConfiguration ParseSubscription(string name, string atomXml)
+        => ParseSubscription(name, atomXml, new SqlOptions());
+
+    public static SubscriptionConfiguration ParseSubscription(string name, string atomXml, SqlOptions sqlOptions)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        ArgumentNullException.ThrowIfNull(sqlOptions);
         var description = Description(atomXml, "SubscriptionDescription");
         var properties = new Dictionary<string, object?>();
         var rules = new List<Dictionary<string, object?>>();
@@ -86,15 +91,19 @@ public static class SubscriptionRuleXmlParser
             ["Rules"] = rules
         };
         using var json = JsonDocument.Parse(JsonSerializer.Serialize(model));
-        return ConfigJsonParser.ParseSubscriptionElement(json.RootElement);
+        return ConfigJsonParser.ParseSubscriptionElement(json.RootElement, sqlOptions);
     }
 
     public static RuleConfiguration ParseRule(string atomXml)
+        => ParseRule(atomXml, new SqlOptions());
+
+    public static RuleConfiguration ParseRule(string atomXml, SqlOptions sqlOptions)
     {
+        ArgumentNullException.ThrowIfNull(sqlOptions);
         var description = Description(atomXml, "RuleDescription");
         var rule = ParseRuleObject(description);
         using var json = JsonDocument.Parse(JsonSerializer.Serialize(rule));
-        return ConfigJsonParser.ParseRuleElement(json.RootElement);
+        return ConfigJsonParser.ParseRuleElement(json.RootElement, sqlOptions);
     }
 
     private static Dictionary<string, object?> ParseRuleObject(XElement description)

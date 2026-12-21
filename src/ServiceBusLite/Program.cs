@@ -1,15 +1,17 @@
 using ServiceBusLite;
 using ServiceBusLite.Administration;
 using ServiceBusLite.Broker.Configuration;
+using ServiceBusLite.Broker.Filters;
 
 using var telemetry = Telemetry.StartIfEnabled();
-using var store = new QueueMetadataStore(Environment.GetEnvironmentVariable("SERVICEBUSLITE_METADATA_PATH"));
+var sqlOptions = SqlOptions.FromEnvironment(Environment.GetEnvironmentVariable);
+using var store = new QueueMetadataStore(Environment.GetEnvironmentVariable("SERVICEBUSLITE_METADATA_PATH"), sqlOptions);
 var listenOnAllInterfaces = string.Equals(
     Environment.GetEnvironmentVariable("SERVICEBUSLITE_CONTAINER_BIND"), "true", StringComparison.OrdinalIgnoreCase);
 var bindAddress = listenOnAllInterfaces ? "0.0.0.0" : "127.0.0.1";
 if (Environment.GetEnvironmentVariable("SERVICEBUSLITE_CONFIG_PATH") is { } configPath)
 {
-    var config = ConfigJsonParser.Parse(await File.ReadAllTextAsync(configPath));
+    var config = ConfigJsonParser.Parse(await File.ReadAllTextAsync(configPath), sqlOptions);
     store.SeedQueues(config, Console.Error.WriteLine);
 }
 else

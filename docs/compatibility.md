@@ -93,6 +93,10 @@ This was a local Docker reference run. Normal CI does not start Microsoft's emul
 3. Run the same scenario against `servicebus-lite`; differences become issues or documented deviations.
 4. Pin SDK versions for required CI tests. Track pending scenarios separately and run SDK upgrade checks independently. Include batches, processor prefetch, competing consumers, and immediate AMQP use of an HTTP-created queue.
 
+## SQL parser limits
+
+The SQL filter/action parser defaults to 1024 characters and 64 expressions. Developers can override these startup limits with `SERVICEBUSLITE_SQL_MAX_LENGTH` (3–4096) and `SERVICEBUSLITE_SQL_MAX_EXPRESSIONS` (1–256). Values must be positive decimal integers; an invalid value stops startup with the variable name and allowed range. The same limits apply to `Config.json` rules, SDK HTTP rule/subscription administration, persisted-rule reload, and live subscription routing. If existing persisted rules exceed a new lower limit, startup fails without removing them.
+
 ## Known deviations (planned)
 
 - No fixed quota ceilings (see [scope.md](scope.md))

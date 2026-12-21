@@ -14,8 +14,12 @@ public static class ConfigJsonParser
     };
 
     public static BrokerConfiguration Parse(string json)
+        => Parse(json, new SqlOptions());
+
+    public static BrokerConfiguration Parse(string json, SqlOptions sqlOptions)
     {
         ArgumentNullException.ThrowIfNull(json);
+        ArgumentNullException.ThrowIfNull(sqlOptions);
 
         JsonDocument document;
         try
@@ -44,17 +48,17 @@ public static class ConfigJsonParser
             var logging = user.TryGetProperty("Logging", out var loggingElement)
                 ? ParseLogging(loggingElement, "$.UserConfig.Logging")
                 : null;
-            return ParseNamespace(namespaceArray[0], "$.UserConfig.Namespaces[0]", logging);
+            return ParseNamespace(namespaceArray[0], "$.UserConfig.Namespaces[0]", logging, sqlOptions);
         }
     }
 
-    private static BrokerConfiguration ParseNamespace(JsonElement element, string path, LoggingConfiguration? logging)
+    private static BrokerConfiguration ParseNamespace(JsonElement element, string path, LoggingConfiguration? logging, SqlOptions sqlOptions)
     {
         var obj = Object(element, path);
         Only(obj, path, "Name", "Queues", "Topics");
         var name = RequiredString(obj, "Name", path);
         var queues = ReadArray(obj, "Queues", path, ParseQueue);
-        var topics = ReadArray(obj, "Topics", path, ParseTopic);
+        var topics = ReadArray(obj, "Topics", path, (topic, topicPath) => ParseTopic(topic, topicPath, sqlOptions));
 
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var queue in queues)
@@ -94,7 +98,7 @@ public static class ConfigJsonParser
         return new QueueConfiguration(name, result);
     }
 
-    private static TopicConfiguration ParseTopic(JsonElement element, string path)
+    private static TopicConfiguration ParseTopic(JsonElement element, string path, SqlOptions sqlOptions)
     {
         var obj = Object(element, path);
         Only(obj, path, "Name", "Properties", "Subscriptions");
@@ -107,18 +111,19 @@ public static class ConfigJsonParser
             OptionalBoolean(properties, "RequiresDuplicateDetection", $"{path}.Properties"));
         RejectEnabled(topicProperties.RequiresDuplicateDetection, $"{path}.Properties.RequiresDuplicateDetection");
 
-        var subscriptions = ReadArray(obj, "Subscriptions", path, ParseSubscription);
+        var subscriptions = ReadArray(obj, "Subscriptions", path, (subscription, subscriptionPath) =>
+            ParseSubscription(subscription, subscriptionPath, sqlOptions));
         EnsureUnique(subscriptions.Select(subscription => subscription.Name), $"{path}.Subscriptions");
         return new TopicConfiguration(name, topicProperties, subscriptions);
     }
 
-    internal static SubscriptionConfiguration ParseSubscriptionElement(JsonElement element) =>
-        ParseSubscription(element, "$.Subscription");
+    internal static SubscriptionConfiguration ParseSubscriptionElement(JsonElement element, SqlOptions sqlOptions) =>
+        ParseSubscription(element, "$.Subscription", sqlOptions);
 
-    internal static RuleConfiguration ParseRuleElement(JsonElement element) =>
-        ParseRule(element, "$.Rule");
+    internal static RuleConfiguration ParseRuleElement(JsonElement element, SqlOptions sqlOptions) =>
+        ParseRule(element, "$.Rule", sqlOptions);
 
-    private static SubscriptionConfiguration ParseSubscription(JsonElement element, string path)
+    private static SubscriptionConfiguration ParseSubscription(JsonElement element, string path, SqlOptions sqlOptions)
     {
         var obj = Object(element, path);
         Only(obj, path, "Name", "Properties", "Rules");
@@ -139,12 +144,12 @@ public static class ConfigJsonParser
         RejectForwarding(subscriptionProperties.ForwardDeadLetteredMessagesTo, $"{path}.Properties.ForwardDeadLetteredMessagesTo");
         RejectForwarding(subscriptionProperties.ForwardTo, $"{path}.Properties.ForwardTo");
 
-        var rules = ReadArray(obj, "Rules", path, ParseRule);
+        var rules = ReadArray(obj, "Rules", path, (rule, rulePath) => ParseRule(rule, rulePath, sqlOptions));
         EnsureUnique(rules.Select(rule => rule.Name), $"{path}.Rules");
         return new SubscriptionConfiguration(name, subscriptionProperties, rules);
     }
 
-    private static RuleConfiguration ParseRule(JsonElement element, string path)
+    private static RuleConfiguration ParseRule(JsonElement element, string path, SqlOptions sqlOptions)
     {
         var obj = Object(element, path);
         Only(obj, path, "Name", "Properties");
@@ -202,7 +207,7 @@ public static class ConfigJsonParser
             var filter = Object(Required(properties, "SqlFilter", propertiesPath), filterPath);
             Only(filter, filterPath, "SqlExpression");
             var expression = RequiredString(filter, "SqlExpression", filterPath);
-            ValidateSql(() => SqlFilter.Parse(expression), $"{filterPath}.SqlExpression", "filter");
+            ValidateSql(() => SqlFilter.Parse(expression, sqlOptions), $"{filterPath}.SqlExpression", "filter");
             string? actionExpression = null;
             if (properties.TryGetProperty("Action", out var actionElement))
             {
@@ -210,7 +215,7 @@ public static class ConfigJsonParser
                 var action = Object(actionElement, actionPath);
                 Only(action, actionPath, "SqlExpression");
                 actionExpression = RequiredString(action, "SqlExpression", actionPath);
-                ValidateSql(() => SqlAction.Parse(actionExpression), $"{actionPath}.SqlExpression", "action");
+                ValidateSql(() => SqlAction.Parse(actionExpression, sqlOptions), $"{actionPath}.SqlExpression", "action");
             }
 
             return new RuleConfiguration(name, new SqlRuleFilter(expression), actionExpression);

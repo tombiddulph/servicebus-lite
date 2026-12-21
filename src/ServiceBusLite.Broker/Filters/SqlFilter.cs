@@ -23,8 +23,6 @@ namespace ServiceBusLite.Broker.Filters;
 /// </remarks>
 public sealed class SqlFilter
 {
-    private const int MaximumLength = 4096;
-    private const int MaximumExpressions = 256;
     private const int MaximumNesting = 64;
 
     private delegate bool? Pred(
@@ -42,9 +40,9 @@ public sealed class SqlFilter
         ArgumentNullException.ThrowIfNull(expression);
         ArgumentNullException.ThrowIfNull(options);
 
-        if (expression.Length > Math.Min(options.MaxLength, MaximumLength))
+        if (expression.Length > Math.Min(options.MaxLength, SqlOptions.SupportedMaxLength))
             throw new SqlParseException(
-                $"Expression length {expression.Length} exceeds the supported limit of {Math.Min(options.MaxLength, MaximumLength)}.");
+                $"Expression length {expression.Length} exceeds the supported limit of {Math.Min(options.MaxLength, SqlOptions.SupportedMaxLength)}.");
 
         var parser = new Parser(Lexer.Lex(expression), options);
         Pred pred = parser.ParseOr();
@@ -80,9 +78,9 @@ public sealed class SqlFilter
 
         private void Count()
         {
-            if (++_count > Math.Min(_options.MaxExpressions, MaximumExpressions))
+            if (++_count > Math.Min(_options.MaxExpressions, SqlOptions.SupportedMaxExpressions))
                 throw new SqlParseException(
-                    $"Expression count exceeds the supported limit of {Math.Min(_options.MaxExpressions, MaximumExpressions)}.");
+                    $"Expression count exceeds the supported limit of {Math.Min(_options.MaxExpressions, SqlOptions.SupportedMaxExpressions)}.");
         }
 
         private bool AtKeyword(string keyword) => AtKeyword(0, keyword);

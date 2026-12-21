@@ -1,10 +1,34 @@
 using ServiceBusLite.Broker.Configuration;
+using ServiceBusLite.Broker.Filters;
 using Xunit;
 
 namespace ServiceBusLite.Tests.Configuration;
 
 public sealed class ConfigJsonParserTests
 {
+    [Fact]
+    public void Applies_sql_options_to_configured_subscription_rules()
+    {
+        const string json = """
+            {"UserConfig":{"Namespaces":[{"Name":"ns","Topics":[{"Name":"topic","Subscriptions":[{"Name":"sub","Rules":[{"Name":"rule","Properties":{"FilterType":"Sql","SqlFilter":{"SqlExpression":"a = 1 AND b = 2"}}}]}]}]}]}}
+            """;
+
+        Assert.Throws<ConfigurationParseException>(() =>
+            ConfigJsonParser.Parse(json, new SqlOptions { MaxExpressions = 2 }));
+        Assert.Single(ConfigJsonParser.Parse(json).Topics[0].Subscriptions[0].Rules);
+    }
+
+    [Fact]
+    public void Configured_rule_length_uses_the_supplied_sql_options()
+    {
+        const string json = """
+            {"UserConfig":{"Namespaces":[{"Name":"ns","Topics":[{"Name":"topic","Subscriptions":[{"Name":"sub","Rules":[{"Name":"rule","Properties":{"FilterType":"Sql","SqlFilter":{"SqlExpression":"priority = 1"}}}]}]}]}]}}
+            """;
+
+        Assert.Throws<ConfigurationParseException>(() =>
+            ConfigJsonParser.Parse(json, new SqlOptions { MaxLength = 8 }));
+    }
+
     [Fact]
     public void ParsesOfficialConfigShapeAndComments()
     {

@@ -6,6 +6,7 @@ using Amqp.Listener;
 using Amqp.Types;
 using ServiceBusLite.Broker;
 using ServiceBusLite.Broker.Configuration;
+using ServiceBusLite.Broker.Filters;
 using ServiceBusLite.Broker.Routing;
 using AmqpMessage = Amqp.Message;
 using BrokerMessage = ServiceBusLite.Broker.Message;
@@ -22,7 +23,7 @@ public sealed class TopicEndpoint : IMessageProcessor
     public TopicEndpoint(
         TopicConfiguration config,
         IReadOnlyDictionary<string, MessageQueue> subscriptions)
-        : this(config, subscriptions, new object(), null)
+        : this(config, subscriptions, new object(), null, new SqlOptions())
     {
     }
 
@@ -30,21 +31,23 @@ public sealed class TopicEndpoint : IMessageProcessor
         TopicConfiguration config,
         IReadOnlyDictionary<string, MessageQueue> subscriptions,
         object sync,
-        MessageQueue? scheduled)
+        MessageQueue? scheduled,
+        SqlOptions sqlOptions)
     {
         ArgumentNullException.ThrowIfNull(config);
         ArgumentNullException.ThrowIfNull(subscriptions);
         _scheduled = scheduled;
         _sync = sync;
-        _subscriptions = BuildSubscriptions(config, subscriptions);
+        _subscriptions = BuildSubscriptions(config, subscriptions, sqlOptions);
     }
 
     internal void UpdateConfiguration(
         TopicConfiguration config,
         IReadOnlyDictionary<string, MessageQueue> subscriptions,
-        Action commit)
+        Action commit,
+        SqlOptions sqlOptions)
     {
-        var routes = BuildSubscriptions(config, subscriptions);
+        var routes = BuildSubscriptions(config, subscriptions, sqlOptions);
         lock (_sync)
         {
             // Keep the old routes and queues usable if the metadata transaction fails.
@@ -64,7 +67,8 @@ public sealed class TopicEndpoint : IMessageProcessor
 
     private static IReadOnlyList<(MessageQueue Queue, SubscriptionRouter Router)> BuildSubscriptions(
         TopicConfiguration config,
-        IReadOnlyDictionary<string, MessageQueue> subscriptions)
+        IReadOnlyDictionary<string, MessageQueue> subscriptions,
+        SqlOptions sqlOptions)
     {
         var queues = subscriptions.ToDictionary(
             pair => pair.Key,
@@ -74,7 +78,7 @@ public sealed class TopicEndpoint : IMessageProcessor
         {
             if (!queues.TryGetValue(subscription.Name, out var queue))
                 throw new ArgumentException($"No queue was supplied for subscription '{subscription.Name}'.", nameof(subscriptions));
-            return (queue, SubscriptionRouter.FromConfiguration(subscription));
+            return (queue, SubscriptionRouter.FromConfiguration(subscription, sqlOptions));
         }).ToArray();
     }
 

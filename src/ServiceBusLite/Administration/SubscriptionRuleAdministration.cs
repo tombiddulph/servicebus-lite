@@ -100,7 +100,7 @@ internal static class SubscriptionRuleAdministration
             case "PUT":
                 try
                 {
-                    var parsed = SubscriptionRuleXmlParser.ParseSubscription(name, await ReadBodyAsync(context));
+                    var parsed = SubscriptionRuleXmlParser.ParseSubscription(name, await ReadBodyAsync(context), store.SqlOptions);
                     var updating = context.Request.Headers.ContainsKey("If-Match");
                     var result = updating
                         ? store.TryUpdateSubscription(topic.Name, parsed)
@@ -153,7 +153,7 @@ internal static class SubscriptionRuleAdministration
             case "PUT":
                 try
                 {
-                    var parsed = SubscriptionRuleXmlParser.ParseRule(await ReadBodyAsync(context));
+                    var parsed = SubscriptionRuleXmlParser.ParseRule(await ReadBodyAsync(context), store.SqlOptions);
                     if (!parsed.Name.Equals(ruleName, StringComparison.OrdinalIgnoreCase))
                     {
                         context.Response.StatusCode = StatusCodes.Status400BadRequest;
