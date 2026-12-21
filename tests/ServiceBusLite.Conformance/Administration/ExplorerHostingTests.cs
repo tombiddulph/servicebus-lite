@@ -1,0 +1,121 @@
+using System.Net;
+using System.Net.WebSockets;
+using System.Text.Json;
+using Azure.Messaging.ServiceBus.Administration;
+using ServiceBusLite.Administration;
+using Xunit;
+
+namespace ServiceBusLite.Conformance.Administration;
+
+public sealed class ExplorerHostingTests
+{
+    private const string Root = "/$explorer/";
+    private const string Hub = Root + "_blazor";
+    private const string Negotiate = Hub + "/negotiate?negotiateVersion=1";
+    private const string Styles = Root + "_content/ServiceBusLite.Explorer/explorer.css";
+    private const string Script = Root + "_framework/blazor.web.js";
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Explorer_is_optional_and_never_shadows_Atom(bool enabled)
+    {
+        using var broker = new AmqpHost(5672);
+        await using var server = await QueueAdministrationServer.StartAsync(
+            isReady: () => true, reader: enabled ? broker.CreateManagementReader() : null);
+        using var http = new HttpClient { BaseAddress = server.Endpoint };
+        var sdk = new ServiceBusAdministrationClient(
+            $"Endpoint=sb://127.0.0.1:{server.Port};SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;",
+            new ServiceBusAdministrationClientOptions { Retry = { MaxRetries = 0 } });
+        await sdk.CreateQueueAsync("explorer");
+        Assert.Equal(HttpStatusCode.OK, (await http.GetAsync("/health")).StatusCode);
+        Assert.Equal("application/atom+xml", (await http.GetAsync("/explorer")).Content.Headers.ContentType?.MediaType);
+        Assert.Equal(HttpStatusCode.MethodNotAllowed, (await http.PostAsync("/_blazor/negotiate", null)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await http.GetAsync("/_framework/blazor.web.js")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await http.GetAsync(Root + "api/v1/missing")).StatusCode);
+        foreach (var path in new[] { Root, Root + "connection", Styles, Script, Hub + "/initializers" })
+        {
+            using var response = await http.GetAsync(path);
+            Assert.Equal(enabled ? HttpStatusCode.OK : HttpStatusCode.NotFound, response.StatusCode);
+            if (!enabled)
+                continue;
+
+            Assert.True(response.Headers.CacheControl?.NoStore);
+            Assert.Equal("DENY", response.Headers.GetValues("X-Frame-Options").Single());
+            Assert.Contains("frame-ancestors 'none'", response.Headers.GetValues("Content-Security-Policy").Single());
+            if (path == Root)
+            {
+                var html = await response.Content.ReadAsStringAsync();
+                Assert.Contains("<base href=\"/$explorer/\"", html);
+                Assert.Contains("in-memory", html);
+            }
+        }
+        if (!enabled)
+            Assert.Equal(HttpStatusCode.NotFound, (await http.PostAsync(Negotiate, null)).StatusCode);
+
+        foreach (var header in new[] { "Origin", "Sec-Fetch-Site" })
+        {
+            using var delete = new HttpRequestMessage(HttpMethod.Delete, "/explorer");
+            delete.Headers.Add(header, header == "Origin" ? "http://localhost" : "cross-site");
+            Assert.Equal(HttpStatusCode.Forbidden, (await http.SendAsync(delete)).StatusCode);
+        }
+        using var rebound = new HttpRequestMessage(HttpMethod.Get, "/$Resources/queues");
+        rebound.Headers.Host = $"localhost.example.invalid:{server.Port}";
+        Assert.Equal(HttpStatusCode.BadRequest, (await http.SendAsync(rebound)).StatusCode);
+        Assert.Equal("explorer", (await sdk.GetQueueAsync("explorer")).Value.Name);
+        await sdk.DeleteQueueAsync("explorer");
+    }
+
+    [Fact]
+    public async Task Authority_and_origin_are_checked_before_routing_or_upgrading()
+    {
+        using var broker = new AmqpHost(5672);
+        await using var server = await QueueAdministrationServer.StartAsync(reader: broker.CreateManagementReader());
+        using var http = new HttpClient { BaseAddress = server.Endpoint };
+        var origin = server.Endpoint.GetLeftPart(UriPartial.Authority);
+        foreach (var authority in new[] { "localhost:1", $"localhost.:{server.Port}", $"127.1:{server.Port}", $"bad.invalid:{server.Port}" })
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, Styles);
+            request.Headers.Host = authority;
+            request.Headers.Add("Origin", $"http://{authority}");
+            request.Headers.Add("X-Forwarded-Host", server.Endpoint.Authority);
+            Assert.Equal(HttpStatusCode.BadRequest, (await http.SendAsync(request)).StatusCode);
+        }
+        Assert.Equal(HttpStatusCode.BadRequest, (await http.DeleteAsync("/$explorer%2fapi")).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await http.GetAsync("/%2524explorer/")).StatusCode);
+        using var escaped = new HttpRequestMessage(HttpMethod.Get, "/%24ExPlOrEr/connection");
+        escaped.Headers.Add("Origin", "http://bad.invalid");
+        Assert.Equal(HttpStatusCode.Forbidden, (await http.SendAsync(escaped)).StatusCode);
+
+        foreach (var invalid in new[] { null, "null", "http://127.0.0.1:1", $"https://{server.Endpoint.Authority}", $"http://localhost:{server.Port}" })
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post, Negotiate);
+            if (invalid is not null)
+                request.Headers.Add("Origin", invalid);
+            Assert.Equal(HttpStatusCode.Forbidden, (await http.SendAsync(request)).StatusCode);
+        }
+
+        http.DefaultRequestHeaders.Add("Origin", origin);
+        using var negotiation = await http.PostAsync(Negotiate, null);
+        negotiation.EnsureSuccessStatusCode();
+        Assert.True(negotiation.Headers.CacheControl?.NoStore);
+        using var payload = JsonDocument.Parse(await negotiation.Content.ReadAsStringAsync());
+        var token = payload.RootElement.GetProperty("connectionToken").GetString()!;
+        var uri = new Uri($"ws://{server.Endpoint.Authority}{Hub}?id={Uri.EscapeDataString(token)}");
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        foreach (var invalid in new[] { null, "http://bad.invalid" })
+        {
+            using var rejected = new ClientWebSocket();
+            rejected.Options.CollectHttpResponseDetails = true;
+            if (invalid is not null)
+                rejected.Options.SetRequestHeader("Origin", invalid);
+            await Assert.ThrowsAsync<WebSocketException>(() => rejected.ConnectAsync(uri, timeout.Token));
+            Assert.Equal(HttpStatusCode.Forbidden, rejected.HttpStatusCode);
+        }
+        using var socket = new ClientWebSocket();
+        socket.Options.SetRequestHeader("Origin", origin);
+        await socket.ConnectAsync(uri, timeout.Token);
+        await socket.CloseAsync(WebSocketCloseStatus.NormalClosure, null, timeout.Token);
+        Assert.Equal(WebSocketState.Closed, socket.State);
+    }
+}

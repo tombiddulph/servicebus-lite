@@ -1,0 +1,14 @@
+@page "/connection"
+@inject NavigationManager Navigation
+
+<h1>Connection</h1>
+<section>
+    <h2>HTTP administration</h2>
+    <p>Use this address for administration requests from this machine.</p>
+    <code>@(new Uri(Navigation.BaseUri).GetLeftPart(UriPartial.Authority))</code>
+    <p><a href="/health" data-enhance-nav="false">Check broker readiness (JSON)</a></p>
+</section>
+<section>
+    <h2>Messaging</h2>
+    <p>SDK senders and receivers use the separate AMQP port. Check the broker startup output or the published container port.</p>
+</section>

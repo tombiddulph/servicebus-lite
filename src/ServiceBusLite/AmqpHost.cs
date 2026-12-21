@@ -7,10 +7,12 @@ using Amqp.Listener;
 using Amqp.Sasl;
 using ServiceBusLite.Administration;
 using ServiceBusLite.Broker.Filters;
+using ServiceBusLite.Diagnostics;
 
-public sealed class AmqpHost : IDisposable
+public sealed partial class AmqpHost : IDisposable
 {
     private readonly ContainerHost _host;
+    private readonly AmqpClientTracker _clients = new();
     private readonly QueueMetadataStore? _store;
     private readonly SqlOptions _sqlOptions;
     private readonly Broker.SqliteQueueStore? _messageStore;
@@ -23,6 +25,8 @@ public sealed class AmqpHost : IDisposable
 
     public bool IsReady => _started;
 
+    public AmqpSnapshot GetAmqpSnapshot() => _clients.Snapshot();
+
     public AmqpHost(int port, QueueMetadataStore? store = null, bool listenOnAllInterfaces = false, SqlOptions? sqlOptions = null)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(port);
@@ -33,7 +37,7 @@ public sealed class AmqpHost : IDisposable
         _store = store;
         _sqlOptions = store?.SqlOptions ?? sqlOptions ?? new SqlOptions();
         _queueSync = store?.QueueSync ?? new object();
-        _host.AddressResolver = (_, attach) => ResolveQueueAddress(attach);
+        _host.AddressResolver = (_, attach) => ResolveQueueAddress(attach, attach.Role);
         _messageStore = store?.DatabasePath is { } path ? new Broker.SqliteQueueStore(path) : null;
         if (store is null)
         {
@@ -67,7 +71,7 @@ public sealed class AmqpHost : IDisposable
         {
             listener.SASL.EnableAnonymousMechanism = true;
             listener.SASL.EnableMechanism("MSSBCBS", SaslProfile.Anonymous);
-            listener.HandlerFactory = _ => new DeliveryTagHandler();
+            listener.HandlerFactory = _ => _clients.Observe(new DeliveryTagHandler());
         }
     }
 
@@ -80,10 +84,10 @@ public sealed class AmqpHost : IDisposable
     private void AddTopic(TopicMetadata topic)
     {
         lock (_queueSync)
-            RegisterTopic(topic.Configuration);
+            RegisterTopic(topic.Configuration, topic.IsConfigurationOwned);
     }
 
-    private void RegisterTopic(Broker.Configuration.TopicConfiguration topic)
+    private void RegisterTopic(Broker.Configuration.TopicConfiguration topic, bool configurationOwned = true)
     {
         var subscriptions = new Dictionary<string, Broker.MessageQueue>(StringComparer.OrdinalIgnoreCase);
         foreach (var sub in topic.Subscriptions)
@@ -95,7 +99,7 @@ public sealed class AmqpHost : IDisposable
 
         var scheduled = CreateQueue($"{topic.Name}/$scheduled", options: null);
         var publisher = new TopicEndpoint(topic, subscriptions, _queueSync, scheduled, _sqlOptions);
-        var runtime = new TopicRuntime(topic, publisher, subscriptions, scheduled);
+        var runtime = new TopicRuntime(topic, publisher, subscriptions, scheduled, configurationOwned);
         var address = "/" + topic.Name.ToUpperInvariant();
         _topics.Add(topic.Name, runtime);
         try
@@ -202,8 +206,11 @@ public sealed class AmqpHost : IDisposable
         RemoveQueue(name);
     }
 
-    private void AddQueue(QueueMetadata metadata) =>
-        RegisterQueue(CreateQueue(metadata.Name, GetQueueOptions(metadata)), allowSend: true);
+    private void AddQueue(QueueMetadata metadata)
+    {
+        lock (_queueSync)
+            RegisterQueue(CreateQueue(metadata.Name, GetQueueOptions(metadata)), allowSend: true);
+    }
 
     private Broker.MessageQueue CreateQueue(string name, Broker.QueueOptions? options, bool loadFromStore = true) =>
         new(name, options, _messageStore, _queueSync, loadFromStore);
@@ -235,7 +242,7 @@ public sealed class AmqpHost : IDisposable
     {
         var name = queue.Name;
         var deadLetters = queue.DeadLetterQueue;
-        var endpoint = new QueueEndpoint(queue);
+        var endpoint = new QueueEndpoint(queue) { AllowSend = allowSend };
         endpoint.DeadLetters = new QueueEndpoint(deadLetters);
         var management = new QueueManagement(queue);
         _queues.Add(name, endpoint);
@@ -262,9 +269,9 @@ public sealed class AmqpHost : IDisposable
         _host.UnregisterRequestProcessor(address + "/$DEADLETTERQUEUE/$MANAGEMENT");
     }
 
-    private static string? ResolveQueueAddress(Attach attach)
+    internal static string? ResolveQueueAddress(Attach attach, bool clientIsReceiver)
     {
-        var address = attach.Role
+        var address = clientIsReceiver
             ? (attach.Source as Source)?.Address
             : (attach.Target as Target)?.Address;
         if (string.IsNullOrWhiteSpace(address) || address == "$cbs")
@@ -413,8 +420,20 @@ public sealed class AmqpHost : IDisposable
             _ => throw new InvalidDataException("Invalid scheduled enqueue time.")
         };
 
+    internal static Broker.Message StoredEnvelope(Message message, byte[] payload, TimeSpan? ttl = null) => new()
+    {
+        Payload = payload,
+        TimeToLive = ttl,
+        MessageId = TopicEndpoint.StringIdentifier(message.Properties?.GetMessageId()),
+        CorrelationId = TopicEndpoint.StringIdentifier(message.Properties?.GetCorrelationId()),
+        Subject = message.Properties?.Subject,
+        ContentType = message.Properties?.ContentType?.ToString()
+    };
+
     private sealed class QueueEndpoint(Broker.MessageQueue queue) : IMessageProcessor, IMessageSource
     {
+        public Broker.MessageQueue Queue => queue;
+        public bool AllowSend { get; init; }
         public volatile bool Deleted;
         public QueueEndpoint? DeadLetters { get; set; }
 
@@ -426,7 +445,7 @@ public sealed class AmqpHost : IDisposable
 
         public void Process(MessageContext messageContext)
         {
-            using var operation = Telemetry.StartOperation("publish");
+            using var operation = Telemetry.StartOperation("publish", deferTrace: true);
             if (Deleted)
             {
                 messageContext.Complete(new Error(ErrorCode.NotFound) { Description = "The messaging entity could not be found." });
@@ -440,6 +459,7 @@ public sealed class AmqpHost : IDisposable
             try
             {
                 var messages = BatchDecoder.Decode(messageContext.Message);
+                operation?.StartTrace(batch: messages);
                 var pending = new List<(Broker.MessageQueue, Broker.Message, DateTimeOffset?)>(messages.Count);
                 foreach (var message in messages)
                 {
@@ -449,12 +469,8 @@ public sealed class AmqpHost : IDisposable
                         message.Properties.SetMessageId(Guid.NewGuid().ToString("N"));
                     }
                     var bytes = message.Encode();
-                    var brokerMessage = new Broker.Message
-                    {
-                        Payload = bytes.Buffer.AsSpan(bytes.Offset, bytes.Length).ToArray(),
-                        TimeToLive = message.Header is { Ttl: > 0 and < uint.MaxValue } header
-                            ? TimeSpan.FromMilliseconds(header.Ttl) : null
-                    };
+                    var brokerMessage = StoredEnvelope(message, bytes.Buffer.AsSpan(bytes.Offset, bytes.Length).ToArray(),
+                        message.Header is { Ttl: > 0 and < uint.MaxValue } header ? TimeSpan.FromMilliseconds(header.Ttl) : null);
                     pending.Add((queue, brokerMessage, ScheduledEnqueueTime(message)));
                 }
                 Broker.MessageQueue.EnqueueBatch(pending);
@@ -500,16 +516,19 @@ public sealed class AmqpHost : IDisposable
 
         private static ReceiveContext Delivery(ListenerLink link, Broker.ReceivedMessage received)
         {
-            using var operation = Telemetry.StartOperation("receive");
-            var context = new ReceiveContext(link, DecodeDelivery(received)) { UserToken = received.LockToken };
+            using var operation = Telemetry.StartOperation("receive", deferTrace: true);
+            var message = DecodeDelivery(received);
+            operation?.StartTrace(message);
+            var context = new ReceiveContext(link, message) { UserToken = received.LockToken };
             operation?.Succeed();
             return context;
         }
 
         public void DisposeMessage(ReceiveContext receiveContext, DispositionContext dispositionContext)
         {
-            using var operation = Telemetry.StartOperation("settlement");
+            using var operation = Telemetry.StartOperation("settlement", deferTrace: true);
             using var message = receiveContext.Message;
+            operation?.StartTrace(message);
             var outcome = dispositionContext.DeliveryState ?? new Released();
             Error? error = null;
             try
@@ -554,5 +573,6 @@ public sealed class AmqpHost : IDisposable
         Broker.Configuration.TopicConfiguration Configuration,
         TopicEndpoint Publisher,
         Dictionary<string, Broker.MessageQueue> Subscriptions,
-        Broker.MessageQueue Scheduled);
+        Broker.MessageQueue Scheduled,
+        bool ConfigurationOwned);
 }

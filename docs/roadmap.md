@@ -13,3 +13,12 @@ The [MVP epic](https://github.com/tombiddulph/servicebus-lite/issues/21) tracks 
 | M6 — Release (#13, #14) | Pinned .NET, Python and JavaScript suites pass for their target features. Docker image and quick-start work from a clean machine. |
 
 Conformance (#1), error mapping (#12) and safe resource handling (#25) apply throughout. Use diagnostic tooling (#22) where needed. Sessions, transactions, duplicate detection, forwarding, production-style authentication and metrics remain post-MVP.
+
+## Local developer tools
+
+[Tracker #73](https://github.com/tombiddulph/servicebus-lite/issues/73) tracks the
+[management specification](management-ui.md) independently of the SDK MVP.
+The first browser milestone is safe inspection alongside a competing SDK client. Entity
+management, send/receive, diagnostics and reproducible test workflows build on that.
+The Aspire resource and packaging can ship independently once a packed AppHost sample
+verifies dynamic endpoints, readiness, isolation and local-only behaviour.

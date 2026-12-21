@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <BasePath />
+    <title>Service Bus Lite Explorer</title>
+    <link rel="stylesheet" href="@Assets["_content/ServiceBusLite.Explorer/explorer.css"]" />
+    <link rel="stylesheet" href="@Assets["_content/ServiceBusLite.Explorer/grid.css"]" />
+    <link rel="stylesheet" href="@Assets["_content/ServiceBusLite.Explorer/inspector.css"]" />
+</head>
+<body>
+    <Workspace @rendermode="InteractiveServer" />
+    <dialog id="components-reconnect-modal" aria-labelledby="connection-state">
+        <p id="connection-state" role="status">Connection lost. Reconnecting…</p>
+        <button type="button">Reload page</button>
+    </dialog>
+    <div id="blazor-error-ui" role="alert">
+        Explorer stopped responding. <button type="button">Reload page</button>
+    </div>
+    <script src="@Assets["_content/ServiceBusLite.Explorer/explorer.js"]"></script>
+    <script src="@Assets["_framework/blazor.web.js"]"></script>
+</body>
+</html>

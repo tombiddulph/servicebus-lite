@@ -1,0 +1,188 @@
+@using System.Globalization
+@using System.Text
+@using System.Text.Json
+@using System.Xml
+@using System.Xml.Linq
+@implements IDisposable
+@inject IManagementReader Reader
+
+<section class="inspector" aria-label="Message inspector">
+    <div class="heading">
+        <h2>Message @Selection.SequenceNumber</h2>
+        <button type="button" disabled="@(pending is not null)" @onclick="LoadAsync">Refresh message</button>
+    </div>
+    <p role="status">@status</p>
+    @if (detail is not null)
+    {
+        var summary = detail.Summary;
+        <label>Inspector view
+            <select @bind="view" @bind:after="ChangeView">
+                @if (text is not null)
+                {
+                    <option>Text</option>
+                    <option disabled="@(detail.Body.Length > FormatLimit)">JSON</option>
+                    <option disabled="@(detail.Body.Length > FormatLimit)">XML</option>
+                }
+                <option>Base64</option>
+                <option>Hex</option>
+                <option>System properties</option>
+                <option>Application properties</option>
+                <option>Annotations</option>
+                <option>Lifecycle</option>
+            </select>
+        </label>
+        @if (view == "Lifecycle")
+        {
+            <dl>
+                <div><dt>State</dt><dd>@summary.State</dd></div>
+                <div><dt>Delivery count</dt><dd>@summary.DeliveryCount</dd></div>
+                <div><dt>Enqueued</dt><dd>@Utc(summary.EnqueuedAt)</dd></div>
+                <div><dt>Expires</dt><dd>@Utc(summary.ExpiresAt)</dd></div>
+                <div><dt>Locked until</dt><dd>@Utc(summary.LockedUntil)</dd></div>
+                <div><dt>Scheduled for</dt><dd>@Utc(summary.ScheduledFor)</dd></div>
+                <div><dt>Dead-letter reason</dt><dd>@(summary.DeadLetterReason ?? "—")</dd></div>
+                <div><dt>Dead-letter description</dt><dd>@(detail.DeadLetterDescription ?? "—")</dd></div>
+            </dl>
+        }
+        else if (view is "System properties" or "Application properties" or "Annotations")
+        {
+            var properties = view switch
+            {
+                "System properties" => detail.SystemProperties,
+                "Application properties" => detail.ApplicationProperties,
+                _ => detail.Annotations
+            };
+            @if (properties.Count == 0)
+            {
+                <p>None present.</p>
+            }
+            else
+            {
+                <table aria-label="@view">
+                    <thead><tr><th scope="col">Name</th><th scope="col">AMQP type</th><th scope="col">Value</th></tr></thead>
+                    <tbody>
+                        @foreach (var (name, property) in properties)
+                        {
+                            <tr><th scope="row">@name</th><td>@property.Type</td><td>@(property.Value ?? "null")</td></tr>
+                        }
+                    </tbody>
+                </table>
+            }
+        }
+        else
+        {
+            <label><input type="checkbox" @bind="expanded" /> Expand body</label>
+            @if (text is not null && detail.Body.Length > FormatLimit)
+            {
+                <small>JSON and XML formatting is limited to 16 KiB.</small>
+            }
+            <textarea aria-label="Message body" readonly rows="@(expanded ? 24 : 10)" spellcheck="false" value="@body"></textarea>
+        }
+    }
+</section>
+
+@code {
+    [Parameter, EditorRequired] public required MessageKey Selection { get; set; }
+
+    private const int FormatLimit = 16 * 1024;
+    private static readonly UTF8Encoding StrictUtf8 = new(false, true);
+    private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true, MaxDepth = 32 };
+    private CancellationTokenSource? pending;
+    private MessageKey? requested;
+    private MessageDetail? detail;
+    private bool expanded;
+    private string? text, body, status;
+    private string view = "Text";
+
+    protected override Task OnParametersSetAsync() => Selection == requested ? Task.CompletedTask : LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        pending?.Cancel();
+        using var request = new CancellationTokenSource();
+        pending = request;
+        requested = Selection;
+        detail = null;
+        text = body = null;
+        status = "Loading message…";
+        try
+        {
+            var result = await Reader.GetMessageAsync(Selection, request.Token);
+            if (request.IsCancellationRequested) return;
+
+            detail = result;
+            if (result.BodyKind is "data" or "value:string")
+            {
+                try
+                {
+                    var decoded = StrictUtf8.GetString(result.Body.Span);
+                    if (!decoded.Any(c => char.IsControl(c) && c is not ('\r' or '\n' or '\t')))
+                        text = decoded;
+                }
+                catch (DecoderFallbackException) { /* Keep binary data in Base64. */ }
+            }
+            view = text is null ? "Base64" : "Text";
+            ChangeView();
+        }
+        catch (OperationCanceledException) when (request.IsCancellationRequested) { }
+        catch (ManagementException ex)
+        {
+            if (request.IsCancellationRequested) return;
+            status = ex.Error switch
+            {
+                ManagementError.NotFound => "Message no longer available. Refresh the message list.",
+                ManagementError.StaleTarget => "Entity changed. Refresh the entity list.",
+                ManagementError.Busy => "Broker busy. Try refreshing the message.",
+                _ => "Message details unavailable. Try refreshing the message."
+            };
+        }
+        finally
+        {
+            if (pending == request) pending = null;
+        }
+    }
+
+    private void ChangeView()
+    {
+        if (detail is null) return;
+        status = $"{detail.Body.Length} bytes · AMQP {detail.BodyKind} · {detail.Summary.ContentType ?? "No content type"}";
+        if (detail.DataSectionLengths is { Count: > 1 } sections)
+            status += $" · {sections.Count} data sections";
+
+        try
+        {
+            body = view switch
+            {
+                "Text" => text,
+                "Base64" => Convert.ToBase64String(detail.Body.Span),
+                "Hex" => Convert.ToHexString(detail.Body.Span),
+                "JSON" when text is not null && detail.Body.Length <= FormatLimit =>
+                    JsonSerializer.Serialize(JsonSerializer.Deserialize<JsonElement>(text, JsonOptions), JsonOptions),
+                "XML" when text is not null && detail.Body.Length <= FormatLimit => FormatXml(text),
+                _ => null
+            };
+        }
+        catch (Exception ex) when (ex is JsonException or XmlException or InvalidOperationException)
+        {
+            status += $" · Cannot safely format {view}. Showing original bytes as Base64.";
+            body = Convert.ToBase64String(detail.Body.Span);
+        }
+    }
+
+    private static string FormatXml(string input)
+    {
+        using var reader = XmlReader.Create(new StringReader(input), new XmlReaderSettings
+        {
+            DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null, MaxCharactersInDocument = FormatLimit
+        });
+        var document = XDocument.Load(reader);
+        if (document.Descendants().Any(element => element.Ancestors().Skip(32).Any()))
+            throw new XmlException();
+        return document.ToString();
+    }
+
+    private static string Utc(DateTimeOffset? value) =>
+        value?.UtcDateTime.ToString("O", CultureInfo.InvariantCulture) ?? "—";
+
+    public void Dispose() => pending?.Cancel();
+}

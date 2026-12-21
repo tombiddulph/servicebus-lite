@@ -1,0 +1,81 @@
+name: Integration
+
+on:
+  workflow_dispatch:
+    inputs:
+      lane:
+        description: Integration checks to run
+        required: true
+        type: choice
+        options: [browser, oci, aspire, all]
+
+permissions:
+  contents: read
+
+jobs:
+  integration:
+    name: ${{ matrix.lane }} integration
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: ${{ fromJSON(inputs.lane == 'all' && '["browser","oci","aspire"]' || format('[{0}]', toJSON(inputs.lane))) }}
+    # One disposable VM per lane, with its own network and Docker daemon.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      LANE: ${{ matrix.lane }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Check integration prerequisites
+        run: |
+          case "$LANE" in
+            browser) entry=tests/ServiceBusLite.UI.Tests/ServiceBusLite.UI.Tests.csproj ;;
+            oci) entry=tests/docker/smoke.cs ;;
+            aspire) entry=tests/aspire-smoke.sh ;;
+            *) echo "::error::Unknown integration lane."; exit 1 ;;
+          esac
+          if [[ ! -s "$entry" ]]; then
+            echo "::error::Missing $entry. See .github/scripts/README.md."
+            exit 1
+          fi
+          if [[ "$LANE" == browser ]]; then
+            command -v pwsh >/dev/null || { echo "::error::Playwright requires PowerShell 7."; exit 1; }
+          elif ! docker info >/dev/null 2>&1; then
+            echo "::error::$LANE requires the Docker CLI and a running Docker daemon."
+            exit 1
+          fi
+          work=$(mktemp -d "$RUNNER_TEMP/$LANE.XXXXXX")
+          echo "TMPDIR=$work" >> "$GITHUB_ENV"
+      - name: Install .NET 11
+        uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          dotnet-version: 11.0.x
+      - name: Test isolated browser fixtures
+        if: matrix.lane == 'browser'
+        shell: bash
+        run: |
+          project=tests/ServiceBusLite.UI.Tests
+          export PLAYWRIGHT_BROWSERS_PATH="$TMPDIR/browsers"
+          dotnet build "$project" -c Release --artifacts-path "$TMPDIR/artifacts"
+          pwsh -NoProfile -File "$TMPDIR/artifacts/bin/ServiceBusLite.UI.Tests/release/playwright.ps1" \
+            install --with-deps --only-shell chromium
+          bash .github/scripts/test-dotnet.sh "$project" --artifacts-path "$TMPDIR/artifacts" --results-directory "$TMPDIR/results"
+      - name: Test local Docker image
+        if: matrix.lane == 'oci'
+        shell: bash
+        run: |
+          dotnet run --file tests/docker/smoke.cs -c Release --artifacts-path "$TMPDIR/artifacts" 2>&1 | grep -Fx 'Docker smoke: OK' || {
+            echo "::error::Docker smoke failed or did not report completion. Reproduce with dotnet run --file tests/docker/smoke.cs."
+            exit 1
+          }
+      - name: Test packed Aspire resources
+        if: matrix.lane == 'aspire'
+        shell: bash
+        run: |
+          bash tests/aspire-smoke.sh 2>&1 | grep -Fx 'Aspire smoke: OK' || {
+            echo "::error::Aspire smoke failed or did not report completion. Reproduce with bash tests/aspire-smoke.sh."
+            exit 1
+          }

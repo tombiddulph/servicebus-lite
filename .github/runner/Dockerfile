@@ -29,7 +29,7 @@ ENV DOTNET_ROOT=/usr/share/dotnet \
 RUN ln -sf /usr/share/dotnet/dotnet /usr/local/bin/dotnet \
  && ln -sf /usr/local/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
  && ln -sf /usr/local/lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
- && install -d -o 1001 -g 1001 /opt/ci-cache /opt/ci-cache/nuget /opt/ci-cache/nuget-http /opt/ci-cache/javascript /tmp/warmup \
+ && install -d -o 1001 -g 1001 /opt/ci-cache /opt/ci-cache/nuget /opt/ci-cache/nuget-http /opt/ci-cache/javascript \
  && dotnet --list-sdks \
  && node --version \
  && npm --version \
@@ -37,30 +37,20 @@ RUN ln -sf /usr/share/dotnet/dotnet /usr/local/bin/dotnet \
 
 USER 1001:1001
 
-COPY --chown=1001:1001 global.json ServiceBusLite.slnx /tmp/warmup/
-COPY --chown=1001:1001 src/ServiceBusLite/ServiceBusLite.csproj /tmp/warmup/src/ServiceBusLite/
-COPY --chown=1001:1001 src/ServiceBusLite.Broker/ServiceBusLite.Broker.csproj /tmp/warmup/src/ServiceBusLite.Broker/
-COPY --chown=1001:1001 tests/ServiceBusLite.Tests/ServiceBusLite.Tests.csproj /tmp/warmup/tests/ServiceBusLite.Tests/
-COPY --chown=1001:1001 tests/ServiceBusLite.Conformance/ServiceBusLite.Conformance.csproj /tmp/warmup/tests/ServiceBusLite.Conformance/
-COPY --chown=1001:1001 tests/python/requirements.txt /tmp/warmup/tests/python/
-COPY --chown=1001:1001 tests/javascript/package.json tests/javascript/package-lock.json /tmp/warmup/tests/javascript/
-
-RUN set -eux; \
-    dotnet restore /tmp/warmup/ServiceBusLite.slnx; \
-    rm -rf /tmp/warmup/*/obj /tmp/warmup/*/*/obj; \
-    dotnet restore --source /opt/ci-cache/nuget /tmp/warmup/ServiceBusLite.slnx; \
-    cat /tmp/warmup/global.json \
-        /tmp/warmup/src/ServiceBusLite/ServiceBusLite.csproj \
-        /tmp/warmup/src/ServiceBusLite.Broker/ServiceBusLite.Broker.csproj \
-        /tmp/warmup/tests/ServiceBusLite.Tests/ServiceBusLite.Tests.csproj \
-        /tmp/warmup/tests/ServiceBusLite.Conformance/ServiceBusLite.Conformance.csproj \
-      | tr -d '\r' | sha256sum | awk '{print $1}' > /opt/ci-cache/dotnet-deps.sha256; \
+# Mount restore inputs read-only so project files and NuGet configuration stay out of image layers.
+RUN --mount=type=bind,target=/tmp/warmup set -eux; \
+    cd /tmp/warmup; \
+    dotnet restore ServiceBusLite.slnx --artifacts-path /tmp/restore; \
+    dotnet restore ServiceBusLite.slnx --artifacts-path /tmp/restore --force --source "$NUGET_PACKAGES"; \
+    tr -d '\r' < .github/scripts/dotnet-deps.sh > /tmp/restore/dotnet-deps.sh; \
+    bash /tmp/restore/dotnet-deps.sh > /opt/ci-cache/dotnet-deps.sha256; \
+    rm -rf /tmp/restore; \
     python3 -m venv /opt/ci-cache/python-venv; \
-    /opt/ci-cache/python-venv/bin/pip install --no-cache-dir -r /tmp/warmup/tests/python/requirements.txt; \
-    tr -d '\r' < /tmp/warmup/tests/python/requirements.txt | sha256sum | awk '{print $1}' > /opt/ci-cache/requirements.sha256; \
-    cp /tmp/warmup/tests/javascript/package.json /tmp/warmup/tests/javascript/package-lock.json /opt/ci-cache/javascript/; \
+    /opt/ci-cache/python-venv/bin/pip install --no-cache-dir -r tests/python/requirements.txt; \
+    tr -d '\r' < tests/python/requirements.txt | sha256sum | awk '{print $1}' > /opt/ci-cache/requirements.sha256; \
+    cp tests/javascript/package.json tests/javascript/package-lock.json /opt/ci-cache/javascript/; \
     npm ci --prefix /opt/ci-cache/javascript --no-audit --no-fund; \
-    tr -d '\r' < /tmp/warmup/tests/javascript/package-lock.json | sha256sum | awk '{print $1}' > /opt/ci-cache/package-lock.sha256; \
-    rm -rf /tmp/warmup /home/runner/.npm
+    tr -d '\r' < tests/javascript/package-lock.json | sha256sum | awk '{print $1}' > /opt/ci-cache/package-lock.sha256; \
+    rm -rf /home/runner/.npm
 
 WORKDIR /home/runner

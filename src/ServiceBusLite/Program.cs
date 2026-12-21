@@ -1,29 +1,105 @@
+using System.Globalization;
+using System.Net.Sockets;
+using Microsoft.Data.Sqlite;
 using ServiceBusLite;
 using ServiceBusLite.Administration;
 using ServiceBusLite.Broker.Configuration;
 using ServiceBusLite.Broker.Filters;
 
-using var telemetry = Telemetry.StartIfEnabled();
-var sqlOptions = SqlOptions.FromEnvironment(Environment.GetEnvironmentVariable);
-using var store = new QueueMetadataStore(Environment.GetEnvironmentVariable("SERVICEBUSLITE_METADATA_PATH"), sqlOptions);
-var listenOnAllInterfaces = string.Equals(
-    Environment.GetEnvironmentVariable("SERVICEBUSLITE_CONTAINER_BIND"), "true", StringComparison.OrdinalIgnoreCase);
-var bindAddress = listenOnAllInterfaces ? "0.0.0.0" : "127.0.0.1";
+int amqpPort, adminPort;
+SqlOptions sqlOptions;
+try
+{
+    amqpPort = ReadPort("SERVICEBUSLITE_AMQP_PORT", 5672);
+    adminPort = ReadPort("SERVICEBUSLITE_ADMIN_PORT", 5300);
+    if (amqpPort == adminPort)
+        return Fail("SERVICEBUSLITE_AMQP_PORT and SERVICEBUSLITE_ADMIN_PORT must be different.");
+    sqlOptions = SqlOptions.FromEnvironment(Environment.GetEnvironmentVariable);
+}
+catch (InvalidOperationException ex)
+{
+    return Fail(ex.Message);
+}
+
+BrokerConfiguration? config = null;
 if (Environment.GetEnvironmentVariable("SERVICEBUSLITE_CONFIG_PATH") is { } configPath)
 {
-    var config = ConfigJsonParser.Parse(await File.ReadAllTextAsync(configPath), sqlOptions);
-    store.SeedQueues(config, Console.Error.WriteLine);
+    try
+    {
+        config = ConfigJsonParser.Parse(await File.ReadAllTextAsync(configPath), sqlOptions);
+    }
+    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+    {
+        return Fail("Set SERVICEBUSLITE_CONFIG_PATH to an existing, readable Config.json file.");
+    }
+    catch (ConfigurationParseException)
+    {
+        return Fail("Invalid configuration. Check the JSON and supported settings in SERVICEBUSLITE_CONFIG_PATH.");
+    }
 }
-else
+
+using var telemetry = Telemetry.StartIfEnabled();
+var listenOnAllInterfaces = string.Equals(
+    Environment.GetEnvironmentVariable("SERVICEBUSLITE_CONTAINER_BIND"), "true", StringComparison.OrdinalIgnoreCase);
+var enableExplorer = !listenOnAllInterfaces;
+var adminAlias = Environment.GetEnvironmentVariable("SERVICEBUSLITE_ADMIN_ALIAS");
+if (adminAlias is not null && (!listenOnAllInterfaces || Uri.CheckHostName(adminAlias) != UriHostNameType.Dns))
+    return Fail("SERVICEBUSLITE_ADMIN_ALIAS requires a DNS name and SERVICEBUSLITE_CONTAINER_BIND=true.");
+if (Environment.GetEnvironmentVariable("SERVICEBUSLITE_UI_ENABLED") is { } ui && !bool.TryParse(ui, out enableExplorer))
+    return Fail("Set SERVICEBUSLITE_UI_ENABLED to true or false.");
+if (enableExplorer && listenOnAllInterfaces)
+    Console.Error.WriteLine("WARNING: Explorer is enabled on all interfaces. Publish the HTTP port on loopback only.");
+var bindAddress = listenOnAllInterfaces ? "0.0.0.0" : "127.0.0.1";
+var databasePath = Environment.GetEnvironmentVariable("SERVICEBUSLITE_METADATA_PATH");
+if (databasePath is not null && string.IsNullOrWhiteSpace(databasePath))
+    return Fail("Set SERVICEBUSLITE_METADATA_PATH to a SQLite file or unset it for in-memory storage.");
+
+try
 {
-    store.TryAdd(new QueueMetadata("orders",
-        """<QueueDescription xmlns="http://schemas.microsoft.com/netservices/2010/10/servicebus/connect"/>"""));
+    using var store = new QueueMetadataStore(databasePath, sqlOptions);
+    if (config is not null)
+    {
+        store.SeedQueues(config, Console.Error.WriteLine);
+    }
+    else
+    {
+        store.TryAdd(new QueueMetadata("orders",
+            """<QueueDescription xmlns="http://schemas.microsoft.com/netservices/2010/10/servicebus/connect"/>"""));
+    }
+    using var host = new AmqpHost(amqpPort, store, listenOnAllInterfaces);
+    await using var admin = await QueueAdministrationServer.StartAsync(
+        store, port: adminPort, isReady: () => host.IsReady, listenOnAllInterfaces: listenOnAllInterfaces,
+        reader: enableExplorer ? host.CreateManagementReader() : null, adminAlias: adminAlias);
+    host.Start();
+    var storageMode = store.DatabasePath is null ? "in-memory" : "SQLite";
+    Console.WriteLine($"AMQP ready on {bindAddress}:{amqpPort}. HTTP administration on {bindAddress}:{adminPort}. Message storage: {storageMode}.");
+    if (enableExplorer && !listenOnAllInterfaces)
+        Console.WriteLine($"Explorer: http://127.0.0.1:{adminPort}/$explorer/");
+    Console.Error.WriteLine("WARNING: development credentials are accepted without validation; use synthetic data only.");
+    await admin.WaitForShutdownAsync();
+    return 0;
 }
-using var host = new AmqpHost(5672, store, listenOnAllInterfaces);
-await using var admin = await QueueAdministrationServer.StartAsync(
-    store, port: 5300, isReady: () => host.IsReady, listenOnAllInterfaces: listenOnAllInterfaces);
-host.Start();
-var storageMode = store.DatabasePath is null ? "in-memory" : "SQLite";
-Console.WriteLine($"AMQP ready on {bindAddress}:5672. HTTP administration on {bindAddress}:5300. Message storage: {storageMode}.");
-Console.Error.WriteLine("WARNING: development credentials are accepted without validation; use synthetic data only.");
-await admin.WaitForShutdownAsync();
+catch (SqliteException ex)
+{
+    return Fail($"SQLite error {ex.SqliteErrorCode}. Set SERVICEBUSLITE_METADATA_PATH to a writable SQLite file in an existing writable directory.");
+}
+catch (Exception ex) when (ex.GetBaseException() is SocketException)
+{
+    return Fail($"Cannot bind on {bindAddress}. Check that SERVICEBUSLITE_AMQP_PORT ({amqpPort}) and SERVICEBUSLITE_ADMIN_PORT ({adminPort}) are available.");
+}
+
+static int ReadPort(string name, int fallback)
+{
+    var raw = Environment.GetEnvironmentVariable(name);
+    if (raw is null)
+        return fallback;
+    if (!ushort.TryParse(raw, NumberStyles.None, CultureInfo.InvariantCulture, out var port) || port == 0)
+        throw new InvalidOperationException($"{name} must be an integer from 1 to 65535.");
+    return port;
+}
+
+static int Fail(string message)
+{
+    Console.Error.WriteLine($"ServiceBusLite: {message}");
+    return 1;
+}

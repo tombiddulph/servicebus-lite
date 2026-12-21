@@ -1,0 +1,24 @@
+namespace ServiceBusLite.Management;
+
+public sealed record BrokerSummary(bool Ready, string Version, string StorageMode, DateTimeOffset StartedAt);
+
+public enum EntityKind { Queue, Topic, Subscription }
+
+/// <summary>InstanceId changes when an entity is recreated or the broker restarts.</summary>
+public sealed record EntityId(EntityKind Kind, string Name, Guid InstanceId, string? Topic = null);
+
+public sealed record EntitySummary(EntityId Id, bool ConfigurationOwned, bool CanEdit, bool CanSend, bool CanReceive,
+    EntitySettings? Settings = null);
+
+public sealed record EntitySettings(TimeSpan? DefaultTimeToLive, int? MaxDeliveryCount = null,
+    TimeSpan? LockDuration = null, bool? DeadLetterOnExpiration = null);
+
+/// <summary>Subscriptions are scoped to one parent topic. The continuation is opaque to callers.</summary>
+public sealed record EntityQuery(EntityKind Kind, EntityId? Parent = null, string? Search = null,
+    string? Continuation = null, int Limit = 100);
+
+public sealed record EntityPage(IReadOnlyList<EntitySummary> Items, string? Continuation = null);
+
+/// <summary>Main delivery states are disjoint. DeadLetter counts the separate dead-letter store.</summary>
+public sealed record MessageCounts(int Active, int Locked, int Deferred, int Scheduled, int DeadLetter,
+    DateTimeOffset ObservedAt);

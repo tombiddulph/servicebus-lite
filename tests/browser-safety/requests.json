@@ -1,0 +1,102 @@
+{
+  "ready": [
+    { "id": "health", "method": "GET", "path": "/health", "status": [200] },
+    { "id": "atom-feed", "method": "GET", "path": "/$Resources/queues", "status": [200] },
+    { "id": "no-root-hub", "method": "POST", "path": "/_blazor/negotiate?negotiateVersion=1", "status": [404, 405] }
+  ],
+  "disabled": [
+    { "id": "no-shell", "method": "GET", "path": "/$explorer/", "status": [404] },
+    { "id": "no-script", "method": "GET", "path": "/$explorer/_framework/blazor.web.js", "status": [404] },
+    { "id": "no-api", "method": "GET", "path": "/$explorer/api/v1/namespace", "status": [404] },
+    { "id": "no-hub", "method": "POST", "path": "/$explorer/_blazor/negotiate?negotiateVersion=1", "status": [404, 405] },
+    { "id": "no-atom-put", "method": "PUT", "path": "/$explorer/", "status": [404, 405] },
+    { "id": "no-atom-delete", "method": "DELETE", "path": "/$explorer/", "status": [404, 405] }
+  ],
+  "loopback": [
+    { "id": "shell", "method": "GET", "path": "/$explorer/", "status": [200] },
+    { "id": "api", "method": "GET", "path": "/$explorer/api/v1/namespace", "status": [200] },
+    { "id": "unknown-api", "method": "GET", "path": "/$explorer/api/v1/missing", "status": [404] },
+    { "id": "forged-host", "method": "GET", "path": "/$explorer/", "headers": { "Host": "localhost.example.invalid:5300", "X-Forwarded-Host": "localhost:5300" }, "status": [400, 403, 421] },
+    { "id": "rebound", "method": "GET", "path": "/$explorer/api/v1/namespace", "headers": { "Host": "rebind.invalid:5300", "Origin": "http://rebind.invalid:5300" }, "status": [400, 403, 421] },
+    { "id": "rebound-atom", "method": "GET", "path": "/$Resources/queues", "headers": { "Host": "rebind.invalid:5300" }, "status": [400, 403, 421] },
+    { "id": "escaped-prefix", "method": "GET", "path": "/%24ExPlOrEr/api/v1/namespace", "headers": { "Origin": "http://127.0.0.1:5301" }, "status": [400, 403, 404] },
+    { "id": "escaped-separator", "method": "DELETE", "path": "/$explorer%2fapi%2fv1%2fnamespace", "status": [400, 404, 405] }
+  ],
+  "commands": [
+    {
+      "id": "valid-command", "method": "POST", "path": "{command}", "body": "{json}",
+      "headers": { "Origin": "http://127.0.0.1:5300", "Content-Type": "application/json; charset=utf-8", "Cookie": "{cookie}", "X-CSRF-TOKEN": "{proof}" },
+      "status": [200, 201, 202, 204]
+    },
+    {
+      "id": "preflight", "method": "OPTIONS", "path": "{command}",
+      "headers": { "Origin": "http://127.0.0.1:5301", "Access-Control-Request-Method": "POST", "Access-Control-Request-Headers": "content-type,x-csrf-token" },
+      "status": [403, 404, 405]
+    },
+    {
+      "id": "simple-post", "method": "POST", "path": "{command}", "body": "{json}",
+      "headers": { "Origin": "http://127.0.0.1:5301", "Content-Type": "text/plain" },
+      "status": [400, 403, 415]
+    },
+    {
+      "id": "foreign-with-proof", "method": "POST", "path": "{command}", "body": "{json}",
+      "headers": { "Origin": "http://127.0.0.1:5301", "Content-Type": "application/json", "Cookie": "{cookie}", "X-CSRF-TOKEN": "{proof}" },
+      "status": [403]
+    },
+    {
+      "id": "missing-origin", "method": "POST", "path": "{command}", "body": "{json}",
+      "headers": { "Content-Type": "application/json", "Cookie": "{cookie}", "X-CSRF-TOKEN": "{proof}" },
+      "status": [400, 403]
+    },
+    {
+      "id": "missing-proof", "method": "POST", "path": "{command}", "body": "{json}",
+      "headers": { "Origin": "http://127.0.0.1:5300", "Content-Type": "application/json", "Cookie": "{cookie}" },
+      "status": [400, 403]
+    },
+    {
+      "id": "invalid-proof", "method": "POST", "path": "{command}", "body": "{json}",
+      "headers": { "Origin": "http://127.0.0.1:5300", "Content-Type": "application/json", "Cookie": "{cookie}", "X-CSRF-TOKEN": "invalid" },
+      "status": [400, 403]
+    },
+    {
+      "id": "malformed-json", "method": "POST", "path": "{command}", "body": "{\"marker\":\"synthetic-90\"",
+      "headers": { "Origin": "http://127.0.0.1:5300", "Content-Type": "application/json", "Cookie": "{cookie}", "X-CSRF-TOKEN": "{proof}" },
+      "status": [400]
+    },
+    {
+      "id": "wrong-type", "method": "POST", "path": "{command}", "body": "{json}",
+      "headers": { "Origin": "http://127.0.0.1:5300", "Content-Type": "text/plain", "Cookie": "{cookie}", "X-CSRF-TOKEN": "{proof}" },
+      "status": [415]
+    }
+  ],
+  "signalR": [
+    { "id": "negotiate", "method": "POST", "path": "/$explorer/_blazor/negotiate?negotiateVersion=1", "headers": { "Origin": "http://127.0.0.1:5300" }, "status": [200] },
+    { "id": "foreign-negotiate", "method": "POST", "path": "/$explorer/_blazor/negotiate?negotiateVersion=1", "headers": { "Origin": "http://127.0.0.1:5301" }, "status": [403] },
+    { "id": "originless-negotiate", "method": "POST", "path": "/$explorer/_blazor/negotiate?negotiateVersion=1", "status": [400, 403] },
+    { "id": "opaque-negotiate", "method": "POST", "path": "/$explorer/_blazor/negotiate?negotiateVersion=1", "headers": { "Origin": "null" }, "status": [400, 403] },
+    {
+      "id": "upgrade", "method": "GET", "path": "/$explorer/_blazor?id={connectionToken}",
+      "headers": { "Origin": "http://127.0.0.1:5300", "Connection": "Upgrade", "Upgrade": "websocket", "Sec-WebSocket-Version": "13", "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ==" },
+      "status": [101]
+    },
+    {
+      "id": "foreign-upgrade", "method": "GET", "path": "/$explorer/_blazor?id={connectionToken}",
+      "headers": { "Origin": "http://127.0.0.1:5301", "Connection": "Upgrade", "Upgrade": "websocket", "Sec-WebSocket-Version": "13", "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ==" },
+      "status": [403]
+    },
+    {
+      "id": "originless-upgrade", "method": "GET", "path": "/$explorer/_blazor?id={connectionToken}",
+      "headers": { "Connection": "Upgrade", "Upgrade": "websocket", "Sec-WebSocket-Version": "13", "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ==" },
+      "status": [400, 403]
+    }
+  ],
+  "docker": [
+    { "id": "mapped", "method": "POST", "path": "/$explorer/_blazor/negotiate?negotiateVersion=1", "headers": { "Host": "127.0.0.1:15300", "Origin": "http://127.0.0.1:15300" }, "status": [200] },
+    { "id": "internal-port", "method": "POST", "path": "/$explorer/_blazor/negotiate?negotiateVersion=1", "headers": { "Host": "127.0.0.1:15300", "Origin": "http://127.0.0.1:5300" }, "status": [403] }
+  ],
+  "aspire": [
+    { "id": "resource", "method": "GET", "path": "/$explorer/", "headers": { "Host": "localhost:15401" }, "status": [200] },
+    { "id": "dashboard", "method": "POST", "path": "/$explorer/_blazor/negotiate?negotiateVersion=1", "headers": { "Host": "localhost:15401", "Origin": "https://localhost:17100" }, "status": [403] },
+    { "id": "sibling", "method": "GET", "path": "/$explorer/api/v1/namespace", "headers": { "Host": "localhost:15402", "Origin": "http://localhost:15402" }, "status": [400, 403, 421] }
+  ]
+}

@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <PackageReference Include="Aspire.Azure.Messaging.ServiceBus" Version="17.0.2" />
+    <PackageReference Include="Azure.Messaging.ServiceBus" Version="7.21.0" />
+    <Compile Include="../Orders.cs" />
+  </ItemGroup>
+</Project>

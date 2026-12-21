@@ -11,6 +11,8 @@ dotnet test -c Release
 dotnet run --project src/ServiceBusLite
 ```
 
+Open [Explorer](http://127.0.0.1:5300/$explorer/) and select **Entities → orders** to inspect messages without consuming them. The read-only UI uses the administration port and works offline. Set `SERVICEBUSLITE_UI_ENABLED=false` to disable it. Container binds require [explicit opt-in](docs/docker.md).
+
 Connect with `Endpoint=sb://localhost;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;`. See [tested scenarios](docs/compatibility.md) and the [MVP backlog](../../issues/21) for the distinction between working features and targets.
 
 With no configuration file, startup creates the `orders` queue. Set `SERVICEBUSLITE_CONFIG_PATH` to a file like [samples/Config.json](samples/Config.json) to declare queues, topics and subscriptions. Startup validates the file and adds missing queues in one transaction; existing queue definitions take precedence. Topics and subscriptions are loaded from the file at every startup and support [correlation and SQL rules](docs/filters.md).
@@ -39,7 +41,7 @@ The official Azure Service Bus emulator is a useful development tool, but it imp
 - partitioned entities
 - JMS
 - AMQP over WebSockets
-- Microsoft Entra ID / RBAC, virtual network, portal UI
+- Microsoft Entra ID / RBAC, virtual network, managing remote Azure namespaces
 - management-plane Azure Resource Manager integration
 
 See [docs/scope.md](docs/scope.md) for the detailed feature matrix.
@@ -51,6 +53,9 @@ See [docs/scope.md](docs/scope.md) for the detailed feature matrix.
 - [docs/message-lifecycle.md](docs/message-lifecycle.md) — delivery, settlement and recovery contract
 - [docs/compatibility.md](docs/compatibility.md) — SDK compatibility targets and how we verify them
 - [docs/roadmap.md](docs/roadmap.md) — milestones and exit criteria
+- [docs/management-ui.md](docs/management-ui.md) — local Explorer, diagnostics and Aspire hosting: scope and implementation status
+- [Aspire hosting](src/ServiceBusLite.Aspire.Hosting/README.md) — start a local broker from a .NET 11 AppHost using Aspire 17
+- [Aspire orders sample](samples/Aspire/README.md) — send, complete and dead-letter orders with the official .NET SDK
 - [docs/docker.md](docs/docker.md) — build and run the non-root container
 
 ## How we work

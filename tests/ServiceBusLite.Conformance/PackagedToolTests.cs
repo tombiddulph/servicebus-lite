@@ -1,0 +1,245 @@
+using System.Diagnostics;
+using System.Net;
+using System.Net.Sockets;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using Azure.Messaging.ServiceBus;
+using Azure.Messaging.ServiceBus.Administration;
+using Xunit;
+
+namespace ServiceBusLite.Conformance;
+
+public sealed class PackagedToolTests
+{
+    [Fact]
+    public async Task Installed_tool_validates_settings_and_runs_independent_brokers_across_restart()
+    {
+        var directory = Directory.CreateTempSubdirectory("servicebus lite ");
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(50));
+        var ct = timeout.Token;
+        try
+        {
+            var tool = await InstallAsync(directory, ct);
+            var (amqp, adminPort, otherAmqp, otherAdminPort) = FreePorts();
+            await CheckFailure("SERVICEBUSLITE_AMQP_PORT", "0", "1 to 65535");
+            await CheckFailure("SERVICEBUSLITE_ADMIN_PORT", "65536", "1 to 65535");
+            await CheckFailure("SERVICEBUSLITE_UI_ENABLED", "secret", "true or false");
+            await CheckFailure("SERVICEBUSLITE_AMQP_PORT", "secret", "1 to 65535");
+            await CheckFailure("SERVICEBUSLITE_AMQP_PORT", adminPort.ToString(), "different");
+            await CheckFailure("SERVICEBUSLITE_CONFIG_PATH", "secret.json", "readable");
+            await CheckFailure("SERVICEBUSLITE_METADATA_PATH", "secret/missing.db", "writable");
+
+            const string database = "first broker.db";
+            var first = Broker(tool, directory.FullName, amqp, adminPort);
+            first.Environment["SERVICEBUSLITE_METADATA_PATH"] = database;
+            var second = Broker(tool, directory.FullName, otherAmqp, otherAdminPort);
+            second.Environment["SERVICEBUSLITE_UI_ENABLED"] = "false";
+            File.Copy(Path.Combine(AppContext.BaseDirectory, "Config.json"), Path.Combine(directory.FullName, "test config.json"));
+            second.Environment["SERVICEBUSLITE_CONFIG_PATH"] = "test config.json";
+            using var other = new Child(second);
+            await other.WaitForHealthAsync(otherAdminPort, ct);
+            using var http = new HttpClient();
+            using var disabled = await http.GetAsync($"http://127.0.0.1:{otherAdminPort}/$explorer/", ct);
+            Assert.Equal(HttpStatusCode.NotFound, disabled.StatusCode);
+            var otherAdmin = new ServiceBusAdministrationClient(ConnectionString(otherAdminPort));
+            Assert.True((await otherAdmin.TopicExistsAsync("events", ct)).Value);
+            using (var original = new Child(first))
+            {
+                await original.WaitForHealthAsync(adminPort, ct);
+                var explorer = new Uri($"http://127.0.0.1:{adminPort}/$explorer/");
+                var html = await http.GetStringAsync(explorer, ct);
+                var script = System.Text.RegularExpressions.Regex.Match(html, "src=\"([^\"]*blazor\\.web[^\"]*\\.js)\"");
+                Assert.True(script.Success);
+                using var asset = await http.GetAsync(new Uri(explorer, script.Groups[1].Value), ct);
+                asset.EnsureSuccessStatusCode();
+                Assert.Contains("javascript", asset.Content.Headers.ContentType?.MediaType);
+                var admin = new ServiceBusAdministrationClient(ConnectionString(adminPort));
+                await admin.CreateQueueAsync("durable", ct);
+                Assert.False((await otherAdmin.QueueExistsAsync("durable", ct)).Value);
+                await SendAsync(amqp, "durable", "before restart", ct);
+                await SendAsync(otherAmqp, "orders", "other broker", ct);
+                await original.StopAsync(ct);
+            }
+            using (File.Open(Path.Combine(directory.FullName, database), FileMode.Open, FileAccess.ReadWrite, FileShare.None)) { }
+            using var restarted = new Child(first);
+            await restarted.WaitForHealthAsync(adminPort, ct);
+            await ReceiveAsync(amqp, "durable", "before restart", ct);
+            await ReceiveAsync(otherAmqp, "orders", "other broker", ct);
+            await restarted.StopAsync(ct);
+            await other.StopAsync(ct);
+
+            async Task CheckFailure(string variable, string value, string hint)
+            {
+                var start = Broker(tool, directory.FullName, amqp, adminPort);
+                start.Environment[variable] = value;
+                using var child = new Child(start);
+                var (output, error) = await child.WaitForExitAsync(1, ct);
+                Assert.Contains(variable, error);
+                Assert.Contains(hint, error);
+                Assert.DoesNotContain("secret", output + error);
+            }
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    private static async Task<string> InstallAsync(DirectoryInfo directory, CancellationToken ct, [CallerFilePath] string source = "")
+    {
+        var root = Path.GetFullPath("../..", Path.GetDirectoryName(source)!);
+        var feed = directory.CreateSubdirectory("feed").FullName;
+        // The test project's restore has already populated the NuGet cache. Keep the pack offline.
+        var pack = new ProcessStartInfo("dotnet")
+        {
+            WorkingDirectory = root,
+            ArgumentList = { "pack", "src/ServiceBusLite/ServiceBusLite.csproj", "-c", "Release", "-o", feed,
+                "--disable-build-servers", "--artifacts-path", Path.Combine(directory.FullName, "artifacts"), $"-p:RestoreSources={feed}" }
+        };
+        using (var build = new Child(pack))
+            await build.WaitForExitAsync(0, ct);
+
+        var install = new ProcessStartInfo("dotnet")
+        {
+            WorkingDirectory = directory.FullName,
+            ArgumentList = { "tool", "install", "ServiceBusLite", "--prerelease", "--source", feed, "--tool-path", "tools" },
+            Environment =
+            {
+                ["DOTNET_CLI_HOME"] = directory.FullName,
+                ["DOTNET_GENERATE_ASPNET_CERTIFICATE"] = "false",
+                ["NUGET_PACKAGES"] = Path.Combine(directory.FullName, "packages")
+            }
+        };
+        using var installer = new Child(install);
+        await installer.WaitForExitAsync(0, ct);
+        return Path.Combine(directory.FullName, "tools", OperatingSystem.IsWindows() ? "servicebus-lite.exe" : "servicebus-lite");
+    }
+
+    private static (int, int, int, int) FreePorts()
+    {
+        using var a = new TcpListener(IPAddress.Loopback, 0);
+        using var b = new TcpListener(IPAddress.Loopback, 0);
+        using var c = new TcpListener(IPAddress.Loopback, 0);
+        using var d = new TcpListener(IPAddress.Loopback, 0);
+        return (Reserve(a), Reserve(b), Reserve(c), Reserve(d));
+
+        static int Reserve(TcpListener listener)
+        {
+            listener.Start();
+            return ((IPEndPoint)listener.LocalEndpoint).Port;
+        }
+    }
+
+    private static ProcessStartInfo Broker(string tool, string directory, int amqp, int admin)
+    {
+        var start = new ProcessStartInfo(tool) { WorkingDirectory = directory };
+        if (OperatingSystem.IsWindows())
+            start.CreateNewProcessGroup = true;
+        foreach (var key in start.Environment.Keys.Where(k => k.StartsWith("SERVICEBUSLITE_", StringComparison.OrdinalIgnoreCase)).ToArray())
+            start.Environment.Remove(key);
+        start.Environment["SERVICEBUSLITE_AMQP_PORT"] = amqp.ToString();
+        start.Environment["SERVICEBUSLITE_ADMIN_PORT"] = admin.ToString();
+        return start;
+    }
+
+    private static string ConnectionString(int port) =>
+        $"Endpoint=sb://127.0.0.1:{port};SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;";
+
+    private static async Task SendAsync(int port, string queue, string body, CancellationToken ct)
+    {
+        await using var client = new ServiceBusClient(ConnectionString(port));
+        await using var sender = client.CreateSender(queue);
+        await sender.SendMessageAsync(new ServiceBusMessage(body), ct);
+    }
+
+    private static async Task ReceiveAsync(int port, string queue, string body, CancellationToken ct)
+    {
+        await using var client = new ServiceBusClient(ConnectionString(port));
+        await using var receiver = client.CreateReceiver(queue);
+        var message = await receiver.ReceiveMessageAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.NotNull(message);
+        Assert.Equal(body, message.Body.ToString());
+        await receiver.CompleteMessageAsync(message, ct);
+    }
+
+    private sealed class Child : IDisposable
+    {
+        private readonly Process _process;
+        private readonly Task<string> _output;
+        private readonly Task<string> _error;
+
+        public Child(ProcessStartInfo start)
+        {
+            start.RedirectStandardOutput = start.RedirectStandardError = true;
+            _process = Process.Start(start)!;
+            _output = _process.StandardOutput.ReadToEndAsync();
+            _error = _process.StandardError.ReadToEndAsync();
+        }
+
+        public async Task<(string Output, string Error)> WaitForExitAsync(int expected, CancellationToken ct)
+        {
+            await _process.WaitForExitAsync(ct);
+            var output = await _output.WaitAsync(ct);
+            var error = await _error.WaitAsync(ct);
+            Assert.True(_process.ExitCode == expected, output + error);
+            return (output, error);
+        }
+
+        public async Task WaitForHealthAsync(int port, CancellationToken ct)
+        {
+            using var http = new HttpClient();
+            while (!_process.HasExited)
+            {
+                try
+                {
+                    using var response = await http.GetAsync($"http://127.0.0.1:{port}/health", ct);
+                    if (response.StatusCode == HttpStatusCode.OK)
+                    {
+                        Assert.Contains("\"ready\":true", await response.Content.ReadAsStringAsync(ct));
+                        return;
+                    }
+                    Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
+                }
+                catch (HttpRequestException ex) when (ex.InnerException is SocketException) { }
+                await Task.Delay(100, ct);
+            }
+            Assert.Fail(await _output.WaitAsync(ct) + await _error.WaitAsync(ct));
+        }
+
+        public async Task StopAsync(CancellationToken ct)
+        {
+            Assert.False(_process.HasExited);
+            if (OperatingSystem.IsWindows())
+            {
+                // CTRL_BREAK targets only this process group. Headless Windows runners may have no console.
+                if (!GenerateConsoleCtrlEvent(1, _process.Id))
+                {
+                    _process.Kill();
+                    await _process.WaitForExitAsync(ct);
+                    return;
+                }
+            }
+            else
+            {
+                Assert.Equal(0, Kill(_process.Id, 15)); // SIGTERM
+            }
+            await WaitForExitAsync(0, ct);
+        }
+
+        [DllImport("kernel32.dll")]
+        private static extern bool GenerateConsoleCtrlEvent(int ctrlEvent, int processGroup);
+
+        [DllImport("libc", EntryPoint = "kill")]
+        private static extern int Kill(int processId, int signal);
+
+        public void Dispose()
+        {
+            if (!_process.HasExited)
+            {
+                _process.Kill(entireProcessTree: true);
+                _process.WaitForExit();
+            }
+            _process.Dispose();
+        }
+    }
+}

@@ -1,0 +1,59 @@
+@page "/"
+@inject IManagementReader Reader
+
+<div class="heading">
+    <h1>Namespace overview</h1>
+    <button type="button" @onclick="RefreshAsync" disabled="@(loading || !RendererInfo.IsInteractive)">Refresh</button>
+</div>
+<section aria-label="Broker information" aria-busy="@loading">
+    <h2>Local broker</h2>
+    <p role="status">
+        @if (loading)
+        {
+            <text>Checking broker…</text>
+        }
+        else if (broker is null)
+        {
+            <text>Broker information unavailable. Try refreshing.</text>
+        }
+        else
+        {
+            <span class="@(broker.Ready ? "ready" : null)">@(broker.Ready ? "Ready" : "Not ready")</span>
+            <small>Checked @checkedAt.ToString("HH:mm:ss") UTC</small>
+        }
+    </p>
+    @if (broker is not null)
+    {
+        <dl>
+            <div><dt>Storage</dt><dd>@broker.StorageMode</dd></div>
+            <div><dt>Version</dt><dd>@broker.Version</dd></div>
+            <div><dt>Started</dt><dd>@broker.StartedAt.UtcDateTime.ToString("yyyy-MM-dd HH:mm:ss") UTC</dd></div>
+        </dl>
+    }
+</section>
+
+@code {
+    private BrokerSummary? broker;
+    private DateTime checkedAt;
+    private bool loading;
+
+    protected override Task OnInitializedAsync() => RefreshAsync();
+
+    private async Task RefreshAsync()
+    {
+        loading = true;
+        try
+        {
+            broker = await Reader.GetBrokerAsync(CancellationToken.None);
+            checkedAt = DateTime.UtcNow;
+        }
+        catch (ManagementException)
+        {
+            broker = null;
+        }
+        finally
+        {
+            loading = false;
+        }
+    }
+}

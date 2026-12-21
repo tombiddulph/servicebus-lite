@@ -173,7 +173,7 @@ internal sealed class QueueManagement(MessageQueue queue, bool scheduleOnly = fa
             var ttl = !scheduleOnly && decoded.Header is { Ttl: > 0 and < uint.MaxValue } header
                 ? TimeSpan.FromMilliseconds(header.Ttl)
                 : (TimeSpan?)null;
-            pending.Add((queue, new BrokerMessage { Payload = payload, TimeToLive = ttl }, scheduledFor));
+            pending.Add((queue, AmqpHost.StoredEnvelope(decoded, payload, ttl), scheduledFor));
         }
 
         return new Map { ["sequence-numbers"] = MessageQueue.EnqueueBatch(pending) };

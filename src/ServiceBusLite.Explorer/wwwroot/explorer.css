@@ -1,0 +1,47 @@
+:root { font: 100%/1.5 system-ui, sans-serif; color: #162a3a; background: #f4f7fa; }
+body, h1, h2, dl, dd { margin: 0; }
+a { color: #075da5; }
+:focus-visible { outline: 3px solid #0786d1; outline-offset: 3px; }
+.skip { position: absolute; top: -5rem; }
+.skip:focus { top: .5rem; left: .5rem; }
+header, .heading, nav, dl { display: flex; align-items: center; flex-wrap: wrap; gap: 1rem; }
+header, .heading { justify-content: space-between; }
+header, aside { padding-inline: max(5%, (100% - 68rem) / 2); }
+header { background: #122d45; color: white; padding-block: .75rem; }
+header strong { font-size: 1.15rem; }
+header span { color: #a3dfff; font-weight: 400; }
+nav a { padding: .5rem; color: white; text-decoration: none; border-bottom: 3px solid transparent; }
+nav a:hover, nav a.active { border-color: #7cd3ff; }
+aside { padding-block: .6rem; color: #673a00; background: #fff1cf; font-size: .9rem; }
+main { width: min(90%, 68rem); margin: 2rem auto; overflow-wrap: anywhere; }
+h1 { font-size: clamp(1.5rem, 4vw, 2rem); }
+h2 { font-size: 1.2rem; }
+button { font: inherit; cursor: pointer; border: 0; border-radius: .35rem; padding: .55rem 1rem; background: #075da5; color: white; }
+button:hover { background: #084a81; }
+button:disabled { opacity: .7; cursor: wait; }
+section, dialog, #blazor-error-ui { background: white; color: inherit; padding: 1.25rem; border: 1px solid #ced9e3; border-radius: .6rem; }
+section { margin-top: 1.25rem; }
+section > :last-child { margin-bottom: 0; }
+.ready { color: #006945; font-weight: 600; }
+small, dt { color: #506374; }
+small { margin-inline-start: .6rem; }
+dl { border-top: 1px solid #dae2ea; padding-top: 1rem; }
+dl div { flex: 1 1 13rem; }
+dd { font-weight: 600; }
+dialog::backdrop { background: #122d4580; }
+#blazor-error-ui { display: none; position: fixed; inset: auto 1rem 1rem; }
+.browser { display: grid; grid-template-columns: 15rem minmax(0, 1fr); gap: 1.25rem; }
+.directory { margin-top: 1.25rem; }
+.directory input { display: block; box-sizing: border-box; width: 100%; padding: .5rem; font: inherit; }
+.directory section { margin-top: .7rem; padding: .75rem; }
+.directory h2 { font-size: 1rem; margin-bottom: .35rem; }
+.entity-link { display: block; padding: .4rem; }
+.entity-link:hover, .entity-link[aria-current] { background: #e2f1fd; }
+.entity-link[aria-current] { font-weight: 600; }
+.directory .pager { display: flex; justify-content: space-between; margin-top: .5rem; }
+.directory button { padding: .35rem .6rem; font-size: .9rem; }
+.counts { margin: .75rem 0; gap: .5rem; }
+.counts div { flex: 1 0 5rem; }
+.counts dd { font-size: 1.3rem; }
+.entity-view small { margin: 0; }
+@media (max-width: 48rem) { .browser { grid-template-columns: minmax(0, 1fr); gap: 0; } }

@@ -4,7 +4,7 @@ using ServiceBusLite.Broker.Filters;
 
 namespace ServiceBusLite.Broker.Routing;
 
-public sealed class SubscriptionRouter
+public sealed partial class SubscriptionRouter
 {
     private readonly object _rulesGate = new();
     private readonly List<Rule> _rules = [Rule.Default];
@@ -73,6 +73,12 @@ public sealed class SubscriptionRouter
     public IReadOnlyList<RoutedMessage> Route(
         IReadOnlyDictionary<string, object?> systemProperties,
         IReadOnlyDictionary<string, object?> applicationProperties)
+        => RouteCore(systemProperties, applicationProperties, null);
+
+    private IReadOnlyList<RoutedMessage> RouteCore(
+        IReadOnlyDictionary<string, object?> systemProperties,
+        IReadOnlyDictionary<string, object?> applicationProperties,
+        Action<Rule, int?, RoutedMessage?>? evaluated)
     {
         ArgumentNullException.ThrowIfNull(systemProperties);
         ArgumentNullException.ThrowIfNull(applicationProperties);
@@ -82,24 +88,29 @@ public sealed class SubscriptionRouter
             rules = _rules.ToArray();
 
         var routed = new List<RoutedMessage>();
-        var actionlessRuleMatched = false;
+        int actionlessIndex = -1;
         foreach (var rule in rules)
         {
             if (!rule.Filter(systemProperties, applicationProperties))
+            {
+                evaluated?.Invoke(rule, null, null);
                 continue;
+            }
             if (rule.Action is null)
             {
-                if (!actionlessRuleMatched)
+                if (actionlessIndex < 0)
                 {
+                    actionlessIndex = routed.Count;
                     routed.Add(Copy(systemProperties, applicationProperties));
-                    actionlessRuleMatched = true;
                 }
+                evaluated?.Invoke(rule, actionlessIndex, routed[actionlessIndex]);
                 continue;
             }
 
             var copy = Copy(systemProperties, applicationProperties);
             rule.Action(copy.SystemProperties, copy.ApplicationProperties);
             routed.Add(copy);
+            evaluated?.Invoke(rule, routed.Count - 1, copy);
         }
         return routed;
     }

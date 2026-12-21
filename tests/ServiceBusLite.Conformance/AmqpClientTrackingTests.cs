@@ -1,0 +1,178 @@
+using System.Net;
+using System.Net.Sockets;
+using System.Text.Json;
+using Amqp;
+using Amqp.Handler;
+using Amqp.Sasl;
+using Azure.Messaging.ServiceBus;
+using ServiceBusLite.Diagnostics;
+using Xunit;
+
+namespace ServiceBusLite.Conformance;
+
+public sealed class AmqpClientTrackingTests
+{
+    private static readonly TimeSpan Wait = TimeSpan.FromSeconds(5);
+
+    [Fact]
+    public async Task Sdk_receivers_are_distinct_and_failed_or_closed_links_are_absent()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var ct = timeout.Token;
+        var port = FreePort();
+        using var host = new AmqpHost(port);
+        host.Start();
+        await using (var client = new ServiceBusClient(
+            $"Endpoint=sb://127.0.0.1:{port};SharedAccessKeyName=private-key-name;SharedAccessKey=secret-key;UseDevelopmentEmulator=true;",
+            new ServiceBusClientOptions { RetryOptions = { MaxRetries = 0, TryTimeout = Wait } }))
+        {
+            await using var sender = client.CreateSender("orders");
+            await using var first = client.CreateReceiver("orders");
+            await using var second = client.CreateReceiver("orders");
+            await sender.SendMessageAsync(new ServiceBusMessage("private-body"), ct);
+            var one = await first.ReceiveMessageAsync(Wait, ct);
+            Assert.NotNull(one);
+            var firstId = Assert.Single(host.GetAmqpSnapshot().Links, l => l.Role == "Receiver").Id;
+            await sender.SendMessageAsync(new ServiceBusMessage("second"), ct);
+            var two = await second.ReceiveMessageAsync(Wait, ct);
+            Assert.NotNull(two);
+
+            await using var missing = client.CreateReceiver("missing");
+            var failure = await Assert.ThrowsAsync<ServiceBusException>(() => missing.ReceiveMessageAsync(Wait, ct));
+            Assert.Equal(ServiceBusFailureReason.MessagingEntityNotFound, failure.Reason);
+            await second.PeekMessageAsync(cancellationToken: ct);
+
+            var snapshot = host.GetAmqpSnapshot();
+            Assert.False(snapshot.IsTruncated);
+            var connection = Assert.Single(snapshot.Connections);
+            Assert.StartsWith("127.0.0.1:", connection.RemoteEndpoint);
+            Assert.All(snapshot.Sessions, s => Assert.Equal(connection.Id, s.ConnectionId));
+            static (string Role, string? Path, long Count) Activity(AmqpLinkSnapshot l) =>
+                (l.Role, l.EntityPath, l.DeliveryCount);
+            Assert.Equal(AmqpSnapshotExamples.Orders.Links.Select(Activity).Order(),
+                snapshot.Links.Select(Activity).Order());
+            Assert.All(snapshot.Links, link =>
+            {
+                Assert.Contains(snapshot.Sessions, s => s.Id == link.AmqpSessionId);
+                Assert.True(link.LastActivityUtc >= link.StartedUtc);
+                Assert.Null(link.Credit);
+                Assert.Null(link.UnsettledCount);
+            });
+            var json = JsonSerializer.Serialize(snapshot);
+            foreach (var secret in new[] { "private-body", "private-key-name", "secret-key", "$cbs",
+                "SharedAccessSignature", one.LockToken, two.LockToken, Convert.ToHexString(Guid.Parse(one.LockToken).ToByteArray()) })
+                Assert.DoesNotContain(secret, json, StringComparison.OrdinalIgnoreCase);
+
+            await first.CompleteMessageAsync(one, ct);
+            await second.CompleteMessageAsync(two, ct);
+            await first.CloseAsync(ct);
+            await Until(host, s => s.Links.Count == 2, ct);
+            await using var reopened = client.CreateReceiver("orders");
+            await sender.SendMessageAsync(new ServiceBusMessage("third"), ct);
+            var three = await reopened.ReceiveMessageAsync(Wait, ct);
+            Assert.NotNull(three);
+            await reopened.CompleteMessageAsync(three, ct);
+            var current = host.GetAmqpSnapshot();
+            Assert.Equal(2, current.Links.Count(l => l.Role == "Receiver"));
+            Assert.DoesNotContain(current.Links, l => l.Id == firstId);
+            Assert.Equal(json, JsonSerializer.Serialize(snapshot));
+        }
+        await Until(host, Empty, ct);
+    }
+
+    [Fact]
+    public async Task Links_beyond_the_snapshot_limit_can_send_and_session_close_clears_the_overflow()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var ct = timeout.Token;
+        var port = FreePort();
+        using var host = new AmqpHost(port);
+        host.Start();
+        var factory = new ConnectionFactory { SASL = { Profile = SaslProfile.Anonymous } };
+        var connection = await factory.CreateAsync(new Address($"amqp://127.0.0.1:{port}"), ct);
+        try
+        {
+            var session = new Session(connection);
+            for (int i = 0; i < AmqpClientTracker.CapacityPerKind; i++)
+                _ = new SenderLink(session, $"sender-{i}", "orders");
+            var extraSession = new Session(connection);
+            var extra = new SenderLink(extraSession, "overflow", "orders");
+            using var message = new Message("still accepted");
+            await extra.SendAsync(message, Wait).WaitAsync(ct);
+            var snapshot = host.GetAmqpSnapshot();
+            Assert.True(snapshot.IsTruncated);
+            Assert.Equal(AmqpClientTracker.CapacityPerKind, snapshot.Links.Count);
+            await extraSession.CloseAsync(Wait);
+            await Until(host, s => !s.IsTruncated && s.Sessions.Count == 1, ct);
+            await session.CloseAsync(Wait);
+            await Until(host, s => s.Sessions.Count == 0 && s.Links.Count == 0, ct);
+        }
+        finally
+        {
+            await connection.CloseAsync(Wait);
+        }
+        await Until(host, Empty, ct);
+    }
+
+    [Fact]
+    public async Task Abrupt_disconnect_and_reconnect_with_the_same_client_and_link_names_leave_no_stale_entries()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var ct = timeout.Token;
+        var port = FreePort();
+        using var host = new AmqpHost(port);
+        host.Start();
+        var factory = new ConnectionFactory
+        {
+            SASL = { Profile = SaslProfile.Anonymous },
+            AMQP = { ContainerId = "private-client" }
+        };
+        long? previous = null;
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            var transport = new ClientTransport();
+            var connection = await factory.CreateAsync(new Address($"amqp://127.0.0.1:{port}"), ct, transport);
+            using var socket = Assert.IsType<Socket>(transport.Socket);
+            var session = new Session(connection);
+            var receiver = new ReceiverLink(session, "private-link", "amqp://user:private-password@localhost/orders?sig=private-token");
+            receiver.SetCredit(1, autoRestore: false);
+            var snapshot = await Until(host, s => s.Links.Count == 1, ct);
+            var client = Assert.Single(snapshot.Connections);
+            Assert.NotEqual(previous, client.Id);
+            previous = client.Id;
+            Assert.NotNull(client.ContainerIdHash);
+            Assert.Equal("ORDERS", Assert.Single(snapshot.Links).EntityPath);
+            Assert.DoesNotContain("private", JsonSerializer.Serialize(snapshot), StringComparison.OrdinalIgnoreCase);
+            socket.Dispose();
+            await Until(host, Empty, ct);
+        }
+    }
+
+    private sealed class ClientTransport : IHandler
+    {
+        public Socket? Socket { get; private set; }
+        public bool CanHandle(EventId id) => id == EventId.SocketConnect;
+        public void Handle(Event e) => Socket = (Socket)e.Context;
+    }
+
+    private static bool Empty(AmqpSnapshot s) =>
+        !s.IsTruncated && s.Connections.Count == 0 && s.Sessions.Count == 0 && s.Links.Count == 0;
+
+    private static async Task<AmqpSnapshot> Until(AmqpHost host, Func<AmqpSnapshot, bool> ready, CancellationToken ct)
+    {
+        var snapshot = host.GetAmqpSnapshot();
+        while (!ready(snapshot))
+        {
+            await Task.Delay(10, ct);
+            snapshot = host.GetAmqpSnapshot();
+        }
+        return snapshot;
+    }
+
+    private static int FreePort()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        return ((IPEndPoint)listener.LocalEndpoint).Port;
+    }
+}

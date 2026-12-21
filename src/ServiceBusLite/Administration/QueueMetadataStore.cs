@@ -421,14 +421,15 @@ public sealed class QueueMetadataStore : IDisposable
     public bool TryRemove(string name)
     {
         lock (_gate)
-        {
-            var removed = RemoveLiveQueue is { } remove
-                ? remove(name, DeleteMetadataAndMessages)
-                : DeleteMetadataAndMessages();
-            if (removed)
-                Removed?.Invoke(name);
-            return removed;
-        }
+            lock (QueueSync)
+            {
+                var removed = RemoveLiveQueue is { } remove
+                    ? remove(name, DeleteMetadataAndMessages)
+                    : DeleteMetadataAndMessages();
+                if (removed)
+                    Removed?.Invoke(name);
+                return removed;
+            }
 
         bool DeleteMetadataAndMessages()
         {

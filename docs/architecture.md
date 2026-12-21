@@ -48,6 +48,19 @@ Client SDKs (AMQP 1.0, TCP 5672)
 - **Store** — pluggable persistence. In-memory for tests, SQLite for durability across restarts.
 - **Admin** — Kestrel in the same process serves HTTP entity administration and health checks. Both protocols and the `Config.json` loader share the broker's entity state.
 
+## Local management and Aspire (post-MVP)
+
+The [management specification](management-ui.md) tracks implementation separately from SDK compatibility.
+`ServiceBusLite.Management` defines the read contracts. It has no project dependencies.
+`AmqpHost.CreateManagementReader()` resolves the live entities and takes bounded snapshots.
+The offline `ServiceBusLite.Explorer` Razor library consumes the reader directly. The planned
+JSON API will use the same reader. Keep HTTP, AMQP decoding and SQLite types out of the contracts.
+Queue state transitions, synchronization and commit boundaries stay in the broker.
+
+Aspire hosting belongs in a separate AppHost package. It starts the broker as a resource and
+supplies connection information to applications using the official SDKs. The standalone
+executable must start without Aspire, an internet connection or a telemetry collector.
+
 ## Local safety and overload
 
 Bind both listeners to loopback by default. External binding requires explicit opt-in and a warning: development authentication accepts placeholder credentials. Publish container ports on the host's loopback interface. Never log credentials, CBS tokens or message bodies by default.

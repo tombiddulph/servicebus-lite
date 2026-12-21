@@ -10,6 +10,7 @@ using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Hosting;
+using ServiceBusLite.Management;
 
 namespace ServiceBusLite.Administration;
 
@@ -38,19 +39,34 @@ public sealed class QueueAdministrationServer : IAsyncDisposable
         CancellationToken cancellationToken = default,
         int port = 0,
         Func<bool>? isReady = null,
-        bool listenOnAllInterfaces = false)
+        bool listenOnAllInterfaces = false,
+        IManagementReader? reader = null,
+        string? adminAlias = null)
     {
         var ownsStore = store is null;
         store ??= new QueueMetadataStore();
-        var builder = WebApplication.CreateSlimBuilder();
+        var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions
+        {
+            ApplicationName = typeof(QueueAdministrationServer).Assembly.GetName().Name,
+            ContentRootPath = AppContext.BaseDirectory
+        });
         // Never pick up additional unauthenticated listeners from Kestrel configuration.
         builder.Configuration.Sources.Clear();
+        // Hosting diagnostics include the SignalR connection token in request URLs.
+        builder.Logging.AddFilter("Microsoft.AspNetCore.Hosting.Diagnostics", LogLevel.Warning);
         builder.WebHost.ConfigureKestrel(options =>
         {
             options.Limits.MaxRequestBodySize = 256 * 1024;
             options.Listen(listenOnAllInterfaces ? IPAddress.Any : IPAddress.Loopback, port);
         });
+        if (reader is not null)
+            builder.AddExplorer(reader);
+
         var app = builder.Build();
+        app.UseAdministrationBoundary(listenOnAllInterfaces, reader is not null, adminAlias);
+        if (reader is not null)
+            app.MapExplorer();
+        app.UseRouting();
         app.MapGet("/health", () =>
         {
             var ready = isReady?.Invoke() == true;

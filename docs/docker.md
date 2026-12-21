@@ -2,21 +2,32 @@
 
 To run without Docker, [build and install the .NET tool](dotnet-tool.md).
 
-Build from the repository root:
+## Build and run
+
+Build the preview from the repository root. There is no public image yet.
+The local image name is `servicebus-lite:<PackageVersion>`. The Dockerfile pins
+both .NET base images by digest and sets `org.opencontainers.image.source` to the
+repository URL and `org.opencontainers.image.version` to the package version.
 
 ```sh
-docker build -t servicebus-lite:local .
+image=${SERVICEBUSLITE_IMAGE:-servicebus-lite:0.1.0-preview.1}
+docker build -t "$image" .
 ```
+
+For a development build, set `SERVICEBUSLITE_IMAGE=servicebus-lite:local` before
+the snippet. This shell override matches the Aspire AppHost's local default.
+To use the versioned build in Aspire, call
+`builder.AddServiceBusLite("messaging").WithImage("servicebus-lite", "0.1.0-preview.1")`.
 
 Listeners remain loopback-only by default, including in the native executable. Set
 `SERVICEBUSLITE_CONTAINER_BIND=true` explicitly in a container to bind AMQP and HTTP to
 `0.0.0.0` inside its network namespace. Publish both ports to host loopback only:
 
 ```sh
-docker run --rm --name servicebus-lite \
+docker run --rm --pull=never --name servicebus-lite \
   -e SERVICEBUSLITE_CONTAINER_BIND=true \
   -p 127.0.0.1:15672:5672 -p 127.0.0.1:15300:5300 \
-  servicebus-lite:local
+  "$image"
 ```
 
 Do not publish these unauthenticated development listeners on a public interface. Credentials
@@ -25,24 +36,58 @@ are accepted without validation and traffic is plaintext; use synthetic data onl
 Check readiness with `curl http://127.0.0.1:15300/health`. It returns
 `{"ready":true}` with HTTP 200 after AMQP is ready, or HTTP 503 before then.
 
-The sample queue config can be mounted read-only and loaded by setting
-`SERVICEBUSLITE_CONFIG_PATH` to its container path:
+Explorer defaults to off on this bind. To inspect messages, add
+`-e SERVICEBUSLITE_UI_ENABLED=true` before the image argument and open
+`http://127.0.0.1:15300/$explorer/` in a browser with WebSockets enabled.
+Keep the network private. Host and Origin checks do not authenticate callers.
+
+For SDK administration from another container, set `SERVICEBUSLITE_ADMIN_ALIAS`
+to the broker's exact container DNS name. For example, `messaging` allows
+SDK requests addressed to `messaging:5300` on the internal network. The Aspire
+resource sets this automatically. This alias cannot be used to open Explorer.
+
+## Persist messages across replacements
+
+By default, each process starts with fresh in-memory storage. Stop the first
+example and run this one to load the read-only sample configuration and store
+SDK-created entities, rules and messages in SQLite:
 
 ```sh
-docker run --rm \
+docker run --rm --pull=never \
   -e SERVICEBUSLITE_CONTAINER_BIND=true \
   -e SERVICEBUSLITE_CONFIG_PATH=/app/Config.json \
+  -e SERVICEBUSLITE_METADATA_PATH=/data/broker.db \
   -v "$PWD/samples/Config.json:/app/Config.json:ro" \
+  -v servicebus-lite-data:/data \
   -p 127.0.0.1:15672:5672 -p 127.0.0.1:15300:5300 \
-  servicebus-lite:local
+  "$image"
 ```
 
-The sample config seeds the `orders` queue with `MaxDeliveryCount` set to 3. SDK-created entities,
-rules, and messages are in memory unless `SERVICEBUSLITE_METADATA_PATH` points to a SQLite file.
-Persist it on a writable volume, e.g.
-`-v servicebus-lite-data:/data -e SERVICEBUSLITE_METADATA_PATH=/data/broker.db`.
-Use one running emulator per database, and mount the same configuration on restart to
-recover configured subscription messages.
+The sample seeds `orders` with `MaxDeliveryCount` set to 3. Stop and repeat the
+command to recover messages. Reuse the same configuration for configured
+subscriptions and keep the database and WAL files together on the named volume.
+Run only one emulator per database.
+
+The process runs as the .NET `app` user (UID 1654). Docker initializes an empty
+named volume from `/data` with that user's ownership. Existing mounts must allow
+this user to create and update files. A read-only `/data` prevents SQLite startup.
+
+## Verify the image
+
+With Docker running Linux containers and the .NET 11 SDK installed, run from
+the repository root:
+
+```sh
+dotnet run --file tests/docker/smoke.cs
+```
+
+The smoke test builds a disposable local image, maps dynamic host loopback ports
+and checks health, SDK administration, AMQP, file permissions, SQLite recovery,
+memory isolation and read-only storage failure. It removes its containers, volume
+and image without pushing anything. Tested on `linux/amd64`; the base images also
+include `linux/arm64`, which still needs a runtime check on an Arm runner.
+
+## Telemetry
 
 OTLP export is off by default. To enable it, set
 `SERVICEBUSLITE_OTEL_ENABLED=true` and configure the standard

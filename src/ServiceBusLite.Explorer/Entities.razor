@@ -1,0 +1,126 @@
+@page "/entities"
+@inject IManagementReader Reader
+
+<div class="heading">
+    <h1>Entities</h1>
+    <button @onclick="RefreshAsync">Refresh entities</button>
+</div>
+<div class="browser">
+    <div class="directory" @key="revision">
+        <label>Find an entity
+            <input type="search" @bind="search" @bind:event="oninput" maxlength="260" />
+        </label>
+        <EntityList Query="new(EntityKind.Queue, Search: search, Limit: 20)" Selected="target" />
+        <EntityList Query="new(EntityKind.Topic, Search: search, Limit: 20)" Selected="target" />
+        @if (topicId is not null && counts is not null)
+        {
+            <EntityList Query="new(EntityKind.Subscription, topicId, search, Limit: 20)" Selected="target" />
+        }
+    </div>
+    <div class="entity-view">
+        @if (error is not null)
+        {
+            <p role="alert">@error <a href="entities">Return to the entity list</a></p>
+        }
+        else if (target is null)
+        {
+            <section>
+                <h2>Browse messages</h2>
+                <p>Choose a queue to peek at messages, or a topic to see its scheduled publishes and subscriptions.</p>
+                <p>Peeking leaves messages available to your applications.</p>
+            </section>
+        }
+        else if (counts is not null)
+        {
+            <section>
+                <small>@target.Kind</small>
+                <h2>@(target.Topic is null ? target.Name : $"{target.Topic} / {target.Name}")</h2>
+                <dl class="counts">
+                    @if (target.Kind != EntityKind.Topic)
+                    {
+                        <div><dt>Active</dt><dd>@counts.Active</dd></div>
+                        <div><dt>Locked</dt><dd>@counts.Locked</dd></div>
+                        <div><dt>Deferred</dt><dd>@counts.Deferred</dd></div>
+                        <div><dt>Dead-letter</dt><dd>@counts.DeadLetter</dd></div>
+                    }
+                    <div><dt>Scheduled</dt><dd>@counts.Scheduled</dd></div>
+                </dl>
+                <small>Counts at @counts.ObservedAt.UtcDateTime.ToString("HH:mm:ss") UTC</small>
+            </section>
+            <MessageGrid Entity="target" @key="target" />
+        }
+    </div>
+</div>
+
+@code {
+    [SupplyParameterFromQuery] private string? Queue { get; set; }
+    [SupplyParameterFromQuery] private string? Topic { get; set; }
+    [SupplyParameterFromQuery] private string? Subscription { get; set; }
+    [SupplyParameterFromQuery] private string? Instance { get; set; }
+    [SupplyParameterFromQuery] private string? Parent { get; set; }
+
+    private string search = "";
+    private int revision;
+    private EntityId? topicId;
+    private EntityId? target;
+    private MessageCounts? counts;
+    private string? error;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (Topic is not null && Topic != topicId?.Name)
+            search = "";
+        error = null;
+        counts = null;
+        target = topicId = null;
+        if (Queue is null && Topic is null && Subscription is null)
+            return;
+        if (Guid.TryParse(Instance, out var id))
+        {
+            if (Queue is not null && Topic is null && Subscription is null)
+                target = new(EntityKind.Queue, Queue, id);
+            else if (Topic is not null && Queue is null && Subscription is null)
+                target = topicId = new(EntityKind.Topic, Topic, id);
+            else if (Topic is not null && Queue is null && Subscription is not null && Guid.TryParse(Parent, out var parentId))
+            {
+                topicId = new(EntityKind.Topic, Topic, parentId);
+                target = new(EntityKind.Subscription, Subscription, id, Topic);
+            }
+        }
+        if (target is null)
+        {
+            error = "Invalid entity link.";
+            return;
+        }
+        await LoadCountsAsync(target);
+    }
+
+    private Task RefreshAsync()
+    {
+        revision++;
+        return target is null ? Task.CompletedTask : LoadCountsAsync(target);
+    }
+
+    private async Task LoadCountsAsync(EntityId selected)
+    {
+        try
+        {
+            var result = await Reader.GetCountsAsync(selected, default);
+            if (ReferenceEquals(selected, target))
+            {
+                counts = result;
+                error = null;
+            }
+        }
+        catch (ManagementException ex)
+        {
+            if (ReferenceEquals(selected, target))
+            {
+                counts = null;
+                error = ex.Error == ManagementError.StaleTarget
+                    ? "This entity was removed or recreated. Choose it again."
+                    : "Entity unavailable. Refresh entities to retry.";
+            }
+        }
+    }
+}

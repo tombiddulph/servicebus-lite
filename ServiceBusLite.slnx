@@ -1,10 +1,15 @@
 <Solution>
   <Folder Name="/src/">
     <Project Path="src/ServiceBusLite/ServiceBusLite.csproj" />
+    <Project Path="src/ServiceBusLite.Aspire.Hosting/ServiceBusLite.Aspire.Hosting.csproj" />
     <Project Path="src/ServiceBusLite.Broker/ServiceBusLite.Broker.csproj" />
+    <Project Path="src/ServiceBusLite.Explorer/ServiceBusLite.Explorer.csproj" />
+    <Project Path="src/ServiceBusLite.Management/ServiceBusLite.Management.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/ServiceBusLite.Conformance/ServiceBusLite.Conformance.csproj" />
+    <Project Path="tests/ServiceBusLite.Management.Tests/ServiceBusLite.Management.Tests.csproj" />
     <Project Path="tests/ServiceBusLite.Tests/ServiceBusLite.Tests.csproj" />
+    <Project Path="tests/ServiceBusLite.Aspire.Hosting.Tests/ServiceBusLite.Aspire.Hosting.Tests.csproj" />
   </Folder>
 </Solution>

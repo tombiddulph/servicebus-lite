@@ -92,7 +92,7 @@ public sealed class TopicEndpoint : IMessageProcessor
                 return;
             }
 
-            using var operation = Telemetry.StartOperation("publish");
+            using var operation = Telemetry.StartOperation("publish", deferTrace: true);
             if (messageContext.Message.Encode().Length > 256 * 1024)
             {
                 messageContext.Complete(new Error("amqp:link:message-size-exceeded"));
@@ -100,13 +100,15 @@ public sealed class TopicEndpoint : IMessageProcessor
             }
             try
             {
+                var messages = BatchDecoder.Decode(messageContext.Message);
+                operation?.StartTrace(batch: messages);
                 var prepared = new List<(MessageQueue Queue, BrokerMessage Message, DateTimeOffset? ScheduledFor)>();
-                foreach (var message in BatchDecoder.Decode(messageContext.Message))
+                foreach (var message in messages)
                 {
                     if (_scheduled is not null && AmqpHost.ScheduledEnqueueTime(message) is { } due)
                     {
                         ReadProperties(message);
-                        prepared.Add((_scheduled, new BrokerMessage { Payload = Encode(message) }, due));
+                        prepared.Add((_scheduled, AmqpHost.StoredEnvelope(message, Encode(message)), due));
                     }
                     else
                     {
@@ -249,7 +251,7 @@ public sealed class TopicEndpoint : IMessageProcessor
             properties[name] = value;
     }
 
-    private static string? StringIdentifier(object? value) => value switch
+    internal static string? StringIdentifier(object? value) => value switch
     {
         null => null,
         byte[] bytes => Convert.ToBase64String(bytes),

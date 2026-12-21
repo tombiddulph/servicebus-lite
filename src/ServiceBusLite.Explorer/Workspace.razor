@@ -1,0 +1,30 @@
+<button class="skip" type="button" disabled="@(!RendererInfo.IsInteractive)"
+        @onclick="() => main.FocusAsync().AsTask()">Skip to content</button>
+<header>
+    <strong>Service Bus Lite <span>Explorer</span></strong>
+    <nav aria-label="Workspace">
+        <NavLink href="" Match="NavLinkMatch.All">Overview</NavLink>
+        <NavLink href="entities">Entities</NavLink>
+        <NavLink href="connection">Connection</NavLink>
+    </nav>
+</header>
+<aside>Local development only. Credentials are not verified. Use synthetic data.</aside>
+<main @ref="main" tabindex="-1" inert="@(!RendererInfo.IsInteractive)">
+    <Router AppAssembly="typeof(App).Assembly">
+        <Found Context="route">
+            <ErrorBoundary @key="route">
+                <ChildContent>
+                    <RouteView RouteData="route" />
+                    <FocusOnNavigate RouteData="route" Selector="h1" />
+                </ChildContent>
+                <ErrorContent>
+                    <p role="alert">This view could not load. <a href="" data-enhance-nav="false">Return to overview</a></p>
+                </ErrorContent>
+            </ErrorBoundary>
+        </Found>
+    </Router>
+</main>
+
+@code {
+    private ElementReference main;
+}

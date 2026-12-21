@@ -194,6 +194,7 @@ public sealed class MessageQueue : IDisposable
     }
 
     public string Name { get; }
+    internal Guid InstanceId { get; } = Guid.NewGuid();
 
     public QueueOptions Options { get; private set; }
 
@@ -401,6 +402,77 @@ public sealed class MessageQueue : IDisposable
                 .Take(maxMessages)
                 .Select(e => ToReceived(e, MessageState.Active, null, null))
                 .ToList();
+        }
+    }
+
+    /// <summary>
+    /// Inspect this queue (or call on DeadLetterQueue for the DLQ). Start at the inclusive
+    /// sequence, or set exact to return only that sequence. Zero maxMessages requests counts only.
+    /// Pages hold up to 100 rows and 1 MiB of envelope bytes and UTF-16 text. An oversized first
+    /// row still returns its lifecycle data so paging can advance. Decode envelopes after the call.
+    /// </summary>
+    /// <remarks>
+    /// Due work and counts scan O(n) resident entries under the queue lock even for exact lookups;
+    /// sequence gaps cost nothing. Inspecting a DLQ also processes its parent's due work.
+    /// </remarks>
+    public QueueSnapshot Inspect(MessageState? state = null, long fromSequenceNumber = 0,
+        int maxMessages = 100, int maxBytes = 1024 * 1024, bool exact = false, bool includePayload = true)
+    {
+        if (state.HasValue && !Enum.IsDefined(state.Value))
+            throw new ArgumentOutOfRangeException(nameof(state));
+        ArgumentOutOfRangeException.ThrowIfNegative(fromSequenceNumber);
+        if (maxMessages is < 0 or > 100)
+            throw new ArgumentOutOfRangeException(nameof(maxMessages));
+        if (maxBytes is <= 0 or > 1024 * 1024)
+            throw new ArgumentOutOfRangeException(nameof(maxBytes));
+
+        lock (_sync)
+        {
+            // TopicEndpoint.PublishDue owns activation of pending topic publications.
+            if (Name.EndsWith("/$scheduled", StringComparison.OrdinalIgnoreCase))
+                ThrowIfDisposed();
+            else
+                ProcessDue();
+
+            var messages = new List<MessageSnapshot>(maxMessages);
+            long? next = null;
+            int active = 0, locked = 0, deferred = 0, scheduled = 0;
+            foreach (var entry in _messages.Values)
+            {
+                switch (entry.State)
+                {
+                    case MessageState.Active: active++; break;
+                    case MessageState.Locked: locked++; break;
+                    case MessageState.Deferred: deferred++; break;
+                    case MessageState.Scheduled: scheduled++; break;
+                }
+
+                if (maxMessages == 0 || next.HasValue || (state.HasValue && entry.State != state))
+                    continue;
+                if (exact ? entry.SequenceNumber != fromSequenceNumber : entry.SequenceNumber < fromSequenceNumber)
+                    continue;
+
+                var message = entry.Message;
+                long textBytes = sizeof(char) * ((long)(message.MessageId?.Length ?? 0) + (message.Subject?.Length ?? 0)
+                    + (message.DeadLetterReason?.Length ?? 0) + (message.DeadLetterDescription?.Length ?? 0)
+                    + (message.ContentType?.Length ?? 0) + (message.CorrelationId?.Length ?? 0));
+                var size = textBytes + (includePayload ? message.Payload.Length : 0);
+                if (messages.Count == maxMessages || (messages.Count > 0 && size > maxBytes))
+                {
+                    next = entry.SequenceNumber;
+                    continue;
+                }
+
+                var text = textBytes <= maxBytes ? message : null;
+                messages.Add(new MessageSnapshot(entry.SequenceNumber, entry.State, entry.DeliveryCount,
+                    entry.EnqueuedTime, entry.ExpiresAt, entry.LockedUntil,
+                    entry.State == MessageState.Scheduled ? entry.ScheduledFor : null,
+                    message.Payload.Length, includePayload && size <= maxBytes ? message.Payload.ToArray() : null,
+                    text?.MessageId, text?.Subject, text?.DeadLetterReason, text?.DeadLetterDescription,
+                    text?.ContentType, text?.CorrelationId));
+                maxBytes -= (int)Math.Min(size, maxBytes);
+            }
+            return new QueueSnapshot(IsDeadLetterQueue, new QueueCounts(active, locked, deferred, scheduled), messages, next);
         }
     }
 

@@ -22,6 +22,7 @@ Target: match the **documented feature surface of the official Azure Service Bus
 
 ## In scope — post-MVP (`stretch`)
 
+- [Local management UI, diagnostics and Aspire hosting](management-ui.md) for a single development namespace
 - Sessions (ordered, stateful message processing)
 - Transactions
 - Duplicate detection
@@ -35,10 +36,10 @@ Target: match the **documented feature surface of the official Azure Service Bus
 - JMS
 - Partitioned entities
 - AMQP over WebSockets
-- Microsoft Entra ID / RBAC, ARM management plane, activity logs
+- Microsoft Entra ID / RBAC, ARM management plane, Azure Activity Logs
 - Encoded AMQP messages larger than 256 KiB
 - Geo-disaster recovery, autoscale, multi-tenancy, production SLAs
-- Web UI
+- Managing remote namespaces, long-term message archives and production monitoring
 
 ## Quota policy
 

@@ -1,0 +1,183 @@
+@inject IManagementReader Reader
+
+<section class="message-grid" aria-label="Peek messages" aria-busy="@(loading ? "true" : "false")">
+    <h2>@(Entity.Kind == EntityKind.Topic ? "Scheduled publishes" : "Messages")</h2>
+    <form @onsubmit="PeekAsync" @onsubmit:preventDefault>
+        @if (Entity.Kind != EntityKind.Topic)
+        {
+            <label>Subqueue
+                <select @bind="subqueue" @bind:after="SwitchAsync">
+                    <option value="Main">Main</option>
+                    <option value="DeadLetter">Dead-letter (DLQ)</option>
+                </select>
+            </label>
+            <label>State
+                <select @bind="state" @bind:after="SwitchAsync">
+                    <option value="">All states</option>
+                    @foreach (var value in Enum.GetValues<DeliveryState>())
+                    {
+                        <option value="@value">@value</option>
+                    }
+                </select>
+            </label>
+        }
+        <label>From sequence (inclusive)
+            <input type="text" inputmode="numeric" pattern="[0-9]+" maxlength="19" placeholder="Start" @bind="from" />
+        </label>
+        <label>Max rows
+            <input type="number" min="1" max="100" required @bind="limit" />
+        </label>
+        <button type="submit" disabled="@loading">Peek</button>
+        <button type="button" disabled="@loading" @onclick="() => LoadAsync(query, refresh: true)">Refresh</button>
+    </form>
+    <p role="status">@status</p>
+    @if (page is { Items.Count: > 0 })
+    {
+        <button class="skip" type="button" @onclick="() => paging.FocusAsync().AsTask()">Skip to paging</button>
+        @if (selected is not null)
+        {
+            <button class="skip" type="button" @onclick="() => inspector.FocusAsync().AsTask()">Skip to inspector</button>
+        }
+        <div class="message-rows" tabindex="0" role="region" aria-label="Message summaries">
+            <table>
+                <thead>
+                    <tr>
+                        <th>Sequence</th><th>State</th><th>Message ID</th><th>Subject</th>
+                        @if (subqueue == Subqueue.DeadLetter)
+                        {
+                            <th>Dead-letter reason</th>
+                        }
+                        <th>Deliveries</th><th>Bytes</th><th>Scheduled for (UTC)</th><th>Enqueued (UTC)</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var row in page.Items)
+                    {
+                        <tr @key="row.Key">
+                            <td>
+                                <button type="button" aria-label="Inspect @row.Key.SequenceNumber"
+                                        aria-pressed="@(selected == row.Key ? "true" : "false")"
+                                        @onclick="() => selected = row.Key">@row.Key.SequenceNumber</button>
+                            </td>
+                            <td>@row.State</td><td>@row.MessageId</td><td>@row.Subject</td>
+                            @if (subqueue == Subqueue.DeadLetter)
+                            {
+                                <td>@row.DeadLetterReason</td>
+                            }
+                            <td>@row.DeliveryCount</td><td>@row.EncodedSize</td>
+                            <td>@row.ScheduledFor?.UtcDateTime.ToString("yyyy-MM-dd HH:mm:ss")</td>
+                            <td>@row.EnqueuedAt.UtcDateTime.ToString("yyyy-MM-dd HH:mm:ss")</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+    <div class="message-paging" @ref="paging" tabindex="-1">
+        <button type="button" disabled="@(loading || previous.Count == 0)" @onclick="PreviousAsync">Previous</button>
+        <button type="button" disabled="@(loading || page?.NextSequence is null)" @onclick="NextAsync">Next</button>
+    </div>
+</section>
+@if (selected is not null)
+{
+    <div @ref="inspector" tabindex="-1">
+        <MessageInspector Selection="selected" @key="selected" />
+    </div>
+}
+
+@code {
+    [Parameter, EditorRequired] public required EntityId Entity { get; set; }
+
+    private readonly Stack<long> previous = new();
+    private ElementReference paging, inspector;
+    private Subqueue subqueue;
+    private DeliveryState? state;
+    private string from = "";
+    private int limit = 100;
+    private MessageQuery query = default!;
+    private MessagePage? page;
+    private MessageKey? selected;
+    private bool loading;
+    private string status = "";
+
+    protected override Task OnInitializedAsync()
+    {
+        if (Entity.Kind == EntityKind.Topic)
+            state = DeliveryState.Scheduled;
+        return LoadAsync(new(Entity, State: state));
+    }
+
+    private Task SwitchAsync()
+    {
+        previous.Clear();
+        return LoadAsync(new(Entity, subqueue, state, Limit: query.Limit));
+    }
+
+    private Task PeekAsync()
+    {
+        if (!long.TryParse(string.IsNullOrEmpty(from) ? "0" : from, out var start) || start < 0 || limit is < 1 or > 100)
+        {
+            status = "Enter a sequence from 0 to 9223372036854775807 and a maximum of 1 to 100 rows.";
+            return Task.CompletedTask;
+        }
+        previous.Clear();
+        return LoadAsync(new(Entity, subqueue, state, start, limit));
+    }
+
+    private Task PreviousAsync() => previous.TryPop(out var start)
+        ? LoadAsync(query with { FromSequence = start }) : Task.CompletedTask;
+
+    private Task NextAsync()
+    {
+        if (page?.NextSequence is not long next)
+            return Task.CompletedTask;
+        previous.Push(query.FromSequence);
+        return LoadAsync(query with { FromSequence = next });
+    }
+
+    private async Task LoadAsync(MessageQuery request, bool refresh = false)
+    {
+        query = request;
+        from = request.FromSequence == 0 ? "" : request.FromSequence.ToString();
+        limit = request.Limit;
+        if (!refresh)
+        {
+            selected = null;
+            page = null;
+        }
+        loading = true;
+        status = "Loading messages…";
+        MessagePage? result = null;
+        ManagementError? error = null;
+        try
+        {
+            result = await Reader.ListMessagesAsync(request, CancellationToken.None);
+        }
+        catch (ManagementException ex)
+        {
+            error = ex.Error;
+        }
+        if (!ReferenceEquals(request, query))
+            return;
+
+        loading = false;
+        page = result;
+        if (page is null)
+        {
+            selected = null;
+            status = error switch
+            {
+                ManagementError.StaleTarget or ManagementError.NotFound => "Entity no longer available. Refresh the entity list.",
+                ManagementError.Busy => "Broker busy. Try refreshing.",
+                _ => "Messages unavailable. Try refreshing."
+            };
+            return;
+        }
+        status = page.Items.Count == 0 ? "No messages found." : $"Rows on this page: {page.Items.Count}.";
+        if (selected is not null && !page.Items.Any(row => row.Key == selected))
+        {
+            selected = null;
+            status += " Selected message is no longer on this page.";
+        }
+    }
+}
