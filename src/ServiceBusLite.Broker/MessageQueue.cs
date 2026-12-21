@@ -1,4 +1,6 @@
+using System.Globalization;
 using System.Security.Cryptography;
+using System.Text.Json;
 
 namespace ServiceBusLite.Broker;
 
@@ -116,7 +118,7 @@ public sealed class QueueOptions
 /// Due work (scheduled activation, lock and TTL expiry) is processed deterministically on
 /// access — there are no background timers.
 /// </summary>
-public sealed class MessageQueue
+public sealed class MessageQueue : IDisposable
 {
     private sealed class Entry
     {
@@ -136,15 +138,31 @@ public sealed class MessageQueue
     private readonly TimeProvider _time;
     private readonly SortedDictionary<long, Entry> _messages = new();
     private readonly MessageQueue? _parent;
+    private readonly SqliteQueueStore? _store;
+    private readonly bool _ownsStore;
+    private readonly string _storageKey;
     private long _sequence;
     private MessageQueue? _deadLetterQueue;
+    private bool _disposed;
 
     public MessageQueue(string name, QueueOptions? options = null, TimeProvider? timeProvider = null)
-        : this(name, options, timeProvider, null, null)
+        : this(name, options, timeProvider, null, null, null)
     {
     }
 
-    private MessageQueue(string name, QueueOptions? options, TimeProvider? timeProvider, object? sync, MessageQueue? parent)
+    /// <summary>Creates a durable queue whose messages are persisted to <paramref name="databasePath"/>.</summary>
+    public MessageQueue(string name, string databasePath, QueueOptions? options = null, TimeProvider? timeProvider = null)
+        : this(name, options, timeProvider, null, null, null, databasePath ?? throw new ArgumentNullException(nameof(databasePath)))
+    {
+    }
+
+    internal MessageQueue(string name, QueueOptions? options, SqliteQueueStore? store, object sync)
+        : this(name, options, null, sync, null, store)
+    {
+    }
+
+    private MessageQueue(string name, QueueOptions? options, TimeProvider? timeProvider, object? sync, MessageQueue? parent,
+        SqliteQueueStore? store, string? databasePath = null)
     {
         Name = string.IsNullOrWhiteSpace(name)
             ? throw new ArgumentException("Queue name is required.", nameof(name))
@@ -153,6 +171,24 @@ public sealed class MessageQueue
         _time = timeProvider ?? TimeProvider.System;
         _sync = sync ?? new object();
         _parent = parent;
+        _storageKey = name.ToUpperInvariant();
+        _ownsStore = databasePath is not null;
+        _store = _ownsStore ? new SqliteQueueStore(databasePath!) : store;
+        try
+        {
+            if (_store is not null)
+            {
+                foreach (var loaded in _store.Load(_storageKey))
+                    _messages[loaded.SequenceNumber] = FromPersisted(loaded);
+                _sequence = _store.GetLastSequence(_storageKey);
+            }
+        }
+        catch
+        {
+            if (_ownsStore)
+                _store?.Dispose();
+            throw;
+        }
     }
 
     public string Name { get; }
@@ -162,7 +198,10 @@ public sealed class MessageQueue
     public void UpdateOptions(QueueOptions options)
     {
         lock (_sync)
+        {
+            ThrowIfDisposed();
             Options = ValidateOptions(options);
+        }
     }
 
     private static QueueOptions ValidateOptions(QueueOptions options)
@@ -187,9 +226,10 @@ public sealed class MessageQueue
             {
                 if (IsDeadLetterQueue)
                     throw new InvalidOperationException("A dead-letter queue cannot have another dead-letter queue.");
+                ThrowIfDisposed();
                 return _deadLetterQueue ??= new MessageQueue($"{Name}/$deadletterqueue",
                     new QueueOptions { MaxDeliveryCount = int.MaxValue, DeadLetterOnExpiration = false },
-                    _time, _sync, this)
+                     _time, _sync, this, _store)
                 { IsDeadLetterQueue = true };
             }
         }
@@ -214,8 +254,10 @@ public sealed class MessageQueue
         ArgumentNullException.ThrowIfNull(message);
         lock (_sync)
         {
+            ThrowIfDisposed();
             var now = _time.GetUtcNow();
             var entry = NewEntry(message, now, null);
+            entry.SequenceNumber = AllocateSequence(entry);
             _messages[entry.SequenceNumber] = entry;
             return entry.SequenceNumber;
         }
@@ -227,10 +269,54 @@ public sealed class MessageQueue
         ArgumentNullException.ThrowIfNull(message);
         lock (_sync)
         {
+            ThrowIfDisposed();
             var entry = NewEntry(message, scheduledFor, scheduledFor);
             entry.State = MessageState.Scheduled;
+            entry.SequenceNumber = AllocateSequence(entry);
             _messages[entry.SequenceNumber] = entry;
             return entry.SequenceNumber;
+        }
+    }
+
+    internal static long[] EnqueueBatch(IReadOnlyList<(MessageQueue Queue, Message Message, DateTimeOffset? ScheduledFor)> batch)
+    {
+        if (batch.Count == 0)
+            return [];
+
+        var first = batch[0].Queue;
+        if (first._store is null)
+        {
+            return batch.Select(item => item.ScheduledFor is { } due
+                ? item.Queue.Schedule(item.Message, due)
+                : item.Queue.Enqueue(item.Message)).ToArray();
+        }
+
+        lock (first._sync)
+        {
+            var entries = new Entry[batch.Count];
+            var persisted = new (string, PersistedMessage)[batch.Count];
+            for (var index = 0; index < batch.Count; index++)
+            {
+                var (queue, message, scheduledFor) = batch[index];
+                if (queue._store != first._store || queue._sync != first._sync)
+                    throw new InvalidOperationException("A durable batch must share one store.");
+                queue.ThrowIfDisposed();
+                var entry = queue.NewEntry(message, scheduledFor ?? queue._time.GetUtcNow(), scheduledFor);
+                entry.State = scheduledFor.HasValue ? MessageState.Scheduled : MessageState.Active;
+                entries[index] = entry;
+                persisted[index] = (queue._storageKey, ToPersisted(entry));
+            }
+
+            var sequences = first._store.InsertBatch(persisted);
+            for (var index = 0; index < batch.Count; index++)
+            {
+                var queue = batch[index].Queue;
+                var entry = entries[index];
+                entry.SequenceNumber = sequences[index];
+                queue._messages.Add(entry.SequenceNumber, entry);
+                queue._sequence = entry.SequenceNumber;
+            }
+            return sequences;
         }
     }
 
@@ -242,7 +328,7 @@ public sealed class MessageQueue
             ProcessDue();
             if (_messages.TryGetValue(sequenceNumber, out var entry) && entry.State == MessageState.Scheduled)
             {
-                _messages.Remove(sequenceNumber);
+                CommitDelete(entry);
                 return true;
             }
             return false;
@@ -295,10 +381,8 @@ public sealed class MessageQueue
             if (!TryFindLocked(lockToken, out var entry))
                 return SettlementResult.LockLost;
 
-            entry.LockToken = null;
-            entry.LockedUntil = null;
-            entry.State = MessageState.Active;
-            ExpireReleased(entry, abandoned: true);
+            if (!ExpireReleased(entry, abandoned: true))
+                CommitUpdate(entry, MessageState.Active, entry.DeliveryCount, null, null);
             return SettlementResult.Success;
         }
     }
@@ -312,8 +396,9 @@ public sealed class MessageQueue
             if (!TryFindLocked(lockToken, out var entry))
                 return null;
 
-            entry.LockedUntil = AddDuration(_time.GetUtcNow(), Options.LockDuration);
-            return entry.LockedUntil;
+            var lockedUntil = AddDuration(_time.GetUtcNow(), Options.LockDuration);
+            CommitUpdate(entry, MessageState.Locked, entry.DeliveryCount, entry.LockToken, lockedUntil);
+            return lockedUntil;
         }
     }
 
@@ -326,10 +411,8 @@ public sealed class MessageQueue
             if (!TryFindLocked(lockToken, out var entry))
                 return SettlementResult.LockLost;
 
-            entry.LockToken = null;
-            entry.LockedUntil = null;
-            entry.State = MessageState.Deferred;
-            ExpireReleased(entry);
+            if (!ExpireReleased(entry))
+                CommitUpdate(entry, MessageState.Deferred, entry.DeliveryCount, null, null);
             return SettlementResult.Success;
         }
     }
@@ -373,7 +456,6 @@ public sealed class MessageQueue
         var entry = new Entry
         {
             Message = CloneMessage(message),
-            SequenceNumber = ++_sequence,
             EnqueuedTime = enqueuedAt,
             ExpiresAt = ttl is TimeSpan t && t > TimeSpan.Zero ? AddDuration(enqueuedAt, t) : null,
             ScheduledFor = scheduledFor,
@@ -384,26 +466,17 @@ public sealed class MessageQueue
     /// <summary>Advances time-dependent state: activates schedules and processes expiry.</summary>
     private void ProcessDue()
     {
+        ThrowIfDisposed();
         _parent?.ProcessDue();
         var now = _time.GetUtcNow();
         List<(Entry Entry, string Reason, string Description)>? due = null;
         foreach (var entry in _messages.Values)
         {
-            if (entry.State == MessageState.Scheduled &&
-                entry.ScheduledFor is DateTimeOffset scheduledFor && scheduledFor <= now)
-                entry.State = MessageState.Active;
-
             var lockExpired = entry.State == MessageState.Locked &&
                               entry.LockedUntil is not null && entry.LockedUntil <= now;
-            if (lockExpired)
-            {
-                entry.LockToken = null;
-                entry.LockedUntil = null;
-                entry.State = MessageState.Active;
-            }
 
             // A live lock owns the message past its TTL; expiry is applied as soon as it is released.
-            if (entry.State != MessageState.Locked && entry.ExpiresAt is not null && entry.ExpiresAt <= now)
+            if ((entry.State != MessageState.Locked || lockExpired) && entry.ExpiresAt is not null && entry.ExpiresAt <= now)
             {
                 (due ??= []).Add((entry, "MessageTimeToLiveExpired", "Message TTL elapsed."));
             }
@@ -411,6 +484,10 @@ public sealed class MessageQueue
             {
                 (due ??= []).Add((entry, "MaxDeliveryCountExceeded",
                     $"Maximum delivery count of {Options.MaxDeliveryCount} exceeded."));
+            }
+            else if (lockExpired || entry.State == MessageState.Scheduled && entry.ScheduledFor <= now)
+            {
+                CommitUpdate(entry, MessageState.Active, entry.DeliveryCount, null, null);
             }
         }
 
@@ -422,7 +499,7 @@ public sealed class MessageQueue
             if (!IsDeadLetterQueue && (reason != "MessageTimeToLiveExpired" || Options.DeadLetterOnExpiration))
                 TransferToDeadLetter(entry, reason, description);
             else
-                _messages.Remove(entry.SequenceNumber);
+                CommitDelete(entry);
         }
     }
 
@@ -441,43 +518,45 @@ public sealed class MessageQueue
     {
         if (mode == ReceiveMode.ReceiveAndDelete)
         {
-            _messages.Remove(entry.SequenceNumber);
+            CommitDelete(entry);
             return ToReceived(entry, MessageState.Active, null, null);
         }
 
-        entry.DeliveryCount++;
-        if (!IsDeadLetterQueue && entry.DeliveryCount > Options.MaxDeliveryCount)
+        var deliveryCount = entry.DeliveryCount + 1;
+        if (!IsDeadLetterQueue && deliveryCount > Options.MaxDeliveryCount)
         {
             TransferToDeadLetter(entry, "MaxDeliveryCountExceeded",
                 $"Maximum delivery count of {Options.MaxDeliveryCount} exceeded.");
             return null;
         }
 
-        entry.LockToken = NewToken();
-        entry.LockedUntil = AddDuration(_time.GetUtcNow(), Options.LockDuration);
-        entry.State = MessageState.Locked;
-        return ToReceived(entry, MessageState.Locked, entry.LockToken, entry.LockedUntil);
+        var lockToken = NewToken();
+        var lockedUntil = AddDuration(_time.GetUtcNow(), Options.LockDuration);
+        CommitUpdate(entry, MessageState.Locked, deliveryCount, lockToken, lockedUntil);
+        return ToReceived(entry, MessageState.Locked, lockToken, lockedUntil);
     }
 
-    private void ExpireReleased(Entry entry, bool abandoned = false)
+    private bool ExpireReleased(Entry entry, bool abandoned = false)
     {
         if (entry.ExpiresAt is DateTimeOffset expiresAt && expiresAt <= _time.GetUtcNow())
         {
             if (!IsDeadLetterQueue && Options.DeadLetterOnExpiration)
                 TransferToDeadLetter(entry, "MessageTimeToLiveExpired", "Message TTL elapsed.");
             else
-                _messages.Remove(entry.SequenceNumber);
-            return;
+                CommitDelete(entry);
+            return true;
         }
 
-        if (abandoned && !IsDeadLetterQueue && entry.DeliveryCount >= Options.MaxDeliveryCount)
-            TransferToDeadLetter(entry, "MaxDeliveryCountExceeded",
-                $"Maximum delivery count of {Options.MaxDeliveryCount} exceeded.");
+        if (!abandoned || IsDeadLetterQueue || entry.DeliveryCount < Options.MaxDeliveryCount)
+            return false;
+        TransferToDeadLetter(entry, "MaxDeliveryCountExceeded",
+            $"Maximum delivery count of {Options.MaxDeliveryCount} exceeded.");
+        return true;
     }
 
     private SettlementResult RemoveLocked(Entry entry)
     {
-        _messages.Remove(entry.SequenceNumber);
+        CommitDelete(entry);
         return SettlementResult.Success;
     }
 
@@ -493,8 +572,13 @@ public sealed class MessageQueue
 
     private void TransferToDeadLetter(Entry entry, string reason, string? description)
     {
-        _messages.Remove(entry.SequenceNumber);
         var dlq = DeadLetterQueue;
+
+        // Persist the move (remove + re-sequence insert) atomically before touching the live entry.
+        var sequence = _store is null
+            ? ++dlq._sequence
+            : _store.MoveToDeadLetter(_storageKey, entry.SequenceNumber, dlq._storageKey, ToDeadLetterPersisted(entry, reason, description));
+
         entry.Message.DeadLetterReason = reason;
         entry.Message.DeadLetterDescription = description;
         entry.State = MessageState.Active;
@@ -502,13 +586,213 @@ public sealed class MessageQueue
         entry.LockedUntil = null;
         entry.DeliveryCount = 0;
         entry.ExpiresAt = null; // DLQ messages never expire
-        var seq = ++dlq._sequence;
-        entry.SequenceNumber = seq;
-        dlq._messages[seq] = entry;
+        _messages.Remove(entry.SequenceNumber);
+        entry.SequenceNumber = sequence;
+        dlq._messages[sequence] = entry;
+        if (_store is not null)
+            dlq._sequence = Math.Max(dlq._sequence, sequence);
     }
 
     private static DateTimeOffset AddDuration(DateTimeOffset start, TimeSpan duration) =>
         duration >= DateTimeOffset.MaxValue - start ? DateTimeOffset.MaxValue : start.ToUniversalTime() + duration;
+
+    private long AllocateSequence(Entry entry)
+    {
+        if (_store is null)
+            return ++_sequence;
+
+        var sequence = _store.Insert(_storageKey, ToPersisted(entry));
+        _sequence = Math.Max(_sequence, sequence);
+        return sequence;
+    }
+
+    /// <summary>Persists an in-place change before mutating the live entry, so a failed write leaves memory untouched.</summary>
+    private void CommitUpdate(Entry entry, MessageState state, int deliveryCount, string? lockToken, DateTimeOffset? lockedUntil)
+    {
+        _store?.Update(_storageKey, entry.SequenceNumber, ToPersisted(entry, state, deliveryCount, lockToken, lockedUntil));
+        entry.State = state;
+        entry.DeliveryCount = deliveryCount;
+        entry.LockToken = lockToken;
+        entry.LockedUntil = lockedUntil;
+    }
+
+    private void CommitDelete(Entry entry)
+    {
+        _store?.Delete(_storageKey, entry.SequenceNumber);
+        _messages.Remove(entry.SequenceNumber);
+    }
+
+    /// <summary>Removes all messages, including the dead-letter queue, from memory and durable storage.</summary>
+    public void Purge()
+    {
+        lock (_sync)
+        {
+            ThrowIfDisposed();
+            _store?.DeleteAll(_storageKey, _storageKey + "/$DEADLETTERQUEUE");
+            _messages.Clear();
+            _sequence = 0;
+            _deadLetterQueue?._messages.Clear();
+            if (_deadLetterQueue is not null)
+                _deadLetterQueue._sequence = 0;
+        }
+    }
+
+    public void Dispose()
+    {
+        lock (_sync)
+        {
+            if (_disposed)
+                return;
+            _disposed = true;
+            if (_ownsStore)
+                _store?.Dispose();
+        }
+    }
+
+    internal bool DeleteEntity(Func<bool> commitDeletion)
+    {
+        lock (_sync)
+        {
+            if (!commitDeletion())
+                return false;
+            Dispose();
+            return true;
+        }
+    }
+
+    private void ThrowIfDisposed() => ObjectDisposedException.ThrowIf(_disposed || _parent?._disposed == true, this);
+
+    private static PersistedMessage ToPersisted(Entry entry) =>
+        ToPersisted(entry, entry.State, entry.DeliveryCount, entry.LockToken, entry.LockedUntil);
+
+    private static PersistedMessage ToPersisted(Entry entry, MessageState state, int deliveryCount, string? lockToken,
+        DateTimeOffset? lockedUntil) =>
+        new(
+            entry.Message.Payload,
+            entry.Message.MessageId,
+            entry.Message.ContentType,
+            entry.Message.CorrelationId,
+            entry.Message.Subject,
+            entry.Message.PartitionKey,
+            entry.Message.TimeToLive?.Ticks,
+            SerializeUserProperties(entry.Message.UserProperties),
+            entry.EnqueuedTime,
+            entry.ExpiresAt,
+            entry.ScheduledFor,
+            state,
+            deliveryCount,
+            lockToken,
+            lockedUntil,
+            entry.Message.DeadLetterReason,
+            entry.Message.DeadLetterDescription);
+
+    private static PersistedMessage ToDeadLetterPersisted(Entry entry, string reason, string? description) =>
+        new(
+            entry.Message.Payload,
+            entry.Message.MessageId,
+            entry.Message.ContentType,
+            entry.Message.CorrelationId,
+            entry.Message.Subject,
+            entry.Message.PartitionKey,
+            entry.Message.TimeToLive?.Ticks,
+            SerializeUserProperties(entry.Message.UserProperties),
+            entry.EnqueuedTime,
+            null, // DLQ messages never expire
+            null,
+            MessageState.Active,
+            0,
+            null,
+            null,
+            reason,
+            description);
+
+    private static Entry FromPersisted(LoadedMessage loaded)
+    {
+        var message = new Message
+        {
+            Payload = loaded.Message.Payload,
+            MessageId = loaded.Message.MessageId,
+            ContentType = loaded.Message.ContentType,
+            CorrelationId = loaded.Message.CorrelationId,
+            Subject = loaded.Message.Subject,
+            PartitionKey = loaded.Message.PartitionKey,
+            TimeToLive = loaded.Message.TimeToLiveTicks is long ttl ? TimeSpan.FromTicks(ttl) : null,
+            UserProperties = DeserializeUserProperties(loaded.Message.UserPropertiesJson),
+            DeadLetterReason = loaded.Message.DeadLetterReason,
+            DeadLetterDescription = loaded.Message.DeadLetterDescription,
+        };
+        return new Entry
+        {
+            Message = message,
+            SequenceNumber = loaded.SequenceNumber,
+            EnqueuedTime = loaded.Message.EnqueuedAt,
+            ExpiresAt = loaded.Message.ExpiresAt,
+            ScheduledFor = loaded.Message.ScheduledFor,
+            State = loaded.Message.State,
+            DeliveryCount = loaded.Message.DeliveryCount,
+            LockToken = loaded.Message.LockToken,
+            LockedUntil = loaded.Message.LockedUntil,
+        };
+    }
+
+    private static string? SerializeUserProperties(IReadOnlyDictionary<string, object?> properties)
+    {
+        if (properties.Count == 0)
+            return null;
+
+        var stored = new Dictionary<string, string?[]>(properties.Count);
+        foreach (var (key, value) in properties)
+            stored[key] = EncodeProperty(value);
+        return JsonSerializer.Serialize(stored);
+    }
+
+    private static Dictionary<string, object?> DeserializeUserProperties(string? json)
+    {
+        if (json is null)
+            return new Dictionary<string, object?>();
+
+        var stored = JsonSerializer.Deserialize<Dictionary<string, string?[]>>(json)
+            ?? new Dictionary<string, string?[]>();
+        var result = new Dictionary<string, object?>(stored.Count);
+        foreach (var (key, encoded) in stored)
+            result[key] = DecodeProperty(encoded);
+        return result;
+    }
+
+    private static string?[] EncodeProperty(object? value) => value switch
+    {
+        null => ["n", null],
+        string s => ["s", s],
+        bool b => ["b", b ? "1" : "0"],
+        byte[] bytes => ["x", Convert.ToBase64String(bytes)],
+        Guid g => ["g", g.ToString()],
+        DateTimeOffset dto => ["t", dto.ToString("O", CultureInfo.InvariantCulture)],
+        DateTime dt => ["t", new DateTimeOffset(dt).ToString("O", CultureInfo.InvariantCulture)],
+        ulong ul => ["u", ul.ToString(CultureInfo.InvariantCulture)],
+        sbyte or byte or short or ushort or int or uint or long =>
+            ["i", Convert.ToInt64(value, CultureInfo.InvariantCulture).ToString(CultureInfo.InvariantCulture)],
+        float or double =>
+            ["d", Convert.ToDouble(value, CultureInfo.InvariantCulture).ToString("R", CultureInfo.InvariantCulture)],
+        decimal m => ["m", m.ToString(CultureInfo.InvariantCulture)],
+        // shortcut: uncommon property values use their string form until the broker needs their native types after recovery.
+        _ => ["s", Convert.ToString(value, CultureInfo.InvariantCulture)],
+    };
+
+    private static object? DecodeProperty(string?[] encoded) => encoded switch
+    {
+        ["n", _] => null,
+        ["s", var v] => v,
+        ["b", "1"] => true,
+        ["b", _] => false,
+        ["i", var v] => long.Parse(v!, CultureInfo.InvariantCulture),
+        ["u", var v] => ulong.Parse(v!, CultureInfo.InvariantCulture),
+        ["d", var v] => double.Parse(v!, CultureInfo.InvariantCulture),
+        ["m", var v] => decimal.Parse(v!, CultureInfo.InvariantCulture),
+        ["x", var v] => Convert.FromBase64String(v!),
+        ["g", var v] => Guid.Parse(v!),
+        ["t", var v] => DateTimeOffset.Parse(v!, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind),
+        _ => encoded.Length > 1 ? encoded[1] : null,
+    };
 
     private static ReceivedMessage ToReceived(Entry entry, MessageState state, string? lockToken, DateTimeOffset? lockedUntil) =>
         new(CloneMessage(entry.Message), entry.SequenceNumber, entry.DeliveryCount, entry.EnqueuedTime, entry.ExpiresAt, state, lockToken, lockedUntil);

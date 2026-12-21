@@ -11,6 +11,8 @@ public sealed class AmqpHost : IDisposable
 {
     private readonly ContainerHost _host;
     private readonly QueueMetadataStore? _store;
+    private readonly Broker.SqliteQueueStore? _messageStore;
+    private readonly object _queueSync = new();
     private readonly Dictionary<string, QueueEndpoint> _queues = new(StringComparer.OrdinalIgnoreCase);
     private volatile bool _started;
     private bool _disposed;
@@ -26,17 +28,27 @@ public sealed class AmqpHost : IDisposable
         _host = new ContainerHost(new Address($"amqp://{address}:{port}"));
         _store = store;
         _host.AddressResolver = (_, attach) => ResolveQueueAddress(attach);
+        _messageStore = store?.DatabasePath is { } path ? new Broker.SqliteQueueStore(path) : null;
         if (store is null)
         {
-            RegisterQueue(new Broker.MessageQueue("orders"), allowSend: true);
+            RegisterQueue(CreateQueue("orders", options: null), allowSend: true);
         }
         else
         {
-            foreach (var queue in store.GetAll())
-                AddQueue(queue);
+            try
+            {
+                foreach (var queue in store.GetAll())
+                    AddQueue(queue);
+            }
+            catch
+            {
+                _messageStore?.Dispose();
+                throw;
+            }
             store.Added += AddQueue;
             store.Updated += UpdateQueue;
             store.Removed += RemoveQueue;
+            store.RemoveLiveQueue = RemoveLiveQueue;
         }
         _host.RegisterLinkProcessor(new CbsLinkProcessor());
 
@@ -54,9 +66,12 @@ public sealed class AmqpHost : IDisposable
         foreach (var sub in topic.Subscriptions)
         {
             var path = $"{topic.Name}/Subscriptions/{sub.Name}";
-            var queue = new Broker.MessageQueue(path, new Broker.QueueOptions
+            var ttl = sub.Properties.DefaultMessageTimeToLive;
+            if (topic.Properties.DefaultMessageTimeToLive is { } topicTtl && (ttl is null || topicTtl < ttl.Value))
+                ttl = topicTtl;
+            var queue = CreateQueue(path, new Broker.QueueOptions
             {
-                DefaultTimeToLive = sub.Properties.DefaultMessageTimeToLive ?? topic.Properties.DefaultMessageTimeToLive,
+                DefaultTimeToLive = ttl,
                 MaxDeliveryCount = sub.Properties.MaxDeliveryCount ?? 10,
                 LockDuration = sub.Properties.LockDuration ?? TimeSpan.FromMinutes(1),
                 DeadLetterOnExpiration = sub.Properties.DeadLetteringOnMessageExpiration ?? false
@@ -70,7 +85,13 @@ public sealed class AmqpHost : IDisposable
     }
 
     private void AddQueue(QueueMetadata metadata) =>
-        RegisterQueue(new Broker.MessageQueue(metadata.Name, GetQueueOptions(metadata)), allowSend: true);
+        RegisterQueue(CreateQueue(metadata.Name, GetQueueOptions(metadata)), allowSend: true);
+
+    private Broker.MessageQueue CreateQueue(string name, Broker.QueueOptions? options) =>
+        new(name, options, _messageStore, _queueSync);
+
+    private bool RemoveLiveQueue(string name, Func<bool> commitDeletion) =>
+        _queues.TryGetValue(name, out var endpoint) ? endpoint.DeleteEntity(commitDeletion) : commitDeletion();
 
     private void UpdateQueue(QueueMetadata metadata)
     {
@@ -165,9 +186,22 @@ public sealed class AmqpHost : IDisposable
             _store.Added -= AddQueue;
             _store.Updated -= UpdateQueue;
             _store.Removed -= RemoveQueue;
+            _store.RemoveLiveQueue = null;
         }
-        _host.Close();
-        _disposed = true;
+        try
+        {
+            _host.Close();
+        }
+        finally
+        {
+            lock (_queueSync)
+            {
+                foreach (var queue in _queues.Values)
+                    queue.Dispose();
+                _messageStore?.Dispose();
+                _disposed = true;
+            }
+        }
     }
 
     private sealed class DeliveryTagHandler : IHandler
@@ -227,6 +261,8 @@ public sealed class AmqpHost : IDisposable
         public int Credit => 100;
 
         internal void UpdateOptions(Broker.QueueOptions options) => queue.UpdateOptions(options);
+        internal bool DeleteEntity(Func<bool> commitDeletion) => queue.DeleteEntity(commitDeletion);
+        internal void Dispose() => queue.Dispose();
 
         public void Process(MessageContext messageContext)
         {
@@ -244,31 +280,38 @@ public sealed class AmqpHost : IDisposable
             try
             {
                 var messages = BatchDecoder.Decode(messageContext.Message);
-                var scheduledTimes = messages.Select(ScheduledEnqueueTime).ToArray();
-                for (var index = 0; index < messages.Count; index++)
+                var pending = new List<(Broker.MessageQueue, Broker.Message, DateTimeOffset?)>(messages.Count);
+                foreach (var message in messages)
                 {
-                    var message = messages[index];
                     if (message.Properties?.GetMessageId() is null)
                     {
                         message.Properties ??= new Properties();
                         message.Properties.SetMessageId(Guid.NewGuid().ToString("N"));
                     }
                     var bytes = message.Encode();
-                    var pending = new Broker.Message
+                    var brokerMessage = new Broker.Message
                     {
                         Payload = bytes.Buffer.AsSpan(bytes.Offset, bytes.Length).ToArray(),
                         TimeToLive = message.Header is { Ttl: > 0 and < uint.MaxValue } header
                             ? TimeSpan.FromMilliseconds(header.Ttl) : null
                     };
-                    if (scheduledTimes[index] is { } scheduledFor)
-                        queue.Schedule(pending, scheduledFor);
-                    else
-                        queue.Enqueue(pending);
+                    pending.Add((queue, brokerMessage, ScheduledEnqueueTime(message)));
                 }
+                Broker.MessageQueue.EnqueueBatch(pending);
             }
             catch (InvalidDataException)
             {
                 messageContext.Complete(new Error("amqp:decode-error") { Description = "Malformed message or batch." });
+                return;
+            }
+            catch (ObjectDisposedException)
+            {
+                messageContext.Complete(new Error(ErrorCode.NotFound));
+                return;
+            }
+            catch (Microsoft.Data.Sqlite.SqliteException)
+            {
+                messageContext.Complete(new Error(ErrorCode.InternalError) { Description = "Message storage failed." });
                 return;
             }
             messageContext.Complete();
@@ -278,14 +321,21 @@ public sealed class AmqpHost : IDisposable
         public async Task<ReceiveContext> GetMessageAsync(ListenerLink link)
         {
             var mode = link.SettleOnSend ? Broker.ReceiveMode.ReceiveAndDelete : Broker.ReceiveMode.PeekLock;
-            var received = Deleted ? null : queue.Receive(mode);
-            if (received is null && !link.IsDraining)
+            try
             {
-                await Task.Delay(25).ConfigureAwait(false);
-                if (!Deleted && !link.IsClosed)
-                    received = queue.Receive(mode);
+                var received = Deleted ? null : queue.Receive(mode);
+                if (received is null && !link.IsDraining)
+                {
+                    await Task.Delay(25).ConfigureAwait(false);
+                    if (!Deleted && !link.IsClosed)
+                        received = queue.Receive(mode);
+                }
+                return received is null ? null! : Delivery(link, received);
             }
-            return received is null ? null! : Delivery(link, received);
+            catch (ObjectDisposedException)
+            {
+                return null!;
+            }
         }
 
         private static ReceiveContext Delivery(ListenerLink link, Broker.ReceivedMessage received)
@@ -301,28 +351,35 @@ public sealed class AmqpHost : IDisposable
             using var operation = Telemetry.StartOperation("settlement");
             using var message = receiveContext.Message;
             var outcome = dispositionContext.DeliveryState ?? new Released();
-            if (receiveContext.UserToken is string token)
+            Error? error = null;
+            try
             {
-                var result = outcome switch
+                if (receiveContext.UserToken is string token)
                 {
-                    Accepted => queue.Complete(token),
-                    Rejected rejected => queue.DeadLetter(token,
-                        rejected.Error?.Info?[new Amqp.Types.Symbol("DeadLetterReason")] as string ?? "DeadLettered",
-                        rejected.Error?.Info?[new Amqp.Types.Symbol("DeadLetterErrorDescription")] as string),
-                    Modified { UndeliverableHere: true } => queue.Defer(token),
-                    _ => queue.Abandon(token)
-                };
-                if (result != Broker.SettlementResult.Success)
-                {
-                    dispositionContext.Link.DisposeMessage(message, new Rejected
+                    var result = outcome switch
                     {
-                        Error = new Error("com.microsoft:message-lock-lost")
-                    }, true);
-                    return;
+                        Accepted => queue.Complete(token),
+                        Rejected rejected => queue.DeadLetter(token,
+                            rejected.Error?.Info?[new Amqp.Types.Symbol("DeadLetterReason")] as string ?? "DeadLettered",
+                            rejected.Error?.Info?[new Amqp.Types.Symbol("DeadLetterErrorDescription")] as string),
+                        Modified { UndeliverableHere: true } => queue.Defer(token),
+                        _ => queue.Abandon(token)
+                    };
+                    if (result != Broker.SettlementResult.Success)
+                        error = new Error("com.microsoft:message-lock-lost");
                 }
             }
-            dispositionContext.Link.DisposeMessage(message, new Accepted(), true);
-            operation?.Succeed();
+            catch (ObjectDisposedException)
+            {
+                error = new Error("com.microsoft:message-lock-lost");
+            }
+            catch (Microsoft.Data.Sqlite.SqliteException)
+            {
+                error = new Error(ErrorCode.InternalError) { Description = "Message storage failed." };
+            }
+            dispositionContext.Link.DisposeMessage(message, error is null ? new Accepted() : new Rejected { Error = error }, true);
+            if (error is null)
+                operation?.Succeed();
         }
     }
 }

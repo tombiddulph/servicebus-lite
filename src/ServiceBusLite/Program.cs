@@ -24,6 +24,7 @@ foreach (var topic in config?.Topics ?? [])
 await using var admin = await QueueAdministrationServer.StartAsync(
     store, port: 5300, isReady: () => host.IsReady, listenOnAllInterfaces: listenOnAllInterfaces);
 host.Start();
-Console.WriteLine($"AMQP ready on {bindAddress}:5672. HTTP administration on {bindAddress}:5300. Messages are volatile.");
+var storageMode = store.DatabasePath is null ? "in-memory" : "SQLite";
+Console.WriteLine($"AMQP ready on {bindAddress}:5672. HTTP administration on {bindAddress}:5300. Message storage: {storageMode}.");
 Console.Error.WriteLine("WARNING: development credentials are accepted without validation; use synthetic data only.");
 await admin.WaitForShutdownAsync();

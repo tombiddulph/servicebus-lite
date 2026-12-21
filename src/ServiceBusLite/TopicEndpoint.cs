@@ -45,10 +45,15 @@ public sealed class TopicEndpoint : IMessageProcessor
         }
         try
         {
-            var prepared = new List<(MessageQueue Queue, BrokerMessage Message)>();
+            var prepared = new List<(MessageQueue Queue, BrokerMessage Message, DateTimeOffset? ScheduledFor)>();
             foreach (var message in BatchDecoder.Decode(messageContext.Message))
                 PrepareRoutes(message, prepared);
-            EnqueueRoutes(prepared);
+            MessageQueue.EnqueueBatch(prepared);
+        }
+        catch (Microsoft.Data.Sqlite.SqliteException)
+        {
+            messageContext.Complete(new Error(ErrorCode.InternalError) { Description = "Message storage failed." });
+            return;
         }
         catch (Exception ex) when (ex is InvalidDataException or AmqpException or ArgumentException or InvalidOperationException or InvalidCastException)
         {
@@ -61,16 +66,17 @@ public sealed class TopicEndpoint : IMessageProcessor
 
     internal void ProcessMessage(AmqpMessage message)
     {
-        var prepared = new List<(MessageQueue Queue, BrokerMessage Message)>();
+        var prepared = new List<(MessageQueue Queue, BrokerMessage Message, DateTimeOffset? ScheduledFor)>();
         PrepareRoutes(message, prepared);
-        EnqueueRoutes(prepared);
+        MessageQueue.EnqueueBatch(prepared);
     }
 
-    private void PrepareRoutes(AmqpMessage message, List<(MessageQueue Queue, BrokerMessage Message)> prepared)
+    private void PrepareRoutes(AmqpMessage message, List<(MessageQueue Queue, BrokerMessage Message, DateTimeOffset? ScheduledFor)> prepared)
     {
         ArgumentNullException.ThrowIfNull(message);
 
         byte[] encoded = Encode(message);
+        var scheduledFor = AmqpHost.ScheduledEnqueueTime(message);
         var (systemProperties, applicationProperties) = ReadProperties(message);
 
         foreach (var (queue, router) in _subscriptions)
@@ -98,15 +104,9 @@ public sealed class TopicEndpoint : IMessageProcessor
                         property => property.Key,
                         property => property.Value is byte[] bytes ? bytes.ToArray() : property.Value,
                         StringComparer.Ordinal)
-                }));
+                }, scheduledFor));
             }
         }
-    }
-
-    private static void EnqueueRoutes(List<(MessageQueue Queue, BrokerMessage Message)> prepared)
-    {
-        foreach (var (queue, routedMessage) in prepared)
-            queue.Enqueue(routedMessage);
     }
 
     private static (Dictionary<string, object?> System, Dictionary<string, object?> Application) ReadProperties(

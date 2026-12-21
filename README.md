@@ -2,7 +2,7 @@
 
 A local, clean-room Azure Service Bus emulator for development and testing. It speaks AMQP 1.0 and works with the official Azure Service Bus SDKs, while avoiding the quota caps, restart data loss, and SQL Server dependency of the vendor emulator.
 
-**Status: protocol prototype.** The executable serves AMQP on `127.0.0.1:5672` and queue administration on `127.0.0.1:5300`. It accepts development credentials without validating them. Use synthetic data only. Stopping the process discards messages.
+**Status: development preview.** The executable serves AMQP on `127.0.0.1:5672` and queue administration on `127.0.0.1:5300`. It accepts development credentials without validating them. Use synthetic data only.
 
 With the .NET 11 SDK, run:
 
@@ -15,7 +15,9 @@ Connect with `Endpoint=sb://localhost;SharedAccessKeyName=RootManageSharedAccess
 
 With no configuration file, startup creates the `orders` queue. Set `SERVICEBUSLITE_CONFIG_PATH` to a file like [samples/Config.json](samples/Config.json) to declare queues, topics and subscriptions. Startup validates the file and adds missing queues in one transaction; existing queue definitions take precedence. Topics and subscriptions are loaded from the file at every startup and support [correlation and SQL rules](docs/filters.md).
 
-Use the administration client with `Endpoint=sb://localhost:5300;` and the same credentials to manage queues. Set `SERVICEBUSLITE_METADATA_PATH` to a SQLite file in an existing directory to retain queue definitions across restarts. Default TTL, lock duration, maximum delivery count, and dead-lettering on expiration are applied at runtime. Existing messages and locks retain their original deadlines after a settings update. Messages remain in memory.
+Use the administration client with `Endpoint=sb://localhost:5300;` and the same credentials to manage queues. Default TTL, lock duration, maximum delivery count, and dead-lettering on expiration are applied at runtime. Existing messages and locks retain their original deadlines after a settings update.
+
+Storage is in memory by default. Set `SERVICEBUSLITE_METADATA_PATH` to a SQLite file in an existing directory to retain queue definitions and messages, including schedules and dead letters, across restarts. Keep the file and its SQLite WAL sidecars together and use one running emulator per file. Keep the same `Config.json` to recover configured subscription messages.
 
 `GET http://127.0.0.1:5300/health` returns `{"ready":true}` (200) when AMQP is listening and `{"ready":false}` (503) while the HTTP server is running without a ready AMQP listener.
 

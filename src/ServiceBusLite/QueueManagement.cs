@@ -37,6 +37,17 @@ internal sealed class QueueManagement(MessageQueue queue) : IRequestProcessor
                 _ => throw new ArgumentException("Unsupported management operation."),
             };
         }
+        catch (ObjectDisposedException)
+        {
+            properties["statusCode"] = 404;
+            responseBody = new Map();
+        }
+        catch (Microsoft.Data.Sqlite.SqliteException)
+        {
+            properties["statusCode"] = 500;
+            properties["statusDescription"] = "Message storage failed.";
+            responseBody = new Map();
+        }
         catch (Exception ex) when (ex is AmqpException or ArgumentException or InvalidOperationException or FormatException or OverflowException or KeyNotFoundException or InvalidCastException or InvalidDataException or IndexOutOfRangeException)
         {
             properties["statusCode"] = 400;
@@ -141,7 +152,7 @@ internal sealed class QueueManagement(MessageQueue queue) : IRequestProcessor
 
     private Map Schedule(Map body)
     {
-        var pending = new List<(BrokerMessage Message, DateTimeOffset ScheduledFor)>();
+        var pending = new List<(MessageQueue Queue, BrokerMessage Message, DateTimeOffset? ScheduledFor)>();
         foreach (var item in ReadCollection(body, "messages"))
         {
             if (item is not Map message)
@@ -158,10 +169,10 @@ internal sealed class QueueManagement(MessageQueue queue) : IRequestProcessor
             var ttl = decoded.Header is { Ttl: > 0 and < uint.MaxValue } header
                 ? TimeSpan.FromMilliseconds(header.Ttl)
                 : (TimeSpan?)null;
-            pending.Add((new BrokerMessage { Payload = payload, TimeToLive = ttl }, scheduledFor));
+            pending.Add((queue, new BrokerMessage { Payload = payload, TimeToLive = ttl }, scheduledFor));
         }
 
-        return new Map { ["sequence-numbers"] = pending.Select(entry => queue.Schedule(entry.Message, entry.ScheduledFor)).ToArray() };
+        return new Map { ["sequence-numbers"] = MessageQueue.EnqueueBatch(pending) };
     }
 
     private Map Cancel(Map body)

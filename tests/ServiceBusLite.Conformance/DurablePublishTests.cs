@@ -1,0 +1,95 @@
+using System.Net;
+using System.Net.Sockets;
+using Azure.Messaging.ServiceBus;
+using Microsoft.Data.Sqlite;
+using ServiceBusLite.Administration;
+using ServiceBusLite.Broker.Configuration;
+using Xunit;
+
+namespace ServiceBusLite.Conformance;
+
+public sealed class DurablePublishTests
+{
+    [Fact]
+    public async Task RejectedTopicBatchLeavesNoPartialFanOutAndCanBeRetried()
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            var path = Path.Combine(directory.FullName, "broker.db");
+            using var store = new QueueMetadataStore(path);
+            using var database = new SqliteConnection(new SqliteConnectionStringBuilder
+            {
+                DataSource = path,
+                Pooling = false
+            }.ToString());
+            database.Open();
+            using var sql = database.CreateCommand();
+            sql.CommandText = """
+                CREATE TRIGGER simulate_full_store BEFORE INSERT ON queue_messages
+                WHEN NEW.queue_name = 'EVENTS/SUBSCRIPTIONS/SECOND'
+                BEGIN
+                    SELECT RAISE(ABORT, 'simulated write failure');
+                END;
+                """;
+            sql.ExecuteNonQuery();
+
+            var topic = ConfigJsonParser.Parse("""
+                {"UserConfig":{"Namespaces":[{"Name":"local","Topics":[
+                    {"Name":"events","Subscriptions":[{"Name":"first"},{"Name":"second"}]}
+                ]}]}}
+                """).Topics.Single();
+            var port = GetFreeLoopbackPort();
+            using var host = new AmqpHost(port, store);
+            host.AddTopic(topic);
+            host.Start();
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            var ct = timeout.Token;
+            await using (var client = CreateClient(port))
+            await using (var sender = client.CreateSender("events"))
+            {
+                var batch = new[] { new ServiceBusMessage("one"), new ServiceBusMessage("two") };
+                await Assert.ThrowsAsync<ServiceBusException>(() => sender.SendMessagesAsync(batch, ct));
+                sql.CommandText = "SELECT COUNT(*) FROM queue_messages;";
+                Assert.Equal(0L, sql.ExecuteScalar());
+
+                sql.CommandText = "DROP TRIGGER simulate_full_store;";
+                sql.ExecuteNonQuery();
+                await sender.SendMessagesAsync(batch, ct);
+            }
+            host.Dispose();
+
+            var restartedPort = GetFreeLoopbackPort();
+            using var restarted = new AmqpHost(restartedPort, store);
+            restarted.AddTopic(topic);
+            restarted.Start();
+            await using var restartedClient = CreateClient(restartedPort);
+            foreach (var subscription in new[] { "first", "second" })
+            {
+                await using var receiver = restartedClient.CreateReceiver("events", subscription);
+                foreach (var body in new[] { "one", "two" })
+                {
+                    var received = await receiver.ReceiveMessageAsync(TimeSpan.FromSeconds(5), ct);
+                    Assert.NotNull(received);
+                    Assert.Equal(body, received.Body.ToString());
+                    await receiver.CompleteMessageAsync(received, ct);
+                }
+            }
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    private static ServiceBusClient CreateClient(int port) => new(
+        $"Endpoint=sb://localhost:{port};SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;",
+        new ServiceBusClientOptions { RetryOptions = new ServiceBusRetryOptions { MaxRetries = 0, TryTimeout = TimeSpan.FromSeconds(5) } });
+
+    private static int GetFreeLoopbackPort()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        return ((IPEndPoint)listener.LocalEndpoint).Port;
+    }
+}

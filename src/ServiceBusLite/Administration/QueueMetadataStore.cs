@@ -14,10 +14,12 @@ public sealed class QueueMetadataStore : IDisposable
     private readonly object _gate = new();
     private readonly SqliteConnection _connection;
     private HashSet<string> _topicNames = new(StringComparer.OrdinalIgnoreCase);
+    internal string? DatabasePath { get; }
 
     internal event Action<QueueMetadata>? Added;
     internal event Action<QueueMetadata>? Updated;
     internal event Action<string>? Removed;
+    internal Func<string, Func<bool>, bool>? RemoveLiveQueue { get; set; }
 
     public QueueMetadataStore(string? databasePath = null)
     {
@@ -25,6 +27,7 @@ public sealed class QueueMetadataStore : IDisposable
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(databasePath);
         }
+        DatabasePath = databasePath == ":memory:" ? null : databasePath;
 
         _connection = new SqliteConnection(new SqliteConnectionStringBuilder
         {
@@ -36,7 +39,7 @@ public sealed class QueueMetadataStore : IDisposable
         {
             _connection.Open();
             using var command = _connection.CreateCommand();
-            if (databasePath is not null)
+            if (DatabasePath is not null)
             {
                 command.CommandText = "PRAGMA journal_mode=WAL;";
                 command.ExecuteNonQuery();
@@ -50,6 +53,8 @@ public sealed class QueueMetadataStore : IDisposable
                 ) WITHOUT ROWID;
                 """;
             command.ExecuteNonQuery();
+            if (DatabasePath is not null)
+                Broker.SqliteQueueStore.EnsureSchema(_connection);
         }
         catch
         {
@@ -233,12 +238,27 @@ public sealed class QueueMetadataStore : IDisposable
     {
         lock (_gate)
         {
+            var removed = RemoveLiveQueue is { } remove
+                ? remove(name, DeleteMetadataAndMessages)
+                : DeleteMetadataAndMessages();
+            if (removed)
+                Removed?.Invoke(name);
+            return removed;
+        }
+
+        bool DeleteMetadataAndMessages()
+        {
+            using var transaction = _connection.BeginTransaction();
             using var command = _connection.CreateCommand();
+            command.Transaction = transaction;
             command.CommandText = "DELETE FROM queue_metadata WHERE normalized_name = $key;";
-            command.Parameters.AddWithValue("$key", Normalize(name));
+            var key = Normalize(name);
+            command.Parameters.AddWithValue("$key", key);
             if (command.ExecuteNonQuery() == 0)
                 return false;
-            Removed?.Invoke(name);
+            if (DatabasePath is not null)
+                Broker.SqliteQueueStore.DeleteAll(transaction, key, key + "/$DEADLETTERQUEUE");
+            transaction.Commit();
             return true;
         }
     }
