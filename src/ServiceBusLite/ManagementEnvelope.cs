@@ -37,7 +37,10 @@ internal static class ManagementEnvelope
             };
             var (body, kind, lengths) = Body(message);
             return new(summary, body, system, PropertiesOf(message.ApplicationProperties),
-                PropertiesOf(message.MessageAnnotations), row.DeadLetterDescription, kind, lengths);
+                PropertiesOf(message.MessageAnnotations), row.DeadLetterDescription, kind, lengths)
+            {
+                PublicationId = row.PublicationId
+            };
         }
         catch (Exception ex) when (ex is not (OutOfMemoryException or OperationCanceledException))
         {
@@ -90,7 +93,7 @@ internal static class ManagementEnvelope
         return fields;
     }
 
-    private static PropertyValue Property(object? value) => value switch
+    internal static PropertyValue Property(object? value) => value switch
     {
         null => new("null", null),
         string text => new("string", text),

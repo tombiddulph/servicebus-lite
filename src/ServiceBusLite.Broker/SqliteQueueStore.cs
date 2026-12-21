@@ -168,6 +168,37 @@ internal sealed class SqliteQueueStore : IDisposable
         }
     }
 
+    public List<long> DeleteAvailable(string queueName, IReadOnlyList<RemovalPreview.Candidate> candidates)
+    {
+        lock (_gate)
+        {
+            using var transaction = _connection.BeginTransaction();
+            using var command = _connection.CreateCommand();
+            command.Transaction = transaction;
+            command.CommandText = """
+                DELETE FROM queue_messages
+                WHERE queue_name = $queue AND sequence_number = $sequence AND state = $active
+                  AND delivery_count = $count AND enqueued_at = $enqueued AND lock_token IS NULL;
+                """;
+            command.Parameters.AddWithValue("$queue", queueName);
+            command.Parameters.AddWithValue("$active", (int)MessageState.Active);
+            var sequence = command.Parameters.Add("$sequence", SqliteType.Integer);
+            var count = command.Parameters.Add("$count", SqliteType.Integer);
+            var enqueued = command.Parameters.Add("$enqueued", SqliteType.Text);
+            var removed = new List<long>(candidates.Count);
+            foreach (var item in candidates)
+            {
+                sequence.Value = item.Sequence;
+                count.Value = item.DeliveryCount;
+                enqueued.Value = item.EnqueuedAt.ToString("O", CultureInfo.InvariantCulture);
+                if (command.ExecuteNonQuery() == 1)
+                    removed.Add(item.Sequence);
+            }
+            transaction.Commit();
+            return removed;
+        }
+    }
+
     /// <summary>Atomically removes the source row and inserts a dead-lettered copy, returning its new sequence.</summary>
     public long MoveToDeadLetter(string sourceQueue, long sourceSequence, string dlqQueue, PersistedMessage message)
     {

@@ -1,0 +1,215 @@
+@page "/dead-letters"
+@implements IDisposable
+@inject IManagementReader Reader
+
+<link rel="stylesheet" href="@Assets["_content/ServiceBusLite.Explorer/dead-letters.css"]" />
+<div class="heading">
+    <h1>Dead letters</h1>
+    <button disabled="@(busy || !RendererInfo.IsInteractive)" @onclick="() => LoadAsync(start)">Refresh</button>
+</div>
+<p>Inspect a sequence to send an editable copy. The original stays in the DLQ.
+    Sending to a topic can reach every matching subscription.</p>
+<p>For export, open the entity, choose <strong>Search and export messages</strong> and select
+    <strong>Dead-letter (DLQ)</strong> as the search subqueue.</p>
+@if (busy || !RendererInfo.IsInteractive)
+{
+    <p role="status">Reading dead letters…</p>
+}
+@if (failure)
+{
+    <p role="alert">Dead-letter counts unavailable. Refresh to retry or <a href="entities">browse entities</a>.</p>
+}
+else if (backlog is { } current)
+{
+    @if (start is not null || current.Next.Length > 0)
+    {
+        <div class="heading">
+            <button disabled="@(busy || start is null)" @onclick="() => LoadAsync(null)">First entity page</button>
+            <span>Partial view · only entities on this page</span>
+            <button disabled="@(busy || current.Next.Length == 0)" @onclick="() => LoadAsync(current.Next)">Next entity page</button>
+        </div>
+    }
+    @if (queues.Count == 0)
+    {
+        <p role="status">No dead letters on this entity page.</p>
+    }
+    else
+    {
+        <div class="message-grid dlq-filters">
+            <label>Filter by entity<input type="search" maxlength="512" @bind="entity" @bind:event="oninput" /></label>
+            <label>Filter by reason<input type="search" maxlength="512" @bind="reason" @bind:event="oninput" /></label>
+            <span>Filters and reason counts cover the current pages only · up to @Limit messages per DLQ.</span>
+        </div>
+        @if (!queues.Any(MatchesEntity))
+        {
+            <p role="status">No matching entities on this page.</p>
+        }
+        @foreach (var queue in queues.Where(MatchesEntity))
+        {
+            var row = queue.Row;
+            <section @key="row.Entity.Id" aria-label="@row.Name">
+                <div class="heading">
+                    <h2><a href="@row.DeadLetterLink">@row.Name</a></h2>
+                    <span>@row.Counts.DeadLetter dead-lettered · @row.Counts.ObservedAt.UtcDateTime.ToString("HH:mm:ss") UTC</span>
+                </div>
+                @if (queue.Page is not { } page)
+                {
+                    <p role="alert">Messages unavailable. Refresh to check this entity again.</p>
+                }
+                else
+                {
+                    var groups = page.Items.GroupBy(m => string.IsNullOrWhiteSpace(m.DeadLetterReason) ? null : m.DeadLetterReason)
+                        .Where(g => (g.Key ?? MissingReason).Contains(reason, StringComparison.OrdinalIgnoreCase)).ToArray();
+                    @if (groups.Length == 0)
+                    {
+                        <p role="status">No matching messages on this DLQ page.</p>
+                    }
+                    @foreach (var group in groups)
+                    {
+                        var first = group.First().Key;
+                        <div class="dlq-group" @key="first">
+                            <div class="heading">
+                                <h3>@(group.Key is { Length: > 512 } text ? text[..512] + "…" : group.Key ?? MissingReason) <small>× @group.Count()</small></h3>
+                                <button disabled="@busy" aria-expanded="@(selected == first ? "true" : "false")"
+                                        @onclick="() => PreviewAsync(first)">Details for #@first.SequenceNumber</button>
+                            </div>
+                            @if (selected == first)
+                            {
+                                @if (detail is not null)
+                                {
+                                    var sample = detail.Summary;
+                                    <p>@(detail.DeadLetterDescription ?? "No description provided")</p>
+                                    <dl>
+                                        <div><dt>Message ID</dt><dd>@(sample.MessageId ?? "—")</dd></div>
+                                        <div><dt>Correlation ID</dt><dd>@(sample.CorrelationId ?? "—")</dd></div>
+                                        <div><dt>Enqueued (UTC)</dt><dd>@sample.EnqueuedAt.UtcDateTime.ToString("yyyy-MM-dd HH:mm:ss")</dd></div>
+                                        @if (detail.Annotations.GetValueOrDefault("x-opt-deadletter-source")?.Value is string source)
+                                        {
+                                            <div><dt>Dead-letter source</dt><dd>@source</dd></div>
+                                        }
+                                    </dl>
+                                }
+                                else if (!busy)
+                                {
+                                    <p role="alert">Message unavailable. Refresh to update the list or open the DLQ above.</p>
+                                }
+                            }
+                            <div class="message-actions">
+                                Inspect:
+                                @foreach (var message in group)
+                                {
+                                    var number = message.Key.SequenceNumber;
+                                    <a href="@(row.DeadLetterLink)&sequence=@number" aria-label="Inspect @number in @row.Name">#@number</a>
+                                }
+                            </div>
+                        </div>
+                    }
+                    @if (queue.From > 0 || page.NextSequence is not null)
+                    {
+                        <div class="message-paging">
+                            <span>Partial DLQ · @(page.Items.Count) messages on this page</span>
+                            <button disabled="@(busy || queue.From == 0)" @onclick="() => PageAsync(queue, 0)">First messages</button>
+                            @if (page.NextSequence is long next)
+                            {
+                                <button disabled="@busy" @onclick="() => PageAsync(queue, next)">Next messages</button>
+                            }
+                        </div>
+                    }
+                }
+            </section>
+        }
+    }
+}
+
+@code {
+    private const int Limit = 25;
+    private const string MissingReason = "No reason provided";
+    private readonly CancellationTokenSource lifetime = new();
+    private readonly List<DeadLetterQueue> queues = [];
+    private BacklogPage? backlog;
+    private EntityQuery[]? start;
+    private string entity = "", reason = "";
+    private bool busy, failure;
+    private MessageKey? selected;
+    private MessageDetail? detail;
+
+    private sealed class DeadLetterQueue(BacklogRow row)
+    {
+        public BacklogRow Row { get; } = row;
+        public MessagePage? Page { get; set; }
+        public long From { get; set; }
+    }
+
+    private bool MatchesEntity(DeadLetterQueue queue) => queue.Row.Name.Contains(entity, StringComparison.OrdinalIgnoreCase);
+
+    protected override Task OnInitializedAsync() => RendererInfo.IsInteractive ? LoadAsync(null) : Task.CompletedTask;
+
+    private async Task LoadAsync(EntityQuery[]? cursor)
+    {
+        if (busy) return;
+        busy = true;
+        failure = false;
+        backlog = null;
+        queues.Clear();
+        selected = null;
+        detail = null;
+        try
+        {
+            var page = await BacklogPage.LoadAsync(Reader, cursor, lifetime.Token);
+            foreach (var row in page.Rows.Where(r => r.Entity.Id.Kind != EntityKind.Topic && r.Counts.DeadLetter > 0))
+            {
+                if (lifetime.IsCancellationRequested) return;
+                var queue = new DeadLetterQueue(row);
+                await ReadAsync(queue, 0);
+                queues.Add(queue);
+            }
+            start = cursor;
+            backlog = page;
+        }
+        catch (ManagementException)
+        {
+            failure = true;
+            start = null;
+        }
+        finally { busy = false; }
+    }
+
+    private async Task ReadAsync(DeadLetterQueue queue, long from)
+    {
+        try
+        {
+            queue.Page = await Reader.ListMessagesAsync(new(queue.Row.Entity.Id, Subqueue.DeadLetter,
+                FromSequence: from, Limit: Limit), lifetime.Token);
+            queue.From = from;
+        }
+        catch (ManagementException) { queue.Page = null; }
+    }
+
+    private async Task PageAsync(DeadLetterQueue queue, long from)
+    {
+        if (busy) return;
+        busy = true;
+        selected = null;
+        detail = null;
+        try { await ReadAsync(queue, from); }
+        finally { busy = false; }
+    }
+
+    private async Task PreviewAsync(MessageKey key)
+    {
+        if (busy) return;
+        detail = null;
+        selected = selected == key ? null : key;
+        if (selected is null) return;
+        busy = true;
+        try { detail = await Reader.GetMessageAsync(key, lifetime.Token); }
+        catch (ManagementException) { detail = null; }
+        finally { busy = false; }
+    }
+
+    public void Dispose()
+    {
+        lifetime.Cancel();
+        lifetime.Dispose();
+    }
+}

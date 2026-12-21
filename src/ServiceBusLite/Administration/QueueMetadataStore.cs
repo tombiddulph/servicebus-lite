@@ -8,9 +8,9 @@ namespace ServiceBusLite.Administration;
 
 public sealed record QueueMetadata(string Name, string DescriptionXml);
 
-public sealed class QueueMetadataStore : IDisposable
+public sealed partial class QueueMetadataStore : IDisposable
 {
-    private static readonly XNamespace ServiceBusNamespace =
+    internal static readonly XNamespace ServiceBusNamespace =
         "http://schemas.microsoft.com/netservices/2010/10/servicebus/connect";
     private readonly object _gate = new();
     private readonly SqliteConnection _connection;
@@ -18,6 +18,26 @@ public sealed class QueueMetadataStore : IDisposable
     internal string? DatabasePath { get; }
     internal object QueueSync { get; } = new();
     private readonly Dictionary<string, TopicMetadata> _topics = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, Dictionary<string, string>> _versions = new(StringComparer.OrdinalIgnoreCase);
+
+    // Check the version and perform the mutation under the same lock as SDK writes, before QueueSync.
+    internal T WithMetadataLock<T>(Func<T> action)
+    {
+        lock (_gate)
+            return action();
+    }
+
+    internal string VersionOf(string name, string? subscription = null)
+    {
+        lock (_gate)
+        {
+            if (!_versions.TryGetValue(name, out var versions))
+                _versions[name] = versions = new(StringComparer.OrdinalIgnoreCase);
+            if (!versions.TryGetValue(subscription ?? "", out var version))
+                versions[subscription ?? ""] = version = Guid.NewGuid().ToString("N");
+            return version;
+        }
+    }
 
     internal event Action<QueueMetadata>? Added;
     internal event Action<QueueMetadata>? Updated;
@@ -223,7 +243,10 @@ public sealed class QueueMetadataStore : IDisposable
 
                 transaction.Commit();
                 foreach (var topic in configuredTopics)
+                {
                     _topics[topic.Name] = topic;
+                    _versions.Remove(topic.Name);
+                }
             }
             catch
             {
@@ -395,6 +418,7 @@ public sealed class QueueMetadataStore : IDisposable
                     DeleteTopology(transaction, existing);
                 transaction?.Commit();
                 _topics.Remove(name);
+                _versions.Remove(name);
                 TopicRemoved?.Invoke(name);
 
                 return TopicMutationResult.Success;
@@ -413,6 +437,7 @@ public sealed class QueueMetadataStore : IDisposable
             AddParameters(command, queue);
             if (command.ExecuteNonQuery() == 0)
                 return false;
+            _versions.Remove(queue.Name);
             Updated?.Invoke(queue);
             return true;
         }
@@ -444,6 +469,7 @@ public sealed class QueueMetadataStore : IDisposable
             if (DatabasePath is not null)
                 Broker.SqliteQueueStore.DeleteAll(transaction, key, key + "/$DEADLETTERQUEUE");
             transaction.Commit();
+            _versions.Remove(name);
             return true;
         }
     }
@@ -458,14 +484,17 @@ public sealed class QueueMetadataStore : IDisposable
 
     private static string Normalize(string name) => name.ToUpperInvariant();
 
+    internal static bool IsValidEntityName(string name) =>
+        !string.IsNullOrWhiteSpace(name) &&
+        !name.StartsWith('$') &&
+        !name.Equals("health", StringComparison.OrdinalIgnoreCase) &&
+        !name.Contains('/') &&
+        !name.Contains('\\') &&
+        !name.Any(character => char.IsWhiteSpace(character) || char.IsControl(character));
+
     private static void ValidateQueueName(string name, HashSet<string> names)
     {
-        if (string.IsNullOrWhiteSpace(name) ||
-            name.StartsWith('$') ||
-            name.Equals("health", StringComparison.OrdinalIgnoreCase) ||
-            name.Contains('/') ||
-            name.Contains('\\') ||
-            name.Any(character => char.IsWhiteSpace(character) || char.IsControl(character)))
+        if (!IsValidEntityName(name))
         {
             throw new ArgumentException("Configuration contains an invalid queue name.", "config");
         }
@@ -746,6 +775,8 @@ public sealed class QueueMetadataStore : IDisposable
                 else
                     Commit();
                 _topics[topicName] = updated;
+                // A topic delete also deletes its children, and topic TTL can affect every subscription.
+                _versions.Remove(topicName);
                 return TopicMutationResult.Success;
 
                 void Commit() => transaction?.Commit();

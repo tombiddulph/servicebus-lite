@@ -1,0 +1,11 @@
+.rules article { border-top: 1px solid #dae2ea; padding-block: .75rem; }
+.rules .rule-buttons { display: flex; gap: .5rem; flex-wrap: wrap; }
+.rules fieldset { min-width: 0; margin: 0 0 .75rem; border: 0; padding: 0; }
+.rules .rule-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(10rem, 100%), 1fr)); gap: .6rem; align-items: end; margin-block: .75rem; }
+.rules label { display: grid; gap: .25rem; font-size: .9rem; }
+.rules input, .rules textarea, .rules select { min-width: 0; font: inherit; color: inherit; border: 1px solid #8195a5; border-radius: .35rem; padding: .5rem; }
+.rules textarea { font: .95rem/1.5 monospace; resize: vertical; }
+.rules code { white-space: pre-wrap; }
+.rules small, .rules details { display: block; margin-block: .6rem; }
+.rules summary { cursor: pointer; }
+.rules [role="alert"] { color: #95220e; }

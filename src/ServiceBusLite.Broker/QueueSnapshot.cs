@@ -18,4 +18,7 @@ public sealed record MessageSnapshot(
     long SequenceNumber, MessageState State, int DeliveryCount, DateTimeOffset EnqueuedTime,
     DateTimeOffset? ExpiresAt, DateTimeOffset? LockedUntil, DateTimeOffset? ScheduledFor,
     int PayloadSize, byte[]? Payload, string? MessageId, string? Subject,
-    string? DeadLetterReason, string? DeadLetterDescription, string? ContentType = null, string? CorrelationId = null);
+    string? DeadLetterReason, string? DeadLetterDescription, string? ContentType = null, string? CorrelationId = null)
+{
+    internal Guid? PublicationId { get; init; }
+}

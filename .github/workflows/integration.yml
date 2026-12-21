@@ -41,9 +41,10 @@ jobs:
             echo "::error::Missing $entry. See .github/scripts/README.md."
             exit 1
           fi
-          if [[ "$LANE" == browser ]]; then
+          if [[ "$LANE" == browser || "$LANE" == oci ]]; then
             command -v pwsh >/dev/null || { echo "::error::Playwright requires PowerShell 7."; exit 1; }
-          elif ! docker info >/dev/null 2>&1; then
+          fi
+          if [[ "$LANE" != browser ]] && ! docker info >/dev/null 2>&1; then
             echo "::error::$LANE requires the Docker CLI and a running Docker daemon."
             exit 1
           fi
@@ -52,7 +53,7 @@ jobs:
       - name: Install .NET 11
         uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
         with:
-          dotnet-version: 11.0.x
+          dotnet-version: 11.0.101
       - name: Test isolated browser fixtures
         if: matrix.lane == 'browser'
         shell: bash
@@ -71,6 +72,19 @@ jobs:
             echo "::error::Docker smoke failed or did not report completion. Reproduce with dotnet run --file tests/docker/smoke.cs."
             exit 1
           }
+      - name: Verify offline Explorer and SDK access in release artifacts
+        if: matrix.lane == 'oci'
+        shell: bash
+        run: |
+          export PLAYWRIGHT_BROWSERS_PATH="$TMPDIR/browsers"
+          dotnet build tests/artifacts/smoke.cs -c Release --artifacts-path "$TMPDIR/check" -o "$TMPDIR/probe"
+          pwsh -NoProfile -File "$TMPDIR/probe/playwright.ps1" install --with-deps --only-shell chromium
+          bash tests/artifacts-smoke.sh 2>&1 | grep -E '^Artifact (host:|manifest:|version mismatch:|smoke: OK$)' \
+            | tee "$TMPDIR/manifest" && grep -Fxq 'Artifact smoke: OK' "$TMPDIR/manifest" || {
+              echo "::error::Release artifact checks failed. Reproduce with bash tests/artifacts-smoke.sh."
+              exit 1
+            }
+          cat "$TMPDIR/manifest" >> "$GITHUB_STEP_SUMMARY"
       - name: Test packed Aspire resources
         if: matrix.lane == 'aspire'
         shell: bash

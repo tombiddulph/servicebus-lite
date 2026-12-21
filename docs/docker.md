@@ -36,10 +36,12 @@ are accepted without validation and traffic is plaintext; use synthetic data onl
 Check readiness with `curl http://127.0.0.1:15300/health`. It returns
 `{"ready":true}` with HTTP 200 after AMQP is ready, or HTTP 503 before then.
 
-Explorer defaults to off on this bind. To inspect messages, add
+Explorer defaults to off on this bind. To manage the broker and inspect messages, add
 `-e SERVICEBUSLITE_UI_ENABLED=true` before the image argument and open
 `http://127.0.0.1:15300/$explorer/` in a browser with WebSockets enabled.
-Keep the network private. Host and Origin checks do not authenticate callers.
+Keep the network private. Host and Origin checks do not authenticate callers. For a fixed mapping,
+`-e SERVICEBUSLITE_UI_ORIGIN=http://127.0.0.1:15300` pins the browser-facing address.
+Use the same options with the SQLite example below for the [routing walkthrough](management-ui.md#available-now).
 
 For SDK administration from another container, set `SERVICEBUSLITE_ADMIN_ALIAS`
 to the broker's exact container DNS name. For example, `messaging` allows

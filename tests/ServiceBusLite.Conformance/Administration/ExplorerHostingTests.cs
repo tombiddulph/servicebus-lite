@@ -16,6 +16,42 @@ public sealed class ExplorerHostingTests
     private const string Script = Root + "_framework/blazor.web.js";
 
     [Theory]
+    [InlineData("http://localhost:15401", true)]
+    [InlineData("http://127.0.0.1:15401", true)]
+    [InlineData("http://127.1:15401", false)]
+    [InlineData("http://localhost:0", false)]
+    [InlineData("http://localhost:15401/", false)]
+    [InlineData("http://localhost:15401@bad.invalid", false)]
+    [InlineData("http://*:5300", false)]
+    [InlineData("https://localhost:15401", false)]
+    [InlineData("http://messaging:5300", false)]
+    public void Only_literal_loopback_origins_can_be_pinned(string origin, bool valid) =>
+        Assert.Equal(valid, ExplorerHosting.ValidOrigin(origin));
+
+    [Fact]
+    public async Task Pinned_browser_port_cannot_be_swapped_with_a_sibling_resource()
+    {
+        using var broker = new AmqpHost(5672);
+        await using var server = await QueueAdministrationServer.StartAsync(
+            reader: broker.CreateManagementReader(), listenOnAllInterfaces: true,
+            adminAlias: "messaging", uiOrigin: "http://localhost:15401", isReady: () => true);
+        using var http = new HttpClient { BaseAddress = new($"http://127.0.0.1:{server.Port}") };
+        foreach (var host in new[] { "localhost:15401", "localhost:15402", "127.0.0.1:15401", $"messaging:{server.Port}" })
+        {
+            http.DefaultRequestHeaders.Host = host;
+            foreach (var path in new[] { Root, Styles, Negotiate })
+            {
+                using var request = new HttpRequestMessage(path == Negotiate ? HttpMethod.Post : HttpMethod.Get, path);
+                request.Headers.Add("Origin", $"http://{host}");
+                request.Headers.Add("X-Forwarded-Host", "localhost:15401");
+                using var response = await http.SendAsync(request);
+                Assert.Equal(host == "localhost:15401" ? HttpStatusCode.OK : HttpStatusCode.BadRequest, response.StatusCode);
+            }
+            Assert.Equal(HttpStatusCode.OK, (await http.GetAsync("/health")).StatusCode);
+        }
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public async Task Explorer_is_optional_and_never_shadows_Atom(bool enabled)

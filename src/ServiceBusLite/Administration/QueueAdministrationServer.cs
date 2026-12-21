@@ -41,7 +41,8 @@ public sealed class QueueAdministrationServer : IAsyncDisposable
         Func<bool>? isReady = null,
         bool listenOnAllInterfaces = false,
         IManagementReader? reader = null,
-        string? adminAlias = null)
+        string? adminAlias = null,
+        string? uiOrigin = null)
     {
         var ownsStore = store is null;
         store ??= new QueueMetadataStore();
@@ -60,10 +61,21 @@ public sealed class QueueAdministrationServer : IAsyncDisposable
             options.Listen(listenOnAllInterfaces ? IPAddress.Any : IPAddress.Loopback, port);
         });
         if (reader is not null)
+        {
             builder.AddExplorer(reader);
+            if (!ownsStore)
+            {
+                builder.Services.AddSingleton<IConfigurationPreview>(new ConfigurationPreview(store));
+                if (reader is IMessageSender)
+                {
+                    builder.Services.AddSingleton<IEntityManager>(new EntityManager(store));
+                    builder.Services.AddSingleton<IRuleManager>(new RuleManager(store));
+                }
+            }
+        }
 
         var app = builder.Build();
-        app.UseAdministrationBoundary(listenOnAllInterfaces, reader is not null, adminAlias);
+        app.UseAdministrationBoundary(listenOnAllInterfaces, reader is not null, adminAlias, uiOrigin);
         if (reader is not null)
             app.MapExplorer();
         app.UseRouting();

@@ -35,4 +35,7 @@ public sealed record MessageDetail(MessageSummary Summary, ReadOnlyMemory<byte> 
     IReadOnlyDictionary<string, PropertyValue> SystemProperties,
     IReadOnlyDictionary<string, PropertyValue> ApplicationProperties,
     IReadOnlyDictionary<string, PropertyValue> Annotations,
-    string? DeadLetterDescription = null, string BodyKind = "data", IReadOnlyList<int>? DataSectionLengths = null);
+    string? DeadLetterDescription = null, string BodyKind = "data", IReadOnlyList<int>? DataSectionLengths = null)
+{
+    [JsonIgnore] public Guid? PublicationId { get; init; }
+}

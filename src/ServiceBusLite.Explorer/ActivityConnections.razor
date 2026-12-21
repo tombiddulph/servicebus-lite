@@ -1,0 +1,50 @@
+<section class="activity" aria-label="AMQP diagnostics">
+    <h2>Connections</h2>
+    <p>@Snapshot.Connections.Count connections · @Snapshot.SessionCount AMQP sessions · @Snapshot.Links.Count data links</p>
+    @if (Snapshot.IsTruncated || Snapshot.Connections.Count > 100 || Snapshot.Links.Count > 100)
+    {
+        <p role="status">Partial snapshot. Showing up to 100 connections and 100 links by most recent activity.</p>
+    }
+    @if (Snapshot.Connections.Count > 0)
+    {
+        <div class="message-rows" tabindex="0" role="region" aria-label="Current connections">
+            <table aria-label="AMQP connections">
+                <thead><tr><th>Connection</th><th>Container hash</th><th>Opened (UTC)</th><th>Last activity (UTC)</th></tr></thead>
+                <tbody>
+                    @foreach (var c in Snapshot.Connections.OrderByDescending(c => c.LastActivityUtc).Take(100))
+                    {
+                        <tr @key="c.Id">
+                            <td>@c.Id</td><td>@(c.ContainerIdHash ?? "—")</td>
+                            <td>@c.StartedUtc.ToString("u")</td><td>@c.LastActivityUtc.ToString("u")</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+    <h2>Data links</h2>
+    <p>Deliveries count observed receives or send attempts. Remaining credit and unsettled counts are unavailable.</p>
+    @if (Snapshot.Links.Count > 0)
+    {
+        <div class="message-rows" tabindex="0" role="region" aria-label="Current links">
+            <table aria-label="AMQP links">
+                <thead>
+                    <tr><th>Connection</th><th>Session</th><th>Link</th><th>Client role</th><th>Entity</th><th>Deliveries</th><th>Last activity (UTC)</th></tr>
+                </thead>
+                <tbody>
+                    @foreach (var l in Snapshot.Links.OrderByDescending(l => l.LastActivityUtc).Take(100))
+                    {
+                        <tr @key="l.Id">
+                            <td>@(l.ConnectionId?.ToString() ?? "—")</td><td>@l.SessionId</td><td>@l.Id</td>
+                            <td>@l.Role</td><td>@(l.EntityPath ?? "—")</td><td>@l.DeliveryCount</td><td>@l.LastActivityUtc.ToString("u")</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+</section>
+
+@code {
+    [Parameter, EditorRequired] public required ConnectionActivity Snapshot { get; set; }
+}

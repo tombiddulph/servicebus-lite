@@ -1,0 +1,243 @@
+@using System.Globalization
+@using Microsoft.JSInterop
+@implements IDisposable
+@inject IManagementReader Reader
+@inject NavigationManager Navigation
+@inject IJSRuntime JS
+
+<section class="message-search" aria-label="Message search">
+    <button type="button" data-workspace-command aria-expanded="@(open ? "true" : "false")" disabled="@Busy"
+            @onclick="Toggle">Search and export messages</button>
+    @if (open)
+    {
+        <p>Search the whole @(Entity.Kind == EntityKind.Topic ? "scheduled topic" : "selected subqueue")
+            in ascending sequence order, independently of Peek. Filters are exact and case-sensitive.</p>
+        <form autocomplete="off" @onsubmit="SearchAsync" @onsubmit:preventDefault @onchange="ResetResults">
+            <fieldset disabled="@Busy">
+                @if (Entity.Kind != EntityKind.Topic)
+                {
+                    <label>Search subqueue
+                        <select @bind="subqueue">
+                            <option value="Main">Main</option>
+                            <option value="DeadLetter">Dead-letter (DLQ)</option>
+                        </select>
+                    </label>
+                }
+                <label>Exact sequence<input inputmode="numeric" pattern="[0-9]+" maxlength="19" @bind="sequence" /></label>
+                <label>Message ID<input maxlength="256" @bind="messageId" /></label>
+                <label>Correlation ID<input maxlength="256" @bind="correlationId" /></label>
+                <label>Subject<input maxlength="512" @bind="subject" /></label>
+                <label>Content type<input maxlength="256" @bind="contentType" /></label>
+                <label>Delivery count<input type="number" min="0" max="2147483647" @bind="deliveryCount" /></label>
+                <label>Enqueued from (UTC)<input type="date" @bind="from" /></label>
+                <label>Enqueued before (UTC)<input type="date" @bind="before" /></label>
+                @if (subqueue == Subqueue.DeadLetter)
+                {
+                    <label>DLQ reason<input maxlength="512" @bind="reason" /></label>
+                }
+                <label>Application property<input maxlength="256" @bind="propertyName" /></label>
+                <label>AMQP type<input maxlength="128" required @bind="propertyType" /></label>
+                <label>Property value<input maxlength="512" disabled="@(propertyType == "null")" @bind="propertyValue" /></label>
+                <div class="body-filter">
+                    <label><input type="checkbox" @bind="searchBody" /> Search body</label>
+                    <input aria-label="Body contains" placeholder="Literal text" maxlength="256" required
+                           disabled="@(!searchBody)" @bind="body" />
+                </div>
+                <button type="submit">Search entity</button>
+            </fieldset>
+            <small>Per search: up to @MessageSearchOperations.MaxScanned summaries, @MessageSearchOperations.MaxDetails
+                details or @MessageSearchOperations.MaxResults matches. Body search skips non-text and bodies over
+                @(MessageSearchOperations.MaxBodyBytes / 1024) KiB. Use invariant property values or base64 for binary.</small>
+        </form>
+        @if (Busy)
+        {
+            <button type="button" @onclick="Cancel">Cancel</button>
+        }
+        <p role="status">@status</p>
+        @if (page is not null)
+        {
+            <p>@(page.Scanned) scanned · @(page.Items.Count) matches · @(page.Stale) stale · @(page.NonText) non-text ·
+                @(page.Oversized) oversized. @(page.NextSequence is long next ? $"Partial results. Resume at {next}." : "End of search.")</p>
+            @if (page.Items.Count > 0)
+            {
+                <label>Filter this results page only (ID or subject)
+                    <input type="search" maxlength="256" disabled="@Busy" autocomplete="off"
+                           @bind="pageFilter" @bind:event="oninput" @bind:after="selected.Clear" />
+                </label>
+                <div class="message-rows" tabindex="0" role="region" aria-label="Search results">
+                    <table>
+                        <thead><tr><th>Select</th><th>Sequence</th><th>Message ID</th><th>Subject</th><th>Enqueued (UTC)</th></tr></thead>
+                        <tbody>
+                            @foreach (var row in page.Items.Where(Visible))
+                            {
+                                var number = row.Key.SequenceNumber;
+                                <tr @key="row.Key">
+                                    <td><input type="checkbox" aria-label="Select @number" disabled="@Busy"
+                                               checked="@selected.Contains(number)" @onchange="e => Select(number, e.Value)" /></td>
+                                    <td><a href="@Link(row.Key)">@number</a></td>
+                                    <td>@Preview(row.MessageId)</td><td>@Preview(row.Subject)</td>
+                                    <td>@row.EnqueuedAt.UtcDateTime.ToString("u", CultureInfo.InvariantCulture)</td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+                <button type="button" disabled="@(Busy || selected.Count == 0)" @onclick="DownloadAsync">
+                    Download selected (@selected.Count)
+                </button>
+                <small>JSON with typed properties and base64 bodies, up to 8 MiB. Filtering or continuing clears selection.</small>
+                @if (!Busy && selected.Count > 0 && Entity.Kind != EntityKind.Topic && Reader is IMessageRemoval)
+                {
+                    var selection = SelectedRows();
+                    <RemovalPanel @key="string.Join(',', selected)" Rows="selection" Scope="selected search results" Changed="RemovedAsync" />
+                }
+            }
+            @if (page.NextSequence is long resume)
+            {
+                <button type="button" disabled="@Busy" @onclick="() => RunSearchAsync(resume)">Continue search</button>
+            }
+        }
+    }
+</section>
+
+@code {
+    [Parameter, EditorRequired] public required EntityId Entity { get; set; }
+    [Parameter] public EventCallback Changed { get; set; }
+
+    private bool open, searchBody;
+    private Subqueue subqueue;
+    private string sequence = "", messageId = "", correlationId = "", subject = "", contentType = "", reason = "";
+    private string propertyName = "", propertyType = "string", propertyValue = "", body = "";
+    private DateTime? from, before;
+    private int? deliveryCount;
+    private string pageFilter = "", status = "";
+    private MessageSearchPage? page;
+    private readonly HashSet<long> selected = [];
+    private CancellationTokenSource? pending;
+    private bool Busy => pending is not null;
+
+    private void Toggle()
+    {
+        open = !open;
+        ResetResults();
+    }
+
+    private void ResetResults()
+    {
+        selected.Clear();
+        pageFilter = status = "";
+        page = null;
+    }
+
+    private Task SearchAsync() => RunSearchAsync(0);
+
+    private Task RunSearchAsync(long start)
+    {
+        if (Busy) return Task.CompletedTask;
+        if (start == 0) ResetResults();
+        long? exact = long.TryParse(sequence, NumberStyles.None, CultureInfo.InvariantCulture, out var n) && n > 0 ? n : null;
+        if (sequence.Length > 0 && exact is null || from >= before ||
+            propertyName.Length == 0 && (propertyValue.Length > 0 || propertyType != "string"))
+        {
+            status = "Use a positive sequence, an increasing date range and a property name for typed values.";
+            return Task.CompletedTask;
+        }
+        var query = new MessageSearchQuery(Entity, subqueue, exact, Optional(messageId), Optional(correlationId),
+            Optional(subject), Utc(from), Utc(before), deliveryCount, Optional(contentType),
+            subqueue == Subqueue.DeadLetter ? Optional(reason) : null, Optional(propertyName),
+            propertyName.Length == 0 ? null : new(propertyType, propertyType == "null" ? null : propertyValue),
+            searchBody ? body : null);
+        return RunAsync("Searching…", async token =>
+        {
+            // The in-process reader can complete synchronously. Keep the circuit free for Cancel.
+            var result = await Task.Run(() => Reader.SearchMessagesAsync(query, start, token), token);
+            token.ThrowIfCancellationRequested();
+            ResetResults();
+            page = result;
+            status = result.NextSequence is null ? "Search complete." : "Search paused.";
+        });
+    }
+
+    private MessageSummary[] SelectedRows() =>
+        page!.Items.Where(row => Visible(row) && selected.Contains(row.Key.SequenceNumber)).ToArray();
+
+    private Task RemovedAsync(string outcome)
+    {
+        ResetResults();
+        status = outcome;
+        return Changed.InvokeAsync();
+    }
+
+    private Task DownloadAsync()
+    {
+        if (Busy || page is null || selected.Count == 0) return Task.CompletedTask;
+        var selection = SelectedRows();
+        return RunAsync("Preparing download…", async token =>
+        {
+            using var stream = new MemoryStream();
+            var stale = await Task.Run(() => Reader.ExportSelectedAsync(selection, stream, token), token);
+            token.ThrowIfCancellationRequested();
+            var count = selection.Length - stale.Count;
+            if (count > 0)
+            {
+                stream.Position = 0;
+                using var reference = new DotNetStreamReference(stream);
+                try
+                {
+                    await using var module = await JS.InvokeAsync<IJSObjectReference>("import", token,
+                        "./" + Assets["_content/ServiceBusLite.Explorer/search.js"]);
+                    await module.InvokeVoidAsync("download", token, reference);
+                }
+                catch (JSException)
+                {
+                    status = "Download unavailable. Try again.";
+                    return;
+                }
+            }
+            status = $"Exported {count}." + (stale.Count == 0 ? "" : $" Skipped stale sequences: {string.Join(", ", stale)}.");
+        });
+    }
+
+    private async Task RunAsync(string activity, Func<CancellationToken, Task> action)
+    {
+        using var request = new CancellationTokenSource();
+        pending = request;
+        status = activity;
+        try { await action(request.Token); }
+        catch (OperationCanceledException) { status = "Operation cancelled."; }
+        catch (ManagementException ex)
+        {
+            status = ex.Error switch
+            {
+                ManagementError.StaleTarget => "Entity changed. Refresh the entity list.",
+                ManagementError.InvalidRequest => ex.Message,
+                _ => "Messages unavailable. Try again."
+            };
+        }
+        finally { pending = null; }
+    }
+
+    private bool Visible(MessageSummary row) => pageFilter.Length == 0 ||
+        row.MessageId?.Contains(pageFilter, StringComparison.OrdinalIgnoreCase) == true ||
+        row.Subject?.Contains(pageFilter, StringComparison.OrdinalIgnoreCase) == true;
+
+    private void Select(long number, object? value)
+    {
+        if (value is true) selected.Add(number);
+        else selected.Remove(number);
+    }
+
+    private string Link(MessageKey key) => Navigation.GetUriWithQueryParameters(new Dictionary<string, object?>
+    {
+        ["sequence"] = key.SequenceNumber.ToString(CultureInfo.InvariantCulture),
+        ["from"] = key.SequenceNumber.ToString(CultureInfo.InvariantCulture),
+        ["subqueue"] = key.Subqueue.ToString(),
+        ["state"] = Entity.Kind == EntityKind.Topic ? nameof(DeliveryState.Scheduled) : null
+    });
+
+    private static string? Preview(string? value) => value is { Length: > 120 } ? value[..120] + "…" : value;
+    private static string? Optional(string text) => text == "" ? null : text;
+    private static DateTimeOffset? Utc(DateTime? date) => date is null ? null : new(date.Value, TimeSpan.Zero);
+    private void Cancel() => pending?.Cancel();
+    public void Dispose() => Cancel();
+}

@@ -1,0 +1,7 @@
+.receive-panel fieldset { display: flex; flex-wrap: wrap; align-items: end; gap: .75rem; border: 0; padding: 0; margin: 1rem 0; min-width: 0; }
+.receive-panel legend { padding: 0 0 .5rem; font-weight: 600; }
+.receive-panel label { min-width: 0; font-size: .9rem; }
+.receive-panel :is(input:not([type=checkbox]), select, textarea) { display: block; box-sizing: border-box; max-width: 100%; padding: .55rem; font: inherit; border: 1px solid #8195a5; border-radius: .35rem; }
+.receive-panel textarea { width: 100%; min-height: 8rem; font-family: monospace; }
+.receive-panel button:disabled { cursor: default; }
+.receive-panel [role=alert] { color: light-dark(#95220e, #ffac99); }

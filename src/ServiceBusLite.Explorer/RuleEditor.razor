@@ -1,0 +1,312 @@
+@using System.Text.Json
+@inject IManagementReader Reader
+@inject IRuleManager Manager
+
+<link rel="stylesheet" href="@Assets["_content/ServiceBusLite.Explorer/rules.css"]" />
+<section class="rules" aria-labelledby="rules-title">
+    <div class="heading">
+        <h2 id="rules-title" tabindex="-1" @ref="title">Subscription rules</h2>
+        @if (draft is null && deleting is null)
+        {
+            <button @onclick="LoadAsync">Refresh rules</button>
+        }
+    </div>
+    @if (current is { } set)
+    {
+        @if (set.ConfigurationOwned)
+        {
+            <p>Read-only subscription. Edit its rules in Config.json.</p>
+        }
+        @if (set.ImplicitMatchAll)
+        {
+            <p>Implicit match-all. Adding the first explicit rule replaces this default.</p>
+        }
+        else if (set.Rules.Count == 0)
+        {
+            <p>Intentionally empty. No new messages will be delivered until a rule is added.</p>
+        }
+        else
+        {
+            <p>Explicit rules. Matches without actions share one delivery. Each matching action creates a separate copy.</p>
+            @foreach (var rule in set.Rules)
+            {
+                <article @key="rule.Name">
+                    <div class="heading">
+                        <strong>@rule.Name</strong>
+                        @if (draft is null && deleting is null)
+                        {
+                            <div class="rule-buttons">
+                                @if (set.ConfigurationOwned)
+                                {
+                                    <button @onclick="() => Open(rule)">Simulate rule</button>
+                                }
+                                else
+                                {
+                                    <button @onclick="() => Open(rule)">Edit</button>
+                                    <button @onclick="() => Open(rule, true)">Duplicate</button>
+                                    <button @onclick="() => Confirm(rule.Name)">Delete</button>
+                                }
+                            </div>
+                        }
+                    </div>
+                    @if (rule.Correlation is { } criteria)
+                    {
+                        <div>Correlation</div>
+                        @foreach (var field in RuleDraft.FieldsOf(criteria).Where(p => p.Value is not null))
+                        {
+                            <div>@field.Key: <code>@field.Value</code></div>
+                        }
+                        @if (criteria.ApplicationProperties is { } properties)
+                        {
+                            @foreach (var (name, p) in properties)
+                            {
+                                <div>@name (@p.Type): <code>@p.Value</code></div>
+                            }
+                        }
+                    }
+                    else
+                    {
+                        <div>SQL: <code>@rule.SqlFilter</code></div>
+                        @if (rule.SqlFilter == "1=1")
+                        {
+                            <small>Matches every message, even when other rules are more selective.</small>
+                        }
+                        @if (rule.SqlAction is not null)
+                        {
+                            <div>Action on copy: <code>@rule.SqlAction</code></div>
+                        }
+                    }
+                </article>
+            }
+        }
+        @if (deleting is not null)
+        {
+            <h3>Delete @deleting?</h3>
+            @if (set.Rules.Count == 1)
+            {
+                <p role="alert">This is the last rule. New deliveries will stop. The default rule will not return.</p>
+            }
+            <label>Type @deleting to confirm
+                <input @ref="nameInput" @bind="confirmation" @bind:event="oninput" autocomplete="off" />
+            </label>
+            <div class="rule-buttons">
+                <button @onclick="DeleteAsync" disabled="@(confirmation != deleting)">Confirm deletion</button>
+                <button @onclick="Close">Cancel</button>
+            </div>
+        }
+        else if (draft is { } edit)
+        {
+            <div @oninput="Invalidate" @onchange="Invalidate">
+                <h3>@(edit.Create ? "Create rule" : set.ConfigurationOwned ? "Simulate rule" : "Edit rule")</h3>
+                <fieldset disabled="@set.ConfigurationOwned">
+                    <div class="rule-fields">
+                        <label>Rule name <input @ref="nameInput" @bind="edit.Name" readonly="@(!edit.Create)" maxlength="50" /></label>
+                        <label>Filter type
+                            <select @bind="edit.Kind"><option>SQL</option><option>Correlation</option></select>
+                        </label>
+                    </div>
+                    @if (edit.Kind == "SQL")
+                    {
+                        <small>Each statement allows @set.MaxSqlLength characters and @set.MaxSqlExpressions expressions.
+                            Names are case-sensitive. Unknown results do not match.</small>
+                        <label>SQL filter
+                            <textarea @ref="filterInput" @bind="edit.Filter" placeholder="region = 'west' AND EXISTS(priority)"
+                                      aria-describedby="rule-error"></textarea>
+                        </label>
+                        @if (FilterError)
+                        {
+                            <div id="rule-error" role="alert">@error</div>
+                        }
+                        <label>SQL action (optional)
+                            <textarea @ref="actionInput" @bind="edit.Action" placeholder="SET user.Priority = 1; SET user.Reason = 'retry'"
+                                      aria-describedby="rule-error"></textarea>
+                        </label>
+                        @if (ActionError)
+                        {
+                            <div id="rule-error" role="alert">@error</div>
+                        }
+                        <small>SET changes application properties on this copy only. Missing references set the value to null.</small>
+                    }
+                    else
+                    {
+                        <p>All supplied values must match, including property types. An empty filter matches everything.</p>
+                        <div class="rule-fields">
+                            @foreach (var field in edit.Fields.Keys)
+                            {
+                                <label>@field <input @bind:get="edit.Fields[field]"
+                                    @bind:set="value => edit.Fields[field] = string.IsNullOrEmpty(value) ? null : value" /></label>
+                            }
+                        </div>
+                        <h4>Application properties</h4>
+                        @foreach (var p in edit.Properties)
+                        {
+                            <div class="rule-fields" @key="p">
+                                <label>Property name <input @bind="p.Name" /></label>
+                                <label>Type
+                                    <select @bind="p.Type">
+                                        @foreach (var type in new[] { "string", "boolean", "int", "long", "decimal", "double" })
+                                        {
+                                            <option>@type</option>
+                                        }
+                                    </select>
+                                </label>
+                                <label>Value <input @bind="p.Value" /></label>
+                                <button @onclick="() => { edit.Properties.Remove(p); Invalidate(); }">Remove property</button>
+                            </div>
+                        }
+                        <button @onclick="() => { edit.Properties.Add(new()); Invalidate(); }">Add property</button>
+                    }
+                </fieldset>
+                @if (!set.ConfigurationOwned)
+                {
+                    @if (!edit.Create && set.Rules.Count == 1)
+                    {
+                        <p>Editing the only rule can stop new deliveries if the filter never matches.</p>
+                    }
+                    <button @onclick="SaveAsync">Save rule</button>
+                }
+                <button @onclick="Close">Cancel</button>
+                <details open="@set.ConfigurationOwned">
+                    <summary>Simulate this rule</summary>
+                    <label>Sample properties (JSON)
+                        <textarea @ref="sampleInput" @bind="sample"></textarea>
+                    </label>
+                    <small>Use sys.Subject for the subject and bare names for application properties. No message is sent.</small>
+                    <button @onclick="Simulate">Run simulation</button>
+                    @if (trial is not null)
+                    {
+                        <p role="status">@(trial.Matched ? "Matched" : "No match")</p>
+                        @foreach (var (name, value) in trial.Changes)
+                        {
+                            <div>@name → <code>@(value.Value ?? "null")</code> (@value.Type)</div>
+                        }
+                    }
+                </details>
+            </div>
+        }
+        else if (!set.ConfigurationOwned)
+        {
+            <button @onclick="() => Open(new(string.Empty, string.Empty), true)">Create rule</button>
+        }
+    }
+    @if (error is not null && !FilterError && !ActionError)
+    {
+        <div id="rule-error" role="alert">@error</div>
+    }
+</section>
+
+@code {
+    [Parameter, EditorRequired] public EntityId Subscription { get; set; } = default!;
+    private RuleSet? current;
+    private RuleDraft? draft;
+    private string? error, deleting;
+    private bool FilterError => error?.StartsWith("SQL filter:", StringComparison.Ordinal) == true;
+    private bool ActionError => error?.StartsWith("SQL action:", StringComparison.Ordinal) == true;
+    private string confirmation = "";
+    private string sample = """{"sys.Subject":"order","region":"west","priority":1}""";
+    private RuleTrial? trial;
+    private ElementReference title, nameInput, filterInput, actionInput, sampleInput;
+    private bool focusName;
+
+    protected override Task OnInitializedAsync() => LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        error = null;
+        current = null;
+        try
+        {
+            var snapshot = await Manager.GetAsync(new(Subscription.Kind, Subscription.Name, Subscription.Topic), default);
+            // Verify the selected instance after reading the version, in case the subscription was recreated.
+            await Reader.GetCountsAsync(Subscription, default);
+            current = snapshot;
+        }
+        catch (ManagementException ex) { error = ex.Message; }
+    }
+
+    private void Open(RuleDefinition rule, bool create = false)
+    {
+        error = null;
+        draft = new(rule, create);
+        focusName = true;
+    }
+
+    private void Confirm(string name)
+    {
+        error = null;
+        deleting = name;
+        confirmation = "";
+        focusName = true;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (focusName)
+        {
+            focusName = false;
+            await (current!.ConfigurationOwned ? sampleInput : nameInput).FocusAsync();
+        }
+    }
+
+    private void Invalidate()
+    {
+        trial = null;
+        error = null;
+    }
+
+    private async Task Close()
+    {
+        draft = null;
+        deleting = error = null;
+        Invalidate();
+        await title.FocusAsync();
+    }
+
+    private async Task DeleteAsync()
+    {
+        if (current is null || deleting is null) return;
+        try
+        {
+            current = await Manager.DeleteAsync(new(current.Target, current.Version, deleting, confirmation), default);
+            await Close();
+        }
+        catch (ManagementException ex) { error = ex.Message; }
+    }
+
+    private Task SaveAsync() => SubmitAsync(false);
+    private Task Simulate() => SubmitAsync(true);
+
+    private async Task SubmitAsync(bool simulate)
+    {
+        if (draft is null || current is null) return;
+        error = null;
+        trial = null;
+        try
+        {
+            var rule = draft.Definition();
+            if (simulate)
+            {
+                var values = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(sample,
+                    new JsonSerializerOptions { AllowDuplicateProperties = false }) ?? throw new JsonException();
+                trial = Manager.Simulate(rule, values);
+                return;
+            }
+            var request = new SaveRule(current.Target, current.Version, rule);
+            current = draft.Create ? await Manager.CreateAsync(request, default) : await Manager.UpdateAsync(request, default);
+            await Close();
+        }
+        catch (Exception ex) when (simulate && ex is JsonException or InvalidOperationException)
+        {
+            error = "Enter one JSON object with unique sample property names.";
+            await sampleInput.FocusAsync();
+        }
+        catch (Exception ex) when (ex is ManagementException or FormatException)
+        {
+            error = ex.Message;
+            if (FilterError) await filterInput.FocusAsync();
+            else if (ActionError) await actionInput.FocusAsync();
+            else if (simulate) await sampleInput.FocusAsync();
+            else await nameInput.FocusAsync();
+        }
+    }
+}

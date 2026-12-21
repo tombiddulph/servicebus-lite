@@ -44,4 +44,5 @@ dialog::backdrop { background: #122d4580; }
 .counts div { flex: 1 0 5rem; }
 .counts dd { font-size: 1.3rem; }
 .entity-view small { margin: 0; }
+.message-actions { display: flex; gap: .6rem; align-items: center; flex-wrap: wrap; margin-top: 1rem; }
 @media (max-width: 48rem) { .browser { grid-template-columns: minmax(0, 1fr); gap: 0; } }

@@ -8,7 +8,7 @@ using Xunit.Abstractions;
 
 namespace ServiceBusLite.UI.Tests;
 
-internal sealed record BrowserBroker(IPage Page, ServiceBusClient Client, string DataDirectory)
+internal sealed record BrowserBroker(IPage Page, ServiceBusClient Client, string DataDirectory, int AmqpPort)
 {
     public static async Task RunAsync(ITestOutputHelper output, bool sqlite, Func<BrowserBroker, Task> workflow)
     {
@@ -28,7 +28,7 @@ internal sealed record BrowserBroker(IPage Page, ServiceBusClient Client, string
             reservation.Stop();
             host.Start();
             await using var admin = await QueueAdministrationServer.StartAsync(store, isReady: () => host.IsReady,
-                reader: host.CreateManagementReader());
+                reader: host.CreateManagementReader(configFile: true));
             output.WriteLine($"Storage: {(sqlite ? "SQLite" : "memory")}; AMQP: 127.0.0.1:{port}; HTTP: {admin.Endpoint}");
 
             await using var client = new ServiceBusClient(
@@ -38,7 +38,7 @@ internal sealed record BrowserBroker(IPage Page, ServiceBusClient Client, string
             await using var browser = await playwright.Chromium.LaunchAsync();
             await using var context = await browser.NewContextAsync(new() { BaseURL = admin.Endpoint.AbsoluteUri });
             var page = await context.NewPageAsync();
-            await workflow(new BrowserBroker(page, client, directory.FullName));
+            await workflow(new BrowserBroker(page, client, directory.FullName, port));
         }
         finally
         {

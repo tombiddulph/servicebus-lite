@@ -1,0 +1,11 @@
+.broker-details, .backlog-paging { margin-top: 1rem; }
+.broker-details summary { cursor: pointer; }
+.attention { border-left: .35rem solid #ad5300; }
+.attention a { display: inline-block; margin: .5rem 1rem 0 0; }
+.backlog { overflow-x: auto; }
+.backlog table { width: 100%; border-spacing: 0; font-variant-numeric: tabular-nums; }
+.backlog th, .backlog td { padding: .55rem; border-bottom: 1px solid #dae2ea; text-align: center; }
+.backlog th:first-child { min-width: 10rem; text-align: left; }
+.backlog thead, .backlog tfoot { background: #7c9cbb1c; font-weight: 600; }
+.backlog small { display: block; margin: 0; font-weight: 400; }
+.backlog td a { display: inline-block; min-width: 2rem; padding-block: .25rem; }

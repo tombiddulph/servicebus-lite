@@ -91,7 +91,10 @@ jobs:
         run: dotnet pack src/ServiceBusLite/ServiceBusLite.csproj --no-restore -c Release -warnaserror -o "$RUNNER_TEMP/servicebus-lite-feed"
       - name: Install the tool from the local package
         id: install-tool
-        run: dotnet tool install ServiceBusLite --prerelease --source "$RUNNER_TEMP/servicebus-lite-feed" --tool-path "$RUNNER_TEMP/servicebus-lite-tool"
+        run: |
+          version=$(dotnet msbuild src/ServiceBusLite/ServiceBusLite.csproj -getProperty:PackageVersion)
+          NUGET_PACKAGES="$RUNNER_TEMP/tool-packages" dotnet tool install ServiceBusLite --version "$version" \
+            --source "$RUNNER_TEMP/servicebus-lite-feed" --tool-path "$RUNNER_TEMP/servicebus-lite-tool"
       - name: Prepare Python dependencies
         if: matrix.sdk == 'Python'
         id: Python-deps

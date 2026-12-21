@@ -1,59 +1,241 @@
 @page "/"
+@implements IDisposable
 @inject IManagementReader Reader
+@inject NavigationManager Navigation
 
 <div class="heading">
     <h1>Namespace overview</h1>
-    <button type="button" @onclick="RefreshAsync" disabled="@(loading || !RendererInfo.IsInteractive)">Refresh</button>
+    <div class="heading">
+        <label><input type="checkbox" @bind="automatic" /> Refresh every 30 seconds</label>
+        <button type="button" data-workspace-command="Refresh overview" @onclick="RefreshAsync" disabled="@(!RendererInfo.IsInteractive)">Refresh</button>
+    </div>
 </div>
-<section aria-label="Broker information" aria-busy="@loading">
-    <h2>Local broker</h2>
-    <p role="status">
-        @if (loading)
+@if (failure is not null)
+{
+    <p role="alert">Refresh failed. @failure Try refreshing again.</p>
+}
+<section aria-label="Broker information" aria-busy="@(refresh is null ? "false" : "true")">
+    <div class="heading">
+        <h2>Local broker</h2>
+        <a href="connection">SDK connection examples</a>
+    </div>
+    <p>
+        <span role="status">
+            @if (broker is not null)
+            {
+                <strong class="@(broker.Ready ? "ready" : null)">@(broker.Ready ? "Ready" : "Not ready")</strong>
+                <span> · @broker.StorageMode</span>
+            }
+        </span>
+        <small>Last refresh: @(checkedAt?.ToString("yyyy-MM-dd HH:mm:ss 'UTC'") ?? "Unavailable")</small>
+        @if (refresh is not null)
         {
-            <text>Checking broker…</text>
-        }
-        else if (broker is null)
-        {
-            <text>Broker information unavailable. Try refreshing.</text>
-        }
-        else
-        {
-            <span class="@(broker.Ready ? "ready" : null)">@(broker.Ready ? "Ready" : "Not ready")</span>
-            <small>Checked @checkedAt.ToString("HH:mm:ss") UTC</small>
+            <small>Refreshing…</small>
         }
     </p>
     @if (broker is not null)
     {
+        var uptime = checkedAt!.Value - broker.StartedAt.UtcDateTime;
+        var admin = new Uri(Navigation.BaseUri);
         <dl>
-            <div><dt>Storage</dt><dd>@broker.StorageMode</dd></div>
             <div><dt>Version</dt><dd>@broker.Version</dd></div>
             <div><dt>Started</dt><dd>@broker.StartedAt.UtcDateTime.ToString("yyyy-MM-dd HH:mm:ss") UTC</dd></div>
+            <div><dt>Uptime</dt><dd>@uptime.Days d @uptime.Hours h @uptime.Minutes m @uptime.Seconds s</dd></div>
+            <div><dt>HTTP administration</dt><dd>@(admin.Scheme)://@admin.Authority</dd></div>
         </dl>
+        <details class="broker-details">
+            <summary>Endpoints, configuration and limits</summary>
+            <p>AMQP: @(broker.LocalAmqpPort is int port ? $"127.0.0.1:{port}" : "Check your container or AppHost port mapping").</p>
+            <p>Startup configuration: @(broker.ConfigFile switch { true => "Config.json", false => "Built-in defaults", _ => "Unavailable" }).</p>
+            @if (broker.MaxSqlLength is int length && broker.MaxSqlExpressions is int expressions)
+            {
+                <p>SQL limit: @length characters and @expressions expressions per statement.</p>
+            }
+            <p>Documented limits: 256 KiB per AMQP frame, encoded delivery or HTTP request.
+                Explorer peeks at most 100 messages per page.</p>
+        </details>
+    }
+</section>
+
+@if (broker is { Ready: false })
+{
+    <p>Backlog unavailable until the broker is ready.</p>
+}
+else if (backlog is not null)
+{
+    var rows = backlog.Rows;
+    var partial = start is not null || backlog.Next.Length > 0;
+    @if (rows.Any(row => row.Counts.DeadLetter > 0))
+    {
+        <section class="attention" aria-label="Needs attention">
+            <h2>Needs attention</h2>
+            @foreach (var row in rows.Where(row => row.Counts.DeadLetter > 0))
+            {
+                <a @key="row.Entity.Id" href="@row.DeadLetterLink">@row.Name · @row.Counts.DeadLetter dead-lettered</a>
+            }
+        </section>
+    }
+    <section aria-label="Message backlog">
+        <div class="heading">
+            <h2>Message backlog</h2>
+            <a href="entities">Browse or create entities</a>
+        </div>
+        @if (partial)
+        {
+            <p>Partial view. Counts and alerts cover this page only.</p>
+        }
+        @if (rows.Count == 0)
+        {
+            <p>@(partial ? "No entities on this page." : "No queues or topics yet.")</p>
+        }
+        else
+        {
+            <p>Topic counts show scheduled publishes. Each subscription counts its own copies.</p>
+            <div class="backlog" tabindex="0" role="region" aria-label="Backlog by entity">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Entity</th><th>Active</th><th>Locked</th><th>Deferred</th><th>Scheduled</th><th>DLQ</th><th>Action</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var row in rows)
+                        {
+                            var entity = row.Entity;
+                            var counts = row.Counts;
+                            var link = row.Link;
+                            <tr @key="entity.Id">
+                                <th scope="row">
+                                    <a href="@link">@row.Name</a>
+                                    <small>@entity.Id.Kind @(entity.ConfigurationOwned ? "· Config.json" : "")</small>
+                                </th>
+                                @if (entity.Id.Kind == EntityKind.Topic)
+                                {
+                                    <td colspan="3">—</td>
+                                }
+                                else
+                                {
+                                    <td><a href="@(link)&subqueue=Main&state=Active" aria-label="@counts.Active active in @row.Name">@counts.Active</a></td>
+                                    <td><a href="@(link)&subqueue=Main&state=Locked" aria-label="@counts.Locked locked in @row.Name">@counts.Locked</a></td>
+                                    <td><a href="@(link)&subqueue=Main&state=Deferred" aria-label="@counts.Deferred deferred in @row.Name">@counts.Deferred</a></td>
+                                }
+                                <td><a href="@(link)&subqueue=Main&state=Scheduled" aria-label="@counts.Scheduled scheduled in @row.Name">@counts.Scheduled</a></td>
+                                @if (entity.Id.Kind == EntityKind.Topic)
+                                {
+                                    <td>—</td>
+                                }
+                                else
+                                {
+                                    <td><a href="@row.DeadLetterLink" aria-label="@counts.DeadLetter dead letters in @row.Name">@counts.DeadLetter</a></td>
+                                }
+                                <td>
+                                    @if (entity.CanSend && Reader is IMessageSender)
+                                    {
+                                        <a href="@(link)&compose=true" aria-label="Send to @row.Name">Send</a>
+                                    }
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                    <tfoot>
+                        <tr>
+                            <th scope="row">@(partial ? "Page totals" : "Namespace totals")</th>
+                            <td>@rows.Sum(r => (long)r.Counts.Active)</td>
+                            <td>@rows.Sum(r => (long)r.Counts.Locked)</td>
+                            <td>@rows.Sum(r => (long)r.Counts.Deferred)</td>
+                            <td>@rows.Sum(r => (long)r.Counts.Scheduled)</td>
+                            <td>@rows.Sum(r => (long)r.Counts.DeadLetter)</td>
+                            <td></td>
+                        </tr>
+                    </tfoot>
+                </table>
+            </div>
+        }
+        @if (partial)
+        {
+            <div class="heading backlog-paging">
+                <button disabled="@(start is null)" @onclick="() => LoadAsync(null)">First page</button>
+                <button disabled="@(backlog.Next.Length == 0)" @onclick="() => LoadAsync(backlog.Next)">Next page</button>
+            </div>
+        }
+    </section>
+}
+<section>
+    <h2>Metrics</h2>
+    @if (Reader is IMetricReader)
+    {
+        <p><a href="metrics">View throughput, delivery outcomes and backlog</a></p>
+    }
+    else
+    {
+        <p>Traffic history is unavailable.</p>
     }
 </section>
 
 @code {
+    private readonly PeriodicTimer timer = new(TimeSpan.FromSeconds(30));
+    private CancellationTokenSource? refresh;
     private BrokerSummary? broker;
-    private DateTime checkedAt;
-    private bool loading;
+    private BacklogPage? backlog;
+    private EntityQuery[]? start;
+    private DateTime? checkedAt, countsAt;
+    private bool automatic;
+    private string? failure;
 
     protected override Task OnInitializedAsync() => RefreshAsync();
 
-    private async Task RefreshAsync()
+    protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        loading = true;
+        if (!firstRender)
+            return;
+        while (await timer.WaitForNextTickAsync())
+        {
+            if (!automatic || refresh is not null)
+                continue;
+            await RefreshAsync();
+            StateHasChanged();
+        }
+    }
+
+    private Task RefreshAsync() => LoadAsync(start);
+
+    private async Task LoadAsync(EntityQuery[]? page)
+    {
+        refresh?.Cancel();
+        using var request = new CancellationTokenSource();
+        refresh = request;
         try
         {
-            broker = await Reader.GetBrokerAsync(CancellationToken.None);
+            var summary = await Reader.GetBrokerAsync(request.Token);
+            request.Token.ThrowIfCancellationRequested();
+            broker = summary;
             checkedAt = DateTime.UtcNow;
+            var result = summary.Ready && RendererInfo.IsInteractive
+                ? await BacklogPage.LoadAsync(Reader, page, request.Token) : null;
+            request.Token.ThrowIfCancellationRequested();
+            backlog = result;
+            start = result is null ? null : page;
+            countsAt = checkedAt;
+            failure = null;
         }
+        catch (OperationCanceledException) when (request.IsCancellationRequested) { }
         catch (ManagementException)
         {
-            broker = null;
+            if (!request.IsCancellationRequested)
+                failure = broker is null ? "Broker information unavailable."
+                    : backlog is null ? "Backlog unavailable."
+                    : $"Showing counts from {countsAt:yyyy-MM-dd HH:mm:ss} UTC.";
         }
         finally
         {
-            loading = false;
+            if (refresh == request)
+                refresh = null;
         }
+    }
+
+    public void Dispose()
+    {
+        timer.Dispose();
+        refresh?.Cancel();
     }
 }

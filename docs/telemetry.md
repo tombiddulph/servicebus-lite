@@ -1,27 +1,103 @@
-# OpenTelemetry
+# Local diagnostics and OpenTelemetry
 
-Telemetry is off by default. To enable tracing and metrics over OTLP, set:
+Use the [diagnostic workflows](diagnostic-workflows.md) to trace a retry, preview routing
+or reproduce a delivery with synthetic data. Explorer works offline with OTLP disabled.
+
+| Question | Where to look | Default and scope |
+|---|---|---|
+| What happened to this delivery? | **Activity → Live activity & history** | Metadata capture on; one in-memory history per broker run. |
+| Which consumers are connected? | **Activity → Connections** | Current AMQP snapshot, independent of capture. |
+| Is the backlog growing? | **Metrics** | Local samples taken on demand, shared by viewers. |
+| Can I read the body? | **Entities → Peek** and the message inspector | Reads a current message. The host retains no diagnostic bodies. |
+| Which client operation led to this span? | An OTLP collector or [Aspire dashboard](aspire-dashboard.md) | External trace and metric export off until enabled. |
+
+## Activity and retention
+
+The broker records committed transitions. A failed or rolled-back write adds no success
+event for that change. A publish can produce several `Copied` events, and one delivery
+can be abandoned, retried, deferred, completed or dead-lettered. History also records
+scheduling, activation, cancellation, lock renewal, expiry and removal. Use the event
+position within a broker run for ordering. UTC timestamps cannot establish order across hosts.
+
+History holds **10,000 events or 30 minutes**, whichever limit is reached first.
+New events evict the oldest entries at capacity. Reads and writes expire aged entries.
+These limits are fixed in Explorer. **Pause** freezes the displayed upper position;
+retention continues. **Older events** pauses and pages back through up to 100 matches
+at a time. **Resume** returns to the latest page.
+
+Under **Activity → Capture and retention**, changes affect **everyone using this broker**:
+
+- **Clear history** removes retained events and leaves capture running.
+- **Disable capture** clears history and drops subsequent events. Positions still
+  advance. **Enable capture** collects future events only.
+- Neither action deletes queued messages, settles deliveries, erases earlier chart
+  samples or recalls files and telemetry already exported.
+
+**History incomplete** identifies missing positions. The gap alone cannot distinguish
+expiry, eviction, clearing or disabled capture. A restart creates a new broker ID and
+empty history, even with SQLite. Recovered messages get fresh diagnostic identities
+without a synthetic publish. Explorer compares broker IDs in tab session storage when
+available. An empty search cannot prove a send never happened.
+
+### Identity and privacy
+
+Message and correlation IDs are producer-supplied search hints. Repeated sends can
+share both. **Lifecycle** follows internal instance and parent IDs: retries stay on
+one instance, and each routed copy has its own instance. A dead-letter move preserves
+lineage even if the entity and sequence change. A fresh send starts a new publication.
+Missing events can leave only part of that history visible.
+
+**Export selected metadata** downloads one event and its broker ID in `activity.json`.
+It includes the position, UTC time, result, entity, sequence, attempt, rule, instance
+and parent IDs, message ID and correlation ID where available. Message IDs, correlation
+IDs and rule names over 128 characters and entity paths over 512 characters are omitted. Treat these names
+and IDs as potentially sensitive. Activity omits bodies, application properties,
+dead-letter descriptions, credentials and settlement tokens.
+
+**Optional body capture is a library capability.** The host uses a zero-byte budget
+and supplies no bodies. An embedder using [DiagnosticHistory](../src/ServiceBusLite.Broker/Diagnostics/DiagnosticHistory.cs)
+must explicitly set a positive `bodyByteBudget` and pass decoded bytes to `Record`.
+A body larger than the budget is omitted; fitting bodies can evict whole older events
+to stay within budget. `ReadBody` returns a copy for a retained cursor only. Explorer
+has no switch for this or replay from history. Template and message downloads can
+still contain payloads; see [cleanup](diagnostic-workflows.md#clean-up).
+
+## Local metrics
+
+Open **Metrics** before generating traffic. The first observation establishes a baseline.
+Visible, connected tabs with automatic refresh request samples about every five seconds.
+The broker keeps up to 720 points for 1, 5, 15 or 60 minute views. A restart discards them.
+Message rates come from committed events. A capture gap, disabled capture or at least
+ten seconds between observations can make rates **unknown**. Zero means a measured
+idle interval. Independent depth and connection gauges may still be available.
+See [local metrics](local-metrics.md) for units, sampling limits and partial snapshots.
+
+## Enable OTLP export
+
+To send broker traces and metrics to a local collector, set these in the broker's
+PowerShell session before launch:
 
 ```powershell
 $env:SERVICEBUSLITE_OTEL_ENABLED = "true"
-```
-
-The official OpenTelemetry .NET OTLP exporter uses the standard `OTEL_EXPORTER_OTLP_*`
-environment variables for endpoint, protocol, headers, compression, and timeouts. For example:
-
-```powershell
 $env:OTEL_EXPORTER_OTLP_ENDPOINT = "http://localhost:4317"
 ```
 
+The official OpenTelemetry .NET OTLP exporter uses the standard `OTEL_EXPORTER_OTLP_*`
+environment variables for endpoint, protocol, headers, compression, and timeouts.
 Set `OTEL_SDK_DISABLED=true` to disable the SDK even when ServiceBusLite telemetry is opted in.
 No providers or exporters are created unless `SERVICEBUSLITE_OTEL_ENABLED=true` and the SDK is
-not disabled.
+not disabled. These settings leave local capture and sampling independent.
 
-The `ServiceBusLite` activity source and meter report AMQP publish, receive and settlement, plus
-administration HTTP operations. Spans and the `servicebuslite.operations` counter use only the
-bounded `servicebuslite.operation` and `servicebuslite.outcome` attributes. The broker never
-exports raw headers, application properties, bodies, credentials, delivery handles, entity names,
-request paths or SQL. Web/HTTP auto-instrumentation is disabled.
+The `ServiceBusLite` activity source and meter instrument AMQP publish, receive and
+settlement, management publishes and SDK administration HTTP operations.
+`servicebuslite.operations` counts operations: one AMQP batch publish can represent many
+messages. The broker adds only `servicebuslite.operation` (`publish`, `receive`,
+`settlement`, `admin_http`) and `servicebuslite.outcome` (`success`, `failure`) as
+operation tags on spans and counter measurements. It excludes message and correlation
+IDs, raw headers, properties, bodies, credentials, locks, entity names, paths and SQL.
+The exporter sends trace context and resource metadata. Review collector access and
+retention separately. The broker does not enable web auto-instrumentation or upload
+Explorer history or chart samples.
 
 ## Correlating .NET sends
 
@@ -41,14 +117,14 @@ search for the producer's trace ID. Sampling can affect which spans appear.
   If both are valid and disagree, `traceparent` wins. Values must be 55-character strings
   with valid separators and nonzero trace and span IDs. Missing or malformed values leave
   the operation as a root when neither property is usable. Delivery is unaffected.
-- A single publish, each receive and each settlement use the message's producer context as
-  their remote parent. Subscription copies retain their own application properties. Tracing
-  never rewrites them or adds broker headers.
+- A single publish and instrumented AMQP receives and settlements use the message's
+  producer context as their remote parent when available. Subscription copies retain
+  their own application properties. Tracing never rewrites them or adds broker headers.
 - A multi-message publish starts a separate trace with links to the distinct valid contexts
   of its members. Look at the span links to follow a batch across traces. Each member's
   receive and settlement still use only that member's context.
 
 Only parsed IDs and trace flags participate in correlation. The broker ignores `tracestate`,
 baggage and ambient request context. It never uses a trace ID as a metric label.
-
-Telemetry export is separate from the optional Prometheus endpoint described in issue #20.
+Explorer's correlation ID filter searches the message field; a W3C trace ID belongs
+in the trace viewer. Neither value proves the sender's identity.

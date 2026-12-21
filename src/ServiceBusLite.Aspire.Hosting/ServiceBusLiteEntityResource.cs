@@ -1,0 +1,74 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.RegularExpressions;
+
+namespace Aspire.Hosting.ApplicationModel;
+
+/// <summary>A configured entity that uses its broker's namespace connection strings.</summary>
+public abstract class ServiceBusLiteEntityResource<TParent> : Resource, IResourceWithParent<TParent>, IResourceWithConnectionString
+    where TParent : IResource
+{
+    internal ServiceBusLiteEntityResource(TParent parent, ServiceBusLiteResource broker, string name, string path)
+        : base(ResourceName(broker.Name, path))
+    {
+        Parent = parent;
+        Broker = broker;
+        EntityName = name;
+        EntityPath = path;
+    }
+
+    /// <summary>The enclosing broker or topic.</summary>
+    public TParent Parent { get; }
+
+    /// <summary>The broker to wait for before starting a consumer.</summary>
+    public ServiceBusLiteResource Broker { get; }
+
+    /// <summary>The original, unqualified entity name used by the SDK.</summary>
+    public string EntityName { get; }
+
+    /// <summary>The AMQP path, including the topic for subscriptions.</summary>
+    public string EntityPath { get; }
+
+    /// <inheritdoc/>
+    public ReferenceExpression ConnectionStringExpression => Broker.ConnectionStringExpression;
+
+    /// <inheritdoc/>
+    public IEnumerable<KeyValuePair<string, ReferenceExpression>> GetConnectionProperties() =>
+    [
+        .. Broker.GetConnectionProperties(),
+        new("ENTITY_NAME", ReferenceExpression.Create($"{EntityName}")),
+        new("ENTITY_PATH", ReferenceExpression.Create($"{EntityPath}"))
+    ];
+
+    private static string ResourceName(string broker, string path)
+    {
+        // Keep a readable prefix; punctuation, truncation and component boundaries must not alias.
+        var label = Regex.Replace($"{broker}-{path}", "[^A-Za-z0-9]+", "-");
+        label = label[..Math.Min(42, label.Length)].TrimEnd('-');
+        var hash = SHA256.HashData(Encoding.UTF8.GetBytes($"{broker}/{path}"));
+        return $"sbl-{label}-{Convert.ToHexStringLower(hash.AsSpan(0, 8))}";
+    }
+}
+
+/// <summary>A queue declared at broker startup.</summary>
+public sealed class ServiceBusLiteQueueResource : ServiceBusLiteEntityResource<ServiceBusLiteResource>
+{
+    internal ServiceBusLiteQueueResource(ServiceBusLiteResource broker, string name) : base(broker, broker, name, name) { }
+}
+
+/// <summary>A configured topic and its subscriptions.</summary>
+public sealed class ServiceBusLiteTopicResource : ServiceBusLiteEntityResource<ServiceBusLiteResource>
+{
+    internal ServiceBusLiteTopicResource(ServiceBusLiteResource broker, string name) : base(broker, broker, name, name) { }
+
+    internal Dictionary<string, object> Subscriptions { get; } = new(StringComparer.OrdinalIgnoreCase);
+}
+
+/// <summary>A configured subscription and its routing rules.</summary>
+public sealed class ServiceBusLiteSubscriptionResource : ServiceBusLiteEntityResource<ServiceBusLiteTopicResource>
+{
+    internal ServiceBusLiteSubscriptionResource(ServiceBusLiteTopicResource topic, string name)
+        : base(topic, topic.Broker, name, $"{topic.EntityName}/Subscriptions/{name}") { }
+
+    internal Dictionary<string, object> Rules { get; } = new(StringComparer.OrdinalIgnoreCase);
+}

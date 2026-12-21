@@ -93,9 +93,9 @@ public sealed class TopicEndpoint : IMessageProcessor
             }
 
             using var operation = Telemetry.StartOperation("publish", deferTrace: true);
-            if (messageContext.Message.Encode().Length > 256 * 1024)
+            if (messageContext.Message.Encode().Length > AmqpHost.MaxMessageSize)
             {
-                messageContext.Complete(new Error("amqp:link:message-size-exceeded"));
+                messageContext.Complete(new Error(AmqpHost.SizeExceeded));
                 return;
             }
             try
@@ -104,18 +104,13 @@ public sealed class TopicEndpoint : IMessageProcessor
                 operation?.StartTrace(batch: messages);
                 var prepared = new List<(MessageQueue Queue, BrokerMessage Message, DateTimeOffset? ScheduledFor)>();
                 foreach (var message in messages)
-                {
-                    if (_scheduled is not null && AmqpHost.ScheduledEnqueueTime(message) is { } due)
-                    {
-                        ReadProperties(message);
-                        prepared.Add((_scheduled, AmqpHost.StoredEnvelope(message, Encode(message)), due));
-                    }
-                    else
-                    {
-                        PrepareRoutes(message, prepared);
-                    }
-                }
+                    PrepareSend(message, prepared);
                 MessageQueue.EnqueueBatch(prepared);
+            }
+            catch (AmqpException ex) when (ex.Error.Condition == AmqpHost.SizeExceeded)
+            {
+                messageContext.Complete(ex.Error);
+                return;
             }
             catch (Microsoft.Data.Sqlite.SqliteException exception)
             {
@@ -137,7 +132,7 @@ public sealed class TopicEndpoint : IMessageProcessor
         var bytes = pending.Payload;
         using var message = AmqpMessage.Decode(new ByteBuffer(bytes, 0, bytes.Length, bytes.Length));
         var prepared = new List<(MessageQueue Queue, BrokerMessage Message, DateTimeOffset? ScheduledFor)>();
-        PrepareRoutes(message, prepared);
+        PrepareRoutes(message, bytes, prepared);
         return prepared;
     });
 
@@ -149,23 +144,45 @@ public sealed class TopicEndpoint : IMessageProcessor
                 throw new AmqpException(ErrorCode.NotFound, "Topic has been deleted.");
 
             var prepared = new List<(MessageQueue Queue, BrokerMessage Message, DateTimeOffset? ScheduledFor)>();
-            PrepareRoutes(message, prepared);
+            PrepareSend(message, prepared);
             MessageQueue.EnqueueBatch(prepared);
         }
     }
 
-    private void PrepareRoutes(AmqpMessage message, List<(MessageQueue Queue, BrokerMessage Message, DateTimeOffset? ScheduledFor)> prepared)
+    internal void PrepareSend(AmqpMessage message, List<(MessageQueue Queue, BrokerMessage Message, DateTimeOffset? ScheduledFor)> prepared)
     {
         ArgumentNullException.ThrowIfNull(message);
+        var encoded = AmqpHost.EncodeSend(message);
+        if (_scheduled is not null && AmqpHost.ScheduledEnqueueTime(message) is { } due)
+        {
+            ReadProperties(message);
+            prepared.Add((_scheduled, AmqpHost.StoredEnvelope(message, encoded), due));
+            return;
+        }
+        // A publish can match zero rules. Keep it in the same commit as its copies.
+        if (_scheduled?.TopicName is { } topic)
+            prepared.Add((_scheduled, new BrokerMessage
+            {
+                PublishTopic = topic,
+                MessageId = StringIdentifier(message.Properties?.GetMessageId()),
+                CorrelationId = StringIdentifier(message.Properties?.GetCorrelationId())
+            }, null));
+        PrepareRoutes(message, encoded, prepared);
+    }
 
-        byte[] encoded = Encode(message);
+    private void PrepareRoutes(AmqpMessage message, byte[] encoded,
+        List<(MessageQueue Queue, BrokerMessage Message, DateTimeOffset? ScheduledFor)> prepared)
+    {
         var scheduledFor = AmqpHost.ScheduledEnqueueTime(message);
         var (systemProperties, applicationProperties) = ReadProperties(message);
 
         foreach (var (queue, router) in _subscriptions)
         {
-            foreach (RoutedMessage routed in router.Route(systemProperties, applicationProperties))
+            var rules = new List<string>();
+            var copies = router.RouteWithRules(systemProperties, applicationProperties, rules);
+            for (var index = 0; index < copies.Count; index++)
             {
+                var routed = copies[index];
                 using var copy = AmqpMessage.Decode(new ByteBuffer(encoded, 0, encoded.Length, encoded.Length));
                 if (message.ApplicationProperties is not null || routed.ApplicationProperties.Count != 0)
                 {
@@ -177,12 +194,13 @@ public sealed class TopicEndpoint : IMessageProcessor
                 prepared.Add((queue, new BrokerMessage
                 {
                     Payload = Encode(copy),
+                    CopyRule = rules[index],
                     MessageId = StringProperty(routed.SystemProperties, "MessageId"),
                     ContentType = StringProperty(routed.SystemProperties, "ContentType"),
                     CorrelationId = StringProperty(routed.SystemProperties, "CorrelationId"),
                     Subject = StringProperty(routed.SystemProperties, "Subject"),
                     PartitionKey = PartitionKey(message),
-                    TimeToLive = message.Header is { Ttl: > 0 and < uint.MaxValue } header ? TimeSpan.FromMilliseconds(header.Ttl) : null,
+                    TimeToLive = AmqpHost.MessageTtl(message),
                     UserProperties = routed.ApplicationProperties.ToDictionary(
                         property => property.Key,
                         property => property.Value is byte[] bytes ? bytes.ToArray() : property.Value,
@@ -192,7 +210,7 @@ public sealed class TopicEndpoint : IMessageProcessor
         }
     }
 
-    private static (Dictionary<string, object?> System, Dictionary<string, object?> Application) ReadProperties(
+    internal static (Dictionary<string, object?> System, Dictionary<string, object?> Application) ReadProperties(
         AmqpMessage message)
     {
         var system = new Dictionary<string, object?>(StringComparer.Ordinal);

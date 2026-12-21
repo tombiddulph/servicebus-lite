@@ -49,6 +49,99 @@ public sealed class MessageGridTests(ITestOutputHelper output)
         });
 
     [Fact]
+    public Task ExactLinkReloadsAndNeverFallsForwardOrAcrossInstances() =>
+        BrowserBroker.RunAsync(output, sqlite: true, async broker =>
+        {
+            await using var sender = broker.Client.CreateSender("orders");
+            await sender.SendMessagesAsync([new("original"), new("later")]);
+            var page = broker.Page;
+            await page.GotoAsync("/$explorer/entities");
+            await Expect(page.GetByRole(AriaRole.Button, new() { Name = "Skip to content" })).ToBeEnabledAsync();
+            await page.GetByRole(AriaRole.Link, new() { Name = "orders" }).PressAsync("Enter");
+            var grid = page.GetByRole(AriaRole.Region, new() { Name = "Peek messages" });
+            await grid.GetByLabel("State").SelectOptionAsync("Active");
+            await page.WaitForURLAsync("**state=Active*");
+            await grid.GetByLabel("From sequence").FillAsync("1");
+            await grid.GetByRole(AriaRole.Button, new() { Name = "Peek", Exact = true }).PressAsync("Enter");
+            await page.WaitForURLAsync("**from=1*");
+            await grid.GetByRole(AriaRole.Button, new() { Name = "Inspect 1" }).PressAsync("Enter");
+            await page.WaitForURLAsync("**sequence=1*");
+            var link = page.Url;
+            Assert.Contains("state=Active", link);
+            Assert.Contains("subqueue=Main", link);
+            Assert.Contains("from=1", link);
+            await page.ReloadAsync();
+            var body = page.GetByLabel("Message body");
+            await Expect(body).ToHaveValueAsync("original");
+            await Expect(grid.GetByLabel("State")).ToHaveValueAsync("Active");
+
+            await using var receiver = broker.Client.CreateReceiver("orders");
+            await receiver.DeadLetterMessageAsync(await receiver.ReceiveMessageAsync(), "moved");
+            await page.ReloadAsync();
+            await Expect(grid.GetByRole(AriaRole.Status)).ToContainTextAsync("Message no longer available");
+            await Expect(grid.GetByRole(AriaRole.Button, new() { Name = "Inspect 2" }))
+                .ToHaveAttributeAsync("aria-pressed", "false");
+            await Expect(body).ToHaveCountAsync(0);
+
+            await page.GotoAsync(link.Replace("subqueue=Main", "subqueue=DeadLetter"));
+            await Expect(grid.GetByText("moved")).ToBeVisibleAsync();
+            await Expect(body).ToHaveValueAsync("original");
+
+            await page.GotoAsync(link.Replace("subqueue=Main", "subqueue=invalid"));
+            await Expect(grid.GetByRole(AriaRole.Status)).ToContainTextAsync("Invalid message link");
+            await Expect(body).ToHaveCountAsync(0);
+            var stale = System.Text.RegularExpressions.Regex.Replace(link, "instance=[^&]+", $"instance={Guid.NewGuid()}");
+            await page.GotoAsync(stale.Replace("sequence=1", "sequence=2"));
+            await Expect(page.GetByText("This entity was removed or recreated.", new() { Exact = false })).ToBeVisibleAsync();
+            await Expect(body).ToHaveCountAsync(0);
+        });
+
+    [Fact]
+    public Task SavedColumnsAndRefreshPreserveSelectionAndViewport() =>
+        BrowserBroker.RunAsync(output, sqlite: false, async broker =>
+        {
+            await using var sender = broker.Client.CreateSender("orders");
+            await sender.SendMessagesAsync(Enumerable.Range(1, 30).Select(i => new ServiceBusMessage($"body-{i}")
+            {
+                CorrelationId = $"batch-{i}",
+                ApplicationProperties = { ["priority"] = $"level-{i}" }
+            }));
+            var page = broker.Page;
+            await page.SetViewportSizeAsync(480, 600);
+            await page.GotoAsync("/$explorer/entities");
+            await page.GetByRole(AriaRole.Link, new() { Name = "orders" }).ClickAsync();
+            var grid = page.GetByRole(AriaRole.Region, new() { Name = "Peek messages" });
+            ILocator Button(string name) => grid.GetByRole(AriaRole.Button, new() { Name = name, Exact = true });
+            await grid.GetByText("Columns and saved views").PressAsync("Enter");
+            await Button("Correlation ID").PressAsync("Space");
+            await grid.GetByLabel("Application properties").FillAsync("priority");
+            await grid.GetByLabel("View name").FillAsync("Tracing");
+            await Expect(grid.GetByRole(AriaRole.Cell, new() { Name = "level-25" })).ToBeVisibleAsync();
+            await Expect(Button("Save view")).ToBeEnabledAsync();
+            await Button("Save view").PressAsync("Enter");
+            await Expect(Button("Use Tracing")).ToBeVisibleAsync();
+            var stored = await page.EvaluateAsync<string>("() => JSON.stringify(localStorage)");
+            Assert.DoesNotContain("level-", stored);
+            Assert.DoesNotContain("body-", stored);
+            await page.ReloadAsync();
+            await Expect(page.GetByRole(AriaRole.Button, new() { Name = "Skip to content" })).ToBeEnabledAsync();
+            await grid.GetByText("Columns and saved views").PressAsync("Enter");
+            await Button("Use Tracing").ClickAsync();
+            await Expect(grid.GetByRole(AriaRole.Cell, new() { Name = "level-25" })).ToBeVisibleAsync();
+            await Expect(grid.GetByRole(AriaRole.Cell, new() { Name = "batch-25" })).ToBeVisibleAsync();
+            await Button("Inspect 25").ClickAsync();
+            await Expect(page.GetByLabel("Message body")).ToHaveValueAsync("body-25");
+            var rows = grid.GetByRole(AriaRole.Region, new() { Name = "Message summaries" });
+            var top = await rows.EvaluateAsync<double>("el => el.scrollTop");
+            Assert.True(top > 0);
+            await sender.SendMessageAsync(new("new arrival"));
+            await Button("Refresh").ClickAsync();
+            await Expect(Button("Inspect 31")).ToHaveCountAsync(1);
+            await Expect(Button("Inspect 25")).ToHaveAttributeAsync("aria-pressed", "true");
+            Assert.Equal(top, await rows.EvaluateAsync<double>("el => el.scrollTop"));
+        });
+
+    [Fact]
     public Task TopicShowsScheduledPublishesWithoutSubqueueControls() =>
         BrowserBroker.RunAsync(output, sqlite: false, async broker =>
         {

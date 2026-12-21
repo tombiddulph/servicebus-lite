@@ -17,6 +17,14 @@ internal static class ExplorerHosting
         builder.WebHost.UseStaticWebAssets();
         builder.Services.Configure<KeyManagementOptions>(options => options.XmlRepository = new SessionKeys());
         builder.Services.AddSingleton(reader);
+        if (reader is IMessageSender sender)
+            builder.Services.AddSingleton(sender);
+        if (reader is IManagementReceiver receiver)
+            builder.Services.AddSingleton(_ => new ReceiveSessions(receiver));
+        if (reader is IActivityReader activity)
+            builder.Services.AddSingleton(activity);
+        if (reader is IMetricReader metrics)
+            builder.Services.AddSingleton(_ => metrics);
         builder.Services.AddRazorComponents().AddInteractiveServerComponents();
     }
 
@@ -37,6 +45,9 @@ internal static class ExplorerHosting
             branch.UseEndpoints(routes =>
             {
                 routes.MapStaticAssets();
+                routes.MapManagementApi();
+                if (app.Services.GetService<IMessageSender>() is { } sender)
+                    routes.MapManagementCommands(sender);
                 routes.MapRazorComponents<App>().AddInteractiveServerRenderMode(options =>
                 {
                     options.DisableWebSocketCompression = true;
@@ -46,7 +57,13 @@ internal static class ExplorerHosting
         });
     }
 
-    public static void UseAdministrationBoundary(this WebApplication app, bool mappedPorts, bool enabled, string? adminAlias)
+    internal static bool ValidOrigin(string origin) =>
+        Uri.TryCreate(origin, UriKind.Absolute, out var uri) && uri.Port > 0 &&
+        uri.Host is "localhost" or "127.0.0.1" &&
+        string.Equals(origin, $"http://{uri.Host}:{uri.Port}", StringComparison.OrdinalIgnoreCase);
+
+    public static void UseAdministrationBoundary(this WebApplication app, bool mappedPorts, bool enabled, string? adminAlias,
+        string? uiOrigin)
     {
         app.Use((context, next) =>
         {
@@ -62,7 +79,10 @@ internal static class ExplorerHosting
                 !request.Headers.ContainsKey("Origin") && !request.Headers.Keys.Any(IsFetchHeader);
             // Kestrel already decoded the path once. Never reinterpret a second encoding as an entity.
             if (path.Contains('%') || path.Contains('\\') || path.Contains("//", StringComparison.Ordinal) ||
-                (!sdkAlias && !ValidAuthority(request, mappedPorts)))
+                (!sdkAlias && !ValidAuthority(request, mappedPorts)) ||
+                (explorer && uiOrigin is not null &&
+                    !string.Equals(uiOrigin, $"{request.Scheme}://{request.Host.Host}:{request.Host.Port ?? 80}",
+                        StringComparison.OrdinalIgnoreCase)))
             {
                 context.Response.StatusCode = StatusCodes.Status400BadRequest;
                 return Task.CompletedTask;

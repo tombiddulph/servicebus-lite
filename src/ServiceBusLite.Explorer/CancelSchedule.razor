@@ -1,0 +1,59 @@
+@inject IMessageSender Sender
+
+@if (confirm)
+{
+    <span>Cancel scheduled message @Selection.SequenceNumber on @Selection.Entity.Name?</span>
+    <button @ref="trigger" disabled="@busy" @onclick="Toggle">Keep schedule</button>
+    <button disabled="@busy" @onclick="CancelAsync">Confirm cancellation</button>
+}
+else
+{
+    <button @ref="trigger" @onclick="Toggle">Cancel schedule</button>
+}
+@if (error is not null)
+{
+    <span role="alert">@error</span>
+}
+
+@code {
+    [Parameter, EditorRequired] public MessageKey Selection { get; set; } = default!;
+    [Parameter] public EventCallback Cancelled { get; set; }
+    private bool confirm, busy, focus;
+    private ElementReference trigger;
+    private string? error;
+
+    private void Toggle()
+    {
+        confirm = !confirm;
+        focus = true;
+        error = null;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!focus) return;
+        focus = false;
+        try { await trigger.FocusAsync(); }
+        catch (Microsoft.JSInterop.JSDisconnectedException) { }
+    }
+
+    private async Task CancelAsync()
+    {
+        if (busy || !confirm)
+            return;
+        busy = true;
+        try
+        {
+            await Sender.CancelAsync(Selection, default);
+        }
+        catch (ManagementException ex)
+        {
+            confirm = busy = false;
+            error = ex.Error == ManagementError.Uncertain
+                ? "Cancellation outcome unknown. Refresh to check before trying again."
+                : "Cannot cancel this schedule. Refresh to see whether it is still pending.";
+            return;
+        }
+        await Cancelled.InvokeAsync();
+    }
+}

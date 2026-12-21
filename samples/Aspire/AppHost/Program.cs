@@ -1,5 +1,8 @@
 var builder = DistributedApplication.CreateBuilder(args);
-var messaging = builder.AddServiceBusLite("messaging");
+var messaging = builder.AddServiceBusLite("messaging").WithManagementUi();
+messaging.AddQueue("orders").WithExplorerLink();
+if (bool.TryParse(builder.Configuration["ServiceBusLite:Diagnostics"], out var diagnostics) && diagnostics)
+    messaging.WithDiagnostics();
 if (builder.Configuration["ServiceBusLite:ImageTag"] is { Length: > 0 } tag)
 {
     messaging.WithImageTag(tag);

@@ -12,6 +12,7 @@ using ServiceBusLite.Diagnostics;
 public sealed partial class AmqpHost : IDisposable
 {
     private readonly ContainerHost _host;
+    private readonly int? _localAmqpPort;
     private readonly AmqpClientTracker _clients = new();
     private readonly QueueMetadataStore? _store;
     private readonly SqlOptions _sqlOptions;
@@ -33,6 +34,7 @@ public sealed partial class AmqpHost : IDisposable
         ArgumentOutOfRangeException.ThrowIfGreaterThan(port, 65535);
 
         var address = listenOnAllInterfaces ? "0.0.0.0" : "127.0.0.1";
+        _localAmqpPort = listenOnAllInterfaces ? null : port;
         _host = new ContainerHost(new Address($"amqp://{address}:{port}"));
         _store = store;
         _sqlOptions = store?.SqlOptions ?? sqlOptions ?? new SqlOptions();
@@ -97,7 +99,7 @@ public sealed partial class AmqpHost : IDisposable
             subscriptions.Add(sub.Name, queue);
         }
 
-        var scheduled = CreateQueue($"{topic.Name}/$scheduled", options: null);
+        var scheduled = CreateQueue($"{topic.Name}/$scheduled", options: null, topicName: topic.Name);
         var publisher = new TopicEndpoint(topic, subscriptions, _queueSync, scheduled, _sqlOptions);
         var runtime = new TopicRuntime(topic, publisher, subscriptions, scheduled, configurationOwned);
         var address = "/" + topic.Name.ToUpperInvariant();
@@ -187,7 +189,7 @@ public sealed partial class AmqpHost : IDisposable
 
             var address = "/" + name.ToUpperInvariant();
             topic.Publisher.MarkDeleted();
-            topic.Scheduled.Dispose();
+            topic.Scheduled.DeleteEntity(static () => true);
             _host.UnregisterMessageProcessor(address);
             _host.UnregisterRequestProcessor(address + "/$MANAGEMENT");
             foreach (var queue in topic.Subscriptions.Values)
@@ -201,7 +203,7 @@ public sealed partial class AmqpHost : IDisposable
         {
             endpoint.Deleted = true;
             endpoint.DeadLetters!.Deleted = true;
-            endpoint.Dispose();
+            endpoint.DeleteEntity(static () => true);
         }
         RemoveQueue(name);
     }
@@ -212,8 +214,8 @@ public sealed partial class AmqpHost : IDisposable
             RegisterQueue(CreateQueue(metadata.Name, GetQueueOptions(metadata)), allowSend: true);
     }
 
-    private Broker.MessageQueue CreateQueue(string name, Broker.QueueOptions? options, bool loadFromStore = true) =>
-        new(name, options, _messageStore, _queueSync, loadFromStore);
+    private Broker.MessageQueue CreateQueue(string name, Broker.QueueOptions? options, bool loadFromStore = true, string? topicName = null) =>
+        new(name, options, _messageStore, _queueSync, loadFromStore) { History = History, TopicName = topicName };
 
     private bool RemoveLiveQueue(string name, Func<bool> commitDeletion) =>
         _queues.TryGetValue(name, out var endpoint) ? endpoint.DeleteEntity(commitDeletion) : commitDeletion();
@@ -381,7 +383,7 @@ public sealed partial class AmqpHost : IDisposable
             }
             else if (protocolEvent.Id == EventId.LinkLocalOpen)
             {
-                ((Attach)protocolEvent.Context).MaxMessageSize = 256 * 1024;
+                ((Attach)protocolEvent.Context).MaxMessageSize = MaxMessageSize;
             }
         }
     }
@@ -430,6 +432,32 @@ public sealed partial class AmqpHost : IDisposable
         ContentType = message.Properties?.ContentType?.ToString()
     };
 
+    internal const int MaxMessageSize = 256 * 1024;
+    internal const string SizeExceeded = "amqp:link:message-size-exceeded";
+
+    internal static byte[] EncodeSend(Message message)
+    {
+        if (message.Properties?.GetMessageId() is null)
+        {
+            message.Properties ??= new Properties();
+            message.Properties.SetMessageId(Guid.NewGuid().ToString("N"));
+        }
+        var bytes = message.Encode();
+        if (bytes.Length > MaxMessageSize)
+            throw new AmqpException(SizeExceeded, "Encoded message exceeds 256 KiB.");
+        return bytes.Buffer.AsSpan(bytes.Offset, bytes.Length).ToArray();
+    }
+
+    internal static TimeSpan? MessageTtl(Message message) =>
+        message.Header is { Ttl: > 0 and < uint.MaxValue } header ? TimeSpan.FromMilliseconds(header.Ttl) : null;
+
+    private static void PrepareQueueSend(Message message, Broker.MessageQueue queue,
+        List<(Broker.MessageQueue, Broker.Message, DateTimeOffset?)> pending)
+    {
+        var encoded = EncodeSend(message);
+        pending.Add((queue, StoredEnvelope(message, encoded, MessageTtl(message)), ScheduledEnqueueTime(message)));
+    }
+
     private sealed class QueueEndpoint(Broker.MessageQueue queue) : IMessageProcessor, IMessageSource
     {
         public Broker.MessageQueue Queue => queue;
@@ -451,9 +479,9 @@ public sealed partial class AmqpHost : IDisposable
                 messageContext.Complete(new Error(ErrorCode.NotFound) { Description = "The messaging entity could not be found." });
                 return;
             }
-            if (messageContext.Message.Encode().Length > 256 * 1024)
+            if (messageContext.Message.Encode().Length > MaxMessageSize)
             {
-                messageContext.Complete(new Error("amqp:link:message-size-exceeded"));
+                messageContext.Complete(new Error(SizeExceeded));
                 return;
             }
             try
@@ -462,18 +490,13 @@ public sealed partial class AmqpHost : IDisposable
                 operation?.StartTrace(batch: messages);
                 var pending = new List<(Broker.MessageQueue, Broker.Message, DateTimeOffset?)>(messages.Count);
                 foreach (var message in messages)
-                {
-                    if (message.Properties?.GetMessageId() is null)
-                    {
-                        message.Properties ??= new Properties();
-                        message.Properties.SetMessageId(Guid.NewGuid().ToString("N"));
-                    }
-                    var bytes = message.Encode();
-                    var brokerMessage = StoredEnvelope(message, bytes.Buffer.AsSpan(bytes.Offset, bytes.Length).ToArray(),
-                        message.Header is { Ttl: > 0 and < uint.MaxValue } header ? TimeSpan.FromMilliseconds(header.Ttl) : null);
-                    pending.Add((queue, brokerMessage, ScheduledEnqueueTime(message)));
-                }
+                    PrepareQueueSend(message, queue, pending);
                 Broker.MessageQueue.EnqueueBatch(pending);
+            }
+            catch (AmqpException ex)
+            {
+                messageContext.Complete(ex.Error);
+                return;
             }
             catch (InvalidDataException)
             {

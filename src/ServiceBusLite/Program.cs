@@ -47,6 +47,9 @@ if (adminAlias is not null && (!listenOnAllInterfaces || Uri.CheckHostName(admin
     return Fail("SERVICEBUSLITE_ADMIN_ALIAS requires a DNS name and SERVICEBUSLITE_CONTAINER_BIND=true.");
 if (Environment.GetEnvironmentVariable("SERVICEBUSLITE_UI_ENABLED") is { } ui && !bool.TryParse(ui, out enableExplorer))
     return Fail("Set SERVICEBUSLITE_UI_ENABLED to true or false.");
+var uiOrigin = Environment.GetEnvironmentVariable("SERVICEBUSLITE_UI_ORIGIN");
+if (uiOrigin is not null && !ExplorerHosting.ValidOrigin(uiOrigin))
+    return Fail("Set SERVICEBUSLITE_UI_ORIGIN to http://localhost:<port> or http://127.0.0.1:<port>.");
 if (enableExplorer && listenOnAllInterfaces)
     Console.Error.WriteLine("WARNING: Explorer is enabled on all interfaces. Publish the HTTP port on loopback only.");
 var bindAddress = listenOnAllInterfaces ? "0.0.0.0" : "127.0.0.1";
@@ -69,12 +72,12 @@ try
     using var host = new AmqpHost(amqpPort, store, listenOnAllInterfaces);
     await using var admin = await QueueAdministrationServer.StartAsync(
         store, port: adminPort, isReady: () => host.IsReady, listenOnAllInterfaces: listenOnAllInterfaces,
-        reader: enableExplorer ? host.CreateManagementReader() : null, adminAlias: adminAlias);
+        reader: enableExplorer ? host.CreateManagementReader(config is not null) : null, adminAlias: adminAlias, uiOrigin: uiOrigin);
     host.Start();
     var storageMode = store.DatabasePath is null ? "in-memory" : "SQLite";
     Console.WriteLine($"AMQP ready on {bindAddress}:{amqpPort}. HTTP administration on {bindAddress}:{adminPort}. Message storage: {storageMode}.");
     if (enableExplorer && !listenOnAllInterfaces)
-        Console.WriteLine($"Explorer: http://127.0.0.1:{adminPort}/$explorer/");
+        Console.WriteLine($"Explorer: {uiOrigin ?? $"http://127.0.0.1:{adminPort}"}/$explorer/");
     Console.Error.WriteLine("WARNING: development credentials are accepted without validation; use synthetic data only.");
     await admin.WaitForShutdownAsync();
     return 0;

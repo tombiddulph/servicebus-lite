@@ -1,15 +1,21 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFramework>net11.0</TargetFramework>
+    <!-- Aspire 17's TypeScript AppHost restores integrations for net10.0. -->
+    <TargetFrameworks>net11.0;net10.0</TargetFrameworks>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <EnableAspireIntegrationAnalyzers>true</EnableAspireIntegrationAnalyzers>
     <PackageVersion>0.1.0-preview.1</PackageVersion>
+    <Version>$(PackageVersion)</Version>
+    <PackageTags>aspire integration hosting polyglot servicebus emulator</PackageTags>
+    <RepositoryUrl>https://github.com/tombiddulph/servicebus-lite</RepositoryUrl>
+    <PackageProjectUrl>$(RepositoryUrl)/blob/main/docs/aspire-exports.md</PackageProjectUrl>
     <Description>Run a local ServiceBus Lite container from an Aspire AppHost.</Description>
     <PackageReadmeFile>README.md</PackageReadmeFile>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Aspire.Hosting" Version="17.0.2" />
-    <None Update="README.md" Pack="true" PackagePath="/" />
+    <None Include="README.md" Pack="true" PackagePath="/" />
   </ItemGroup>
 </Project>

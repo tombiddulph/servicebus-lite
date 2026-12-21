@@ -21,7 +21,8 @@ public enum ManagementError
     NotFound,
     StaleTarget,
     Busy,
-    Unavailable
+    Unavailable,
+    Uncertain
 }
 
 public sealed class ManagementException(ManagementError error, string message) : Exception(message)

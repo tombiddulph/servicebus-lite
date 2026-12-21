@@ -1,0 +1,43 @@
+:root {
+    color-scheme: light dark;
+    --canvas: light-dark(#f4f7fa, #101c27);
+    --panel: light-dark(white, #192d3e);
+    --ink: light-dark(#162a3a, #f4f7fa);
+    --link: light-dark(#075da5, #9dd9ff);
+    --highlight: light-dark(#e2f1fd, #284764);
+    color: var(--ink);
+    background: var(--canvas);
+}
+:root[data-theme="Light"] { color-scheme: light; }
+:root[data-theme="Dark"] { color-scheme: dark; }
+section, dialog, #blazor-error-ui, .composer .actions { color: var(--ink); background: var(--panel); }
+small, dt { color: light-dark(#506374, #bdd1e3); }
+.ready { color: light-dark(#006945, #74e3b8); }
+.composer [role="alert"] { color: light-dark(#95220e, #ffac99); }
+main a, .inspector [role="tab"], .broker-details summary, .message-grid summary,
+.grid-view button:last-child, .grid-columns [aria-pressed="false"],
+.message-rows button[aria-pressed="false"] { color: var(--link); }
+.message-rows th, .backlog thead, .backlog tfoot, .inspector textarea { background: var(--canvas); }
+.message-rows tr:has([aria-pressed="true"]), .message-rows tbody tr:hover,
+.inspector [role="tab"]:hover, .entity-link:is(:hover, [aria-current]) { background: var(--highlight); }
+@media (min-width: 48.01rem) {
+    .browser { grid-template-columns: min(var(--directory-width, 15rem), 45%) minmax(0, 1fr); }
+}
+[data-density="Compact"] :is(.entity-link, td, th, .backlog td, .backlog th) { padding-block: .2rem; }
+[data-density="Compact"] section { padding: .75rem; margin-top: .75rem; }
+
+.palette { width: min(34rem, 85vw); box-sizing: border-box; overflow-wrap: anywhere; }
+.palette input, .palette select { font: inherit; padding: .45rem; min-width: 0; }
+.palette input[type="search"] { flex: 1; }
+.palette-actions { max-height: 45vh; overflow: auto; margin-block: .75rem; padding: .4rem; }
+.palette-actions :is(button, a):not([hidden]) {
+    display: block; width: 100%; box-sizing: border-box; padding: .4rem .65rem;
+    text-align: left; background: transparent; color: var(--link); border: 0;
+}
+.palette-actions :is(button, a):is(:hover, :focus) { background: var(--highlight); }
+.palette [aria-label="Favourites"]:not([hidden]) { display: grid; grid-template-columns: 1fr auto; align-items: center; }
+.palette [aria-label="Favourites"] h2 { grid-column: 1 / -1; }
+.palette h2 { font-size: 1rem; margin: .5rem 0 .25rem; }
+.palette summary { cursor: pointer; }
+.palette-settings { display: grid; grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); gap: .75rem; padding-top: .5rem; }
+.palette-settings label { display: grid; gap: .25rem; }

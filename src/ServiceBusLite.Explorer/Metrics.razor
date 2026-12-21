@@ -1,0 +1,229 @@
+@page "/metrics"
+@using Microsoft.JSInterop
+@using ServiceBusLite.Diagnostics
+@using System.Text
+@inject IServiceProvider Services
+@inject IJSRuntime JS
+
+<link rel="stylesheet" href="@Assets["_content/ServiceBusLite.Explorer/metrics.css"]" />
+<h1>Metrics</h1>
+@if (reader is null)
+{
+    <p>Metrics are unavailable on this broker.</p>
+}
+else
+{
+    <section class="metric-controls" aria-label="Metric controls">
+        <label>Scope
+            <select @bind="scope">
+                <option value="">Namespace</option>
+                @foreach (var id in Entities)
+                {
+                    <option value="@id.InstanceId">@id.Kind · @(id.Topic is null ? id.Name : $"{id.Topic} / {id.Name}")</option>
+                }
+            </select>
+        </label>
+        <label>Time range
+            <select @bind="minutes" @bind:after="Refresh">
+                <option value="1">1 minute</option>
+                <option value="5">5 minutes</option>
+                <option value="15">15 minutes</option>
+                <option value="60">60 minutes</option>
+            </select>
+        </label>
+        <metric-refresh>
+            <label><input type="checkbox" checked /> Refresh every 5 seconds</label>
+            <button @onclick="Refresh" disabled="@(!RendererInfo.IsInteractive)">Refresh</button>
+        </metric-refresh>
+    </section>
+    @if (snapshot is null)
+    {
+        <p role="status">No sample available. Refresh when the broker is ready.</p>
+    }
+    else
+    {
+        var latest = snapshot.Samples[^1];
+        var target = Entities.FirstOrDefault(id => id.InstanceId.ToString() == scope);
+        <p role="status">Last sample: @latest.SampledAt.UtcDateTime.ToString("yyyy-MM-dd HH:mm:ss") UTC
+            · @snapshot.SampleAgeSeconds.ToString("0.0") s old at refresh</p>
+        @if (latest.EntitiesTruncated)
+        {
+            <p>Only the first 64 entities are tracked. Namespace depths are unknown.</p>
+        }
+        @if (!string.IsNullOrEmpty(scope) && target is null)
+        {
+            <p role="alert">Entity unavailable. Select another scope.</p>
+        }
+        else
+        {
+            @if (target is not null)
+            {
+                var parent = Entities.FirstOrDefault(id => id.Kind == EntityKind.Topic && id.Name == target.Topic);
+                @if (target.Topic is null || parent is not null)
+                {
+                    var link = EntityList.Link(target, parent);
+                    <div class="message-actions">
+                        <a href="@(link)&subqueue=Main&state=Scheduled">Scheduled messages</a>
+                        @if (target.Kind != EntityKind.Topic)
+                        {
+                            <a href="@(link)&subqueue=Main&state=Active">Active messages</a>
+                            <a href="@(link)&subqueue=DeadLetter">Dead letters</a>
+                        }
+                    </div>
+                }
+            }
+            else
+            {
+                <a href="">Backlog by entity</a>
+            }
+            <p>Each bar is one sample, scaled from zero to the row peak. A short mark means zero.
+                Gaps and “Unknown” mean no reliable reading. Rates need two consecutive samples.</p>
+            <details class="metric-key">
+                <summary>What the measurements mean</summary>
+                <p>Rates count committed messages per elapsed second. Sends count each batch item once, including schedules.
+                    Routed copies count subscription deliveries into storage. Deliveries include retries and receive-and-delete.
+                    Completion and abandonment count explicit settlements. Expiration can also move a message to dead letters.</p>
+                <p>Main depth includes active (available), locked (in flight), deferred (held for retrieval)
+                    and scheduled (waiting for activation). Topic depth is pending publications. Dead letters count all
+                    states in the separate dead-letter queue. State breakdowns have a shared 4,096-message work limit.</p>
+                <p>Connections are open AMQP connections. Data links are attached senders and receivers, including
+                    dead-letter links. Working set is resident process memory. SQLite size excludes the write-ahead log.</p>
+            </details>
+            @foreach (var chart in Charts)
+            {
+                if (target is not null && chart.Name == "Resources") continue;
+                var rows = chart.Series.Where(s => target is null || s.Label != "Connections").ToArray();
+                <section class="metric-chart" aria-label="@chart.Name">
+                    <div class="heading">
+                        <h2>@chart.Name · @chart.Unit</h2>
+                        <button aria-expanded="@(expanded == chart.Name ? "true" : "false")"
+                                @onclick="() => expanded = expanded == chart.Name ? null : chart.Name">
+                            @(expanded == chart.Name ? "Hide samples" : "Show samples")
+                        </button>
+                    </div>
+                    <div class="backlog" role="region" aria-label="@($"{chart.Name} summary")" tabindex="0">
+                        <table>
+                            <thead><tr>
+                                <th scope="col">Measure</th><th scope="col">Latest</th><th scope="col">Peak</th>
+                                <th scope="col">@minutes min ago → last sample</th>
+                            </tr></thead>
+                            <tbody>
+                                @foreach (var series in rows)
+                                {
+                                    var values = snapshot.Samples.Select(p => Value(p, target, series)).ToArray();
+                                    var peak = values.Max();
+                                    <tr>
+                                        <th scope="row">@series.Label</th>
+                                        <td>@Format(values[^1])</td><td>@Format(peak)</td>
+                                        <td>
+                                            <svg aria-hidden="true" viewBox="0 0 720 40" preserveAspectRatio="none">
+                                                <path d="@Bars(values, peak)" stroke-width="@(48 / (double)minutes)" />
+                                            </svg>
+                                        </td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+                    @if (expanded == chart.Name)
+                    {
+                        <div class="backlog metric-data" role="region" aria-label="@($"{chart.Name} samples")" tabindex="0">
+                            <table>
+                                <caption>@chart.Name · @chart.Unit · newest first</caption>
+                                <thead><tr>
+                                    <th scope="col">Time (UTC)</th>
+                                    @foreach (var series in rows)
+                                    {
+                                        <th scope="col">@series.Label</th>
+                                    }
+                                </tr></thead>
+                                <tbody>
+                                    @foreach (var sample in snapshot.Samples.Reverse())
+                                    {
+                                        <tr @key="sample">
+                                            <th scope="row">@sample.SampledAt.UtcDateTime.ToString("HH:mm:ss")</th>
+                                            @foreach (var series in rows)
+                                            {
+                                                <td>@Format(Value(sample, target, series))</td>
+                                            }
+                                        </tr>
+                                    }
+                                </tbody>
+                            </table>
+                        </div>
+                    }
+                </section>
+            }
+        }
+    }
+}
+
+@code {
+    [SupplyParameterFromQuery] private string? Instance { get; set; }
+    private IMetricReader? reader;
+    private LocalMetricSnapshot? snapshot;
+    private IEnumerable<EntityId> Entities => snapshot?.Samples[^1].Entities?.Keys ?? [];
+    private string? scope, expanded;
+    private int minutes = 1;
+
+    private sealed record Series(string Label, Func<LocalMetricSample, double?> Read);
+    private sealed record Chart(string Name, string Unit, params Series[] Series);
+
+    private static readonly Chart[] Charts =
+    [
+        new("Throughput", "messages/s", new("Sent", s => s.PerSecond.Sent),
+            new("Routed copies", s => s.PerSecond.RoutedCopies), new("Delivered", s => s.PerSecond.Delivered)),
+        new("Outcomes", "messages/s", new("Completed", s => s.PerSecond.Completed),
+            new("Abandoned", s => s.PerSecond.Abandoned), new("Expired", s => s.PerSecond.Expired),
+            new("Dead-lettered", s => s.PerSecond.DeadLettered)),
+        new("Backlog", "messages", new("Main depth", s => s.Gauges.MainDepth), new("Active", s => s.Gauges.Active),
+            new("Locked", s => s.Gauges.Locked), new("Deferred", s => s.Gauges.Deferred),
+            new("Scheduled", s => s.Gauges.Scheduled), new("Dead letters", s => s.Gauges.DeadLetterDepth)),
+        new("AMQP", "open count", new("Connections", s => s.Gauges.Connections), new("Data links", s => s.Gauges.Links)),
+        new("Resources", "bytes", new("Working set", s => s.Gauges.WorkingSetBytes), new("SQLite", s => s.Gauges.SqliteBytes))
+    ];
+
+    protected override void OnParametersSet()
+    {
+        reader = Services.GetService(typeof(IMetricReader)) as IMetricReader;
+        scope = Instance;
+        Refresh();
+    }
+
+    private void Refresh()
+    {
+        try { snapshot = reader?.GetMetrics(minutes); }
+        catch (ManagementException) { snapshot = null; }
+    }
+
+    private static double? Value(LocalMetricSample sample, EntityId? target, Series series) =>
+        target is null ? series.Read(sample) :
+        sample.Entities?.TryGetValue(target, out var point) == true ? series.Read(point) : null;
+
+    private static string Format(double? value) => value?.ToString("#,0.###") ?? "Unknown";
+
+    private string Bars(double?[] values, double? peak)
+    {
+        var bars = new StringBuilder();
+        var samples = snapshot!.Samples;
+        for (int i = 0; i < samples.Count; i++)
+        {
+            if (values[i] is not double value) continue;
+            var age = (samples[^1].SampledAt - samples[i].SampledAt).TotalSeconds;
+            var x = 720 - (age + 2.5) * 12 / minutes;
+            var height = value == 0 ? 2 : Math.Max(4, 40 * value / peak!.Value);
+            bars.Append(System.Globalization.CultureInfo.InvariantCulture, $"M{x:0.##} 40v-{height:0.##}");
+        }
+        return bars.ToString();
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || reader is null) return;
+        try
+        {
+            await using var module = await JS.InvokeAsync<IJSObjectReference>("import", "./" + Assets["_content/ServiceBusLite.Explorer/metrics.js"]);
+        }
+        catch (JSDisconnectedException) { }
+    }
+}

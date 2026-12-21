@@ -1,4 +1,8 @@
+@using System.Globalization
+@using Microsoft.AspNetCore.WebUtilities
+@implements IDisposable
 @inject IManagementReader Reader
+@inject NavigationManager Navigation
 
 <section class="message-grid" aria-label="Peek messages" aria-busy="@(loading ? "true" : "false")">
     <h2>@(Entity.Kind == EntityKind.Topic ? "Scheduled publishes" : "Messages")</h2>
@@ -28,8 +32,40 @@
             <input type="number" min="1" max="100" required @bind="limit" />
         </label>
         <button type="submit" disabled="@loading">Peek</button>
-        <button type="button" disabled="@loading" @onclick="() => LoadAsync(query, refresh: true)">Refresh</button>
+        <button id="refresh-messages" type="button" disabled="@(loading || invalidLink)" @onclick="RefreshAsync">Refresh</button>
     </form>
+    <details>
+        <summary>Columns and saved views</summary>
+        <div class="grid-columns" role="group" aria-label="Visible columns">
+            @foreach (var column in AvailableColumns)
+            {
+                <button type="button" aria-pressed="@(hidden.Contains(column.Name) ? "false" : "true")"
+                        @onclick="() => Toggle(column.Name)">@column.Name</button>
+            }
+        </div>
+        <label>Application properties (up to three comma-separated names)
+            <input maxlength="120" @bind="propertyNames" @bind:after="ChangePropertiesAsync" />
+        </label>
+        <small>Property columns read details for this page. Long values are shortened.</small>
+        <form @onsubmit="SaveAsync" @onsubmit:preventDefault>
+            <label>View name
+                <input required maxlength="40" @bind="viewName" />
+            </label>
+            <button type="submit" disabled="@(loading || invalidLink)">Save view</button>
+        </form>
+        <small>Save filters, row limit and columns in this browser. Reuse a name to update it.</small>
+        @if (viewStatus is not null)
+        {
+            <p role="alert">@viewStatus</p>
+        }
+        @foreach (var view in views)
+        {
+            <div class="grid-view" @key="view.Name">
+                <button type="button" @onclick="() => ApplyAsync(view)">Use @view.Name</button>
+                <button type="button" aria-label="Delete view @view.Name" @onclick="() => DeleteAsync(view)">Delete</button>
+            </div>
+        }
+    </details>
     <p role="status">@status</p>
     @if (page is { Items.Count: > 0 })
     {
@@ -38,16 +74,20 @@
         {
             <button class="skip" type="button" @onclick="() => inspector.FocusAsync().AsTask()">Skip to inspector</button>
         }
+        var visible = AvailableColumns.Where(c => !hidden.Contains(c.Name)).ToArray();
         <div class="message-rows" tabindex="0" role="region" aria-label="Message summaries">
             <table>
                 <thead>
                     <tr>
-                        <th>Sequence</th><th>State</th><th>Message ID</th><th>Subject</th>
-                        @if (subqueue == Subqueue.DeadLetter)
+                        <th>Sequence</th>
+                        @foreach (var column in visible)
                         {
-                            <th>Dead-letter reason</th>
+                            <th>@column.Name</th>
                         }
-                        <th>Deliveries</th><th>Bytes</th><th>Scheduled for (UTC)</th><th>Enqueued (UTC)</th>
+                        @foreach (var name in properties)
+                        {
+                            <th>Property: @name</th>
+                        }
                     </tr>
                 </thead>
                 <tbody>
@@ -56,22 +96,28 @@
                         <tr @key="row.Key">
                             <td>
                                 <button type="button" aria-label="Inspect @row.Key.SequenceNumber"
-                                        aria-pressed="@(selected == row.Key ? "true" : "false")"
-                                        @onclick="() => selected = row.Key">@row.Key.SequenceNumber</button>
+                                        aria-pressed="@(selected?.Key == row.Key ? "true" : "false")"
+                                        @onclick="() => Inspect(row)">@row.Key.SequenceNumber</button>
                             </td>
-                            <td>@row.State</td><td>@row.MessageId</td><td>@row.Subject</td>
-                            @if (subqueue == Subqueue.DeadLetter)
+                            @foreach (var column in visible)
                             {
-                                <td>@row.DeadLetterReason</td>
+                                <td>@column.Value(row)</td>
                             }
-                            <td>@row.DeliveryCount</td><td>@row.EncodedSize</td>
-                            <td>@row.ScheduledFor?.UtcDateTime.ToString("yyyy-MM-dd HH:mm:ss")</td>
-                            <td>@row.EnqueuedAt.UtcDateTime.ToString("yyyy-MM-dd HH:mm:ss")</td>
+                            @foreach (var name in properties)
+                            {
+                                <td>@propertyValues.GetValueOrDefault((row.Key, name), "Unavailable")</td>
+                            }
                         </tr>
                     }
                 </tbody>
             </table>
         </div>
+        @if (Reader is IMessageRemoval && Entity.Kind != EntityKind.Topic && !loading)
+        {
+            <RemovalPanel @key="(page, selected?.Key)" Rows="page.Items" Selected="selected?.Key" Changed="RemovedAsync"
+                          Scope="@(query.State is not null ? "filtered page" :
+                              query.FromSequence == 0 && page.NextSequence is null ? "entire displayed subqueue" : "current page")" />
+        }
     }
     <div class="message-paging" @ref="paging" tabindex="-1">
         <button type="button" disabled="@(loading || previous.Count == 0)" @onclick="PreviousAsync">Previous</button>
@@ -80,13 +126,16 @@
 </section>
 @if (selected is not null)
 {
-    <div @ref="inspector" tabindex="-1">
-        <MessageInspector Selection="selected" @key="selected" />
+    <div @ref="inspector" tabindex="-1" @key="selected.Key">
+        @SelectionActions?.Invoke(selected)
+        <MessageInspector Selection="selected.Key" Snapshot="selected" />
     </div>
 }
 
 @code {
     [Parameter, EditorRequired] public required EntityId Entity { get; set; }
+    [Parameter] public RenderFragment<MessageSummary>? SelectionActions { get; set; }
+    [Parameter] public EventCallback Changed { get; set; }
 
     private readonly Stack<long> previous = new();
     private ElementReference paging, inspector;
@@ -96,15 +145,86 @@
     private int limit = 100;
     private MessageQuery query = default!;
     private MessagePage? page;
-    private MessageKey? selected;
+    private MessageSummary? selected;
+    private CancellationTokenSource? pending;
+    private (EntityId Entity, string From, string? Sequence, string State, string Subqueue)? currentLink;
+    private bool invalidLink;
     private bool loading;
     private string status = "";
 
-    protected override Task OnInitializedAsync()
+    private async Task RemovedAsync(string outcome)
     {
-        if (Entity.Kind == EntityKind.Topic)
-            state = DeliveryState.Scheduled;
-        return LoadAsync(new(Entity, State: state));
+        var original = query;
+        await RefreshAsync();
+        if (query == original) status = outcome + " " + status;
+        await Changed.InvokeAsync();
+    }
+
+    protected override Task OnParametersSetAsync()
+    {
+        var parameters = QueryHelpers.ParseQuery(new Uri(Navigation.Uri).Query);
+        string Value(string key, string fallback) => parameters.TryGetValue(key, out var value) ? value.ToString() : fallback;
+        var topic = Entity.Kind == EntityKind.Topic;
+        var sequence = parameters.TryGetValue("sequence", out var number) ? number.ToString() : null;
+        var start = Value("from", sequence ?? "0");
+        var filter = Value("state", topic ? nameof(DeliveryState.Scheduled) : "");
+        var queue = Value("subqueue", nameof(Subqueue.Main));
+        var link = (Entity, start, sequence, filter, queue);
+        if (currentLink == link) return Task.CompletedTask;
+        currentLink = link;
+        previous.Clear();
+        long exact = 0;
+        if (sequence is not null && (!TrySequence(sequence, out exact) || exact == 0) ||
+            !TrySequence(start, out var first) || (exact > 0 && first > exact) ||
+            !Enum.GetNames<Subqueue>().Contains(queue, StringComparer.OrdinalIgnoreCase) ||
+            (filter != "" && !Enum.GetNames<DeliveryState>().Contains(filter, StringComparer.OrdinalIgnoreCase)) ||
+            (topic && (!queue.Equals("Main", StringComparison.OrdinalIgnoreCase) ||
+                       !filter.Equals("Scheduled", StringComparison.OrdinalIgnoreCase))))
+        {
+            pending?.Cancel();
+            invalidLink = true;
+            loading = false;
+            selected = null;
+            page = null;
+            query = new(Entity, State: topic ? DeliveryState.Scheduled : null);
+            subqueue = query.Subqueue;
+            state = query.State;
+            status = "Invalid message link. Choose a view or peek again.";
+            return Task.CompletedTask;
+        }
+        subqueue = Enum.Parse<Subqueue>(queue, true);
+        state = filter == "" ? null : Enum.Parse<DeliveryState>(filter, true);
+        return LoadAsync(new(Entity, subqueue, state, first), link: true,
+            exact: exact == 0 ? null : new(Entity, subqueue, exact));
+    }
+
+    private static bool TrySequence(string text, out long value) =>
+        long.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out value);
+
+    private void Inspect(MessageSummary row)
+    {
+        if (page is null || !page.Items.Contains(row)) return;
+        selected = row;
+        status = $"Rows on this page: {page.Items.Count}.";
+        UpdateLink();
+    }
+
+    private void UpdateLink()
+    {
+        var start = query.FromSequence.ToString(CultureInfo.InvariantCulture);
+        var sequence = selected?.Key.SequenceNumber.ToString(CultureInfo.InvariantCulture);
+        var filter = query.State?.ToString();
+        var queue = query.Subqueue.ToString();
+        currentLink = (Entity, start, sequence, filter ?? "", queue);
+        var uri = Navigation.GetUriWithQueryParameters(new Dictionary<string, object?>
+        {
+            ["subqueue"] = queue,
+            ["state"] = filter,
+            ["from"] = start,
+            ["sequence"] = sequence
+        });
+        if (uri != Navigation.Uri)
+            Navigation.NavigateTo(uri, replace: true);
     }
 
     private Task SwitchAsync()
@@ -113,9 +233,11 @@
         return LoadAsync(new(Entity, subqueue, state, Limit: query.Limit));
     }
 
+    public Task RefreshAsync() => invalidLink ? Task.CompletedTask : LoadAsync(query, refresh: true);
+
     private Task PeekAsync()
     {
-        if (!long.TryParse(string.IsNullOrEmpty(from) ? "0" : from, out var start) || start < 0 || limit is < 1 or > 100)
+        if (!TrySequence(string.IsNullOrEmpty(from) ? "0" : from, out var start) || limit is < 1 or > 100)
         {
             status = "Enter a sequence from 0 to 9223372036854775807 and a maximum of 1 to 100 rows.";
             return Task.CompletedTask;
@@ -135,49 +257,73 @@
         return LoadAsync(query with { FromSequence = next });
     }
 
-    private async Task LoadAsync(MessageQuery request, bool refresh = false)
+    private async Task LoadAsync(MessageQuery request, bool refresh = false, bool link = false, MessageKey? exact = null)
     {
+        pending?.Cancel();
+        using var operation = new CancellationTokenSource();
+        pending = operation;
+        invalidLink = false;
         query = request;
-        from = request.FromSequence == 0 ? "" : request.FromSequence.ToString();
+        from = request.FromSequence == 0 ? "" : request.FromSequence.ToString(CultureInfo.InvariantCulture);
         limit = request.Limit;
         if (!refresh)
         {
             selected = null;
             page = null;
+            if (!link) UpdateLink();
         }
         loading = true;
         status = "Loading messages…";
-        MessagePage? result = null;
-        ManagementError? error = null;
         try
         {
-            result = await Reader.ListMessagesAsync(request, CancellationToken.None);
+            var result = await Reader.ListMessagesAsync(request, operation.Token);
+            operation.Token.ThrowIfCancellationRequested();
+            var values = await ReadPropertiesAsync(result, operation.Token);
+            operation.Token.ThrowIfCancellationRequested();
+            propertyValues = values;
+            page = result;
+            status = page.Items.Count == 0 ? "No messages found." : $"Rows on this page: {page.Items.Count}.";
+            if (exact is not null)
+            {
+                selected = page.Items.FirstOrDefault(row => row.Key == exact);
+                if (selected is null)
+                    status += " Message no longer available in this view.";
+            }
+            else if (selected is not null)
+            {
+                selected = page.Items.FirstOrDefault(row => SameMessage(row, selected));
+                if (selected is null)
+                {
+                    status += " Selected message is no longer on this page.";
+                    UpdateLink();
+                }
+            }
         }
+        catch (OperationCanceledException) when (operation.IsCancellationRequested) { }
         catch (ManagementException ex)
         {
-            error = ex.Error;
-        }
-        if (!ReferenceEquals(request, query))
-            return;
-
-        loading = false;
-        page = result;
-        if (page is null)
-        {
+            if (operation.IsCancellationRequested) return;
+            page = null;
             selected = null;
-            status = error switch
+            status = ex.Error switch
             {
                 ManagementError.StaleTarget or ManagementError.NotFound => "Entity no longer available. Refresh the entity list.",
                 ManagementError.Busy => "Broker busy. Try refreshing.",
                 _ => "Messages unavailable. Try refreshing."
             };
-            return;
         }
-        status = page.Items.Count == 0 ? "No messages found." : $"Rows on this page: {page.Items.Count}.";
-        if (selected is not null && !page.Items.Any(row => row.Key == selected))
+        finally
         {
-            selected = null;
-            status += " Selected message is no longer on this page.";
+            if (pending == operation)
+            {
+                pending = null;
+                loading = false;
+            }
         }
     }
+
+    private static bool SameMessage(MessageSummary row, MessageSummary original) =>
+        row.Key == original.Key && row.EnqueuedAt == original.EnqueuedAt && row.MessageId == original.MessageId;
+
+    public void Dispose() => pending?.Cancel();
 }

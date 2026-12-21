@@ -1,0 +1,145 @@
+@using Microsoft.AspNetCore.WebUtilities
+@using Microsoft.JSInterop
+@implements IAsyncDisposable
+@inject NavigationManager Navigation
+@inject IManagementReader Reader
+@inject IJSRuntime JS
+
+<button type="button" @ref="trigger" disabled="@(module is null)" aria-haspopup="dialog"
+        aria-keyshortcuts="Control+k Meta+k">Commands <kbd>Ctrl+K</kbd></button>
+<dialog class="palette" @ref="dialog" aria-label="Command palette">
+    <div class="heading">
+        <input autofocus type="search" aria-label="Find commands or entities" maxlength="260"
+               @bind="search" @bind:event="oninput" />
+        <form method="dialog"><button type="submit">Close</button></form>
+    </div>
+    <div class="palette-actions">
+        <div data-commands></div>
+        <div data-shortcuts></div>
+        @if (search.Length > 0)
+        {
+            <div class="palette-results" data-search="@search">
+                <EntityList Query="new(EntityKind.Queue, Search: search, Limit: pageSize)" />
+                <EntityList Query="new(EntityKind.Topic, Search: search, Limit: pageSize)" />
+                @if (topic is not null)
+                {
+                    <EntityList Query="new(EntityKind.Subscription, topic, search, Limit: pageSize)" />
+                }
+            </div>
+        }
+    </div>
+    <details>
+        <summary>Workspace preferences</summary>
+        <form class="palette-settings">
+            <label>Theme
+                <select name="theme"><option>System</option><option>Light</option><option>Dark</option></select>
+            </label>
+            <label>Density
+                <select name="density"><option>Comfortable</option><option>Compact</option></select>
+            </label>
+            <label>Navigation width
+                <input name="width" type="range" min="13" max="25" value="15" />
+            </label>
+            <label>Count timestamps
+                <select name="time"><option>UTC</option><option>Local</option></select>
+            </label>
+            <label>Palette page size
+                <select name="size" @bind="pageSize">
+                    <option>10</option><option>20</option><option>50</option><option>100</option>
+                </select>
+            </label>
+            <label>Entity refresh
+                <select name="refresh">
+                    <option value="off">Manual</option><option value="on">Every 15 seconds</option>
+                </select>
+            </label>
+        </form>
+    </details>
+    <p role="status" hidden>Browser storage unavailable. Changes apply to this tab only.</p>
+</dialog>
+
+@code {
+    private ElementReference trigger, dialog;
+    private IJSObjectReference? module;
+    private string search = "";
+    private EntityId? current;
+    private int pageSize = 20;
+    private EntityId? topic;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender) return;
+        try
+        {
+            module = await JS.InvokeAsync<IJSObjectReference>("import", "./" + Assets["_content/ServiceBusLite.Explorer/palette.js"]);
+            pageSize = await module.InvokeAsync<int>("attach", trigger, dialog);
+            Navigation.LocationChanged += LocationChanged;
+            await RememberAsync(Navigation.Uri);
+            StateHasChanged();
+        }
+        catch (JSDisconnectedException) { }
+    }
+
+    private void LocationChanged(object? sender, LocationChangedEventArgs args) =>
+        _ = InvokeAsync(() => RememberAsync(args.Location));
+
+    private async Task RememberAsync(string uri)
+    {
+        var link = new Uri(uri);
+        var query = QueryHelpers.ParseQuery(link.Query);
+        EntityId? entity = null, parentTopic = null;
+        if (Navigation.ToBaseRelativePath(link.GetLeftPart(UriPartial.Path)).TrimEnd('/') == "entities" &&
+            Guid.TryParse(query.GetValueOrDefault("instance"), out var id))
+        {
+            string? queue = query.GetValueOrDefault("queue"), name = query.GetValueOrDefault("topic"),
+                subscription = query.GetValueOrDefault("subscription");
+            if (queue is not null && name is null && subscription is null)
+                entity = new(EntityKind.Queue, queue, id);
+            else if (name is not null && queue is null && subscription is null)
+                entity = parentTopic = new(EntityKind.Topic, name, id);
+            else if (name is not null && queue is null && subscription is not null &&
+                     Guid.TryParse(query.GetValueOrDefault("parent"), out var parent))
+            {
+                parentTopic = new(EntityKind.Topic, name, parent);
+                entity = new(EntityKind.Subscription, subscription, id, name);
+            }
+        }
+
+        if (current == entity && topic == parentTopic) return;
+        current = entity;
+        topic = parentTopic;
+        // A pasted URL can contain arbitrary text. Only remember known broker entities.
+        var known = false;
+        if (entity is not null)
+        {
+            try
+            {
+                await Reader.GetCountsAsync(entity, default);
+                known = true;
+            }
+            catch (ManagementException) { /* The entity page reports unavailable targets. */ }
+        }
+        if (!ReferenceEquals(current, entity) || module is null) return;
+        try
+        {
+            await module.InvokeVoidAsync("visit", !known || entity is null ? null : new
+            {
+                kind = entity.Kind.ToString(), entity.Name, entity.InstanceId, entity.Topic, parent = topic?.InstanceId
+            });
+        }
+        catch (JSDisconnectedException) { }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        Navigation.LocationChanged -= LocationChanged;
+        if (module is null) return;
+        try
+        {
+            await module.InvokeVoidAsync("detach");
+            await module.DisposeAsync();
+        }
+        catch (JSDisconnectedException) { }
+        module = null;
+    }
+}

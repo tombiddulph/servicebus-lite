@@ -1,6 +1,8 @@
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text.Json;
+using ServiceBusLite.Broker.Diagnostics;
+using static ServiceBusLite.Broker.Diagnostics.DiagnosticEventKind;
 
 namespace ServiceBusLite.Broker;
 
@@ -49,6 +51,10 @@ public sealed class Message
     public TimeSpan? TimeToLive { get; init; }
 
     public Dictionary<string, object?> UserProperties { get; init; } = new();
+
+    // Transient batch metadata, never cloned into a delivery or persisted.
+    internal string? PublishTopic { get; init; }
+    internal string? CopyRule { get; init; }
 
     // Set by the dead-letter path so the DLQ can surface the reason.
     internal string? DeadLetterReason { get; set; }
@@ -118,11 +124,13 @@ public sealed class QueueOptions
 /// Due work (scheduled activation, lock and TTL expiry) is processed deterministically on
 /// access — there are no background timers.
 /// </summary>
-public sealed class MessageQueue : IDisposable
+public sealed partial class MessageQueue : IDisposable
 {
     private sealed class Entry
     {
         public required Message Message { get; init; }
+        public DiagnosticMessage? Identity { get; set; }
+        public int PriorAttempts { get; set; }
         public long SequenceNumber { get; set; }
         public required DateTimeOffset EnqueuedTime { get; init; }
         public DateTimeOffset? ExpiresAt { get; set; }
@@ -196,6 +204,10 @@ public sealed class MessageQueue : IDisposable
     public string Name { get; }
     internal Guid InstanceId { get; } = Guid.NewGuid();
 
+    /// <summary>Optional broker-lifetime history shared by related queues and their dead letters.</summary>
+    public DiagnosticHistory? History { get; init; }
+    internal string? TopicName { get; init; }
+
     public QueueOptions Options { get; private set; }
 
     public void UpdateOptions(QueueOptions options)
@@ -233,7 +245,7 @@ public sealed class MessageQueue : IDisposable
                 return _deadLetterQueue ??= new MessageQueue($"{Name}/$deadletterqueue",
                     new QueueOptions { MaxDeliveryCount = int.MaxValue, DeadLetterOnExpiration = false },
                      _time, _sync, this, _store, loadFromStore: _loadFromStore)
-                { IsDeadLetterQueue = true };
+                { IsDeadLetterQueue = true, History = History };
             }
         }
     }
@@ -262,6 +274,7 @@ public sealed class MessageQueue : IDisposable
             var entry = NewEntry(message, now, null);
             entry.SequenceNumber = AllocateSequence(entry);
             _messages[entry.SequenceNumber] = entry;
+            Record(entry, Published);
             return entry.SequenceNumber;
         }
     }
@@ -277,6 +290,7 @@ public sealed class MessageQueue : IDisposable
             entry.State = MessageState.Scheduled;
             entry.SequenceNumber = AllocateSequence(entry);
             _messages[entry.SequenceNumber] = entry;
+            Record(entry, Scheduled);
             return entry.SequenceNumber;
         }
     }
@@ -285,13 +299,15 @@ public sealed class MessageQueue : IDisposable
         EnqueueBatch(batch, null, null);
 
     private static long[] EnqueueBatch(IReadOnlyList<(MessageQueue Queue, Message Message, DateTimeOffset? ScheduledFor)> batch,
-        MessageQueue? source, long? consumed)
+        MessageQueue? source, Entry? consumed)
     {
         if (batch.Count == 0 && source is null)
             return [];
 
         var first = source ?? batch[0].Queue;
-        if (first._store is null)
+        // Standalone TopicEndpoint callers may supply independently synchronized queues.
+        if (first._store is null && first.TopicName is null && batch.Count > 1 &&
+            batch.Any(item => item.Queue._sync != first._sync))
         {
             return batch.Select(item => item.ScheduledFor is { } due
                 ? item.Queue.Schedule(item.Message, due)
@@ -300,29 +316,70 @@ public sealed class MessageQueue : IDisposable
 
         lock (first._sync)
         {
-            var entries = new Entry[batch.Count];
-            var persisted = new (string, PersistedMessage)[batch.Count];
+            var entries = new Entry?[batch.Count];
+            var persisted = first._store is null ? null : new List<(string, PersistedMessage)>(batch.Count);
+            var count = 0;
             for (var index = 0; index < batch.Count; index++)
             {
                 var (queue, message, scheduledFor) = batch[index];
                 if (queue._store != first._store || queue._sync != first._sync)
                     throw new InvalidOperationException("A durable batch must share one store.");
                 queue.ThrowIfDisposed();
+                if (message.PublishTopic is not null)
+                    continue;
                 var entry = queue.NewEntry(message, scheduledFor ?? queue._time.GetUtcNow(), scheduledFor);
                 entry.State = scheduledFor.HasValue ? MessageState.Scheduled : MessageState.Active;
                 entries[index] = entry;
-                persisted[index] = (queue._storageKey, ToPersisted(entry));
+                persisted?.Add((queue._storageKey, ToPersisted(entry)));
+                count++;
             }
 
-            var sequences = first._store.InsertBatch(persisted,
-                consumed is { } sequence ? (first._storageKey, sequence) : null);
+            var sequences = first._store is null || count == 0 && consumed is null
+                ? new long[count]
+                : first._store.InsertBatch(persisted!, consumed is null ? null : (first._storageKey, consumed.SequenceNumber));
+            if (consumed is not null)
+                first._messages.Remove(consumed.SequenceNumber);
+            var row = 0;
             for (var index = 0; index < batch.Count; index++)
             {
+                if (entries[index] is not { } entry)
+                    continue;
                 var queue = batch[index].Queue;
-                var entry = entries[index];
-                entry.SequenceNumber = sequences[index];
+                if (first._store is null)
+                    sequences[row] = ++queue._sequence;
+                entry.SequenceNumber = sequences[row++];
                 queue._messages.Add(entry.SequenceNumber, entry);
                 queue._sequence = entry.SequenceNumber;
+            }
+
+            if (first.History is { } history)
+            {
+                DiagnosticMessage? publication = null;
+                if (consumed is { State: MessageState.Scheduled })
+                {
+                    first.Record(consumed, Activated);
+                    publication = consumed.Identity;
+                }
+                else if (consumed is not null)
+                    first.Record(consumed, Removed);
+
+                for (var index = 0; index < batch.Count; index++)
+                {
+                    var (queue, message, due) = batch[index];
+                    if (message.PublishTopic is { } topic)
+                    {
+                        publication = new DiagnosticMessage(message.MessageId, message.CorrelationId);
+                        history.Record(Published, publication, topic);
+                    }
+                    else if (message.CopyRule is { } rule && publication is not null)
+                    {
+                        var entry = entries[index]!;
+                        entry.Identity = publication.CreateCopy();
+                        queue.Record(entry, Copied, rule);
+                    }
+                    else
+                        queue.Record(entries[index]!, due.HasValue ? Scheduled : Published);
+                }
             }
             return sequences;
         }
@@ -342,8 +399,7 @@ public sealed class MessageQueue : IDisposable
             foreach (var entry in due)
             {
                 var batch = route(entry.Message);
-                EnqueueBatch(batch, this, entry.SequenceNumber);
-                _messages.Remove(entry.SequenceNumber);
+                EnqueueBatch(batch, this, entry);
             }
         }
     }
@@ -357,6 +413,7 @@ public sealed class MessageQueue : IDisposable
             if (_messages.TryGetValue(sequenceNumber, out var entry) && entry.State == MessageState.Scheduled)
             {
                 CommitDelete(entry);
+                Record(entry, Cancelled);
                 return true;
             }
             return false;
@@ -376,7 +433,7 @@ public sealed class MessageQueue : IDisposable
                 return;
             _store?.DeleteBatch(_storageKey, pending);
             foreach (var sequence in pending)
-                _messages.Remove(sequence);
+                RemoveCommitted(sequence, Cancelled);
         }
     }
 
@@ -469,7 +526,10 @@ public sealed class MessageQueue : IDisposable
                     entry.State == MessageState.Scheduled ? entry.ScheduledFor : null,
                     message.Payload.Length, includePayload && size <= maxBytes ? message.Payload.ToArray() : null,
                     text?.MessageId, text?.Subject, text?.DeadLetterReason, text?.DeadLetterDescription,
-                    text?.ContentType, text?.CorrelationId));
+                    text?.ContentType, text?.CorrelationId)
+                {
+                    PublicationId = entry.Identity?.ParentInstanceId ?? entry.Identity?.InstanceId
+                });
                 maxBytes -= (int)Math.Min(size, maxBytes);
             }
             return new QueueSnapshot(IsDeadLetterQueue, new QueueCounts(active, locked, deferred, scheduled), messages, next);
@@ -498,7 +558,10 @@ public sealed class MessageQueue : IDisposable
                 return SettlementResult.LockLost;
 
             if (!ExpireReleased(entry, abandoned: true))
+            {
                 CommitUpdate(entry, MessageState.Active, entry.DeliveryCount, null, null);
+                Record(entry, Abandoned);
+            }
             return SettlementResult.Success;
         }
     }
@@ -514,6 +577,7 @@ public sealed class MessageQueue : IDisposable
 
             var lockedUntil = AddDuration(_time.GetUtcNow(), Options.LockDuration);
             CommitUpdate(entry, MessageState.Locked, entry.DeliveryCount, entry.LockToken, lockedUntil);
+            Record(entry, LockRenewed);
             return lockedUntil;
         }
     }
@@ -528,7 +592,10 @@ public sealed class MessageQueue : IDisposable
                 return SettlementResult.LockLost;
 
             if (!ExpireReleased(entry))
+            {
                 CommitUpdate(entry, MessageState.Deferred, entry.DeliveryCount, null, null);
+                Record(entry, Deferred);
+            }
             return SettlementResult.Success;
         }
     }
@@ -556,7 +623,11 @@ public sealed class MessageQueue : IDisposable
             {
                 _store?.DeleteBatch(_storageKey, sequenceNumbers);
                 foreach (var entry in validEntries)
+                {
                     _messages.Remove(entry.SequenceNumber);
+                    Record(entry, DeferredRetrieved, nextAttempt: true);
+                    Record(entry, ReceivedAndDeleted, nextAttempt: true);
+                }
                 return validEntries.Select(entry => ToReceived(entry, MessageState.Active, null, null)).ToArray();
             }
 
@@ -578,6 +649,7 @@ public sealed class MessageQueue : IDisposable
                 item.Entry.DeliveryCount = item.Count;
                 item.Entry.LockToken = item.Token;
                 item.Entry.LockedUntil = until;
+                Record(item.Entry, DeferredRetrieved);
             }
             return deliveries.Select(item => ToReceived(item.Entry, MessageState.Locked, item.Token, until)).ToArray();
         }
@@ -641,6 +713,7 @@ public sealed class MessageQueue : IDisposable
             else if (lockExpired || entry.State == MessageState.Scheduled && entry.ScheduledFor <= now)
             {
                 CommitUpdate(entry, MessageState.Active, entry.DeliveryCount, null, null);
+                Record(entry, lockExpired ? LockExpired : Activated);
             }
         }
 
@@ -649,10 +722,12 @@ public sealed class MessageQueue : IDisposable
 
         foreach (var (entry, reason, description) in due)
         {
-            if (!IsDeadLetterQueue && (reason != "MessageTimeToLiveExpired" || Options.DeadLetterOnExpiration))
-                TransferToDeadLetter(entry, reason, description);
+            var expired = reason == "MessageTimeToLiveExpired";
+            DiagnosticEventKind? release = entry.State == MessageState.Locked ? LockExpired : null;
+            if (!IsDeadLetterQueue && (!expired || Options.DeadLetterOnExpiration))
+                TransferToDeadLetter(entry, reason, description, release, expired);
             else
-                CommitDelete(entry);
+                DeleteExpired(entry, release);
         }
     }
 
@@ -672,6 +747,7 @@ public sealed class MessageQueue : IDisposable
         if (mode == ReceiveMode.ReceiveAndDelete)
         {
             CommitDelete(entry);
+            Record(entry, ReceivedAndDeleted, nextAttempt: true);
             return ToReceived(entry, MessageState.Active, null, null);
         }
 
@@ -686,6 +762,7 @@ public sealed class MessageQueue : IDisposable
         var lockToken = NewToken();
         var lockedUntil = AddDuration(_time.GetUtcNow(), Options.LockDuration);
         CommitUpdate(entry, MessageState.Locked, deliveryCount, lockToken, lockedUntil);
+        Record(entry, Delivered);
         return ToReceived(entry, MessageState.Locked, lockToken, lockedUntil);
     }
 
@@ -693,23 +770,25 @@ public sealed class MessageQueue : IDisposable
     {
         if (entry.ExpiresAt is DateTimeOffset expiresAt && expiresAt <= _time.GetUtcNow())
         {
+            DiagnosticEventKind? release = abandoned ? Abandoned : null;
             if (!IsDeadLetterQueue && Options.DeadLetterOnExpiration)
-                TransferToDeadLetter(entry, "MessageTimeToLiveExpired", "Message TTL elapsed.");
+                TransferToDeadLetter(entry, "MessageTimeToLiveExpired", "Message TTL elapsed.", release, expired: true);
             else
-                CommitDelete(entry);
+                DeleteExpired(entry, release);
             return true;
         }
 
         if (!abandoned || IsDeadLetterQueue || entry.DeliveryCount < Options.MaxDeliveryCount)
             return false;
         TransferToDeadLetter(entry, "MaxDeliveryCountExceeded",
-            $"Maximum delivery count of {Options.MaxDeliveryCount} exceeded.");
+            $"Maximum delivery count of {Options.MaxDeliveryCount} exceeded.", Abandoned);
         return true;
     }
 
     private SettlementResult RemoveLocked(Entry entry)
     {
         CommitDelete(entry);
+        Record(entry, Completed);
         return SettlementResult.Success;
     }
 
@@ -723,7 +802,16 @@ public sealed class MessageQueue : IDisposable
         return true;
     }
 
-    private void TransferToDeadLetter(Entry entry, string reason, string? description)
+    private void DeleteExpired(Entry entry, DiagnosticEventKind? release)
+    {
+        CommitDelete(entry);
+        if (release.HasValue)
+            Record(entry, release.Value);
+        Record(entry, Expired);
+    }
+
+    private void TransferToDeadLetter(Entry entry, string reason, string? description,
+        DiagnosticEventKind? release = null, bool expired = false)
     {
         var dlq = DeadLetterQueue;
 
@@ -732,11 +820,13 @@ public sealed class MessageQueue : IDisposable
             ? ++dlq._sequence
             : _store.MoveToDeadLetter(_storageKey, entry.SequenceNumber, dlq._storageKey, ToDeadLetterPersisted(entry, reason, description));
 
+        var sourceSequence = entry.SequenceNumber;
         entry.Message.DeadLetterReason = reason;
         entry.Message.DeadLetterDescription = description;
         entry.State = MessageState.Active;
         entry.LockToken = null;
         entry.LockedUntil = null;
+        entry.PriorAttempts += entry.DeliveryCount;
         entry.DeliveryCount = 0;
         entry.ExpiresAt = null; // DLQ messages never expire
         _messages.Remove(entry.SequenceNumber);
@@ -744,6 +834,11 @@ public sealed class MessageQueue : IDisposable
         dlq._messages[sequence] = entry;
         if (_store is not null)
             dlq._sequence = Math.Max(dlq._sequence, sequence);
+        if (release.HasValue)
+            Record(entry, release.Value, sequence: sourceSequence);
+        if (expired)
+            Record(entry, Expired, sequence: sourceSequence);
+        dlq.Record(entry, DeadLettered);
     }
 
     private static DateTimeOffset AddDuration(DateTimeOffset start, TimeSpan duration) =>
@@ -775,6 +870,30 @@ public sealed class MessageQueue : IDisposable
         _messages.Remove(entry.SequenceNumber);
     }
 
+    private void RemoveCommitted(long sequence, DiagnosticEventKind kind = Removed)
+    {
+        if (_messages.Remove(sequence, out var entry))
+            Record(entry, kind);
+    }
+
+    private void Record(Entry entry, DiagnosticEventKind kind, string? rule = null, bool nextAttempt = false, long? sequence = null)
+    {
+        if (History is null)
+            return;
+        entry.Identity ??= new DiagnosticMessage(entry.Message.MessageId, entry.Message.CorrelationId);
+        var attempt = entry.PriorAttempts + entry.DeliveryCount + (nextAttempt ? 1 : 0);
+        History.Record(kind, entry.Identity, TopicName ?? Name, sequence ?? entry.SequenceNumber, attempt == 0 ? null : attempt, rule);
+    }
+
+    private void RecordRemovals()
+    {
+        if (History is null)
+            return;
+        foreach (var entry in _messages.Values)
+            Record(entry, Removed);
+        _deadLetterQueue?.RecordRemovals();
+    }
+
     /// <summary>Removes all messages, including the dead-letter queue, from memory and durable storage.</summary>
     public void Purge()
     {
@@ -782,6 +901,7 @@ public sealed class MessageQueue : IDisposable
         {
             ThrowIfDisposed();
             _store?.DeleteAll(_storageKey, _storageKey + "/$DEADLETTERQUEUE");
+            RecordRemovals();
             _messages.Clear();
             _sequence = 0;
             _deadLetterQueue?._messages.Clear();
@@ -808,6 +928,7 @@ public sealed class MessageQueue : IDisposable
         {
             if (!commitDeletion())
                 return false;
+            RecordRemovals();
             Dispose();
             return true;
         }

@@ -25,7 +25,7 @@ The broker starts on `127.0.0.1:5672` with the `orders` queue. HTTP administrati
 Endpoint=sb://127.0.0.1:5672;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;
 ```
 
-Open the [read-only Explorer](management-ui.md) at `http://127.0.0.1:5300/$explorer/` or set `SERVICEBUSLITE_UI_ENABLED=false` to disable the UI and its WebSocket endpoint.
+Open [Explorer](management-ui.md) at `http://127.0.0.1:5300/$explorer/` or set `SERVICEBUSLITE_UI_ENABLED=false` to disable the UI, its WebSocket endpoint and the local management API.
 
 To run a second instance alongside the defaults, choose two unused, distinct decimal ports from 1 to 65535:
 

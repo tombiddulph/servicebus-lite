@@ -11,6 +11,7 @@
     <ToolCommandName>servicebus-lite</ToolCommandName>
     <PackageId>ServiceBusLite</PackageId>
     <PackageVersion>0.1.0-preview.1</PackageVersion>
+    <Version>$(PackageVersion)</Version>
     <Description>A local Azure Service Bus emulator for development and testing.</Description>
   </PropertyGroup>
   <ItemGroup>

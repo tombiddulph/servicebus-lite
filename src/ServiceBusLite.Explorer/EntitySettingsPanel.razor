@@ -1,0 +1,141 @@
+@inject IEntityManager Manager
+@inject IManagementReader Reader
+@inject NavigationManager Navigation
+
+<section class="entity-settings" aria-label="Entity settings" tabindex="-1" @ref="panel">
+    @if (mode == Mode.Closed)
+    {
+        <fieldset disabled="@busy">
+            <button @onclick="() => OpenAsync(Mode.Create, EntityKind.Queue)">Create queue</button>
+            <button @onclick="() => OpenAsync(Mode.Create, EntityKind.Topic)">Create topic</button>
+            <button aria-expanded="@(showTable ? "true" : "false")" @onclick="() => showTable = !showTable">
+                @(showTable ? "Hide entity table" : "Show entity table")
+            </button>
+            @if (snapshot is { Target: var target })
+            {
+                <strong>@ContextName</strong>
+                @if (target.Kind == EntityKind.Topic && !snapshot.ConfigurationOwned)
+                {
+                    <button @onclick="() => OpenAsync(Mode.Create, EntityKind.Subscription)">Create subscription</button>
+                }
+                <button @onclick="() => OpenAsync(Mode.Edit, target.Kind)">@(snapshot.ConfigurationOwned ? "View settings" : "Edit settings")</button>
+                @if (!snapshot.ConfigurationOwned || target.Kind == EntityKind.Topic)
+                {
+                    <button @onclick="() => OpenAsync(Mode.Duplicate, target.Kind)">Duplicate definition</button>
+                }
+                @if (!snapshot.ConfigurationOwned)
+                {
+                    <button class="danger" @onclick="() => OpenAsync(Mode.Delete, target.Kind)">Delete @KindName</button>
+                }
+            }
+            else if (Selected is not null)
+            {
+                <button @onclick="() => OpenAsync(Mode.Closed, Selected.Kind)">Reload settings</button>
+            }
+        </fieldset>
+    }
+    else
+    {
+        <h2>@(ViewOnly ? "View" : mode.ToString()) @KindName @ContextName</h2>
+    }
+    @if (mode != Mode.Create && snapshot?.ConfigurationOwned == true)
+    {
+        <p>Config.json controls this topic and its subscriptions. Their settings are read-only. Messaging is still available.</p>
+    }
+    @if (snapshot?.Target.Kind == EntityKind.Queue && mode is Mode.Closed or Mode.Edit or Mode.Delete)
+    {
+        <p>You can edit seeded queues. If a deleted queue is still in Config.json, it returns empty on restart.</p>
+    }
+    @if (mode != Mode.Closed)
+    {
+        <form @onsubmit="SaveAsync" @onsubmit:preventDefault>
+            @if (mode == Mode.Delete)
+            {
+                <p>This permanently removes the @KindName and its messages. Counts can change before deletion.</p>
+                @if (kind == EntityKind.Topic)
+                {
+                    <p>Scheduled publishes: @counts!.Scheduled. Subscriptions: @children.Count.</p>
+                    @if (children.Count > 0)
+                    {
+                        <p>These subscriptions, their rules, main stores and dead-letter stores will be deleted:</p>
+                        <ul>
+                            @foreach (var child in children)
+                            {
+                                <li>@child</li>
+                            }
+                        </ul>
+                    }
+                }
+                else
+                {
+                    <p>Main store: @counts!.Active active, @counts.Locked locked, @counts.Deferred deferred,
+                        @counts.Scheduled scheduled. Dead-letter store: @counts.DeadLetter.
+                        @if (snapshot!.Rules is { Count: > 0 } rules)
+                        {
+                            <span>Rules to delete: @string.Join(", ", rules.Select(rule => rule.Name)).</span>
+                        }
+                    </p>
+                }
+                <label>Type <strong>@snapshot!.Target.Name</strong> to confirm deletion
+                    <input autocomplete="off" disabled="@busy" @bind="name" @bind:event="oninput" />
+                </label>
+            }
+            else
+            {
+                @if (mode == Mode.Duplicate)
+                {
+                    <p>Only the settings below are copied. Messages, subscriptions and rules stay with the original.</p>
+                }
+                @if (!ViewOnly)
+                {
+                    <p>Leave fields blank to @(mode == Mode.Edit ? "keep their current values" : "use broker defaults").
+                        @if (kind == EntityKind.Subscription && mode != Mode.Edit)
+                        {
+                            <span>The default rule matches every publish.</span>
+                        }
+                    </p>
+                }
+                <fieldset disabled="@(busy || ViewOnly)">
+                    @if (mode != Mode.Edit)
+                    {
+                        <label>@kind name<input maxlength="@(kind == EntityKind.Subscription ? 50 : 260)" required @bind="name" /></label>
+                    }
+                    <label>Default TTL (seconds)<input inputmode="decimal" maxlength="24" @bind="ttl" /></label>
+                    @if (kind != EntityKind.Topic)
+                    {
+                        <label>Lock duration (seconds)<input inputmode="decimal" maxlength="24" @bind="duration" /></label>
+                        <label>Maximum deliveries<input inputmode="numeric" maxlength="10" @bind="deliveries" /></label>
+                        <label><input type="checkbox" @bind="deadLetter" /> Dead-letter on expiration</label>
+                    }
+                </fieldset>
+            }
+            <div class="settings-actions">
+                @if (mode == Mode.Delete)
+                {
+                    <button class="danger" disabled="@(busy || conflict || name != snapshot!.Target.Name)">Confirm deletion</button>
+                }
+                else if (!ViewOnly)
+                {
+                    <button disabled="@(busy || conflict)">@(mode == Mode.Edit ? "Save changes" : $"Create {KindName}")</button>
+                }
+                @if (conflict)
+                {
+                    <button type="button" disabled="@busy" @onclick="() => OpenAsync(mode, kind)">Discard draft and reload</button>
+                }
+                <button type="button" disabled="@busy" @onclick="Close">@(ViewOnly ? "Close" : "Cancel")</button>
+            </div>
+        </form>
+    }
+    @if (error is not null)
+    {
+        <p role="alert">@error</p>
+    }
+    @if (status is not null)
+    {
+        <p role="status">@status</p>
+    }
+    @if (showTable && mode == Mode.Closed)
+    {
+        <EntityTable Topic="@(Selected?.Kind == EntityKind.Topic ? Selected : null)" />
+    }
+</section>

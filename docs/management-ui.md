@@ -6,13 +6,28 @@
 
 Run `dotnet run --project src/ServiceBusLite` at the repository root. Open `http://127.0.0.1:5300/$explorer/` in a browser with WebSockets enabled. This is a single local namespace. Credentials are unchecked; use synthetic data.
 
-1. Open **Entities → orders**. Send a message using your SDK, then select **Peek**. Choose the sequence number to inspect the body, typed properties, annotations and lifecycle. Peeking leaves the delivery available to your receiver.
-2. Use **Subqueue** to inspect dead letters. Filter by state or page from an inclusive sequence. Counts and message lists refresh independently. Refresh the inspector to check whether a selection still exists.
-3. With [Config.json](../samples/Config.json), publish to `events` with `region = 'west'`. Open the topic to see pending schedules, then select `west` to see its copy and the `routed` application property. The `all` subscription receives a separate copy.
+1. Open **Entities → orders → Send message**. Send `{"id":102,"quantity":0}`, close the composer and select the sequence number. **Peek** leaves the message available. Inspect typed properties and body bytes, save a grid view, or open **Search and export messages**. Downloads can contain payloads.
+2. Choose **Receive messages** and receive one message in peek-lock mode. Select the delivery and dead-letter it with reason `InvalidQuantity`. A peek row cannot be settled. Receive-and-delete removes a message immediately after confirmation. Leaving the page stops renewal; outstanding locks expire normally.
+3. Open **Dead letters**, follow the failed delivery and choose **Send a copy**. Change the quantity to `2` and send it with a fresh ID. The original remains in the DLQ. A subscription copy publishes to its parent topic, so every matching subscription can get a copy.
+4. For a failure you have **not** already copied, **Resubmit or move** lets you edit the message, review its destination and confirm the source name. The replacement and source removal commit together. For a subscription, the default destination is its parent topic. Check the predicted fan-out before confirming.
+5. To remove the original you copied earlier, select **Dead-letter (DLQ)** in the grid, inspect the exact sequence and open **Delete messages**. Review that single deletion or the displayed page of up to 100 rows. For a subset, open **Search and export messages**, set **Search subqueue**, run the search and check the rows to remove. Open **Delete messages** within those results. Verify the name, scope and eligible sequences before typing the entity name. Each batch commits separately. New arrivals, active locks, deferred and scheduled messages survive. Refresh after an interrupted operation before deciding whether to try again.
+6. Open **Activity** for recent transitions and AMQP connections, or **Metrics** for local rates and depths. Diagnostic history is bounded, metadata-only and lost on restart. **Configuration** exports definitions and compares an uploaded file without changing the broker.
 
-The browser is read-only. Use the [SDK](compatibility.md) for changes and settlement. The automation API, saved views, writable workflows and diagnostic dashboards below are planned. Contributors can use the [read contracts](../src/ServiceBusLite.Management/IManagementReader.cs) and [fixtures](../tests/Fixtures/ManagementExamples.cs).
+For topic routing, stop the first process and run this from Bash:
+
+```bash
+SERVICEBUSLITE_CONFIG_PATH=samples/Config.json dotnet run --project src/ServiceBusLite
+```
+
+Open **Entities → events → Send message**. Add a string application property named `region` with value `west`. **Preview routing** predicts one copy for `all` and one for `west`; expand `west` to see `routed` become `yes`. Send, then inspect both subscriptions. Only `west` has that property. Scheduling defers routing until activation, when the rules may have changed.
+
+The [sample configuration](../samples/Config.json) owns `events` and its children. To edit rules, create your own topic and subscription. Settings changes apply to future deliveries; existing deadlines stay in force. Set `SERVICEBUSLITE_METADATA_PATH` to a writable SQLite file to persist data. Restart invalidates links containing instance IDs, edit versions, reviews and delivery handles. Without SQLite, restart also discards messages and runtime definitions.
+
+The [local API](management-api.md) and Explorer use privileged broker operations, including exact inspection and scoped removal. See the [SDK support matrix](compatibility.md) for portable client workflows. Standalone [tool](dotnet-tool.md) and [Docker](docker.md) instructions cover ports and disabling Explorer.
 
 The [Aspire resource](../src/ServiceBusLite.Aspire.Hosting/README.md) runs a local image. The [orders sample](../samples/Aspire/README.md) uses a locally packed library, API and worker. See also the [Azure substitution investigation](aspire-azure.md).
+
+For verification, see the [diagnostic walkthroughs](diagnostic-workflows.md), [accessibility checks](explorer-accessibility.md), [performance measurements](management-performance.md) and [release checklist](release.md).
 
 ## Planned experience
 
@@ -68,9 +83,9 @@ Both Blazor and the JSON adapter call `IManagementReader` directly. The host res
 
 Use an isolated `ManagementExamples` instance for each test. Clear `Messages` for an empty page, remove one to simulate a competing receiver, set `Ready` to false for startup, or set `Failure` to `Busy` or `Unavailable`. The example includes an expired dead letter and the configured `events` subscriptions.
 
-### Proposed JSON API
+### JSON API
 
-Use `/$explorer/api/v1` on the same origin. Each row describes a family of operations; add endpoints as their screen ships.
+Use `/$explorer/api/v1` on the same origin. See the [operation reference and script](management-api.md) for request fields and proof requirements.
 
 | Operation | Contract |
 |---|---|
@@ -78,8 +93,10 @@ Use `/$explorer/api/v1` on the same origin. Each row describes a family of opera
 | `GET /entity`, `GET /counts` | Settings and counts for one target. Distinguish active, locked, deferred, scheduled and DLQ messages. |
 | `GET /messages`, `GET /message` | Page summaries by target, subqueue, state, inclusive starting sequence and limit. Fetch one exact sequence for details. Never return lock tokens from browsing. |
 | `POST /send`, `POST /cancel-scheduled` | Send immediately or schedule on a queue or topic. Cancel a pending schedule by target and sequence. |
-| `POST /entities`, `PUT /entity`, `DELETE /entity` | Create, update or delete a queue, topic, subscription or rule. Check ownership server-side. |
-| `POST /receive`, `POST /settle`, `POST /renew` | Receive the next available delivery or retrieve a deferred sequence. Settle or renew only with the token returned by receive. |
+| `POST /entities`, `PUT /entity`, `DELETE /entity` | Create, update or delete a queue, topic or subscription. |
+| `POST /rules`, `PUT /rule`, `DELETE /rule`, `POST /preview-routing` | Change rules with version checks or simulate a topic publish. |
+| `POST /receive`, `POST /receive-deferred`, `POST /settle` | Receive, retrieve deferred sequences, settle or renew owned deliveries. |
+| `POST /preview-removal`, `POST /remove` | Review exact sequences, then confirm deletion of eligible messages. |
 
 Pass explicit entity kind, names and subqueue as query fields for reads or JSON fields for writes. Validate combinations server-side. Represent 64-bit sequence numbers as decimal strings for JavaScript. Return stable error codes for invalid input, missing targets, conflicts, lost locks, oversized requests and busy storage. Keep failed drafts; never auto-retry a send or destructive action after an uncertain response.
 

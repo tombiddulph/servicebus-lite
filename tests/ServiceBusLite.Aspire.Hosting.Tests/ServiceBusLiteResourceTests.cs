@@ -27,6 +27,7 @@ public class ServiceBusLiteResourceTests
         Assert.Equal("servicebus-lite:local", image);
         var policy = Assert.Single(bus.Annotations.OfType<ContainerImagePullPolicyAnnotation>());
         Assert.Equal(ImagePullPolicy.Never, policy.ImagePullPolicy);
+        Allocate(bus.HttpEndpoint, 32102);
         var environment = await EnvironmentFor(bus);
         Assert.Equal("true", environment["SERVICEBUSLITE_CONTAINER_BIND"]);
         Assert.Equal("messaging", environment["SERVICEBUSLITE_ADMIN_ALIAS"]);
@@ -72,7 +73,7 @@ public class ServiceBusLiteResourceTests
         var ct = deadline.Token;
         var builder = DistributedApplication.CreateBuilder(new DistributedApplicationOptions { DisableDashboard = true });
         var tag = Environment.GetEnvironmentVariable("SERVICEBUSLITE_TEST_IMAGE_TAG")!;
-        var bus = builder.AddServiceBusLite("messaging").WithImageTag(tag);
+        var bus = builder.AddServiceBusLite("messaging").WithImageTag(tag).WithManagementUi();
         var broken = builder.AddServiceBusLite("broken").WithImageTag(tag)
             .WithEnvironment("SERVICEBUSLITE_CONFIG_PATH", "/missing.json");
         var consumer = builder.AddExecutable("consumer", "dotnet", ".", "--version")
@@ -87,6 +88,17 @@ public class ServiceBusLiteResourceTests
         await app.ResourceNotifications.WaitForResourceAsync("blocked", KnownResourceStates.FailedToStart, ct);
 
         var env = await EnvironmentFor(consumer.Resource);
+        var origin = $"http://localhost:{bus.Resource.HttpEndpoint.Port}";
+        using var http = new HttpClient { BaseAddress = new Uri(origin) };
+        using var explorer = await http.GetAsync("/$explorer/", ct);
+        explorer.EnsureSuccessStatusCode();
+        Assert.Contains("Namespace overview", await explorer.Content.ReadAsStringAsync(ct));
+        http.DefaultRequestHeaders.Add("Origin", origin);
+        using var hub = await http.PostAsync("/$explorer/_blazor/negotiate?negotiateVersion=1", null, ct);
+        hub.EnsureSuccessStatusCode();
+        http.DefaultRequestHeaders.Host = $"127.0.0.1:{bus.Resource.HttpEndpoint.Port}";
+        Assert.False((await http.GetAsync("/$explorer/", ct)).IsSuccessStatusCode);
+
         var admin = new ServiceBusAdministrationClient(env["MESSAGING_ADMIN_CONNECTION_STRING"]);
         const string queue = "smoke";
         await admin.CreateQueueAsync(queue, ct);

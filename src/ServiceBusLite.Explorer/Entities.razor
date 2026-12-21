@@ -1,20 +1,27 @@
 @page "/entities"
 @inject IManagementReader Reader
+@inject NavigationManager Navigation
+@inject IServiceProvider Services
 
 <div class="heading">
     <h1>Entities</h1>
-    <button @onclick="RefreshAsync">Refresh entities</button>
+    <label><input type="checkbox" id="entity-auto-refresh" /> Refresh lists and counts every 15 seconds</label>
+    <button id="refresh-entities" @onclick="RefreshAsync">Refresh entities</button>
 </div>
+@if (Services.GetService(typeof(IEntityManager)) is not null)
+{
+    <EntitySettingsPanel Selected="target" Changed="RefreshAsync" @key="target" />
+}
 <div class="browser">
-    <div class="directory" @key="revision">
+    <div class="directory">
         <label>Find an entity
             <input type="search" @bind="search" @bind:event="oninput" maxlength="260" />
         </label>
-        <EntityList Query="new(EntityKind.Queue, Search: search, Limit: 20)" Selected="target" />
-        <EntityList Query="new(EntityKind.Topic, Search: search, Limit: 20)" Selected="target" />
+        <EntityList Query="new(EntityKind.Queue, Search: search, Limit: 20)" Selected="target" Revision="revision" />
+        <EntityList Query="new(EntityKind.Topic, Search: search, Limit: 20)" Selected="target" Revision="revision" />
         @if (topicId is not null && counts is not null)
         {
-            <EntityList Query="new(EntityKind.Subscription, topicId, search, Limit: 20)" Selected="target" />
+            <EntityList Query="new(EntityKind.Subscription, topicId, search, Limit: 20)" Selected="target" Revision="revision" />
         }
     </div>
     <div class="entity-view">
@@ -22,7 +29,7 @@
         {
             <p role="alert">@error <a href="entities">Return to the entity list</a></p>
         }
-        else if (target is null)
+        @if (target is null && error is null)
         {
             <section>
                 <h2>Browse messages</h2>
@@ -30,11 +37,17 @@
                 <p>Peeking leaves messages available to your applications.</p>
             </section>
         }
-        else if (counts is not null)
+        else if (target is not null && counts is not null)
         {
             <section>
                 <small>@target.Kind</small>
-                <h2>@(target.Topic is null ? target.Name : $"{target.Topic} / {target.Name}")</h2>
+                <div class="heading">
+                    <h2>@(target.Topic is null ? target.Name : $"{target.Topic} / {target.Name}")</h2>
+                    @if (Reader is IMessageSender && target.Kind != EntityKind.Subscription)
+                    {
+                        <button data-workspace-command @onclick="() => OpenComposer(null)">Send message</button>
+                    }
+                </div>
                 <dl class="counts">
                     @if (target.Kind != EntityKind.Topic)
                     {
@@ -45,9 +58,48 @@
                     }
                     <div><dt>Scheduled</dt><dd>@counts.Scheduled</dd></div>
                 </dl>
-                <small>Counts at @counts.ObservedAt.UtcDateTime.ToString("HH:mm:ss") UTC</small>
+                <small>Counts at <time datetime="@counts.ObservedAt.ToString("O")">@counts.ObservedAt.UtcDateTime.ToString("HH:mm:ss") UTC</time></small>
+                @if (Reader is IMetricReader)
+                {
+                    <a href="metrics?instance=@target.InstanceId">Entity metrics</a>
+                }
             </section>
-            <MessageGrid Entity="target" @key="target" />
+            @if (notice is not null)
+            {
+                <p role="status">@notice</p>
+            }
+            @if (target.Kind != EntityKind.Topic && Reader is IManagementReceiver)
+            {
+                <ReceivePanel Entity="target" Changed="ReloadAsync" @key="(target, nameof(ReceivePanel))" />
+            }
+            <MessageGrid Entity="target" @key="target" @ref="grid" Changed="RefreshAsync">
+                <SelectionActions Context="row">
+                    @if (Reader is IMessageSender)
+                    {
+                        <div class="message-actions">
+                            <button @onclick="() => CopyAsync(row.Key)">Send a copy</button>
+                            @if (Reader is IRedrive && row.State == DeliveryState.Active && row.Key.Subqueue == Subqueue.DeadLetter)
+                            {
+                                <button @onclick="() => CopyAsync(row.Key, move: true)">Resubmit or move</button>
+                            }
+                            @if (row.State == DeliveryState.Scheduled && row.Key.Subqueue == Subqueue.Main &&
+                                row.Key.Entity.Kind != EntityKind.Subscription)
+                            {
+                                <CancelSchedule Selection="row.Key" @key="row.Key" Cancelled="CancelledAsync" />
+                            }
+                        </div>
+                    }
+                </SelectionActions>
+            </MessageGrid>
+            <MessageSearch Entity="target" @key="target.InstanceId" Changed="ReloadAsync" />
+            @if (target.Kind == EntityKind.Subscription && Services.GetService(typeof(IRuleManager)) is not null)
+            {
+                <RuleEditor Subscription="target" @key="(target, target.Topic)" />
+            }
+            @if (composing)
+            {
+                <MessageComposer Destination="@(topicId ?? target)" Source="source" Move="moving" Sent="ReloadAsync" Closed="CloseComposer" />
+            }
         }
     </div>
 </div>
@@ -58,6 +110,7 @@
     [SupplyParameterFromQuery] private string? Subscription { get; set; }
     [SupplyParameterFromQuery] private string? Instance { get; set; }
     [SupplyParameterFromQuery] private string? Parent { get; set; }
+    [SupplyParameterFromQuery] private string? Compose { get; set; }
 
     private string search = "";
     private int revision;
@@ -65,9 +118,21 @@
     private EntityId? target;
     private MessageCounts? counts;
     private string? error;
+    private string? notice;
+    private MessageGrid? grid;
+    private MessageDetail? source;
+    private bool composing, moving;
+    private (string?, string?, string?, string?, string?) current;
+    private int countRequest;
 
     protected override async Task OnParametersSetAsync()
     {
+        var route = (Queue, Topic, Subscription, Instance, Parent);
+        if (current == route)
+            return;
+        current = route;
+        CloseComposer();
+        notice = null;
         if (Topic is not null && Topic != topicId?.Name)
             search = "";
         error = null;
@@ -75,6 +140,11 @@
         target = topicId = null;
         if (Queue is null && Topic is null && Subscription is null)
             return;
+        if (Instance is null && Parent is null)
+        {
+            await ResolveDashboardLinkAsync();
+            return;
+        }
         if (Guid.TryParse(Instance, out var id))
         {
             if (Queue is not null && Topic is null && Subscription is null)
@@ -93,6 +163,86 @@
             return;
         }
         await LoadCountsAsync(target);
+        if (current == route && Reader is IMessageSender && Compose == "true" && Subscription is null)
+            OpenComposer(null);
+    }
+
+    // Aspire knows the names before the broker allocates instance IDs. Only resolve bare entity links.
+    private async Task ResolveDashboardLinkAsync()
+    {
+        var uri = Navigation.Uri;
+        var keys = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(new Uri(uri).Query);
+        error = "Invalid entity link.";
+        if (keys.Any(p => p.Value.Count != 1 || p.Key is not ("topic" or "queue" or "subscription")) ||
+            (Queue is null) == (Topic is null) || (Queue is not null && Subscription is not null))
+            return;
+        try
+        {
+            var parent = await FindAsync(Reader, Queue is null ? EntityKind.Topic : EntityKind.Queue, Queue ?? Topic!);
+            var selected = Subscription is null ? parent : await FindAsync(Reader, EntityKind.Subscription, Subscription, parent);
+            if (uri == Navigation.Uri)
+                Navigation.NavigateTo(EntityList.Link(selected, parent), replace: true);
+        }
+        catch (ManagementException)
+        {
+            if (uri == Navigation.Uri)
+                error = "Entity unavailable. Choose it from the list.";
+        }
+    }
+
+    internal static async Task<EntityId> FindAsync(IManagementReader reader, EntityKind kind, string name, EntityId? topic = null)
+    {
+        if (!string.IsNullOrWhiteSpace(name))
+        {
+            var page = await reader.ListEntitiesAsync(new(kind, topic, name, Limit: 1, ExactName: true), default);
+            foreach (var item in page.Items)
+                if (item.Id.Name.Equals(name, StringComparison.OrdinalIgnoreCase))
+                    return item.Id;
+        }
+        throw new ManagementException(ManagementError.NotFound, "No matching entity.");
+    }
+
+    private void OpenComposer(MessageDetail? detail, bool move = false)
+    {
+        notice = null;
+        source = detail;
+        moving = move;
+        composing = true;
+    }
+
+    private void CloseComposer()
+    {
+        composing = false;
+        source = null;
+    }
+
+    private async Task CopyAsync(MessageKey key, bool move = false)
+    {
+        try
+        {
+            var detail = await Reader.GetMessageAsync(key, default);
+            if (target == key.Entity)
+                OpenComposer(detail, move);
+        }
+        catch (ManagementException)
+        {
+            if (target == key.Entity)
+                notice = "Cannot read this delivery. Refresh the message list before copying.";
+        }
+    }
+
+    private Task CancelledAsync()
+    {
+        notice = "Schedule cancelled.";
+        return ReloadAsync();
+    }
+
+    private async Task ReloadAsync()
+    {
+        var selected = target;
+        await RefreshAsync();
+        if (grid is not null && selected == target && counts is not null)
+            await grid.RefreshAsync();
     }
 
     private Task RefreshAsync()
@@ -103,10 +253,11 @@
 
     private async Task LoadCountsAsync(EntityId selected)
     {
+        var request = ++countRequest;
         try
         {
             var result = await Reader.GetCountsAsync(selected, default);
-            if (ReferenceEquals(selected, target))
+            if (request == countRequest && ReferenceEquals(selected, target))
             {
                 counts = result;
                 error = null;
@@ -114,12 +265,13 @@
         }
         catch (ManagementException ex)
         {
-            if (ReferenceEquals(selected, target))
+            if (request == countRequest && ReferenceEquals(selected, target))
             {
-                counts = null;
+                if (ex.Error == ManagementError.StaleTarget)
+                    counts = null;
                 error = ex.Error == ManagementError.StaleTarget
                     ? "This entity was removed or recreated. Choose it again."
-                    : "Entity unavailable. Refresh entities to retry.";
+                    : "Entity unavailable. Any visible counts are from the last successful refresh.";
             }
         }
     }

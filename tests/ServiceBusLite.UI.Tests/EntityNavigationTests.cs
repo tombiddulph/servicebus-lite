@@ -1,4 +1,5 @@
 using Azure.Messaging.ServiceBus;
+using Azure.Messaging.ServiceBus.Administration;
 using Microsoft.Playwright;
 using Xunit;
 using Xunit.Abstractions;
@@ -8,6 +9,46 @@ namespace ServiceBusLite.UI.Tests;
 
 public sealed class EntityNavigationTests(ITestOutputHelper output)
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task Refresh_reconciles_sdk_changes_and_rejects_recreated_targets(bool sqlite) =>
+        BrowserBroker.RunAsync(output, sqlite, async broker =>
+        {
+            var page = broker.Page;
+            await page.Clock.InstallAsync();
+            await page.GotoAsync("/$explorer/entities");
+            await Expect(page.GetByRole(AriaRole.Button, new() { Name = "Skip to content" })).ToBeEnabledAsync();
+            var sdk = new ServiceBusAdministrationClient(
+                $"Endpoint=sb://{new Uri(page.Url).Authority};SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;");
+            await sdk.CreateQueueAsync("changes");
+            var refresh = page.GetByRole(AriaRole.Button, new() { Name = "Refresh entities" });
+            await refresh.ClickAsync();
+            var link = page.GetByRole(AriaRole.Link, new() { Name = "changes", Exact = true });
+            await link.ClickAsync();
+            var active = page.Locator(".counts div").Filter(new() { HasText = "Active" }).Locator("dd");
+            await Expect(active).ToHaveTextAsync("0");
+            var original = page.Url;
+            await using (var sender = broker.Client.CreateSender("changes"))
+                await sender.SendMessageAsync(new ServiceBusMessage("first"));
+            await page.GetByLabel("Refresh lists and counts").CheckAsync();
+            await page.Clock.FastForwardAsync(15000);
+            await Expect(active).ToHaveTextAsync("1");
+            await page.GetByLabel("Refresh lists and counts").UncheckAsync();
+            await using (var receiver = broker.Client.CreateReceiver("changes"))
+                await receiver.DeadLetterMessageAsync(await receiver.ReceiveMessageAsync(), "rejected");
+            await refresh.ClickAsync();
+            await Expect(active).ToHaveTextAsync("0");
+            await Expect(page.Locator(".counts div").Filter(new() { HasText = "Dead-letter" }).Locator("dd")).ToHaveTextAsync("1");
+            await sdk.DeleteQueueAsync("changes");
+            await sdk.CreateQueueAsync("changes");
+            await refresh.ClickAsync();
+            await Expect(page.GetByText("This entity was removed or recreated.", new() { Exact = false })).ToBeVisibleAsync();
+            await link.ClickAsync();
+            await Expect(active).ToHaveTextAsync("0");
+            Assert.NotEqual(original, page.Url);
+        });
+
     [Fact]
     public Task Browse_routed_copy_by_keyboard_reload_and_receive_the_first_delivery() =>
         BrowserBroker.RunAsync(output, sqlite: true, async broker =>
@@ -17,7 +58,7 @@ public sealed class EntityNavigationTests(ITestOutputHelper output)
             await sender.SendMessageAsync(new ServiceBusMessage("order-97") { ApplicationProperties = { ["region"] = "west" } });
             await page.GotoAsync("/$explorer/");
             await Expect(page.GetByRole(AriaRole.Button, new() { Name = "Skip to content" })).ToBeEnabledAsync();
-            await page.GetByRole(AriaRole.Link, new() { Name = "Entities" }).PressAsync("Enter");
+            await page.GetByRole(AriaRole.Link, new() { Name = "Entities", Exact = true }).PressAsync("Enter");
             var search = page.GetByRole(AriaRole.Searchbox);
             await search.FillAsync("EVEN");
             await Expect(page.GetByRole(AriaRole.Link, new() { Name = "orders" })).ToHaveCountAsync(0);

@@ -11,7 +11,7 @@ dotnet test -c Release
 dotnet run --project src/ServiceBusLite
 ```
 
-Open [Explorer](http://127.0.0.1:5300/$explorer/) and select **Entities → orders** to inspect messages without consuming them. The read-only UI uses the administration port and works offline. Set `SERVICEBUSLITE_UI_ENABLED=false` to disable it. Container binds require [explicit opt-in](docs/docker.md).
+Open [Explorer](http://127.0.0.1:5300/$explorer/) and select **Entities → orders → Send message**. Enter a test body, send it, then choose its sequence number to inspect it without consuming it. Use **Receive messages** to lock and settle deliveries. [Explorer](docs/management-ui.md) works offline and shares the administration port with the [local JSON API](docs/management-api.md). Both can change or delete data. Set `SERVICEBUSLITE_UI_ENABLED=false` to disable them. Container binds require [explicit opt-in](docs/docker.md).
 
 Connect with `Endpoint=sb://localhost;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;`. See [tested scenarios](docs/compatibility.md) and the [MVP backlog](../../issues/21) for the distinction between working features and targets.
 
@@ -55,7 +55,7 @@ See [docs/scope.md](docs/scope.md) for the detailed feature matrix.
 - [docs/roadmap.md](docs/roadmap.md) — milestones and exit criteria
 - [docs/management-ui.md](docs/management-ui.md) — local Explorer, diagnostics and Aspire hosting: scope and implementation status
 - [Aspire hosting](src/ServiceBusLite.Aspire.Hosting/README.md) — start a local broker from a .NET 11 AppHost using Aspire 17
-- [Aspire orders sample](samples/Aspire/README.md) — send, complete and dead-letter orders with the official .NET SDK
+- [Aspire orders sample](samples/Aspire/README.md) — trace a failed order and send a corrected copy from Explorer
 - [docs/docker.md](docs/docker.md) — build and run the non-root container
 
 ## How we work

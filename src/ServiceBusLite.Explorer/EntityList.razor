@@ -14,7 +14,7 @@
         }
         @foreach (var item in page.Items)
         {
-            <a class="entity-link" @key="item.Id" href="@Link(item.Id)"
+            <a class="entity-link" @key="item.Id" href="@Link(item.Id, Query.Parent)"
                aria-current="@(item.Id == Selected ? "page" : null)">@item.Id.Name</a>
         }
         @if (history.Count > 0 || page.Continuation is not null)
@@ -30,6 +30,8 @@
 @code {
     [Parameter, EditorRequired] public EntityQuery Query { get; set; } = default!;
     [Parameter] public EntityId? Selected { get; set; }
+    [Parameter] public int Revision { get; set; }
+    private int loadedRevision;
     private string Title => Query.Kind switch
     {
         EntityKind.Queue => "Queues",
@@ -43,8 +45,10 @@
 
     protected override Task OnParametersSetAsync()
     {
+        var refresh = loadedRevision != Revision;
+        loadedRevision = Revision;
         if (current is not null && (current with { Continuation = null }) == Query)
-            return Task.CompletedTask;
+            return refresh ? LoadAsync(current with { }) : Task.CompletedTask;
         history.Clear();
         return LoadAsync(Query);
     }
@@ -75,14 +79,14 @@
         }
     }
 
-    private string Link(EntityId id)
+    internal static string Link(EntityId id, EntityId? parent)
     {
         var name = Uri.EscapeDataString(id.Name);
         var target = id.Kind switch
         {
             EntityKind.Queue => $"queue={name}",
             EntityKind.Topic => $"topic={name}",
-            _ => $"topic={Uri.EscapeDataString(id.Topic!)}&parent={Query.Parent!.InstanceId}&subscription={name}"
+            _ => $"topic={Uri.EscapeDataString(id.Topic!)}&parent={parent!.InstanceId}&subscription={name}"
         };
         return $"entities?{target}&instance={id.InstanceId}";
     }

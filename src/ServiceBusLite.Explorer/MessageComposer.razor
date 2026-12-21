@@ -1,0 +1,479 @@
+@using Microsoft.AspNetCore.Components.Forms
+@using Microsoft.JSInterop
+@implements IAsyncDisposable
+@inject IMessageSender Sender
+@inject IManagementReader Reader
+@inject IJSRuntime JS
+
+<dialog class="composer" aria-label="Message composer" @ref="dialog">
+    <div class="heading">
+        <h2>@(Move ? "Resubmit or move" : Source is null ? "Send message" : "Send a copy")</h2>
+        <button class="close" disabled="@busy" @onclick="RequestCloseAsync">Close</button>
+    </div>
+    @if (Move)
+    {
+        var key = Source!.Summary.Key;
+        <p>Moving removes @key.Entity.Topic @key.Entity.Name / DLQ #@key.SequenceNumber when the replacement commits.
+            Close and choose Send a copy to keep the original.</p>
+    }
+    else if (Source is not null)
+    {
+        <p>The original delivery stays in place. The copy has a new delivery lifecycle.</p>
+    }
+    <fieldset disabled="@(busy || review || sample is not null)">
+        @if (Move)
+        {
+            <div class="fields">
+                <label>Destination type
+                    <select @bind="moveKind">
+                        <option>Queue</option>
+                        <option>Topic</option>
+                    </select>
+                </label>
+                <label>Destination name<input maxlength="260" @bind="moveName" /></label>
+            </div>
+        }
+        <div class="fields">
+            <label>Body format
+                <select class="format" @bind:get="draft.Format" @bind:set="draft.ChangeFormat">
+                    <option>Text</option>
+                    <option>JSON</option>
+                    <option>XML</option>
+                    <option value="Base64">Binary (Base64)</option>
+                </select>
+            </label>
+            <label>Load body from file
+                <InputFile OnChange="args => RunAsync(Operation.LoadBody, args.File)" />
+            </label>
+        </div>
+        <label>Message body
+            <textarea rows="7" spellcheck="false" autofocus></textarea>
+        </label>
+        <output></output>
+        @if (draft.Format is "JSON" or "XML")
+        {
+            <button @onclick="() => RunAsync(Operation.Format)">Format @draft.Format</button>
+        }
+        <p><small>Files stream up to 256 KiB. The encoded AMQP message must fit 256 KiB including headers
+            and properties. The HTTP API’s separate 256 KiB limit includes JSON and Base64 overhead.</small></p>
+        <div class="fields">
+            <label>Content type<input maxlength="256" @bind="draft.ContentType" /></label>
+            <label>Subject<input maxlength="4096" @bind="draft.Subject" /></label>
+            <label>Correlation ID<input maxlength="4096" @bind="draft.CorrelationId" /></label>
+            <label>Reply to<input maxlength="4096" @bind="draft.ReplyTo" /></label>
+            <label>TTL (seconds)
+                <input type="number" min="0.001" step="0.001" placeholder="Entity default" @bind="draft.TtlSeconds" />
+            </label>
+            <label hidden="@Move">Schedule (UTC)
+                <input type="datetime-local" step="1" @bind="draft.ScheduleUtc" />
+            </label>
+        </div>
+        <h2>Application properties</h2>
+        @if (draft.Properties.Count > 0)
+        {
+            <small>Use UTC timestamps, Base64 for binary and AMQP decimals, and a dot for fractional numbers.</small>
+        }
+        @foreach (var property in draft.Properties)
+        {
+            <div @key="property" class="fields property">
+                <label>Property name<input maxlength="4096" @bind="property.Name" /></label>
+                <label>Property type
+                    <select @bind="property.Type">
+                        @foreach (var type in MessageDraft.PropertyTypes)
+                        {
+                            <option>@type</option>
+                        }
+                        @if (!MessageDraft.PropertyTypes.Contains(property.Type))
+                        {
+                            <option>@property.Type</option>
+                        }
+                    </select>
+                </label>
+                <label>Property value
+                    <input maxlength="4096" disabled="@(property.Type == "null")" @bind="property.Value" />
+                </label>
+                <button @onclick="() => draft.Properties.Remove(property)">Remove property</button>
+            </div>
+        }
+        <button @onclick="() => draft.Properties.Add(new())">Add property</button>
+        <div class="fields">
+            <label hidden="@Move">Repeat count (1–@MessageDraft.MaxCount)
+                <input type="number" min="1" max="@MessageDraft.MaxCount" @bind="draft.Count" @bind:event="oninput" />
+            </label>
+            <label>ID policy
+                <select value="@(draft.UseMessageId ? "true" : "false")" @onchange='e => draft.UseMessageId = e.Value is "true"'>
+                    <option value="false">Generate a new ID per send</option>
+                    <option value="true">Use the same ID for all sends</option>
+                </select>
+            </label>
+            @if (draft.UseMessageId)
+            {
+                <label>Message ID<input maxlength="128" @bind="draft.MessageId" /></label>
+            }
+        </div>
+        @if (!Move)
+        {
+            <h2>Templates</h2>
+            <small>Export saves the body and properties in a local JSON file. Import replaces this draft for the
+                selected destination and resets the count to one. Nothing sends automatically.</small>
+            <div class="fields">
+                <button @onclick="() => RunAsync(Operation.Export)">Export template</button>
+                <label>Import template (up to 512 KiB)
+                    <InputFile accept=".json,application/json" OnChange="args => RunAsync(Operation.Import, args.File)" />
+                </label>
+            </div>
+            <h2>Batch generator</h2>
+            <div class="fields">
+                <label>Messages per second (1–@MessageDraft.MaxRate)
+                    <input type="number" min="1" max="@MessageDraft.MaxRate" @bind="draft.Rate" />
+                </label>
+                <label class="substitute"><input type="checkbox" @bind="draft.Substitute" /> Expand placeholders</label>
+            </div>
+            <p><small>Use <code>{{counter}}</code> (starts at 1), <code>{{guid}}</code> or <code>{{utc}}</code>
+                in text, JSON, XML, subject, correlation ID, reply to and property values. The ID policy above
+                controls message IDs. One send runs at a time.</small></p>
+            <button @onclick="() => RunAsync(Operation.PreviewBatch)">Preview batch</button>
+        }
+        @if (!Move && Destination.Kind == EntityKind.Topic && Sender is IRoutingPreview)
+        {
+            <button @onclick="() => RunAsync(Operation.Simulate)">Preview routing</button>
+        }
+    </fieldset>
+    @if (!Move && preview is null && sample is not null && !busy && !review)
+    {
+        var text = draft.Format == "Base64" ? draft.Body : System.Text.Encoding.UTF8.GetString(sample.Body.Span);
+        <section aria-label="Batch preview">
+            <h2>First of @draft.Count · @draft.Rate per second</h2>
+            <p>Nothing sent. Send uses this first message. Later values are generated at send time.</p>
+            <p>ID: @sample.MessageId · @(draft.UseMessageId ? "Same ID for all sends" : "New ID per send")</p>
+            <pre>@(text.Length > 4096 ? text[..4096] + "…" : text)</pre>
+            @if (sample.Subject is not null) { <p>Subject: @sample.Subject</p> }
+            @if (sample.CorrelationId is not null) { <p>Correlation ID: @sample.CorrelationId</p> }
+            @if (sample.ReplyTo is not null) { <p>Reply to: @sample.ReplyTo</p> }
+            @foreach (var (name, value) in sample.ApplicationProperties!)
+            {
+                <p>@name: @Describe(value)</p>
+            }
+        </section>
+    }
+    @if (preview is not null && !busy && !review)
+    {
+        <section aria-label="Routing preview">
+            <h2>@Target.Name · @preview.ObservedAt.UtcDateTime.ToString("HH:mm:ss") UTC</h2>
+            <p>Prediction for one publish. Nothing sent. Rules can change before delivery.</p>
+            @if (preview.Subscriptions.Count == 0)
+            {
+                <p>No subscriptions. No copies would be delivered.</p>
+            }
+            @foreach (var subscription in preview.Subscriptions)
+            {
+                <details>
+                    <summary>@subscription.Name · Copies: @subscription.Copies</summary>
+                    @foreach (var rule in subscription.Rules)
+                    {
+                        <p>@rule.Name @(rule.ImplicitDefault ? "(implicit)" : ""):
+                            @(rule.CopyIndex is int index ? $"copy {index + 1}" : "no match")</p>
+                        @foreach (var change in rule.Changes)
+                        {
+                            <p>@change.Name: @Describe(change.Before) → @Describe(change.After)</p>
+                        }
+                    }
+                </details>
+            }
+        </section>
+    }
+    <div class="actions">
+        @if (discard)
+        {
+            <p role="alert">Closing discards your unsent changes.</p>
+            <button @ref="keep" @onclick="() => discard = false">Keep editing</button>
+            <button @onclick="CloseAsync">Discard draft</button>
+        }
+        else
+        {
+        @if (!Move || sample is not null)
+        {
+            <p><strong>@Target.Kind: @Target.Name</strong> · Count: @draft.Count</p>
+        }
+        @if (Target.Kind == EntityKind.Topic)
+        {
+            <p>Publishing to this topic can reach every matching subscription. Scheduled messages route at activation.</p>
+        }
+        @if (error is not null)
+        {
+            <p role="alert">@error</p>
+        }
+        <p role="status">@status</p>
+        @if (Move)
+        {
+            @if (!review && sample is null)
+            {
+                <button disabled="@busy" @onclick="() => RunAsync(Operation.ReviewMove)">Review move</button>
+            }
+            else if (!review)
+            {
+                <button disabled="@busy" @onclick="Edit">Edit draft</button>
+                @if (preview is not null && preview.Subscriptions.All(sub => sub.Copies == 0))
+                {
+                    <p>No subscriptions match. The original will stay in the DLQ.</p>
+                }
+                else
+                {
+                    <label>Type @(Source!.Summary.Key.Entity.Name) to confirm the move
+                        <input autocomplete="off" @bind="confirmation" @bind:event="oninput" disabled="@busy" />
+                    </label>
+                    <button disabled="@(busy || confirmation != Source.Summary.Key.Entity.Name)" @onclick="MoveAsync">Confirm move</button>
+                }
+            }
+        }
+        else if (batch is not null && draft.Count > 1)
+        {
+            <button disabled="@batch.IsCancellationRequested" @onclick="Stop">Cancel batch</button>
+        }
+        else if (review)
+        {
+            <button disabled="@busy" @onclick="Edit">Edit draft</button>
+            <a href="@DestinationLink" @onclick="CloseAsync">View @Destination.Name</a>
+        }
+        else
+        {
+            @if (preview is not null || sample is not null)
+            {
+                <button disabled="@busy" @onclick="Edit">Edit draft</button>
+            }
+            <button disabled="@(busy || Destination.Kind is not (EntityKind.Queue or EntityKind.Topic))"
+                    @onclick="() => RunAsync(Operation.Send)">Send</button>
+        }
+        }
+    </div>
+</dialog>
+
+@code {
+    [Parameter, EditorRequired] public EntityId Destination { get; set; } = default!;
+    [Parameter] public MessageDetail? Source { get; set; }
+    [Parameter] public EventCallback Sent { get; set; }
+    [Parameter] public EventCallback Closed { get; set; }
+    [Parameter] public bool Move { get; set; }
+    private EntityKind moveKind;
+    private string moveName = "", confirmation = "";
+    private EntityId Target => sample?.Destination ?? Destination;
+    private RoutingPreview? preview;
+    private SendRequest? sample;
+    private CancellationTokenSource? batch;
+    private static string Describe(PropertyValue? property) =>
+        property is null ? "absent" : $"{property.Type} {property.Value}";
+
+    private enum Operation { LoadBody, Format, Import, Export, PreviewBatch, Simulate, ReviewMove, Send }
+    private readonly CancellationTokenSource lifetime = new();
+    private ElementReference dialog, keep;
+    private IJSObjectReference module = default!;
+    private MessageDraft draft = default!;
+    private bool busy, review, discard;
+    private string? status, error;
+    private string DestinationLink => $"entities?{Destination.Kind.ToString().ToLowerInvariant()}={Uri.EscapeDataString(Destination.Name)}&instance={Destination.InstanceId}";
+
+    protected override void OnInitialized()
+    {
+        draft = new(Source);
+        moveName = Destination.Name;
+        moveKind = Destination.Kind;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        try
+        {
+            if (discard) await keep.FocusAsync();
+            if (!firstRender) return;
+            module = await JS.InvokeAsync<IJSObjectReference>("import", "./" + Assets["_content/ServiceBusLite.Explorer/composer.js"]);
+            await module.InvokeVoidAsync("open", dialog, draft.Body);
+        }
+        catch (JSDisconnectedException) { }
+    }
+
+    private async Task RequestCloseAsync()
+    {
+        if (busy || module is null) return;
+        try
+        {
+            if (review || !await module.InvokeAsync<bool>("edited", dialog))
+                await CloseAsync();
+            else
+                discard = !discard;
+        }
+        catch (JSDisconnectedException) { }
+    }
+
+    private async Task CloseAsync()
+    {
+        if (busy) return;
+        try { await module.InvokeVoidAsync("close", dialog); }
+        catch (JSDisconnectedException) { }
+        await Closed.InvokeAsync();
+    }
+
+    private void Edit()
+    {
+        preview = null;
+        sample = null;
+        confirmation = "";
+        review = false;
+        status = error = null;
+    }
+
+    private async Task RunAsync(Operation operation, IBrowserFile? file = null)
+    {
+        if (busy || review) return;
+        if (sample is not null && operation != Operation.Send) return;
+        if (Move && operation is not (Operation.LoadBody or Operation.Format or Operation.ReviewMove)) return;
+        busy = true;
+        error = status = null;
+        try
+        {
+            if (file is not null)
+            {
+                var limit = operation == Operation.Import ? MessageTemplate.MaxBytes : MessageDraft.MaxBytes;
+                if (file.Size > limit) throw new FormatException($"Choose a file up to {limit / 1024} KiB.");
+                await using var stream = file.OpenReadStream(limit, lifetime.Token);
+                using var buffer = new MemoryStream();
+                await stream.CopyToAsync(buffer, lifetime.Token);
+                var bytes = buffer.GetBuffer().AsSpan(0, (int)buffer.Length);
+                if (operation == Operation.Import)
+                {
+                    var imported = MessageTemplate.Import(bytes, Destination);
+                    await module.InvokeVoidAsync("setBody", dialog, imported.Body, imported.Format);
+                    draft = imported;
+                    status = "Template loaded. Check the fields and ID policy before sending.";
+                    return;
+                }
+                draft.Load(bytes, file.ContentType);
+                await module.InvokeVoidAsync("setBody", dialog, draft.Body, draft.Format);
+                return;
+            }
+            var edits = await module.InvokeAsync<int?>("editedLength", dialog);
+            if (edits == 0)
+                draft.Body = "";
+            else if (edits > 0)
+            {
+                await using var body = await module.InvokeAsync<IJSStreamReference>("readBody", dialog);
+                var limit = draft.Format == "Base64" ? ((MessageDraft.MaxBytes + 2) / 3) * 4 : MessageDraft.MaxBytes;
+                if (body.Length > limit) throw new FormatException("The body exceeds 256 KiB.");
+                await using var stream = await body.OpenReadStreamAsync(limit, lifetime.Token);
+                using var reader = new StreamReader(stream, new System.Text.UTF8Encoding(false), detectEncodingFromByteOrderMarks: false);
+                draft.Body = await reader.ReadToEndAsync(lifetime.Token);
+            }
+            if (operation == Operation.Format)
+            {
+                draft.FormatBody();
+                await module.InvokeVoidAsync("setBody", dialog, draft.Body);
+                return;
+            }
+            var destination = Move && (moveKind != Destination.Kind ||
+                !moveName.Equals(Destination.Name, StringComparison.OrdinalIgnoreCase))
+                ? await Entities.FindAsync(Reader, moveKind, moveName) : Destination;
+            var request = sample ?? draft.Prepare(destination, DateTimeOffset.UtcNow);
+            switch (operation)
+            {
+                case Operation.Simulate:
+                case Operation.ReviewMove:
+                    if (destination.Kind == EntityKind.Topic)
+                        preview = ((IRoutingPreview)Sender).Preview(request, lifetime.Token);
+                    sample = request;
+                    break;
+                case Operation.Export:
+                    using (var download = new DotNetStreamReference(new MemoryStream(MessageTemplate.Export(draft, request))))
+                        await module.InvokeVoidAsync("download", lifetime.Token, download, dialog);
+                    break;
+                case Operation.PreviewBatch:
+                    sample = request;
+                    break;
+                case Operation.Send:
+                    await SendAsync(request);
+                    break;
+            }
+        }
+        catch (ManagementException) { error = "Cannot preview this draft. Check the destination and refresh it if it changed."; }
+        catch (FormatException ex) { error = ex.Message; }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+        catch (Exception ex) when (ex is IOException or JSException or OperationCanceledException)
+        {
+            error = operation switch
+            {
+                Operation.Export => "Template download unavailable. Check the connection and try again.",
+                Operation.Import => "Could not read the template. Choose a valid JSON file.",
+                _ => "Could not read the body. Check the connection and try again."
+            };
+        }
+        finally
+        {
+            batch?.Dispose();
+            batch = null;
+            busy = false;
+        }
+    }
+
+    private void Stop() => batch?.Cancel();
+
+    private async Task MoveAsync()
+    {
+        if (!Move || busy || review || sample is null) return;
+        busy = true;
+        error = null;
+        try
+        {
+            var result = await ((IRedrive)Sender).RedriveAsync(new(Source!.Summary.Key, sample, confirmation), lifetime.Token);
+            review = true;
+            status = $"Moved to {Target.Name}. New ID: {result.MessageId}.";
+        }
+        catch (ManagementException ex) when (ex.Error != ManagementError.Uncertain)
+        {
+            Edit();
+            error = ex.Error == ManagementError.InvalidRequest ? ex.Message
+                : "Move failed. Refresh the source and destination before trying again.";
+            return;
+        }
+        catch (Exception ex) when (ex is ManagementException or IOException or OperationCanceledException or TimeoutException)
+        {
+            review = true;
+            error = $"Outcome uncertain for ID {sample.MessageId}. Check both locations before retrying.";
+            return;
+        }
+        finally { busy = false; }
+        if (!lifetime.IsCancellationRequested) await Sent.InvokeAsync();
+    }
+
+    private async Task SendAsync(SendRequest request)
+    {
+        batch = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+        var count = draft.Count!.Value;
+        var result = await MessageBatch.SendAsync(Sender, draft, request, TimeProvider.System, confirmed =>
+        {
+            if (confirmed < count)
+            {
+                status = $"Confirmed {confirmed} of {count}.";
+                StateHasChanged();
+            }
+        }, batch.Token, lifetime.Token);
+        error = result.Error;
+        review = result.Unknown || result.Stopped || result.Last is not null;
+        status = $"{(request.ScheduledFor is null ? "Sent" : "Scheduled")} {result.Confirmed} of {count}.";
+        if (result.Stopped) status += " Batch cancelled.";
+        if (count > 1 || result.Error is not null)
+            status += $" Failed: {result.Failed}. Unknown: {(result.Unknown ? 1 : 0)}.";
+        if (result.Last is { } last)
+        {
+            status += $" Last ID: {last.MessageId}.";
+            if (last.SequenceNumber is { } sequence) status += $" Sequence: {sequence}.";
+            if (!lifetime.IsCancellationRequested) await Sent.InvokeAsync();
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        lifetime.Cancel();
+        lifetime.Dispose();
+        if (module is null) return;
+        try { await module.DisposeAsync(); }
+        catch (JSDisconnectedException) { }
+    }
+}

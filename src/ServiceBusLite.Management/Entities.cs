@@ -1,6 +1,7 @@
 namespace ServiceBusLite.Management;
 
-public sealed record BrokerSummary(bool Ready, string Version, string StorageMode, DateTimeOffset StartedAt);
+public sealed record BrokerSummary(bool Ready, string Version, string StorageMode, DateTimeOffset StartedAt,
+    int? LocalAmqpPort = null, bool? ConfigFile = null, int? MaxSqlLength = null, int? MaxSqlExpressions = null);
 
 public enum EntityKind { Queue, Topic, Subscription }
 
@@ -10,12 +11,12 @@ public sealed record EntityId(EntityKind Kind, string Name, Guid InstanceId, str
 public sealed record EntitySummary(EntityId Id, bool ConfigurationOwned, bool CanEdit, bool CanSend, bool CanReceive,
     EntitySettings? Settings = null);
 
-public sealed record EntitySettings(TimeSpan? DefaultTimeToLive, int? MaxDeliveryCount = null,
+public sealed record EntitySettings(TimeSpan? DefaultTimeToLive = null, int? MaxDeliveryCount = null,
     TimeSpan? LockDuration = null, bool? DeadLetterOnExpiration = null);
 
 /// <summary>Subscriptions are scoped to one parent topic. The continuation is opaque to callers.</summary>
 public sealed record EntityQuery(EntityKind Kind, EntityId? Parent = null, string? Search = null,
-    string? Continuation = null, int Limit = 100);
+    string? Continuation = null, int Limit = 100, bool ExactName = false);
 
 public sealed record EntityPage(IReadOnlyList<EntitySummary> Items, string? Continuation = null);
 

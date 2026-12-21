@@ -1,14 +1,33 @@
 @page "/connection"
 @inject NavigationManager Navigation
+@inject IManagementReader Reader
 
+@{
+    var admin = new Uri(Navigation.BaseUri);
+}
 <h1>Connection</h1>
+<p>These SDK examples use development placeholders. Keep real credentials out of the local broker.</p>
 <section>
     <h2>HTTP administration</h2>
-    <p>Use this address for administration requests from this machine.</p>
-    <code>@(new Uri(Navigation.BaseUri).GetLeftPart(UriPartial.Authority))</code>
+    <p>Explorer connects to <code>@(admin.Scheme)://@admin.Authority</code>. For the administration SDK, use:</p>
+    <code>Endpoint=sb://@(admin.Host):@admin.Port;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;</code>
     <p><a href="/health" data-enhance-nav="false">Check broker readiness (JSON)</a></p>
 </section>
 <section>
-    <h2>Messaging</h2>
-    <p>SDK senders and receivers use the separate AMQP port. Check the broker startup output or the published container port.</p>
+    <h2>Messaging over AMQP</h2>
+    @if (port is null)
+    {
+        <p>Replace the default port below with the AMQP host port shown in Docker or Aspire.</p>
+    }
+    <code>Endpoint=sb://127.0.0.1:@(port ?? 5672);SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;</code>
 </section>
+
+@code {
+    private int? port;
+
+    protected override async Task OnInitializedAsync()
+    {
+        try { port = (await Reader.GetBrokerAsync(default)).LocalAmqpPort; }
+        catch (ManagementException) { port = null; }
+    }
+}

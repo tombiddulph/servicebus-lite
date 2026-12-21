@@ -1,6 +1,6 @@
 # Local browser trust boundary
 
-**Design and acceptance tests for #90.** Kestrel serves `/health`, Atom XML and an optional read-only Explorer (#105). JSON commands (#103) and Aspire dashboard links (#136) remain planned. Browser regression coverage follows in #144.
+Kestrel serves `/health`, Atom XML and optional Explorer and [JSON command](management-api.md) routes. Explorer can create and delete entities, receive, settle and remove messages. Use it only where every process that can reach the broker is trusted.
 
 An unrelated page can submit a form, open a socket, frame Explorer or change its DNS answer to loopback. A producer can send markup that later appears in the inspector. Protect broker state, message contents and lock tokens. **Host and Origin checks do not authenticate clients.** Local processes and reachable peers can forge headers and use the SDK directly. Use synthetic data only; keep the plaintext listeners on trusted, isolated networks.
 
@@ -26,7 +26,7 @@ Off removes the shell, deep links, assets, JSON, negotiation and hub together. K
 ### Mapped endpoints
 
 - **[Docker](docker.md):** publish both ports on host loopback only. With `127.0.0.1:15300:5300`, accept `Host: 127.0.0.1:15300` with `Origin: http://127.0.0.1:15300`. Use the validated external authority, never the container socket port to reconstruct the origin. `0.0.0.0`, container DNS and `host.docker.internal` are not browser hosts.
-- **Aspire:** when explicitly enabled, pin the exact local browser URL origin resolved for this resource after port allocation. Preserve that authority through the proxy or use an explicit trusted proxy mapping. Reject missing, wildcard or nonlocal configuration; never reflect an incoming origin. A dashboard may link to Explorer. Its own origin, another AppHost's port and the SDK endpoint grant no browser access. Hide the link when disabled.
+- **Aspire:** [`.WithManagementUi()`](aspire-dashboard.md) sets `SERVICEBUSLITE_UI_ORIGIN` to `http://localhost:<allocated-port>` and exposes a dashboard link. The browser must use that exact host and port. The dashboard origin, another AppHost's port and the SDK-only container alias do not grant browser access. Outside Aspire, the same optional setting accepts `http://localhost:<port>` or `http://127.0.0.1:<port>`.
 
 ## Acceptance matrix
 

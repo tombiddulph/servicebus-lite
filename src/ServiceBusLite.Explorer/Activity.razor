@@ -1,0 +1,265 @@
+@page "/activity"
+@using System.Text.Json
+@using Microsoft.JSInterop
+@implements IDisposable
+@inject IServiceProvider Services
+@inject IJSRuntime JS
+
+<link rel="stylesheet" href="@Assets["_content/ServiceBusLite.Explorer/activity.css"]" />
+<h1>Activity</h1>
+@if (reader is null)
+{
+    <p>Activity diagnostics are unavailable on this broker.</p>
+}
+else if (status is not null)
+{
+    <div class="activity-actions">
+        <button aria-pressed="@(connections is null ? "true" : "false")" @onclick="ShowEvents">Live activity &amp; history</button>
+        <button aria-pressed="@(connections is null ? "false" : "true")" @onclick="ShowConnections">Connections</button>
+    </div>
+    @if (restarted)
+    {
+        <p role="status">Broker restarted. History from the previous run is unavailable.</p>
+    }
+    @if (connections is not null)
+    {
+        <ActivityConnections Snapshot="connections" />
+    }
+    else
+    {
+        <section class="activity message-grid" aria-label="Activity history">
+            <div class="heading">
+                <h2>@(selected is not null ? "Lifecycle" : paused ? "History · paused" : "Live activity")</h2>
+                <button @onclick="TogglePause">@(paused ? "Resume" : "Pause")</button>
+            </div>
+            <p>Newest first · 100 events per page · UTC. Only metadata is shown and exported.</p>
+            @if (!status.Enabled)
+            {
+                <p role="status">Capture disabled. New events are dropped.</p>
+            }
+            @if (status.MissingThrough > 0)
+            {
+                <p role="status">History incomplete: events 1–@status.MissingThrough expired, were cleared or were dropped.</p>
+            }
+            @if (selected is null)
+            {
+                <div class="activity-actions">
+                    <label>Entity<input type="search" maxlength="512" @bind="entity" @bind:event="oninput" @bind:after="FirstPage" /></label>
+                    <label>Result<input type="search" maxlength="32" placeholder="e.g. Abandoned" @bind="result" @bind:event="oninput" @bind:after="FirstPage" /></label>
+                    <label>Message or correlation ID<input type="search" maxlength="128" @bind="id" @bind:event="oninput" @bind:after="FirstPage" /></label>
+                </div>
+            }
+            else
+            {
+                <p>Showing the original publication and its routed copies, including retries.</p>
+                <dl>
+                    <div><dt>Selected event</dt><dd>#@selected.Position · @selected.Result</dd></div>
+                    <div><dt>Instance</dt><dd>@selected.InstanceId</dd></div>
+                    <div><dt>Parent</dt><dd>@(selected.ParentInstanceId?.ToString() ?? "Original publication")</dd></div>
+                </dl>
+                <div class="activity-actions">
+                    <button @onclick="() => Select(null)">Back to results</button>
+                    <a href="@download" download="activity.json" data-enhance-nav="false">Export selected metadata</a>
+                </div>
+            }
+            @if (page.Events.Count == 0)
+            {
+                <p>No matching events in retained history.</p>
+            }
+            else
+            {
+                <div class="message-rows" role="region" aria-label="Event list" tabindex="0">
+                    <table aria-label="Events">
+                        <thead>
+                            <tr>
+                                <th>Time (UTC)</th><th>Entity</th><th>Result</th><th>Sequence</th><th>Attempt</th>
+                                <th>Message ID</th><th>Correlation ID</th><th>Event</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var row in page.Events)
+                            {
+                                <tr @key="row.Position">
+                                    <td>@row.TimestampUtc.ToString("yyyy-MM-dd HH:mm:ss.fff")</td>
+                                    <td>@(row.EntityPath ?? "—")</td>
+                                    <td>
+                                        @row.Result
+                                        @if (row.RuleName is not null)
+                                        {
+                                            <small>Rule: @row.RuleName</small>
+                                        }
+                                        @if (selected is not null)
+                                        {
+                                            <small>@(row.ParentInstanceId is null ? "Original" : "Copy") · @row.InstanceId.ToString("N")[..8]</small>
+                                        }
+                                    </td>
+                                    <td>@(row.SequenceNumber?.ToString() ?? "—")</td>
+                                    <td>@(row.DeliveryAttempt?.ToString() ?? "—")</td>
+                                    <td>@(row.MessageId ?? "—")</td>
+                                    <td>@(row.CorrelationId ?? "—")</td>
+                                    <td><button aria-pressed="@(selected == row ? "true" : "false")"
+                                                @onclick="() => Select(row)">Lifecycle #@row.Position</button></td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            }
+            <div class="activity-actions">
+                @if (through is not null)
+                {
+                    <button @onclick="FirstPage">First page</button>
+                }
+                @if (page.NextThrough is long next)
+                {
+                    <button @onclick="() => Older(next)">Older events</button>
+                }
+            </div>
+            <details>
+                <summary>Capture and retention</summary>
+                <p>In-memory history expires after 30 minutes, at 10,000 events or on broker restart.
+                    Disabling capture clears history for everyone. Current messages are preserved.</p>
+                @if (reader is IActivityCapture capture)
+                {
+                    <div class="activity-actions">
+                        @if (pending is { } request)
+                        {
+                            <button @onclick="Confirm">Confirm @request.Description</button>
+                            <button @onclick="() => pending = null">Cancel</button>
+                        }
+                        else if (status.Enabled)
+                        {
+                            <button @onclick='() => pending = ("clear history", capture.ClearHistory)'>Clear history</button>
+                            <button @onclick='() => pending = ("disable capture", () => capture.SetCapture(false))'>Disable capture</button>
+                        }
+                        else
+                        {
+                            <button @onclick="() => { capture.SetCapture(true); Refresh(); }">Enable capture</button>
+                        }
+                    </div>
+                }
+            </details>
+        </section>
+    }
+}
+
+@code {
+    private readonly PeriodicTimer timer = new(TimeSpan.FromSeconds(1));
+    private IActivityReader? reader;
+    private ActivityStatus? status;
+    private ActivityPage page = new([], null);
+    private ActivityEvent? selected;
+    private ConnectionActivity? connections;
+    private string entity = "", result = "", id = "";
+    private string? download;
+    private (string Description, Action Execute)? pending;
+    private long? through;
+    private long latest;
+    private bool paused, restarted;
+
+    protected override void OnInitialized()
+    {
+        reader = Services.GetService(typeof(IActivityReader)) as IActivityReader;
+        if (reader is not null && RendererInfo.IsInteractive)
+            Refresh();
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || reader is null) return;
+        try
+        {
+            const string key = "sbl.activity.broker";
+            var previous = await JS.InvokeAsync<string?>("sessionStorage.getItem", key);
+            var current = status!.BrokerInstanceId.ToString();
+            restarted = previous is not null && previous != current;
+            await JS.InvokeVoidAsync("sessionStorage.setItem", key, current);
+            if (restarted) StateHasChanged();
+        }
+        catch (JSException) { /* Session storage may be disabled. */ }
+        while (await timer.WaitForNextTickAsync())
+            if (Refresh()) StateHasChanged();
+    }
+
+    private bool Refresh()
+    {
+        if (connections is not null)
+        {
+            ShowConnections();
+            return true;
+        }
+        var next = reader!.GetActivityStatus();
+        if (status == next) return false;
+        if (status is not null && status.BrokerInstanceId != next.BrokerInstanceId)
+        {
+            restarted = true;
+            paused = false;
+            through = null;
+            selected = null;
+            download = null;
+            pending = null;
+        }
+        bool redraw = !paused || status?.MissingThrough != next.MissingThrough || status?.Enabled != next.Enabled;
+        status = next;
+        if (!paused) latest = next.Latest;
+        if (selected?.Position <= next.MissingThrough) Select(null);
+        else if (redraw) Load();
+        return redraw;
+    }
+
+    private void Load()
+    {
+        var end = through ?? latest;
+        page = reader!.ReadActivity(selected is null
+            ? new(status!.BrokerInstanceId, end, entity, result, id)
+            : new(status!.BrokerInstanceId, end, Publication: selected.ParentInstanceId ?? selected.InstanceId));
+    }
+
+    private void FirstPage()
+    {
+        through = null;
+        Load();
+    }
+
+    private void Older(long next)
+    {
+        paused = true;
+        through = next;
+        Load();
+    }
+
+    private void TogglePause()
+    {
+        paused = !paused;
+        if (paused) return;
+        latest = status!.Latest;
+        FirstPage();
+    }
+
+    private void Select(ActivityEvent? row)
+    {
+        bool changeScope = selected is null || row is null;
+        selected = row;
+        download = row is null ? null : "data:application/json;base64," + Convert.ToBase64String(
+            JsonSerializer.SerializeToUtf8Bytes(new { status!.BrokerInstanceId, Event = row }, JsonSerializerOptions.Web));
+        if (changeScope) FirstPage();
+    }
+
+    private void Confirm()
+    {
+        if (pending is not { } request) return;
+        pending = null;
+        request.Execute();
+        Refresh();
+    }
+
+    private void ShowConnections() => connections = reader!.GetConnections();
+
+    private void ShowEvents()
+    {
+        connections = null;
+        Refresh();
+    }
+
+    public void Dispose() => timer.Dispose();
+}

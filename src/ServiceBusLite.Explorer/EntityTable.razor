@@ -1,0 +1,163 @@
+@inject IManagementReader Reader
+
+<div class="entity-table">
+    <h2>Entity table</h2>
+    <form @onsubmit="FilterAsync" @onsubmit:preventDefault>
+        <fieldset disabled="@busy">
+            <label>Entity type
+                <select @bind="kind" @bind:after="FilterAsync">
+                    <option value="Queue">Queues</option>
+                    <option value="Topic">Topics</option>
+                    @if (Topic is not null)
+                    {
+                        <option value="Subscription">Subscriptions · @Topic.Name</option>
+                    }
+                </select>
+            </label>
+            <label>Filter by name<input type="search" maxlength="260" @bind="filter" /></label>
+            <button>Apply filters</button>
+            <label>Sort this page
+                <select @bind="sort">
+                    <option>Name A–Z</option>
+                    <option>Name Z–A</option>
+                    <option>Most scheduled</option>
+                    @if (kind != EntityKind.Topic)
+                    {
+                        <option>Most active</option>
+                        <option>Most locked</option>
+                        <option>Most deferred</option>
+                        <option>Most dead letters</option>
+                    }
+                </select>
+            </label>
+        </fieldset>
+    </form>
+    @if (Topic is null)
+    {
+        <p>Select a topic to list its subscriptions.</p>
+    }
+    <p>Consumer counts, storage size and last activity are unavailable.</p>
+    @if (failed)
+    {
+        <p role="alert">Could not load this page. Apply filters to retry.</p>
+    }
+    else if (rows.Count == 0 && !busy)
+    {
+        <p>No matches</p>
+    }
+    else
+    {
+        <div class="backlog" role="region" aria-label="Entity counts" tabindex="0">
+            <table aria-label="Entity counts">
+                <thead>
+                    <tr>
+                        <th>Name</th><th>Settings</th><th>Scheduled</th>
+                        @if (kind != EntityKind.Topic)
+                        {
+                            <th>Active</th><th>Locked</th><th>Deferred</th><th>Dead-letter</th>
+                        }
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var (entity, counts) in SortedRows)
+                    {
+                        <tr @key="entity.Id">
+                            <th scope="row"><a href="@EntityList.Link(entity.Id, Topic)" aria-label="Open @entity.Id.Name">@entity.Id.Name</a></th>
+                            <td>@(entity.CanEdit ? "Editable" : "Read-only")</td>
+                            @if (counts is null)
+                            {
+                                <td colspan="@(kind == EntityKind.Topic ? 1 : 5)">Unknown</td>
+                            }
+                            else
+                            {
+                                <td>@counts.Scheduled</td>
+                                @if (kind != EntityKind.Topic)
+                                {
+                                    <td>@counts.Active</td><td>@counts.Locked</td><td>@counts.Deferred</td><td>@counts.DeadLetter</td>
+                                }
+                            }
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+    @if (previous.Count > 0 || next is not null)
+    {
+        <div class="settings-actions">
+            <button disabled="@(busy || previous.Count == 0)" @onclick="PreviousAsync">Previous page</button>
+            <button disabled="@(busy || next is null)" @onclick="NextAsync">Next page</button>
+        </div>
+    }
+</div>
+
+@code {
+    [Parameter] public EntityId? Topic { get; set; }
+
+    private EntityKind kind;
+    private string filter = "", sort = "Name A–Z";
+    private bool busy, failed;
+    private readonly List<(EntitySummary Entity, MessageCounts? Counts)> rows = [];
+    private readonly Stack<EntityQuery> previous = new();
+    private EntityQuery current = default!;
+    private string? next;
+
+    private IEnumerable<(EntitySummary, MessageCounts?)> SortedRows => sort switch
+    {
+        "Name Z–A" => rows.OrderByDescending(row => row.Entity.Id.Name, StringComparer.OrdinalIgnoreCase),
+        "Most scheduled" => rows.OrderByDescending(row => row.Counts?.Scheduled),
+        "Most active" => rows.OrderByDescending(row => row.Counts?.Active),
+        "Most locked" => rows.OrderByDescending(row => row.Counts?.Locked),
+        "Most deferred" => rows.OrderByDescending(row => row.Counts?.Deferred),
+        "Most dead letters" => rows.OrderByDescending(row => row.Counts?.DeadLetter),
+        _ => rows.OrderBy(row => row.Entity.Id.Name, StringComparer.OrdinalIgnoreCase)
+    };
+
+    protected override Task OnInitializedAsync()
+    {
+        kind = Topic is null ? EntityKind.Queue : EntityKind.Subscription;
+        return FilterAsync();
+    }
+
+    private Task FilterAsync()
+    {
+        previous.Clear();
+        if (kind == EntityKind.Topic) sort = "Name A–Z";
+        return LoadAsync(new(kind, kind == EntityKind.Subscription ? Topic : null, filter, Limit: 20));
+    }
+
+    private Task NextAsync()
+    {
+        if (busy || next is null) return Task.CompletedTask;
+        previous.Push(current);
+        return LoadAsync(current with { Continuation = next });
+    }
+
+    private Task PreviousAsync() =>
+        !busy && previous.TryPop(out var query) ? LoadAsync(query) : Task.CompletedTask;
+
+    private async Task LoadAsync(EntityQuery query)
+    {
+        current = query;
+        busy = true;
+        rows.Clear();
+        next = null;
+        failed = false;
+        try
+        {
+            var page = await Reader.ListEntitiesAsync(query, default);
+            if (!ReferenceEquals(query, current)) return;
+            foreach (var item in page.Items)
+            {
+                MessageCounts? counts;
+                try { counts = await Reader.GetCountsAsync(item.Id, default); }
+                catch (ManagementException) { counts = null; }
+                if (!ReferenceEquals(query, current)) return;
+                rows.Add((item, counts));
+            }
+            next = page.Continuation;
+        }
+        catch (ManagementException) { if (ReferenceEquals(query, current)) failed = true; }
+        finally { if (ReferenceEquals(query, current)) busy = false; }
+    }
+}

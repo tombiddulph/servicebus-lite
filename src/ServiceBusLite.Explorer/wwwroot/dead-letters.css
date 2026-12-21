@@ -1,0 +1,8 @@
+.dlq-filters { display: flex; flex-wrap: wrap; gap: .75rem; margin-top: 1rem; }
+.dlq-filters span { flex-basis: 100%; color: #506374; }
+.dlq-group { margin-top: 1rem; padding-top: .75rem; border-top: 1px solid #dae2ea; }
+.dlq-group h3 { font-size: 1rem; margin: 0; white-space: pre-wrap; }
+.dlq-group button { font-size: .9rem; padding: .35rem .6rem; }
+.dlq-group p { white-space: pre-wrap; }
+.dlq-group .message-actions { margin-top: .4rem; }
+.dlq-group a { padding-block: .25rem; }

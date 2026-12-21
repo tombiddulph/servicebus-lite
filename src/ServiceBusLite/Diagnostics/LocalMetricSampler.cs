@@ -1,4 +1,5 @@
 using System.Diagnostics.Metrics;
+using ServiceBusLite.Management;
 
 namespace ServiceBusLite.Diagnostics;
 
@@ -7,24 +8,12 @@ internal readonly record struct MessageTotals(
     long? Sent = null, long? RoutedCopies = null, long? Delivered = null, long? Completed = null,
     long? Abandoned = null, long? Expired = null, long? DeadLettered = null);
 
-internal readonly record struct MetricGauges(
-    long? Active = null, long? Locked = null, long? Deferred = null, long? Scheduled = null,
-    long? DeadLetterDepth = null, long? Connections = null, long? Links = null);
-
-internal readonly record struct LocalMetricInput(MessageTotals Totals, MetricGauges Gauges);
-
-internal sealed record MetricRates(
-    double? Sent, double? RoutedCopies, double? Delivered, double? Completed, double? Abandoned,
-    double? Expired, double? DeadLettered,
-    double? SuccessfulPublishOperations, double? SuccessfulReceiveOperations, double? SuccessfulSettlementOperations);
-
-internal sealed record LocalMetricSample(DateTimeOffset SampledAt, MetricRates PerSecond, MetricGauges Gauges);
-
-internal sealed record LocalMetricSnapshot(
-    int WindowMinutes, double SampleAgeSeconds, IReadOnlyList<LocalMetricSample> Samples);
+internal readonly record struct LocalMetricInput(MessageTotals Totals, MetricGauges Gauges,
+    Dictionary<EntityId, LocalMetricInput>? Entities = null, bool EntitiesTruncated = false, bool Gap = false);
 
 /// <summary>One on-demand series per host, shared by all local observers.</summary>
-internal sealed class LocalMetricSampler(Func<LocalMetricInput> read, TimeProvider? timeProvider = null) : IDisposable
+internal sealed class LocalMetricSampler(Func<LocalMetricInput> read, TimeProvider? timeProvider = null,
+    bool listenForOperations = true) : IDisposable
 {
     private const int IntervalSeconds = 5;
     private const int Capacity = 3600 / IntervalSeconds;
@@ -32,10 +21,10 @@ internal sealed class LocalMetricSampler(Func<LocalMetricInput> read, TimeProvid
     private readonly TimeProvider _clock = timeProvider ?? TimeProvider.System;
     private readonly Queue<(long Timestamp, LocalMetricSample Sample)> _history = new(Capacity);
     private readonly Dictionary<int, IReadOnlyList<LocalMetricSample>> _windows = [];
-    private readonly MeterListener _listener = new();
+    private readonly MeterListener? _listener = listenForOperations ? new() : null;
     private long _published, _received, _settled;
     private (long Published, long Received, long Settled) _previousOperations;
-    private MessageTotals _previous;
+    private LocalMetricInput _previous;
     private long _last;
     private bool _disposed;
 
@@ -65,52 +54,57 @@ internal sealed class LocalMetricSampler(Func<LocalMetricInput> read, TimeProvid
     private void Sample()
     {
         var input = read();
-        if (_history.Count == 0)
-            Listen();
+        if (_history.Count == 0 && _listener is not null)
+            Listen(_listener);
         var now = _clock.GetTimestamp();
         var sampledAt = _clock.GetUtcNow();
         var elapsed = _history.Count == 0 ? TimeSpan.Zero : _clock.GetElapsedTime(_last, now);
         var published = Interlocked.Read(ref _published);
         var received = Interlocked.Read(ref _received);
         var settled = Interlocked.Read(ref _settled);
-        var totals = input.Totals;
 
         // Don't spread counts across missing intervals, resets or unavailable observations.
         double? Rate(long? current, long? previous) =>
             elapsed > TimeSpan.Zero && elapsed < Interval * 2 && previous is >= 0 && current >= previous
                 ? (current - previous) / elapsed.TotalSeconds : null;
 
-        var rates = new MetricRates(
-            Rate(totals.Sent, _previous.Sent),
-            Rate(totals.RoutedCopies, _previous.RoutedCopies),
-            Rate(totals.Delivered, _previous.Delivered),
-            Rate(totals.Completed, _previous.Completed),
-            Rate(totals.Abandoned, _previous.Abandoned),
-            Rate(totals.Expired, _previous.Expired),
-            Rate(totals.DeadLettered, _previous.DeadLettered),
-            Rate(published, _previousOperations.Published),
-            Rate(received, _previousOperations.Received),
-            Rate(settled, _previousOperations.Settled));
+        MetricRates Rates(MessageTotals totals, MessageTotals previous, bool operations = false) => new(
+            Rate(totals.Sent, previous.Sent),
+            Rate(totals.RoutedCopies, previous.RoutedCopies),
+            Rate(totals.Delivered, previous.Delivered),
+            Rate(totals.Completed, previous.Completed),
+            Rate(totals.Abandoned, previous.Abandoned),
+            Rate(totals.Expired, previous.Expired),
+            Rate(totals.DeadLettered, previous.DeadLettered),
+            operations ? Rate(published, _previousOperations.Published) : null,
+            operations ? Rate(received, _previousOperations.Received) : null,
+            operations ? Rate(settled, _previousOperations.Settled) : null);
+
+        var prior = input.Gap ? default : _previous;
+        var rates = Rates(input.Totals, prior.Totals, _listener is not null);
+        var entities = input.Entities?.ToDictionary(pair => pair.Key, pair =>
+            new LocalMetricSample(sampledAt, Rates(pair.Value.Totals,
+                prior.Entities?.GetValueOrDefault(pair.Key).Totals ?? default), pair.Value.Gauges));
 
         while (_history.TryPeek(out var oldest) &&
                (_history.Count >= Capacity || _clock.GetElapsedTime(oldest.Timestamp, now) >= TimeSpan.FromHours(1)))
             _history.Dequeue();
-        _history.Enqueue((now, new(sampledAt, rates, input.Gauges)));
+        _history.Enqueue((now, new(sampledAt, rates, input.Gauges, entities?.AsReadOnly(), input.EntitiesTruncated)));
         _windows.Clear();
-        _previous = totals;
+        _previous = input;
         _previousOperations = (published, received, settled);
         _last = now;
     }
 
-    private void Listen()
+    private void Listen(MeterListener listener)
     {
         var meter = Telemetry.Meter;
-        _listener.InstrumentPublished = (instrument, listener) =>
+        listener.InstrumentPublished = (instrument, listener) =>
         {
             if (instrument.Meter == meter && instrument.Name == "servicebuslite.operations")
                 listener.EnableMeasurementEvents(instrument);
         };
-        _listener.SetMeasurementEventCallback<long>((_, count, tags, _) =>
+        listener.SetMeasurementEventCallback<long>((_, count, tags, _) =>
         {
             string? operation = null;
             var success = false;
@@ -130,7 +124,7 @@ internal sealed class LocalMetricSampler(Func<LocalMetricInput> read, TimeProvid
                 case "settlement": Interlocked.Add(ref _settled, count); break;
             }
         });
-        _listener.Start();
+        listener.Start();
     }
 
     public void Dispose()
@@ -138,7 +132,8 @@ internal sealed class LocalMetricSampler(Func<LocalMetricInput> read, TimeProvid
         lock (_history)
         {
             _disposed = true;
-            _listener.Dispose();
+            _listener?.Dispose();
+            _previous = default;
             _history.Clear();
             _windows.Clear();
         }

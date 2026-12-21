@@ -1,0 +1,133 @@
+@implements IDisposable
+@inject IManagementReader Reader
+@inject Microsoft.JSInterop.IJSRuntime JS
+
+<section class="receive-panel" aria-label="Message receiver" @ref="panel">
+    <button type="button" data-workspace-command aria-expanded="@(open ? "true" : "false")" disabled="@busy"
+            @onclick="ToggleAsync">Receive messages</button>
+    @if (open)
+    {
+        <button hidden type="button" data-tick disabled="@(pending is null && !HasLocks)" @onclick="TickAsync"></button>
+        <button hidden type="button" data-reconnected @onclick="Reconnected"></button>
+        <p>Peek-lock reserves messages for this tab. Settle this batch or let its locks expire before receiving again.
+            Closing this panel, leaving or reloading stops renewal and leaves pending locks to expire. After a disconnect,
+            check the results and Peek before retrying.</p>
+        <form autocomplete="off" @onsubmit="() => ReceiveAsync(false)" @onsubmit:preventDefault @onchange="() => confirming = false">
+            <fieldset disabled="@(busy || HasLocks || confirming)">
+                <label>Receive from
+                    <select @bind="subqueue">
+                        <option value="Main">Main</option>
+                        <option value="DeadLetter">Dead-letter (DLQ)</option>
+                    </select>
+                </label>
+                <label>Receive mode
+                    <select @bind="mode">
+                        <option value="PeekLock">Peek-lock</option>
+                        <option value="ReceiveAndDelete">Receive and delete</option>
+                    </select>
+                </label>
+                <label><input type="checkbox" @bind="deferred" /> Retrieve deferred</label>
+                @if (deferred)
+                {
+                    <label>Deferred sequences (comma-separated)
+                        <input required maxlength="2100" @bind="sequences" />
+                    </label>
+                }
+                else
+                {
+                    <label>Maximum messages<input type="number" min="1" max="100" required @bind="maximum" /></label>
+                    <label>Wait seconds<input type="number" min="0" max="30" required @bind="wait" /></label>
+                }
+                <button type="submit" @ref="receiveButton">@(deferred ? "Receive deferred" : "Receive")</button>
+            </fieldset>
+        </form>
+        @if (confirming)
+        {
+            <p role="alert">Permanently delete @(deferred ? $"deferred sequences {sequences}" : $"up to {maximum} messages")
+                from @(Entity.Topic is null ? Entity.Name : $"{Entity.Topic} / {Entity.Name}") (@subqueue) on receipt?
+                This cannot be undone.</p>
+            <button type="button" @ref="cancelButton" @onclick="() => SetConfirmation(false)">Cancel deletion</button>
+            <button type="button" @onclick="() => ReceiveAsync(true)">Confirm receive and delete</button>
+        }
+        @if (pending is not null)
+        {
+            <button type="button" @onclick="() => pending?.Cancel()">Cancel receive</button>
+        }
+        <p role="status">@status</p>
+        @if (rows.Length > 0)
+        {
+            <div class="message-rows" role="region" aria-label="Received deliveries" tabindex="0">
+                <table>
+                    <thead>
+                        <tr>
+                            <th><input type="checkbox" aria-label="Select all locked deliveries" disabled="@(busy || !HasLocks)"
+                                       checked="@(HasLocks && rows.All(r => !r.Active || r.Selected))" @onchange="SelectAll" /></th>
+                            <th>Sequence</th><th>Message ID</th><th>Deliveries</th><th>State</th><th>Lock expiry</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var row in rows)
+                        {
+                            var summary = row.Delivery.Message.Summary;
+                            var number = summary.Key.SequenceNumber;
+                            <tr @key="row">
+                                <td><input type="checkbox" aria-label="Select delivery @number" disabled="@(busy || !row.Active)"
+                                           @bind="row.Selected" /></td>
+                                <td><button type="button" aria-label="Received body @number" aria-pressed="@(viewing == row ? "true" : "false")"
+                                            @onclick="() => ShowBody(row)">@number</button></td>
+                                <td>@summary.MessageId</td>
+                                <td>@summary.DeliveryCount</td>
+                                <td>@row.State</td>
+                                <td>
+                                    @if (row.Until is { } until)
+                                    {
+                                        <time datetime="@until.ToString("O")">@until.UtcDateTime.ToString("HH:mm:ss") UTC</time>
+                                        @if (row.Active)
+                                        {
+                                            <span> (@(Math.Max(0, Math.Ceiling((until - DateTimeOffset.UtcNow).TotalSeconds)))s left)</span>
+                                        }
+                                    }
+                                    else
+                                    {
+                                        <span>—</span>
+                                    }
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+            @if (viewing is not null)
+            {
+                <label>Received body @viewing.Delivery.Message.Summary.Key.SequenceNumber (@encoding)
+                    <textarea readonly spellcheck="false" value="@body"></textarea>
+                </label>
+            }
+            @if (rows[0].Delivery.Handle.HasValue)
+            {
+                <fieldset disabled="@(busy || !HasLocks || DateTimeOffset.UtcNow >= renewLimit)">
+                    <label><input type="checkbox" checked="@autoRenew" @onchange="ToggleRenew" />
+                        Auto-renew all locks for up to 5 minutes from receipt</label>
+                </fieldset>
+                <fieldset disabled="@(busy || !rows.Any(r => r.Active && r.Selected))">
+                    <legend>Selected deliveries</legend>
+                    <button @onclick="() => SettleAsync(SettlementAction.Renew)">Renew lock</button>
+                    <button @onclick="() => SettleAsync(SettlementAction.Complete)">Complete</button>
+                    <button @onclick="() => SettleAsync(SettlementAction.Abandon)">Abandon</button>
+                    <button @onclick="() => SettleAsync(SettlementAction.Defer)">Defer</button>
+                    @if (rows[0].Delivery.Message.Summary.Key.Subqueue == Subqueue.Main)
+                    {
+                        <label>Dead-letter reason<input maxlength="128" @bind="reason" @bind:event="oninput" /></label>
+                        <label>Description (optional)<input maxlength="4096" @bind="description" /></label>
+                        <button disabled="@string.IsNullOrWhiteSpace(reason)"
+                                @onclick="() => SettleAsync(SettlementAction.DeadLetter)">Dead-letter</button>
+                    }
+                </fieldset>
+            }
+        }
+    }
+    @if (error is not null)
+    {
+        <p role="alert">@error</p>
+    }
+</section>
