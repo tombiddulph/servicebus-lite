@@ -11,7 +11,7 @@ namespace ServiceBusLite.Conformance;
 public sealed class DurablePublishTests
 {
     [Fact]
-    public async Task RejectedTopicBatchLeavesNoPartialFanOutAndCanBeRetried()
+    public async Task FailedTopicCommitLeavesNoPartialFanOutAndCanBeRetried()
     {
         var directory = Directory.CreateTempSubdirectory();
         try
@@ -26,10 +26,14 @@ public sealed class DurablePublishTests
             database.Open();
             using var sql = database.CreateCommand();
             sql.CommandText = """
-                CREATE TRIGGER simulate_full_store BEFORE INSERT ON queue_messages
+                CREATE TABLE test_required_parent (id INTEGER PRIMARY KEY);
+                CREATE TABLE test_commit_constraint (
+                    parent_id INTEGER REFERENCES test_required_parent (id) DEFERRABLE INITIALLY DEFERRED
+                );
+                CREATE TRIGGER simulate_failed_commit AFTER INSERT ON queue_messages
                 WHEN NEW.queue_name = 'EVENTS/SUBSCRIPTIONS/SECOND'
                 BEGIN
-                    SELECT RAISE(ABORT, 'simulated write failure');
+                    INSERT INTO test_commit_constraint VALUES (1);
                 END;
                 """;
             sql.ExecuteNonQuery();
@@ -49,11 +53,13 @@ public sealed class DurablePublishTests
             await using (var sender = client.CreateSender("events"))
             {
                 var batch = new[] { new ServiceBusMessage("one"), new ServiceBusMessage("two") };
-                await Assert.ThrowsAsync<ServiceBusException>(() => sender.SendMessagesAsync(batch, ct));
+                var error = await Assert.ThrowsAsync<ServiceBusException>(() => sender.SendMessagesAsync(batch, ct));
+                Assert.Equal(ServiceBusFailureReason.GeneralError, error.Reason);
+                Assert.Contains("Message storage failed.", error.Message);
                 sql.CommandText = "SELECT COUNT(*) FROM queue_messages;";
                 Assert.Equal(0L, sql.ExecuteScalar());
 
-                sql.CommandText = "DROP TRIGGER simulate_full_store;";
+                sql.CommandText = "DROP TRIGGER simulate_failed_commit;";
                 sql.ExecuteNonQuery();
                 await sender.SendMessagesAsync(batch, ct);
             }

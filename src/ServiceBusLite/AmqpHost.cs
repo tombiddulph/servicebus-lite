@@ -234,8 +234,9 @@ public sealed class AmqpHost : IDisposable
     private void RegisterQueue(Broker.MessageQueue queue, bool allowSend)
     {
         var name = queue.Name;
+        var deadLetters = queue.DeadLetterQueue;
         var endpoint = new QueueEndpoint(queue);
-        endpoint.DeadLetters = new QueueEndpoint(queue.DeadLetterQueue);
+        endpoint.DeadLetters = new QueueEndpoint(deadLetters);
         var management = new QueueManagement(queue);
         _queues.Add(name, endpoint);
         var address = "/" + name.ToUpperInvariant();
@@ -244,6 +245,7 @@ public sealed class AmqpHost : IDisposable
         _host.RegisterMessageSource(address, endpoint);
         _host.RegisterMessageSource(address + "/$DEADLETTERQUEUE", endpoint.DeadLetters);
         _host.RegisterRequestProcessor(address + "/$MANAGEMENT", management);
+        _host.RegisterRequestProcessor(address + "/$DEADLETTERQUEUE/$MANAGEMENT", new QueueManagement(deadLetters));
     }
 
     private void RemoveQueue(string name)
@@ -257,6 +259,7 @@ public sealed class AmqpHost : IDisposable
         _host.UnregisterMessageSource(address);
         _host.UnregisterMessageSource(address + "/$DEADLETTERQUEUE");
         _host.UnregisterRequestProcessor(address + "/$MANAGEMENT");
+        _host.UnregisterRequestProcessor(address + "/$DEADLETTERQUEUE/$MANAGEMENT");
     }
 
     private static string? ResolveQueueAddress(Attach attach)
@@ -466,9 +469,9 @@ public sealed class AmqpHost : IDisposable
                 messageContext.Complete(new Error(ErrorCode.NotFound));
                 return;
             }
-            catch (Microsoft.Data.Sqlite.SqliteException)
+            catch (Microsoft.Data.Sqlite.SqliteException exception)
             {
-                messageContext.Complete(new Error(ErrorCode.InternalError) { Description = "Message storage failed." });
+                messageContext.Complete(AmqpStorageError.Create(exception));
                 return;
             }
             messageContext.Complete();
@@ -522,17 +525,24 @@ public sealed class AmqpHost : IDisposable
                         Modified { UndeliverableHere: true } => queue.Defer(token),
                         _ => queue.Abandon(token)
                     };
-                    if (result != Broker.SettlementResult.Success)
-                        error = new Error("com.microsoft:message-lock-lost");
+                    error = result switch
+                    {
+                        Broker.SettlementResult.Success => null,
+                        Broker.SettlementResult.InvalidState => new Error(ErrorCode.NotAllowed)
+                        {
+                            Description = "The message cannot be settled in its current state."
+                        },
+                        _ => new Error("com.microsoft:message-lock-lost")
+                    };
                 }
             }
             catch (ObjectDisposedException)
             {
                 error = new Error("com.microsoft:message-lock-lost");
             }
-            catch (Microsoft.Data.Sqlite.SqliteException)
+            catch (Microsoft.Data.Sqlite.SqliteException exception)
             {
-                error = new Error(ErrorCode.InternalError) { Description = "Message storage failed." };
+                error = AmqpStorageError.Create(exception);
             }
             dispositionContext.Link.DisposeMessage(message, error is null ? new Accepted() : new Rejected { Error = error }, true);
             if (error is null)

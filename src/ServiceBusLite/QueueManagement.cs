@@ -30,8 +30,8 @@ internal sealed class QueueManagement(MessageQueue queue, bool scheduleOnly = fa
             {
                 "com.microsoft:peek-message" when !scheduleOnly => Peek(body, properties),
                 "com.microsoft:receive-by-sequence-number" when !scheduleOnly => ReceiveBySequenceNumber(body, properties),
-                "com.microsoft:schedule-message" => Schedule(body),
-                "com.microsoft:cancel-scheduled-message" => Cancel(body),
+                "com.microsoft:schedule-message" when !queue.IsDeadLetterQueue => Schedule(body),
+                "com.microsoft:cancel-scheduled-message" when !queue.IsDeadLetterQueue => Cancel(body),
                 "com.microsoft:renew-lock" when !scheduleOnly => RenewLock(body, properties),
                 "com.microsoft:update-disposition" when !scheduleOnly => UpdateDisposition(body, properties),
                 _ => throw new ArgumentException("Unsupported management operation."),
@@ -42,10 +42,12 @@ internal sealed class QueueManagement(MessageQueue queue, bool scheduleOnly = fa
             properties["statusCode"] = 404;
             responseBody = new Map();
         }
-        catch (Microsoft.Data.Sqlite.SqliteException)
+        catch (Microsoft.Data.Sqlite.SqliteException exception)
         {
-            properties["statusCode"] = 500;
-            properties["statusDescription"] = "Message storage failed.";
+            var error = AmqpStorageError.Create(exception);
+            properties["statusCode"] = AmqpStorageError.IsBusy(exception) ? 503 : 500;
+            properties["errorCondition"] = error.Condition;
+            properties["statusDescription"] = error.Description;
             responseBody = new Map();
         }
         catch (Exception ex) when (ex is AmqpException or ArgumentException or InvalidOperationException or FormatException or OverflowException or KeyNotFoundException or InvalidCastException or InvalidDataException or IndexOutOfRangeException)

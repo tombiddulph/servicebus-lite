@@ -52,6 +52,7 @@ Run `dotnet test -c Release` from the repository root with the .NET 11 SDK. Test
 | `Azure.Messaging.ServiceBus` 7.21.0 | Configured topic scheduling via send and the management API, cancellation, and fan-out after a SQLite restart. |
 | `Azure.Messaging.ServiceBus` 7.21.0 | Topic, subscription, and rule administration over HTTP, immediate AMQP routing after edits, and SQLite restart recovery of SDK-created topology and pending schedules. |
 | `Azure.Messaging.ServiceBus` 7.21.0 | Defer and retrieve queue messages by sequence number. Batch retrieval is atomic in peek-lock and receive-and-delete; a missing sequence leaves the other messages deferred. |
+| `Azure.Messaging.ServiceBus` 7.21.0 | Typed errors for missing entities and deferred messages, lost locks, oversized messages, busy storage, and invalid dead-letter settlement. A failed SQLite commit leaves no partial topic fan-out and can be retried. |
 | `Azure.Messaging.ServiceBus` 7.21.0 | Opt-in reference smoke: send an SDK batch, abandon and redeliver one tagged message, then complete the tagged messages on an explicitly authorized empty dedicated queue. |
 | `azure-servicebus` 7.15.0 | Live smoke: send, peek-lock receive, complete and empty receive on `orders`; create an HTTP-admin queue, use it over AMQP with different casing, delete it, and verify the SDK reports the missing entity. |
 | `@azure/service-bus` 7.10.0 | Live smoke: send, peek-lock receive, complete and empty receive on `orders`. |
@@ -101,6 +102,12 @@ This was a local Docker reference run. Normal CI does not start Microsoft's emul
 ## SQL parser limits
 
 The SQL filter/action parser defaults to 1024 characters and 64 expressions. Developers can override these startup limits with `SERVICEBUSLITE_SQL_MAX_LENGTH` (3–4096) and `SERVICEBUSLITE_SQL_MAX_EXPRESSIONS` (1–256). Values must be positive decimal integers; an invalid value stops startup with the variable name and allowed range. The same limits apply to `Config.json` rules, SDK HTTP rule/subscription administration, persisted-rule reload, and live subscription routing. If existing persisted rules exceed a new lower limit, startup fails without removing them.
+
+## Listener and storage limits
+
+AMQP frames and encoded queue or topic deliveries are limited to 256 KiB each. The listener checks the frame limit before reading the frame body and the delivery limit before storing a complete message. The delivery check runs after AMQPNetLite assembles the delivery, so it is not an in-flight memory cap. Use the development listener with trusted clients.
+
+SQLite writes that encounter lock contention return a transient `ServiceBusy` error. Other storage failures return a generic error without disclosing database details. In SQLite mode, a publish is acknowledged only after its transaction commits.
 
 ## Known deviations (planned)
 

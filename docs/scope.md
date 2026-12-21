@@ -36,22 +36,12 @@ Target: match the **documented feature surface of the official Azure Service Bus
 - Partitioned entities
 - AMQP over WebSockets
 - Microsoft Entra ID / RBAC, ARM management plane, activity logs
-- Large message support (>256 KB) beyond a configurable limit
+- Encoded AMQP messages larger than 256 KiB
 - Geo-disaster recovery, autoscale, multi-tenancy, production SLAs
 - Web UI
 
 ## Quota policy
 
-The vendor emulator caps namespaces, entities, subscriptions, filters, concurrent connections and concurrent receives, and fixes message size and entity size. `servicebus-lite` will not impose fixed ceilings:
+`servicebus-lite` serves one namespace per process. It does not impose fixed counts on queues, topics, subscriptions, rules, connections, or concurrent receives. Queue and topic capacity depend on available disk space in SQLite mode and on available memory in in-memory mode.
 
-| Limit | Default | Configurable |
-|---|---|---|
-| Namespaces | 1 | yes (future) |
-| Entities per namespace | unlimited | optional `maxEntities` |
-| Subscriptions per topic | unlimited | optional |
-| Filters per topic | unlimited | optional |
-| Concurrent connections | unlimited | optional |
-| Concurrent receives per entity | unlimited | optional |
-| Message size | 256 KB | yes (`maxMessageSizeBytes`) |
-| Queue/topic capacity | unlimited (disk-backed) | optional |
-| Default TTL | 1 hour | yes |
+Protocol safety limits (frame and message size, link credit) and [SQL parser limits](compatibility.md#sql-parser-limits) still apply.

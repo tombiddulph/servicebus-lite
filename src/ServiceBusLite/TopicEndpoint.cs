@@ -115,9 +115,9 @@ public sealed class TopicEndpoint : IMessageProcessor
                 }
                 MessageQueue.EnqueueBatch(prepared);
             }
-            catch (Microsoft.Data.Sqlite.SqliteException)
+            catch (Microsoft.Data.Sqlite.SqliteException exception)
             {
-                messageContext.Complete(new Error(ErrorCode.InternalError) { Description = "Message storage failed." });
+                messageContext.Complete(AmqpStorageError.Create(exception));
                 return;
             }
             catch (Exception ex) when (ex is InvalidDataException or AmqpException or ArgumentException or InvalidOperationException or InvalidCastException)

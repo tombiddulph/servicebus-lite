@@ -77,6 +77,7 @@ internal sealed class SqliteQueueStore : IDisposable
             DataSource = databasePath,
             Mode = SqliteOpenMode.ReadWriteCreate,
             Pooling = false,
+            DefaultTimeout = 5,
         }.ToString());
         try
         {
@@ -85,8 +86,6 @@ internal sealed class SqliteQueueStore : IDisposable
             command.CommandText = "PRAGMA journal_mode=WAL;";
             command.ExecuteNonQuery();
             command.CommandText = "PRAGMA synchronous=FULL;";
-            command.ExecuteNonQuery();
-            command.CommandText = "PRAGMA busy_timeout=5000;";
             command.ExecuteNonQuery();
             EnsureSchema(_connection);
         }
