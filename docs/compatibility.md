@@ -75,6 +75,17 @@ dotnet test tests/ServiceBusLite.Conformance/ServiceBusLite.Conformance.csproj -
 
 Replace the connection string and queue name with the authorized reference endpoint and its dedicated empty queue. Keep credentials in a secret store or local environment rather than shell history where possible. The scenario uses unique message IDs and a 30-second overall timeout; SDK exception details are withheld from test output to avoid printing the endpoint or credentials.
 
+### Recorded Microsoft emulator reference
+
+On 2026-12-21, `Azure.Messaging.ServiceBus` 7.21.0 passed the opt-in reference smoke against Microsoft Service Bus Emulator **2.0.1** (`sha256:5a96d893b245031740f7d46e0fe5ff282d24b78c4b7d761dd57590f3f010a9b3`) with SQL Server 2022. The same SDK probe passed against `servicebus-lite`.
+
+| Endpoint | Observed result on Microsoft's emulator |
+|---|---|
+| AMQP, loopback port 5672 | Sent a two-message batch, received both tagged messages in peek-lock, abandoned one, observed its redelivery and incremented delivery count, and completed both. |
+| HTTP administration, loopback port 5300 | Created a disposable queue, got and listed it, updated `MaxDeliveryCount` from 8 to 9, verified the update, deleted the queue, and verified it no longer existed. |
+
+This was a local Docker reference run. Normal CI does not start Microsoft's emulator or SQL Server. The run did not cover live Azure or compare every lifecycle edge case.
+
 ## How we establish compatibility
 
 1. Write a conformance scenario once (send/receive, peek-lock, dead-letter, subscription fan-out, filter matching, scheduled message, admin CRUD).
