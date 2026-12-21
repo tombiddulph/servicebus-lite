@@ -17,12 +17,13 @@ public sealed class AmqpHost : IDisposable
 
     public bool IsReady => _started;
 
-    public AmqpHost(int port, QueueMetadataStore? store = null)
+    public AmqpHost(int port, QueueMetadataStore? store = null, bool listenOnAllInterfaces = false)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(port);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(port, 65535);
 
-        _host = new ContainerHost(new Address($"amqp://127.0.0.1:{port}"));
+        var address = listenOnAllInterfaces ? "0.0.0.0" : "127.0.0.1";
+        _host = new ContainerHost(new Address($"amqp://{address}:{port}"));
         _store = store;
         if (store is null)
         {

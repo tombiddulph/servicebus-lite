@@ -37,7 +37,8 @@ public sealed class QueueAdministrationServer : IAsyncDisposable
         QueueMetadataStore? store = null,
         CancellationToken cancellationToken = default,
         int port = 0,
-        Func<bool>? isReady = null)
+        Func<bool>? isReady = null,
+        bool listenOnAllInterfaces = false)
     {
         var ownsStore = store is null;
         store ??= new QueueMetadataStore();
@@ -47,7 +48,7 @@ public sealed class QueueAdministrationServer : IAsyncDisposable
         builder.WebHost.ConfigureKestrel(options =>
         {
             options.Limits.MaxRequestBodySize = 256 * 1024;
-            options.Listen(IPAddress.Loopback, port);
+            options.Listen(listenOnAllInterfaces ? IPAddress.Any : IPAddress.Loopback, port);
         });
         var app = builder.Build();
         app.MapGet("/health", () =>

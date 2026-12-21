@@ -1,0 +1,11 @@
+**
+!global.json
+!src/
+!src/**
+**/bin
+**/obj
+**/*.db
+**/*.db-*
+**/*.sqlite
+**/*.sqlite-*
+**/*.sqlite3

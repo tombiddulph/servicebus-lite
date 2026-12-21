@@ -49,6 +49,7 @@ See [docs/scope.md](docs/scope.md) for the detailed feature matrix.
 - [docs/message-lifecycle.md](docs/message-lifecycle.md) — delivery, settlement and recovery contract
 - [docs/compatibility.md](docs/compatibility.md) — SDK compatibility targets and how we verify them
 - [docs/roadmap.md](docs/roadmap.md) — milestones and exit criteria
+- [docs/docker.md](docs/docker.md) — build and run the non-root container
 
 ## How we work
 
