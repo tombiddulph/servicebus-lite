@@ -149,12 +149,7 @@ public sealed class MessageQueue
         Name = string.IsNullOrWhiteSpace(name)
             ? throw new ArgumentException("Queue name is required.", nameof(name))
             : name;
-        Options = options ?? new QueueOptions();
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(Options.MaxDeliveryCount);
-        if (Options.LockDuration <= TimeSpan.Zero)
-            throw new ArgumentOutOfRangeException(nameof(options), "Lock duration must be positive.");
-        if (Options.DefaultTimeToLive is TimeSpan ttl && ttl <= TimeSpan.Zero)
-            throw new ArgumentOutOfRangeException(nameof(options), "Default TTL must be positive.");
+        Options = ValidateOptions(options ?? new QueueOptions());
         _time = timeProvider ?? TimeProvider.System;
         _sync = sync ?? new object();
         _parent = parent;
@@ -162,7 +157,24 @@ public sealed class MessageQueue
 
     public string Name { get; }
 
-    public QueueOptions Options { get; }
+    public QueueOptions Options { get; private set; }
+
+    public void UpdateOptions(QueueOptions options)
+    {
+        lock (_sync)
+            Options = ValidateOptions(options);
+    }
+
+    private static QueueOptions ValidateOptions(QueueOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(options.MaxDeliveryCount);
+        if (options.LockDuration <= TimeSpan.Zero)
+            throw new ArgumentOutOfRangeException(nameof(options), "Lock duration must be positive.");
+        if (options.DefaultTimeToLive <= TimeSpan.Zero)
+            throw new ArgumentOutOfRangeException(nameof(options), "Default TTL must be positive.");
+        return options;
+    }
 
     public bool IsDeadLetterQueue { get; private init; }
 
@@ -300,7 +312,7 @@ public sealed class MessageQueue
             if (!TryFindLocked(lockToken, out var entry))
                 return null;
 
-            entry.LockedUntil = _time.GetUtcNow() + Options.LockDuration;
+            entry.LockedUntil = AddDuration(_time.GetUtcNow(), Options.LockDuration);
             return entry.LockedUntil;
         }
     }
@@ -363,7 +375,7 @@ public sealed class MessageQueue
             Message = CloneMessage(message),
             SequenceNumber = ++_sequence,
             EnqueuedTime = enqueuedAt,
-            ExpiresAt = ttl is TimeSpan t && t > TimeSpan.Zero ? enqueuedAt + t : null,
+            ExpiresAt = ttl is TimeSpan t && t > TimeSpan.Zero ? AddDuration(enqueuedAt, t) : null,
             ScheduledFor = scheduledFor,
         };
         return entry;
@@ -442,7 +454,7 @@ public sealed class MessageQueue
         }
 
         entry.LockToken = NewToken();
-        entry.LockedUntil = _time.GetUtcNow() + Options.LockDuration;
+        entry.LockedUntil = AddDuration(_time.GetUtcNow(), Options.LockDuration);
         entry.State = MessageState.Locked;
         return ToReceived(entry, MessageState.Locked, entry.LockToken, entry.LockedUntil);
     }
@@ -494,6 +506,9 @@ public sealed class MessageQueue
         entry.SequenceNumber = seq;
         dlq._messages[seq] = entry;
     }
+
+    private static DateTimeOffset AddDuration(DateTimeOffset start, TimeSpan duration) =>
+        duration >= DateTimeOffset.MaxValue - start ? DateTimeOffset.MaxValue : start.ToUniversalTime() + duration;
 
     private static ReceivedMessage ToReceived(Entry entry, MessageState state, string? lockToken, DateTimeOffset? lockedUntil) =>
         new(CloneMessage(entry.Message), entry.SequenceNumber, entry.DeliveryCount, entry.EnqueuedTime, entry.ExpiresAt, state, lockToken, lockedUntil);

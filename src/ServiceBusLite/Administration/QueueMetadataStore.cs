@@ -15,7 +15,8 @@ public sealed class QueueMetadataStore : IDisposable
     private readonly SqliteConnection _connection;
     private HashSet<string> _topicNames = new(StringComparer.OrdinalIgnoreCase);
 
-    internal event Action<string>? Added;
+    internal event Action<QueueMetadata>? Added;
+    internal event Action<QueueMetadata>? Updated;
     internal event Action<string>? Removed;
 
     public QueueMetadataStore(string? databasePath = null)
@@ -71,7 +72,7 @@ public sealed class QueueMetadataStore : IDisposable
             AddParameters(command, queue);
             if (command.ExecuteNonQuery() == 0)
                 return false;
-            Added?.Invoke(queue.Name);
+            Added?.Invoke(queue);
             return true;
         }
     }
@@ -221,7 +222,10 @@ public sealed class QueueMetadataStore : IDisposable
                 WHERE normalized_name = $key;
                 """;
             AddParameters(command, queue);
-            return command.ExecuteNonQuery() == 1;
+            if (command.ExecuteNonQuery() == 0)
+                return false;
+            Updated?.Invoke(queue);
+            return true;
         }
     }
 

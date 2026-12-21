@@ -171,6 +171,7 @@ public sealed class QueueAdministrationServer : IAsyncDisposable
                 return;
             }
 
+            QueueMetadataOptionsMapper.Parse(descriptions[0]);
             var queue = new QueueMetadata(name, descriptions[0].ToString(SaveOptions.DisableFormatting));
             var updating = context.Request.Headers.ContainsKey("If-Match");
             var succeeded = updating ? store.TryUpdate(queue) : store.TryAdd(queue);
@@ -184,7 +185,7 @@ public sealed class QueueAdministrationServer : IAsyncDisposable
 
             await WriteEntryAsync(context, queue);
         }
-        catch (XmlException)
+        catch (Exception ex) when (ex is XmlException or FormatException or OverflowException)
         {
             context.Response.StatusCode = StatusCodes.Status400BadRequest;
         }

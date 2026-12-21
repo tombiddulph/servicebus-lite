@@ -128,6 +128,57 @@ public sealed class ServiceBusRoundTripTests
     }
 
     [Fact]
+    public async Task AdminDeliverySettingsApplyWithoutReplacingTheQueue()
+    {
+        var port = GetFreeLoopbackPort();
+        using var store = new QueueMetadataStore();
+        using var host = new AmqpHost(port, store);
+        host.Start();
+        await using var http = await QueueAdministrationServer.StartAsync(store, isReady: () => host.IsReady);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var ct = timeout.Token;
+        var admin = new ServiceBusAdministrationClient(ConnectionString(http.Port));
+        await admin.CreateQueueAsync(new CreateQueueOptions("invoices")
+        {
+            LockDuration = TimeSpan.FromSeconds(30),
+            MaxDeliveryCount = 2
+        }, ct);
+        await using var client = new ServiceBusClient(ConnectionString(port), new ServiceBusClientOptions
+        {
+            RetryOptions = new ServiceBusRetryOptions { MaxRetries = 0, TryTimeout = CallTimeout }
+        });
+        await using var sender = client.CreateSender("invoices");
+        await using var receiver = client.CreateReceiver("invoices");
+        await using var deadLetters = client.CreateReceiver("invoices", new ServiceBusReceiverOptions
+        {
+            SubQueue = SubQueue.DeadLetter
+        });
+
+        await sender.SendMessageAsync(new ServiceBusMessage("retry"), ct);
+        var message = await receiver.ReceiveMessageAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.NotNull(message);
+        Assert.InRange(message.LockedUntil - DateTimeOffset.UtcNow, TimeSpan.FromSeconds(20), TimeSpan.FromSeconds(31));
+        var properties = (await admin.GetQueueAsync("invoices", ct)).Value;
+        properties.MaxDeliveryCount = 1;
+        properties.DefaultMessageTimeToLive = TimeSpan.FromSeconds(1);
+        properties.DeadLetteringOnMessageExpiration = true;
+        await admin.UpdateQueueAsync(properties, ct);
+        await receiver.AbandonMessageAsync(message, cancellationToken: ct);
+
+        var exhausted = await deadLetters.ReceiveMessageAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.NotNull(exhausted);
+        Assert.Equal("retry", exhausted.Body.ToString());
+        Assert.Equal("MaxDeliveryCountExceeded", exhausted.DeadLetterReason);
+        await deadLetters.CompleteMessageAsync(exhausted, ct);
+
+        await sender.SendMessageAsync(new ServiceBusMessage("expire"), ct);
+        var expired = await deadLetters.ReceiveMessageAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.NotNull(expired);
+        Assert.Equal("expire", expired.Body.ToString());
+        Assert.Equal("MessageTimeToLiveExpired", expired.DeadLetterReason);
+    }
+
+    [Fact]
     public async Task SendsReceivesCompletesAndLeavesQueueEmpty()
     {
         var port = GetFreeLoopbackPort();

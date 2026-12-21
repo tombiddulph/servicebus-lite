@@ -27,13 +27,14 @@ public sealed class AmqpHost : IDisposable
         _store = store;
         if (store is null)
         {
-            AddQueue("orders");
+            RegisterQueue(new Broker.MessageQueue("orders"), allowSend: true);
         }
         else
         {
             foreach (var queue in store.GetAll())
-                AddQueue(queue.Name);
+                AddQueue(queue);
             store.Added += AddQueue;
+            store.Updated += UpdateQueue;
             store.Removed += RemoveQueue;
         }
         _host.RegisterRequestProcessor("$cbs", new CbsProcessor());
@@ -68,7 +69,28 @@ public sealed class AmqpHost : IDisposable
         _host.RegisterMessageProcessor("/" + topic.Name, publisher);
     }
 
-    private void AddQueue(string name) => RegisterQueue(new Broker.MessageQueue(name), allowSend: true);
+    private void AddQueue(QueueMetadata metadata) =>
+        RegisterQueue(new Broker.MessageQueue(metadata.Name, GetQueueOptions(metadata)), allowSend: true);
+
+    private void UpdateQueue(QueueMetadata metadata)
+    {
+        if (_queues.TryGetValue(metadata.Name, out var endpoint))
+            endpoint.UpdateOptions(GetQueueOptions(metadata));
+    }
+
+    private static Broker.QueueOptions GetQueueOptions(QueueMetadata metadata)
+    {
+        try
+        {
+            return QueueMetadataOptionsMapper.Parse(metadata.DescriptionXml);
+        }
+        catch (Exception ex) when (ex is System.Xml.XmlException or FormatException or OverflowException or ArgumentException)
+        {
+            // Older versions stored queue settings without validating their values.
+            Console.Error.WriteLine($"Queue '{metadata.Name}' has invalid stored delivery settings; using defaults.");
+            return new Broker.QueueOptions();
+        }
+    }
 
     private void RegisterQueue(Broker.MessageQueue queue, bool allowSend)
     {
@@ -126,6 +148,7 @@ public sealed class AmqpHost : IDisposable
         if (_store is not null)
         {
             _store.Added -= AddQueue;
+            _store.Updated -= UpdateQueue;
             _store.Removed -= RemoveQueue;
         }
         _host.Close();
@@ -201,6 +224,8 @@ public sealed class AmqpHost : IDisposable
         public QueueEndpoint? DeadLetters { get; set; }
 
         public int Credit => 100;
+
+        internal void UpdateOptions(Broker.QueueOptions options) => queue.UpdateOptions(options);
 
         public void Process(MessageContext messageContext)
         {

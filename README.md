@@ -15,7 +15,7 @@ Connect with `Endpoint=sb://localhost;SharedAccessKeyName=RootManageSharedAccess
 
 With no configuration file, startup creates the `orders` queue. Set `SERVICEBUSLITE_CONFIG_PATH` to a file like [samples/Config.json](samples/Config.json) to declare queues, topics and subscriptions. Startup validates the file and adds missing queues in one transaction; existing queue definitions take precedence. Topics and subscriptions are loaded from the file at every startup and support [correlation and SQL rules](docs/filters.md).
 
-Use the administration client with `Endpoint=sb://localhost:5300;` and the same credentials to create or delete queues. Set `SERVICEBUSLITE_METADATA_PATH` to a SQLite file in an existing directory to retain queue definitions across restarts. Queue settings currently round-trip as metadata. Messages remain in memory.
+Use the administration client with `Endpoint=sb://localhost:5300;` and the same credentials to manage queues. Set `SERVICEBUSLITE_METADATA_PATH` to a SQLite file in an existing directory to retain queue definitions across restarts. Default TTL, lock duration, maximum delivery count, and dead-lettering on expiration are applied at runtime. Existing messages and locks retain their original deadlines after a settings update. Messages remain in memory.
 
 `GET http://127.0.0.1:5300/health` returns `{"ready":true}` (200) when AMQP is listening and `{"ready":false}` (503) while the HTTP server is running without a ready AMQP listener.
 
