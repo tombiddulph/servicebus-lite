@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
+using System.Net.WebSockets;
 using Azure.Messaging.ServiceBus;
 using Azure.Messaging.ServiceBus.Administration;
 using ServiceBusLite.Administration;
@@ -214,6 +215,64 @@ public sealed class ServiceBusRoundTripTests
         Assert.False(string.IsNullOrEmpty(received.LockToken));
         await receiver.CompleteMessageAsync(received, timeout.Token);
         Assert.Null(await receiver.ReceiveMessageAsync(TimeSpan.FromSeconds(1), timeout.Token));
+    }
+
+    [Fact]
+    public async Task DevelopmentClientCanUseLinksAfterIdleAndReplaceClosedLinks()
+    {
+        var port = GetFreeLoopbackPort();
+        using var host = new AmqpHost(port);
+        host.Start();
+
+        var idleTimeout = TimeSpan.FromSeconds(1);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var ct = timeout.Token;
+        await using var client = new ServiceBusClient(ConnectionString(port), new ServiceBusClientOptions
+        {
+            TransportType = ServiceBusTransportType.AmqpTcp,
+            ConnectionIdleTimeout = idleTimeout,
+            RetryOptions = new ServiceBusRetryOptions { MaxRetries = 0, TryTimeout = CallTimeout }
+        });
+        await using var sender = client.CreateSender("orders");
+        await using var receiver = client.CreateReceiver("orders");
+        await RoundTripAsync(sender, receiver, "before idle");
+
+        await Task.Delay(idleTimeout * 2, ct);
+        await RoundTripAsync(sender, receiver, "after idle");
+        await receiver.CloseAsync(ct);
+        await sender.CloseAsync(ct);
+
+        await using var replacementSender = client.CreateSender("orders");
+        await using var replacementReceiver = client.CreateReceiver("orders");
+        await RoundTripAsync(replacementSender, replacementReceiver, "after detach");
+
+        async Task RoundTripAsync(ServiceBusSender activeSender, ServiceBusReceiver activeReceiver, string body)
+        {
+            await activeSender.SendMessageAsync(new ServiceBusMessage(body), ct);
+            var received = await activeReceiver.ReceiveMessageAsync(TimeSpan.FromSeconds(5), ct);
+            Assert.NotNull(received);
+            Assert.Equal(body, received.Body.ToString());
+            await activeReceiver.CompleteMessageAsync(received, ct);
+        }
+    }
+
+    [Fact]
+    public async Task DevelopmentEndpointRejectsAmqpWebSockets()
+    {
+        var port = GetFreeLoopbackPort();
+        using var host = new AmqpHost(port);
+        host.Start();
+
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        await using var client = new ServiceBusClient(ConnectionString(port), new ServiceBusClientOptions
+        {
+            TransportType = ServiceBusTransportType.AmqpWebSockets,
+            WebProxy = new WebProxy(),
+            RetryOptions = new ServiceBusRetryOptions { MaxRetries = 0, TryTimeout = TimeSpan.FromSeconds(5) }
+        });
+        await using var sender = client.CreateSender("orders");
+        await Assert.ThrowsAsync<WebSocketException>(() =>
+            sender.SendMessageAsync(new ServiceBusMessage("unsupported transport"), timeout.Token));
     }
 
     private static string ConnectionString(int port) =>
