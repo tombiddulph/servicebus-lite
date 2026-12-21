@@ -17,7 +17,8 @@ jobs:
     runs-on: servicebus-lite-runners
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
       - name: Check pre-installed .NET 11 SDK
@@ -29,11 +30,13 @@ jobs:
           else
             echo "installed=false" >> "$GITHUB_OUTPUT"
           fi
-      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+      - name: Install .NET 11 if needed
+        uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
         if: steps.dotnet-check.outputs.installed != 'true'
         with:
           dotnet-version: 11.0.x
       - name: Restore .NET dependencies
+        id: restore
         shell: bash
         run: |
           set -Eeuo pipefail
@@ -43,14 +46,36 @@ jobs:
           else
             dotnet restore
           fi
-      - run: dotnet build --no-restore -c Release -warnaserror
-      - run: dotnet test --no-build -c Release --blame-hang-timeout 60s
+      - name: Build Release with warnings as errors
+        id: build
+        run: dotnet build --no-restore -c Release -warnaserror
+      - name: Run .NET unit and SDK conformance tests
+        id: tests
+        run: |
+          dotnet test --no-build -c Release --blame-hang-timeout 60s || {
+            status=$?
+            echo "::error title=.NET tests failed::See the unit and conformance test output above for details."
+            exit "$status"
+          }
+      - name: Summarize .NET checks
+        if: ${{ !cancelled() }}
+        run: |
+          cat >> "$GITHUB_STEP_SUMMARY" <<'EOF'
+          ### .NET checks
+
+          | Check | Result |
+          | --- | --- |
+          | Restore packages | ${{ steps.restore.outcome || 'skipped' }} |
+          | Release build | ${{ steps.build.outcome || 'skipped' }} |
+          | Unit and SDK conformance tests | ${{ steps.tests.outcome || 'skipped' }} |
+          EOF
 
   polyglot-smoke:
     runs-on: servicebus-lite-runners
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
       - name: Check pre-installed .NET 11 SDK
@@ -62,7 +87,8 @@ jobs:
           else
             echo "installed=false" >> "$GITHUB_OUTPUT"
           fi
-      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+      - name: Install .NET 11 if needed
+        uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
         if: steps.dotnet-check.outputs.installed != 'true'
         with:
           dotnet-version: 11.0.x
@@ -76,7 +102,8 @@ jobs:
           else
             dotnet restore src/ServiceBusLite/ServiceBusLite.csproj
           fi
-      - run: dotnet build src/ServiceBusLite/ServiceBusLite.csproj --no-restore -c Release -warnaserror
+      - name: Build servicebus-lite for SDK smoke tests
+        run: dotnet build src/ServiceBusLite/ServiceBusLite.csproj --no-restore -c Release -warnaserror
       - name: Prepare smoke-test dependencies
         id: smoke-deps
         shell: bash
@@ -97,46 +124,24 @@ jobs:
           else
             npm ci --prefix tests/javascript
           fi
-      - name: Run SDK smoke tests
-        shell: bash
+      - name: Run Python SDK smoke test
+        id: python
         env:
           SMOKE_PYTHON: ${{ steps.smoke-deps.outputs.python }}
+        run: bash .github/scripts/sdk-smoke.sh Python "$SMOKE_PYTHON" tests/python/smoke_test.py
+      - name: Run JavaScript SDK smoke test
+        id: javascript
+        if: ${{ !cancelled() && steps.smoke-deps.outcome == 'success' }}
+        run: bash .github/scripts/sdk-smoke.sh JavaScript npm --prefix tests/javascript run smoke
+      - name: Summarize SDK smoke checks
+        if: ${{ !cancelled() }}
         run: |
-          set -Eeuo pipefail
-          run_smoke() {
-            local name="$1"
-            shift
-            local log="$RUNNER_TEMP/servicebus-lite-$name.log"
-            dotnet src/ServiceBusLite/bin/Release/net11.0/ServiceBusLite.dll >"$log" 2>&1 &
-            local host_pid=$!
-            cleanup() {
-              kill -TERM "$host_pid" 2>/dev/null || true
-              wait "$host_pid" 2>/dev/null || true
-            }
-            trap cleanup EXIT
+          cat >> "$GITHUB_STEP_SUMMARY" <<'EOF'
+          ### SDK smoke checks
 
-            local ready=0
-            for _ in $(seq 1 600); do
-              if curl --silent --fail http://127.0.0.1:5300/health >/dev/null 2>&1; then
-                ready=1
-                break
-              fi
-              if ! kill -0 "$host_pid" 2>/dev/null; then
-                cat "$log"
-                exit 1
-              fi
-              sleep 0.1
-            done
-            if [[ "$ready" != 1 ]]; then
-              cat "$log"
-              echo "Host readiness timed out after 60 seconds."
-              exit 1
-            fi
-
-            "$@"
-            cleanup
-            trap - EXIT
-          }
-
-          run_smoke python "$SMOKE_PYTHON" tests/python/smoke_test.py
-          run_smoke javascript npm --prefix tests/javascript run smoke
+          | Check | Result |
+          | --- | --- |
+          | Prepare smoke-test dependencies | ${{ steps.smoke-deps.outcome || 'skipped' }} |
+          | Python SDK | ${{ steps.python.outcome || 'skipped' }} |
+          | JavaScript SDK | ${{ steps.javascript.outcome || 'skipped' }} |
+          EOF
