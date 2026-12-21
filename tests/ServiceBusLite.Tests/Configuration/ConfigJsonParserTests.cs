@@ -1,0 +1,141 @@
+using ServiceBusLite.Broker.Configuration;
+using Xunit;
+
+namespace ServiceBusLite.Tests.Configuration;
+
+public sealed class ConfigJsonParserTests
+{
+    [Fact]
+    public void ParsesOfficialConfigShapeAndComments()
+    {
+        const string json = """
+            {
+              "UserConfig": {
+                "Namespaces": [{
+                  "Name": "sbemulatorns",
+                  "Queues": [{
+                    "Name": "orders",
+                    "Properties": {
+                      "DeadLetteringOnMessageExpiration": false,
+                      "DefaultMessageTimeToLive": "PT1H",
+                      "DuplicateDetectionHistoryTimeWindow": "PT20S",
+                      "ForwardDeadLetteredMessagesTo": "",
+                      "ForwardTo": "",
+                      "LockDuration": "PT1M",
+                      "MaxDeliveryCount": 3,
+                      "RequiresDuplicateDetection": false,
+                      "RequiresSession": false
+                    }
+                  }],
+                  "Topics": [{
+                    "Name": "events",
+                    "Properties": {
+                      "DefaultMessageTimeToLive": "PT1H",
+                      "DuplicateDetectionHistoryTimeWindow": "PT20S",
+                      "RequiresDuplicateDetection": false
+                    },
+                    "Subscriptions": [{
+                      "Name": "all",
+                      "Properties": {
+                        "DeadLetteringOnMessageExpiration": false,
+                        "DefaultMessageTimeToLive": "PT1H",
+                        "LockDuration": "PT1M",
+                        "MaxDeliveryCount": 3,
+                        "ForwardDeadLetteredMessagesTo": "",
+                        "ForwardTo": "",
+                        "RequiresSession": false
+                      },
+                      "Rules": [{
+                        "Name": "correlation",
+                        "Properties": {
+                          "FilterType": "Correlation",
+                          "CorrelationFilter": {
+                            "ContentType": "application/json",
+                            "Properties": { "region": "west", "priority": 2 }
+                          }
+                        }
+                      }, {
+                        "Name": "sql",
+                        "Properties": {
+                          "FilterType": "Sql",
+                          "SqlFilter": { "SqlExpression": "priority > 1" },
+                          "Action": { "SqlExpression": "SET category = 'important'" }
+                        }
+                      }]
+                    }]
+                  }]
+                }],
+                "Logging": { "Type": "Console" }
+              }
+            }
+            // official Config.json samples include comments
+            """;
+
+        var result = ConfigJsonParser.Parse(json);
+
+        Assert.Equal("sbemulatorns", result.NamespaceName);
+        Assert.Equal("Console", result.Logging!.Type);
+        Assert.Equal(TimeSpan.FromMinutes(1), result.Queues[0].Properties.LockDuration);
+        Assert.Equal(TimeSpan.FromSeconds(20), result.Queues[0].Properties.DuplicateDetectionHistoryTimeWindow);
+        Assert.Equal(TimeSpan.FromHours(1), result.Topics[0].Properties.DefaultMessageTimeToLive);
+        var rules = result.Topics[0].Subscriptions[0].Rules;
+        Assert.Equal("west", ((CorrelationRuleFilter)rules[0].Filter).Properties["region"].GetString());
+        Assert.Equal(2, ((CorrelationRuleFilter)rules[0].Filter).Properties["priority"].GetInt32());
+        Assert.Equal("priority > 1", ((SqlRuleFilter)rules[1].Filter).Expression);
+        Assert.Equal("SET category = 'important'", rules[1].ActionExpression);
+    }
+
+    [Fact]
+    public void MissingOptionalPropertiesProduceEmptyEntityLists()
+    {
+        var result = ConfigJsonParser.Parse("""{"UserConfig":{"Namespaces":[{"Name":"local"}]}}""");
+
+        Assert.Empty(result.Queues);
+        Assert.Empty(result.Topics);
+    }
+
+    [Theory]
+    [InlineData("\"RequiresSession\":true", "RequiresSession")]
+    [InlineData("\"RequiresDuplicateDetection\":true", "RequiresDuplicateDetection")]
+    [InlineData("\"ForwardTo\":\"other\"", "ForwardTo")]
+    public void RejectsUnsupportedEnabledQueueFeatures(string property, string errorPath)
+    {
+        var exception = Assert.Throws<ConfigurationParseException>(() => ConfigJsonParser.Parse(
+            """{"UserConfig":{"Namespaces":[{"Name":"local","Queues":[{"Name":"q","Properties":{""" + property + """}}]}]}}"""));
+
+        Assert.Contains(errorPath, exception.Message);
+        Assert.Contains("not supported", exception.Message);
+    }
+
+    [Theory]
+    [InlineData("\"LockDuration\":\"not-a-duration\"", "LockDuration")]
+    [InlineData("\"Unexpected\":true", "Unexpected")]
+    public void RejectsMalformedOrUnknownProperties(string property, string errorPath)
+    {
+        var exception = Assert.Throws<ConfigurationParseException>(() => ConfigJsonParser.Parse(
+            """{"UserConfig":{"Namespaces":[{"Name":"local","Queues":[{"Name":"q","Properties":{""" + property + """}}]}]}}"""));
+
+        Assert.Contains(errorPath, exception.Message);
+    }
+
+    [Fact]
+    public void RejectsMultipleNamespaces()
+    {
+        var exception = Assert.Throws<ConfigurationParseException>(() => ConfigJsonParser.Parse(
+            """{"UserConfig":{"Namespaces":[{"Name":"one"},{"Name":"two"}]}}"""));
+
+        Assert.Contains("exactly one namespace", exception.Message);
+    }
+
+    [Fact]
+    public void RejectsUnsupportedRuleTypesInsteadOfDroppingThem()
+    {
+        var exception = Assert.Throws<ConfigurationParseException>(() => ConfigJsonParser.Parse(
+            """
+            {"UserConfig":{"Namespaces":[{"Name":"local","Topics":[{"Name":"t","Subscriptions":[{"Name":"s","Rules":[{"Name":"r","Properties":{"FilterType":"SqlLike"}}]}]}]}]}}
+            """));
+
+        Assert.Contains("FilterType", exception.Message);
+        Assert.Contains("supported values are Correlation and Sql", exception.Message);
+    }
+}
