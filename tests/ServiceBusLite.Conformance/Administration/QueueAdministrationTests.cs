@@ -11,11 +11,7 @@ public sealed class QueueAdministrationTests
     public async Task Official_client_manages_queues_over_development_emulator_http_endpoint()
     {
         await using var server = await QueueAdministrationServer.StartAsync();
-        var connectionString = $"Endpoint=sb://localhost:{server.Port};SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;";
-        var admin = new ServiceBusAdministrationClient(connectionString, new ServiceBusAdministrationClientOptions
-        {
-            Retry = { MaxRetries = 0, NetworkTimeout = TimeSpan.FromSeconds(10) }
-        });
+        var admin = CreateAdminClient(server);
         const string queueName = "orders";
 
         var created = await admin.CreateQueueAsync(new CreateQueueOptions(queueName) { MaxDeliveryCount = 8 });
@@ -52,6 +48,51 @@ public sealed class QueueAdministrationTests
     }
 
     [Fact]
+    public async Task File_backed_metadata_survives_host_restart_and_deleted_queues_stay_deleted()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), $"servicebus-lite-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(directory);
+        var databasePath = Path.Combine(directory, "queues.db");
+        const string queueName = "durable-orders";
+        QueueMetadata persistedMetadata;
+
+        try
+        {
+            {
+                using var store = new QueueMetadataStore(databasePath);
+                await using var server = await QueueAdministrationServer.StartAsync(store);
+                var admin = CreateAdminClient(server);
+
+                await admin.CreateQueueAsync(new CreateQueueOptions(queueName) { MaxDeliveryCount = 8 });
+                var properties = (await admin.GetQueueAsync(queueName)).Value;
+                properties.MaxDeliveryCount = 3;
+                await admin.UpdateQueueAsync(properties);
+                persistedMetadata = server.Store.Get(queueName)!;
+            }
+
+            {
+                using var store = new QueueMetadataStore(databasePath);
+                await using var server = await QueueAdministrationServer.StartAsync(store);
+                var admin = CreateAdminClient(server);
+
+                Assert.Equal(persistedMetadata, server.Store.Get(queueName));
+                Assert.Equal(3, (await admin.GetQueueAsync(queueName)).Value.MaxDeliveryCount);
+                await admin.DeleteQueueAsync(queueName);
+            }
+
+            {
+                using var store = new QueueMetadataStore(databasePath);
+                await using var server = await QueueAdministrationServer.StartAsync(store);
+                Assert.Null(server.Store.Get(queueName));
+            }
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task Rejects_invalid_descriptions_without_creating_a_queue()
     {
         await using var server = await QueueAdministrationServer.StartAsync();
@@ -71,19 +112,36 @@ public sealed class QueueAdministrationTests
     }
 
     [Fact]
-    public void Metadata_store_serializes_competing_creates()
+    public void File_backed_metadata_store_serializes_competing_creates_and_rejects_case_insensitive_duplicates()
     {
-        var store = new QueueMetadataStore();
-        var winners = 0;
-        Parallel.For(0, 32, _ =>
+        var directory = Path.Combine(Path.GetTempPath(), $"servicebus-lite-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(directory);
+        try
         {
-            if (store.TryAdd(new QueueMetadata("orders", "<QueueDescription />")))
+            using var store = new QueueMetadataStore(Path.Combine(directory, "queues.db"));
+            var winners = 0;
+            Parallel.For(0, 32, _ =>
             {
-                Interlocked.Increment(ref winners);
-            }
-        });
+                if (store.TryAdd(new QueueMetadata("orders", "<QueueDescription />")))
+                {
+                    Interlocked.Increment(ref winners);
+                }
+            });
 
-        Assert.Equal(1, winners);
-        Assert.Single(store.GetAll());
+            Assert.Equal(1, winners);
+            Assert.Single(store.GetAll());
+            Assert.False(store.TryAdd(new QueueMetadata("ORDERS", "<QueueDescription />")));
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
     }
+
+    private static ServiceBusAdministrationClient CreateAdminClient(QueueAdministrationServer server) =>
+        new($"Endpoint=sb://localhost:{server.Port};SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;",
+            new ServiceBusAdministrationClientOptions
+            {
+                Retry = { MaxRetries = 0, NetworkTimeout = TimeSpan.FromSeconds(10) }
+            });
 }
