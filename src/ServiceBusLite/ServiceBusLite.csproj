@@ -6,6 +6,7 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <ProjectReference Include="../ServiceBusLite.Broker/ServiceBusLite.Broker.csproj" />
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <PackageReference Include="AMQPNetLite" Version="2.5.5" />
     <PackageReference Include="Microsoft.Data.Sqlite" Version="11.0.1" />

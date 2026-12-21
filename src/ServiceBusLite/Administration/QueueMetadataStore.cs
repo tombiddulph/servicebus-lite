@@ -1,4 +1,7 @@
 using Microsoft.Data.Sqlite;
+using ServiceBusLite.Broker.Configuration;
+using System.Xml;
+using System.Xml.Linq;
 
 namespace ServiceBusLite.Administration;
 
@@ -6,6 +9,8 @@ public sealed record QueueMetadata(string Name, string DescriptionXml);
 
 public sealed class QueueMetadataStore : IDisposable
 {
+    private static readonly XNamespace ServiceBusNamespace =
+        "http://schemas.microsoft.com/netservices/2010/10/servicebus/connect";
     private readonly object _gate = new();
     private readonly SqliteConnection _connection;
 
@@ -65,6 +70,99 @@ public sealed class QueueMetadataStore : IDisposable
                 return false;
             Added?.Invoke(queue.Name);
             return true;
+        }
+    }
+
+    public void SeedQueues(BrokerConfiguration config, Action<string> warn)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        ArgumentNullException.ThrowIfNull(warn);
+        if (config.Topics is null)
+        {
+            throw new ArgumentException("Configuration topics cannot be null.", nameof(config));
+        }
+
+        if (config.Topics.Count != 0)
+        {
+            throw new NotSupportedException("Topic seeding is not supported.");
+        }
+
+        if (config.Queues is null)
+        {
+            throw new ArgumentException("Configuration queues cannot be null.", nameof(config));
+        }
+
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var queues = new List<QueueMetadata>(config.Queues.Count);
+        foreach (var queue in config.Queues)
+        {
+            if (queue is null)
+            {
+                throw new ArgumentException("Configuration contains a null queue.", nameof(config));
+            }
+
+            ValidateQueueName(queue.Name, names);
+            if (queue.Properties is null)
+            {
+                throw new ArgumentException("Configuration contains queue properties that are null.", nameof(config));
+            }
+
+            queues.Add(new QueueMetadata(queue.Name, CreateDescription(queue.Properties)));
+        }
+
+        lock (_gate)
+        {
+            using var transaction = _connection.BeginTransaction();
+            try
+            {
+                using var select = _connection.CreateCommand();
+                select.Transaction = transaction;
+                select.CommandText = """
+                    SELECT name, description_xml FROM queue_metadata WHERE normalized_name = $key;
+                    """;
+                var key = select.Parameters.Add("$key", SqliteType.Text);
+
+                using var insert = _connection.CreateCommand();
+                insert.Transaction = transaction;
+                insert.CommandText = """
+                    INSERT INTO queue_metadata (normalized_name, name, description_xml)
+                    VALUES ($key, $name, $description);
+                    """;
+                var insertKey = insert.Parameters.Add("$key", SqliteType.Text);
+                var insertName = insert.Parameters.Add("$name", SqliteType.Text);
+                var insertDescription = insert.Parameters.Add("$description", SqliteType.Text);
+
+                foreach (var queue in queues)
+                {
+                    key.Value = Normalize(queue.Name);
+                    using var reader = select.ExecuteReader();
+                    if (reader.Read())
+                    {
+                        var existing = new QueueMetadata(reader.GetString(0), reader.GetString(1));
+                        reader.Close();
+                        if (!string.Equals(existing.Name, queue.Name, StringComparison.OrdinalIgnoreCase) ||
+                            !string.Equals(existing.DescriptionXml, queue.DescriptionXml, StringComparison.Ordinal))
+                        {
+                            warn($"Configured queue '{queue.Name}' differs from stored metadata; leaving the stored queue unchanged.");
+                        }
+
+                        continue;
+                    }
+
+                    reader.Close();
+                    insertKey.Value = Normalize(queue.Name);
+                    insertName.Value = queue.Name;
+                    insertDescription.Value = queue.DescriptionXml;
+                    insert.ExecuteNonQuery();
+                }
+
+                transaction.Commit();
+            }
+            catch
+            {
+                transaction.Rollback();
+                throw;
+            }
         }
     }
 
@@ -136,6 +234,67 @@ public sealed class QueueMetadataStore : IDisposable
     }
 
     private static string Normalize(string name) => name.ToUpperInvariant();
+
+    private static void ValidateQueueName(string name, HashSet<string> names)
+    {
+        if (string.IsNullOrWhiteSpace(name) ||
+            name.StartsWith('$') ||
+            name.Equals("health", StringComparison.OrdinalIgnoreCase) ||
+            name.Contains('/') ||
+            name.Contains('\\') ||
+            name.Any(character => char.IsWhiteSpace(character) || char.IsControl(character)))
+        {
+            throw new ArgumentException("Configuration contains an invalid queue name.", "config");
+        }
+
+        if (!names.Add(name))
+        {
+            throw new ArgumentException("Configuration contains duplicate queue names.", "config");
+        }
+    }
+
+    private static string CreateDescription(QueueProperties properties)
+    {
+        var elements = new List<XElement>();
+        AddDuration(elements, "LockDuration", properties.LockDuration);
+        AddBoolean(elements, "RequiresDuplicateDetection", properties.RequiresDuplicateDetection);
+        AddBoolean(elements, "RequiresSession", properties.RequiresSession);
+        AddDuration(elements, "DefaultMessageTimeToLive", properties.DefaultMessageTimeToLive);
+        AddBoolean(elements, "DeadLetteringOnMessageExpiration", properties.DeadLetteringOnMessageExpiration);
+        AddDuration(elements, "DuplicateDetectionHistoryTimeWindow", properties.DuplicateDetectionHistoryTimeWindow);
+        if (properties.MaxDeliveryCount is { } maxDeliveryCount)
+        {
+            elements.Add(new XElement(ServiceBusNamespace + "MaxDeliveryCount", XmlConvert.ToString(maxDeliveryCount)));
+        }
+
+        if (!string.IsNullOrEmpty(properties.ForwardTo))
+        {
+            elements.Add(new XElement(ServiceBusNamespace + "ForwardTo", properties.ForwardTo));
+        }
+
+        if (!string.IsNullOrEmpty(properties.ForwardDeadLetteredMessagesTo))
+        {
+            elements.Add(new XElement(ServiceBusNamespace + "ForwardDeadLetteredMessagesTo", properties.ForwardDeadLetteredMessagesTo));
+        }
+
+        return new XElement(ServiceBusNamespace + "QueueDescription", elements).ToString(SaveOptions.DisableFormatting);
+    }
+
+    private static void AddDuration(List<XElement> elements, string name, TimeSpan? value)
+    {
+        if (value is { } duration)
+        {
+            elements.Add(new XElement(ServiceBusNamespace + name, XmlConvert.ToString(duration)));
+        }
+    }
+
+    private static void AddBoolean(List<XElement> elements, string name, bool? value)
+    {
+        if (value is { } boolean)
+        {
+            elements.Add(new XElement(ServiceBusNamespace + name, XmlConvert.ToString(boolean)));
+        }
+    }
 
     private static void AddParameters(SqliteCommand command, QueueMetadata queue)
     {

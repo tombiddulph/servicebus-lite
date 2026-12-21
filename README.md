@@ -13,7 +13,9 @@ dotnet run --project src/ServiceBusLite
 
 Connect with `Endpoint=sb://localhost;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;`. See [tested scenarios](docs/compatibility.md) and the [MVP backlog](../../issues/21) for the distinction between working features and targets.
 
-The `orders` queue is created on startup. Use the administration client with `Endpoint=sb://localhost:5300;` and the same credentials to create or delete additional queues. Set `SERVICEBUSLITE_METADATA_PATH` to a SQLite file in an existing directory to retain queue definitions across restarts. Queue settings currently round-trip as metadata. Messages remain in memory.
+With no configuration file, startup creates the `orders` queue. Set `SERVICEBUSLITE_CONFIG_PATH` to a file like [samples/Config.json](samples/Config.json) to declare queues. Startup validates the file and adds missing queues in one transaction. Existing definitions take precedence. Topic provisioning is still pending.
+
+Use the administration client with `Endpoint=sb://localhost:5300;` and the same credentials to create or delete queues. Set `SERVICEBUSLITE_METADATA_PATH` to a SQLite file in an existing directory to retain queue definitions across restarts. Queue settings currently round-trip as metadata. Messages remain in memory.
 
 `GET http://127.0.0.1:5300/health` returns `{"ready":true}` (200) when AMQP is listening and `{"ready":false}` (503) while the HTTP server is running without a ready AMQP listener.
 
