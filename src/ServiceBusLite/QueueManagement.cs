@@ -100,6 +100,8 @@ internal sealed class QueueManagement(MessageQueue queue) : IRequestProcessor
         {
             response["statusCode"] = 404;
             response["statusDescription"] = "The deferred message was not found.";
+            // The SDK distinguishes a missing message from a missing entity by this condition.
+            response["errorCondition"] = new Symbol("com.microsoft:message-not-found");
             return new Map { ["messages"] = new List<Map>() };
         }
 

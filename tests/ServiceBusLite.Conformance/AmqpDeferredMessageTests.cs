@@ -44,8 +44,9 @@ public sealed class AmqpDeferredMessageTests
         await using var client = CreateClient(port);
         await using var receiver = client.CreateReceiver("orders");
 
-        await Assert.ThrowsAsync<ServiceBusException>(() =>
+        var exception = await Assert.ThrowsAsync<ServiceBusException>(() =>
             receiver.ReceiveDeferredMessageAsync(long.MaxValue));
+        Assert.Equal(ServiceBusFailureReason.MessageNotFound, exception.Reason);
     }
 
     [Fact]
