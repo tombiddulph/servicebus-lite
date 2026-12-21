@@ -2,6 +2,8 @@ using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Sockets;
 using System.Threading.Channels;
+using Amqp;
+using Amqp.Sasl;
 using Azure.Messaging.ServiceBus;
 using Xunit;
 
@@ -49,6 +51,51 @@ public sealed class CompetingConsumerTests
 
         await firstReceiver.CompleteMessageAsync(redelivered, ct);
         Assert.Null(await secondReceiver.ReceiveMessageAsync(TimeSpan.FromSeconds(1), ct));
+    }
+
+    [Fact]
+    public async Task Stalled_receiver_with_exhausted_credit_does_not_block_another_client()
+    {
+        int port = GetFreeLoopbackPort();
+        using var host = new AmqpHost(port);
+        host.Start();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        CancellationToken ct = timeout.Token;
+        var wait = TimeSpan.FromSeconds(5);
+        await using var client = CreateClient(port);
+        await using var sender = client.CreateSender("orders");
+        await using var active = client.CreateReceiver("orders");
+        var factory = new ConnectionFactory { SASL = { Profile = SaslProfile.Anonymous } };
+        var connection = await factory.CreateAsync(new Address($"amqp://127.0.0.1:{port}"), ct);
+        try
+        {
+            var stalled = new ReceiverLink(new Session(connection), "stalled", "orders");
+            stalled.SetCredit(1, autoRestore: false);
+
+            await sender.SendMessageAsync(new ServiceBusMessage("held") { MessageId = "held" }, ct);
+            using var held = await stalled.ReceiveAsync(wait).WaitAsync(ct);
+            Assert.NotNull(held);
+            Assert.Equal("held", held.Properties.GetMessageId());
+
+            // Leave the delivery unsettled and the link open with no remaining credit.
+            string[] expected = ["next-1", "next-2", "next-3"];
+            foreach (string id in expected)
+                await sender.SendMessageAsync(new ServiceBusMessage(id) { MessageId = id }, ct);
+
+            foreach (string id in expected)
+            {
+                var received = await active.ReceiveMessageAsync(wait, ct);
+                Assert.NotNull(received);
+                Assert.Equal(id, received.MessageId);
+                await active.CompleteMessageAsync(received, ct);
+            }
+
+            stalled.Accept(held);
+        }
+        finally
+        {
+            await connection.CloseAsync(wait);
+        }
     }
 
     [Theory]
