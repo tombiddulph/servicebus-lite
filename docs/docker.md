@@ -35,8 +35,8 @@ docker run --rm \
   servicebus-lite:local
 ```
 
-The sample config seeds the `orders` queue with `MaxDeliveryCount` set to 3. Queue definitions
-and messages are in memory unless `SERVICEBUSLITE_METADATA_PATH` points to a SQLite file.
+The sample config seeds the `orders` queue with `MaxDeliveryCount` set to 3. SDK-created entities,
+rules, and messages are in memory unless `SERVICEBUSLITE_METADATA_PATH` points to a SQLite file.
 Persist it on a writable volume, e.g.
 `-v servicebus-lite-data:/data -e SERVICEBUSLITE_METADATA_PATH=/data/broker.db`.
 Use one running emulator per database, and mount the same configuration on restart to

@@ -12,7 +12,7 @@ public sealed class AmqpHost : IDisposable
     private readonly ContainerHost _host;
     private readonly QueueMetadataStore? _store;
     private readonly Broker.SqliteQueueStore? _messageStore;
-    private readonly object _queueSync = new();
+    private readonly object _queueSync;
     private readonly Dictionary<string, QueueEndpoint> _queues = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, TopicRuntime> _topics = new(StringComparer.OrdinalIgnoreCase);
     private Timer? _topicScheduler;
@@ -29,6 +29,7 @@ public sealed class AmqpHost : IDisposable
         var address = listenOnAllInterfaces ? "0.0.0.0" : "127.0.0.1";
         _host = new ContainerHost(new Address($"amqp://{address}:{port}"));
         _store = store;
+        _queueSync = store?.QueueSync ?? new object();
         _host.AddressResolver = (_, attach) => ResolveQueueAddress(attach);
         _messageStore = store?.DatabasePath is { } path ? new Broker.SqliteQueueStore(path) : null;
         if (store is null)
@@ -54,7 +55,7 @@ public sealed class AmqpHost : IDisposable
             store.Removed += RemoveQueue;
             store.RemoveLiveQueue = RemoveLiveQueue;
             store.TopicAdded += AddTopic;
-            store.TopicUpdated += UpdateTopic;
+            store.UpdateLiveTopic = UpdateTopic;
             store.TopicRemoved += RemoveTopic;
         }
         _host.RegisterLinkProcessor(new CbsLinkProcessor());
@@ -70,36 +71,27 @@ public sealed class AmqpHost : IDisposable
     internal void AddTopic(Broker.Configuration.TopicConfiguration topic)
     {
         lock (_queueSync)
-            RegisterTopic(topic, durable: true);
+            RegisterTopic(topic);
     }
 
     private void AddTopic(TopicMetadata topic)
     {
         lock (_queueSync)
-            RegisterTopic(topic.Configuration, topic.IsConfigurationOwned);
+            RegisterTopic(topic.Configuration);
     }
 
-    private void RegisterTopic(Broker.Configuration.TopicConfiguration topic, bool durable)
+    private void RegisterTopic(Broker.Configuration.TopicConfiguration topic)
     {
         var subscriptions = new Dictionary<string, Broker.MessageQueue>(StringComparer.OrdinalIgnoreCase);
         foreach (var sub in topic.Subscriptions)
         {
             var path = $"{topic.Name}/Subscriptions/{sub.Name}";
-            var ttl = sub.Properties.DefaultMessageTimeToLive;
-            if (topic.Properties.DefaultMessageTimeToLive is { } topicTtl && (ttl is null || topicTtl < ttl.Value))
-                ttl = topicTtl;
-            var queue = CreateQueue(path, new Broker.QueueOptions
-            {
-                DefaultTimeToLive = ttl,
-                MaxDeliveryCount = sub.Properties.MaxDeliveryCount ?? 10,
-                LockDuration = sub.Properties.LockDuration ?? TimeSpan.FromMinutes(1),
-                DeadLetterOnExpiration = sub.Properties.DeadLetteringOnMessageExpiration ?? false
-            });
+            var queue = CreateQueue(path, GetSubscriptionQueueOptions(topic, sub));
             subscriptions.Add(sub.Name, queue);
         }
 
-        var scheduled = new Broker.MessageQueue($"{topic.Name}/$scheduled", null, durable ? _messageStore : null, _queueSync);
-        var publisher = new TopicEndpoint(topic, subscriptions, scheduled);
+        var scheduled = CreateQueue($"{topic.Name}/$scheduled", options: null);
+        var publisher = new TopicEndpoint(topic, subscriptions, _queueSync, scheduled);
         var runtime = new TopicRuntime(topic, publisher, subscriptions, scheduled);
         var address = "/" + topic.Name.ToUpperInvariant();
         _topics.Add(topic.Name, runtime);
@@ -122,22 +114,61 @@ public sealed class AmqpHost : IDisposable
         }
     }
 
-    private void UpdateTopic(TopicMetadata topic)
+    private void UpdateTopic(TopicMetadata topic, Action commit)
     {
-        lock (_queueSync)
+        var existing = _topics[topic.Name];
+        var subscriptions = new Dictionary<string, Broker.MessageQueue>(StringComparer.OrdinalIgnoreCase);
+        var added = new List<Broker.MessageQueue>();
+        try
         {
-            if (!_topics.TryGetValue(topic.Name, out var existing))
+            foreach (var subscription in topic.Configuration.Subscriptions)
             {
-                RegisterTopic(topic.Configuration, topic.IsConfigurationOwned);
-                return;
+                if (existing.Subscriptions.TryGetValue(subscription.Name, out var queue))
+                {
+                    subscriptions.Add(subscription.Name, queue);
+                    continue;
+                }
+
+                queue = CreateQueue(
+                    $"{topic.Name}/Subscriptions/{subscription.Name}",
+                    GetSubscriptionQueueOptions(topic.Configuration, subscription),
+                    loadFromStore: false);
+                added.Add(queue);
+                RegisterQueue(queue, allowSend: false);
+                subscriptions.Add(subscription.Name, queue);
             }
 
-            var publisher = new TopicEndpoint(topic.Configuration, existing.Subscriptions, existing.Scheduled);
-            var address = "/" + topic.Name.ToUpperInvariant();
-            _host.UnregisterMessageProcessor(address);
-            _host.RegisterMessageProcessor(address, publisher);
-            _topics[topic.Name] = existing with { Configuration = topic.Configuration, Publisher = publisher };
+            existing.Publisher.UpdateConfiguration(topic.Configuration, subscriptions, commit);
         }
+        catch
+        {
+            foreach (var queue in added)
+                DeleteSubscriptionQueue(queue.Name);
+            throw;
+        }
+
+        foreach (var subscription in topic.Configuration.Subscriptions)
+            if (existing.Subscriptions.TryGetValue(subscription.Name, out var queue))
+                queue.UpdateOptions(GetSubscriptionQueueOptions(topic.Configuration, subscription));
+        foreach (var removed in existing.Subscriptions.Where(pair => !subscriptions.ContainsKey(pair.Key)))
+            DeleteSubscriptionQueue(removed.Value.Name);
+        _topics[topic.Name] = existing with { Configuration = topic.Configuration, Subscriptions = subscriptions };
+    }
+
+    private static Broker.QueueOptions GetSubscriptionQueueOptions(
+        Broker.Configuration.TopicConfiguration topic,
+        Broker.Configuration.SubscriptionConfiguration subscription)
+    {
+        var ttl = subscription.Properties.DefaultMessageTimeToLive;
+        if (topic.Properties.DefaultMessageTimeToLive is { } topicTtl && (ttl is null || topicTtl < ttl.Value))
+            ttl = topicTtl;
+        return new Broker.QueueOptions
+        {
+            DefaultTimeToLive = ttl,
+            MaxDeliveryCount = subscription.Properties.MaxDeliveryCount ?? 10,
+            LockDuration = subscription.Properties.LockDuration ?? TimeSpan.FromMinutes(1),
+            DeadLetterOnExpiration = subscription.Properties.DeadLetteringOnMessageExpiration ?? false
+        };
     }
 
     private void RemoveTopic(string name)
@@ -148,19 +179,31 @@ public sealed class AmqpHost : IDisposable
                 return;
 
             var address = "/" + name.ToUpperInvariant();
+            topic.Publisher.MarkDeleted();
             topic.Scheduled.Dispose();
             _host.UnregisterMessageProcessor(address);
             _host.UnregisterRequestProcessor(address + "/$MANAGEMENT");
             foreach (var queue in topic.Subscriptions.Values)
-                RemoveQueue(queue.Name);
+                DeleteSubscriptionQueue(queue.Name);
         }
+    }
+
+    private void DeleteSubscriptionQueue(string name)
+    {
+        if (_queues.TryGetValue(name, out var endpoint))
+        {
+            endpoint.Deleted = true;
+            endpoint.DeadLetters!.Deleted = true;
+            endpoint.Dispose();
+        }
+        RemoveQueue(name);
     }
 
     private void AddQueue(QueueMetadata metadata) =>
         RegisterQueue(CreateQueue(metadata.Name, GetQueueOptions(metadata)), allowSend: true);
 
-    private Broker.MessageQueue CreateQueue(string name, Broker.QueueOptions? options) =>
-        new(name, options, _messageStore, _queueSync);
+    private Broker.MessageQueue CreateQueue(string name, Broker.QueueOptions? options, bool loadFromStore = true) =>
+        new(name, options, _messageStore, _queueSync, loadFromStore);
 
     private bool RemoveLiveQueue(string name, Func<bool> commitDeletion) =>
         _queues.TryGetValue(name, out var endpoint) ? endpoint.DeleteEntity(commitDeletion) : commitDeletion();
@@ -289,7 +332,7 @@ public sealed class AmqpHost : IDisposable
             _store.Removed -= RemoveQueue;
             _store.RemoveLiveQueue = null;
             _store.TopicAdded -= AddTopic;
-            _store.TopicUpdated -= UpdateTopic;
+            _store.UpdateLiveTopic = null;
             _store.TopicRemoved -= RemoveTopic;
         }
         try

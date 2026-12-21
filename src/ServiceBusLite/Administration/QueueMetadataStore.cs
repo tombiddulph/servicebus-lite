@@ -14,7 +14,7 @@ public sealed class QueueMetadataStore : IDisposable
     private readonly object _gate = new();
     private readonly SqliteConnection _connection;
     internal string? DatabasePath { get; }
-    // shortcut: admin-created topic metadata is volatile until topic persistence is implemented.
+    internal object QueueSync { get; } = new();
     private readonly Dictionary<string, TopicMetadata> _topics = new(StringComparer.OrdinalIgnoreCase);
 
     internal event Action<QueueMetadata>? Added;
@@ -22,7 +22,7 @@ public sealed class QueueMetadataStore : IDisposable
     internal event Action<string>? Removed;
     internal Func<string, Func<bool>, bool>? RemoveLiveQueue { get; set; }
     internal event Action<TopicMetadata>? TopicAdded;
-    internal event Action<TopicMetadata>? TopicUpdated;
+    internal Action<TopicMetadata, Action>? UpdateLiveTopic { get; set; }
     internal event Action<string>? TopicRemoved;
 
     public QueueMetadataStore(string? databasePath = null)
@@ -48,6 +48,8 @@ public sealed class QueueMetadataStore : IDisposable
                 command.CommandText = "PRAGMA journal_mode=WAL;";
                 command.ExecuteNonQuery();
             }
+            command.CommandText = "PRAGMA busy_timeout=5000;";
+            command.ExecuteNonQuery();
 
             command.CommandText = """
                 CREATE TABLE IF NOT EXISTS queue_metadata (
@@ -55,10 +57,37 @@ public sealed class QueueMetadataStore : IDisposable
                     name TEXT NOT NULL,
                     description_xml TEXT NOT NULL
                 ) WITHOUT ROWID;
+
+                CREATE TABLE IF NOT EXISTS admin_topic_metadata (
+                    normalized_name TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    description_xml TEXT NOT NULL
+                ) WITHOUT ROWID;
+
+                CREATE TABLE IF NOT EXISTS admin_subscription_metadata (
+                    topic_key TEXT NOT NULL,
+                    normalized_name TEXT NOT NULL,
+                    name TEXT NOT NULL,
+                    description_xml TEXT NOT NULL,
+                    create_default_rule_when_empty INTEGER NOT NULL,
+                    ordinal INTEGER NOT NULL,
+                    PRIMARY KEY (topic_key, normalized_name)
+                ) WITHOUT ROWID;
+
+                CREATE TABLE IF NOT EXISTS admin_rule_metadata (
+                    topic_key TEXT NOT NULL,
+                    subscription_key TEXT NOT NULL,
+                    normalized_name TEXT NOT NULL,
+                    name TEXT NOT NULL,
+                    description_xml TEXT NOT NULL,
+                    ordinal INTEGER NOT NULL,
+                    PRIMARY KEY (topic_key, subscription_key, normalized_name)
+                ) WITHOUT ROWID;
                 """;
             command.ExecuteNonQuery();
             if (DatabasePath is not null)
                 Broker.SqliteQueueStore.EnsureSchema(_connection);
+            LoadAdminTopics();
         }
         catch
         {
@@ -244,77 +273,129 @@ public sealed class QueueMetadataStore : IDisposable
             return _topics.Values.OrderBy(topic => topic.Name, StringComparer.OrdinalIgnoreCase).ToArray();
     }
 
+    internal TopicMutationResult TryAddSubscription(string topicName, SubscriptionConfiguration subscription) =>
+        MutateAdminTopic(topicName, configuration =>
+        {
+            if (configuration.Subscriptions.Any(existing =>
+                string.Equals(existing.Name, subscription.Name, StringComparison.OrdinalIgnoreCase)))
+                return (TopicMutationResult.AlreadyExists, null);
+            return (TopicMutationResult.Success, configuration with
+            {
+                Subscriptions = [.. configuration.Subscriptions, subscription]
+            });
+        });
+
+    internal TopicMutationResult TryUpdateSubscription(string topicName, SubscriptionConfiguration subscription) =>
+        MutateAdminTopic(topicName, configuration =>
+        {
+            var index = IndexOf(configuration.Subscriptions, subscription.Name, item => item.Name);
+            if (index < 0)
+                return (TopicMutationResult.NotFound, null);
+            var existing = configuration.Subscriptions[index];
+            var updated = existing with { Properties = subscription.Properties };
+            return (TopicMutationResult.Success, configuration with
+            {
+                Subscriptions = Replace(configuration.Subscriptions, index, updated)
+            });
+        });
+
+    internal TopicMutationResult TryRemoveSubscription(string topicName, string subscriptionName) =>
+        MutateAdminTopic(topicName, configuration =>
+        {
+            var index = IndexOf(configuration.Subscriptions, subscriptionName, item => item.Name);
+            return index < 0
+                ? (TopicMutationResult.NotFound, null)
+                : (TopicMutationResult.Success, configuration with
+                {
+                    Subscriptions = configuration.Subscriptions.Where((_, itemIndex) => itemIndex != index).ToArray()
+                });
+        });
+
+    internal TopicMutationResult TryAddRule(string topicName, string subscriptionName, RuleConfiguration rule) =>
+        MutateAdminTopic(topicName, configuration => ChangeSubscription(configuration, subscriptionName, subscription =>
+        {
+            if (subscription.Rules.Any(existing =>
+                string.Equals(existing.Name, rule.Name, StringComparison.OrdinalIgnoreCase)))
+                return (TopicMutationResult.AlreadyExists, null);
+            return (TopicMutationResult.Success, subscription with { Rules = [.. subscription.Rules, rule] });
+        }));
+
+    internal TopicMutationResult TryUpdateRule(string topicName, string subscriptionName, RuleConfiguration rule) =>
+        MutateAdminTopic(topicName, configuration => ChangeSubscription(configuration, subscriptionName, subscription =>
+        {
+            var index = IndexOf(subscription.Rules, rule.Name, item => item.Name);
+            return index < 0
+                ? (TopicMutationResult.NotFound, null)
+                : (TopicMutationResult.Success, subscription with
+                {
+                    Rules = Replace(subscription.Rules, index, rule)
+                });
+        }));
+
+    internal TopicMutationResult TryRemoveRule(string topicName, string subscriptionName, string ruleName) =>
+        MutateAdminTopic(topicName, configuration => ChangeSubscription(configuration, subscriptionName, subscription =>
+        {
+            var rules = subscription.Rules.Where(rule =>
+                !string.Equals(rule.Name, ruleName, StringComparison.OrdinalIgnoreCase)).ToArray();
+            if (rules.Length == subscription.Rules.Count)
+                return (TopicMutationResult.NotFound, null);
+            return (TopicMutationResult.Success, subscription with
+            {
+                Rules = rules,
+                CreateDefaultRuleWhenEmpty = rules.Length == 0 ? false : subscription.CreateDefaultRuleWhenEmpty
+            });
+        }));
+
     internal TopicMutationResult TryAddTopic(TopicMetadata topic)
     {
         lock (_gate)
-        {
-            if (_topics.ContainsKey(topic.Name) || Get(topic.Name) is not null)
-                return TopicMutationResult.AlreadyExists;
-
-            _topics.Add(topic.Name, topic);
-            try
+            lock (QueueSync)
             {
+                if (_topics.ContainsKey(topic.Name) || Get(topic.Name) is not null)
+                    return TopicMutationResult.AlreadyExists;
+
+                using var transaction = BeginMetadataTransaction();
+                if (transaction is not null)
+                    SaveTopology(transaction, topic);
                 TopicAdded?.Invoke(topic);
-            }
-            catch
-            {
-                _topics.Remove(topic.Name);
-                TopicRemoved?.Invoke(topic.Name);
-                throw;
-            }
+                try
+                {
+                    transaction?.Commit();
+                }
+                catch
+                {
+                    TopicRemoved?.Invoke(topic.Name);
+                    throw;
+                }
 
-            return TopicMutationResult.Success;
-        }
+                _topics.Add(topic.Name, topic);
+                return TopicMutationResult.Success;
+            }
     }
 
-    internal TopicMutationResult TryUpdateTopic(TopicMetadata topic)
-    {
-        lock (_gate)
-        {
-            if (!_topics.TryGetValue(topic.Name, out var existing))
-                return TopicMutationResult.NotFound;
-            if (existing.IsConfigurationOwned)
-                return TopicMutationResult.ConfigurationOwned;
-
-            _topics[topic.Name] = topic;
-            try
-            {
-                TopicUpdated?.Invoke(topic);
-            }
-            catch
-            {
-                _topics[topic.Name] = existing;
-                TopicUpdated?.Invoke(existing);
-                throw;
-            }
-
-            return TopicMutationResult.Success;
-        }
-    }
+    internal TopicMutationResult TryUpdateTopic(TopicMetadata topic) =>
+        MutateAdminTopic(topic.Name, configuration => (TopicMutationResult.Success,
+            configuration with { Properties = topic.Configuration.Properties }), topic.DescriptionXml);
 
     internal TopicMutationResult TryRemoveTopic(string name)
     {
         lock (_gate)
-        {
-            if (!_topics.TryGetValue(name, out var existing))
-                return TopicMutationResult.NotFound;
-            if (existing.IsConfigurationOwned)
-                return TopicMutationResult.ConfigurationOwned;
-
-            _topics.Remove(name);
-            try
+            lock (QueueSync)
             {
+                if (!_topics.TryGetValue(name, out var existing))
+                    return TopicMutationResult.NotFound;
+                if (existing.IsConfigurationOwned)
+                    return TopicMutationResult.ConfigurationOwned;
+
+                using var transaction = BeginMetadataTransaction();
+                if (transaction is not null)
+                    DeleteTopology(transaction, existing);
+                transaction?.Commit();
+                _topics.Remove(name);
                 TopicRemoved?.Invoke(name);
-            }
-            catch
-            {
-                _topics.Add(name, existing);
-                TopicAdded?.Invoke(existing);
-                throw;
-            }
 
-            return TopicMutationResult.Success;
-        }
+                return TopicMutationResult.Success;
+            }
     }
 
     public bool TryUpdate(QueueMetadata queue)
@@ -440,4 +521,255 @@ public sealed class QueueMetadataStore : IDisposable
         command.Parameters.AddWithValue("$name", queue.Name);
         command.Parameters.AddWithValue("$description", queue.DescriptionXml);
     }
+
+    private void LoadAdminTopics()
+    {
+        var storedTopics = new List<(string Name, string Description)>();
+        using (var command = _connection.CreateCommand())
+        {
+            command.CommandText = "SELECT name, description_xml FROM admin_topic_metadata ORDER BY normalized_name;";
+            using var reader = command.ExecuteReader();
+            while (reader.Read())
+                storedTopics.Add((reader.GetString(0), reader.GetString(1)));
+        }
+
+        foreach (var (name, description) in storedTopics)
+        {
+            var topic = TopicMetadataOptionsMapper.FromDescription(name, XElement.Parse(description));
+            topic = topic with
+            {
+                Configuration = topic.Configuration with
+                {
+                    Subscriptions = LoadAdminSubscriptions(Normalize(name))
+                }
+            };
+            _topics.Add(name, topic);
+        }
+    }
+
+    private IReadOnlyList<SubscriptionConfiguration> LoadAdminSubscriptions(string topicKey)
+    {
+        var stored = new List<(string Name, string Description, bool CreateDefaultRuleWhenEmpty)>();
+        using (var command = _connection.CreateCommand())
+        {
+            command.CommandText = """
+                SELECT name, description_xml, create_default_rule_when_empty
+                FROM admin_subscription_metadata WHERE topic_key = $topic ORDER BY ordinal;
+                """;
+            command.Parameters.AddWithValue("$topic", topicKey);
+            using var reader = command.ExecuteReader();
+            while (reader.Read())
+                stored.Add((reader.GetString(0), reader.GetString(1), reader.GetInt64(2) != 0));
+        }
+
+        return stored.Select(subscription =>
+        {
+            var parsed = SubscriptionRuleXmlParser.ParseSubscription(subscription.Name, subscription.Description);
+            return parsed with
+            {
+                Rules = LoadAdminRules(topicKey, Normalize(subscription.Name)),
+                CreateDefaultRuleWhenEmpty = subscription.CreateDefaultRuleWhenEmpty
+            };
+        }).ToArray();
+    }
+
+    private IReadOnlyList<RuleConfiguration> LoadAdminRules(string topicKey, string subscriptionKey)
+    {
+        var stored = new List<string>();
+        using (var command = _connection.CreateCommand())
+        {
+            command.CommandText = """
+                SELECT description_xml FROM admin_rule_metadata
+                WHERE topic_key = $topic AND subscription_key = $subscription
+                ORDER BY ordinal;
+                """;
+            command.Parameters.AddWithValue("$topic", topicKey);
+            command.Parameters.AddWithValue("$subscription", subscriptionKey);
+            using var reader = command.ExecuteReader();
+            while (reader.Read())
+                stored.Add(reader.GetString(0));
+        }
+
+        return stored.Select(SubscriptionRuleXmlParser.ParseRule).ToArray();
+    }
+
+    private SqliteTransaction? BeginMetadataTransaction() =>
+        DatabasePath is null ? null : _connection.BeginTransaction();
+
+    private static void SaveTopology(SqliteTransaction transaction, TopicMetadata topic)
+    {
+        var topicKey = Normalize(topic.Name);
+        using (var saveTopic = transaction.Connection!.CreateCommand())
+        {
+            saveTopic.Transaction = transaction;
+            saveTopic.CommandText = """
+                INSERT INTO admin_topic_metadata (normalized_name, name, description_xml)
+                VALUES ($key, $name, $description)
+                ON CONFLICT(normalized_name) DO UPDATE SET
+                    name = excluded.name, description_xml = excluded.description_xml;
+                """;
+            saveTopic.Parameters.AddWithValue("$key", topicKey);
+            saveTopic.Parameters.AddWithValue("$name", topic.Name);
+            saveTopic.Parameters.AddWithValue("$description", topic.DescriptionXml);
+            saveTopic.ExecuteNonQuery();
+        }
+
+        using (var clearChildren = transaction.Connection!.CreateCommand())
+        {
+            clearChildren.Transaction = transaction;
+            clearChildren.CommandText = """
+                DELETE FROM admin_rule_metadata WHERE topic_key = $topic;
+                DELETE FROM admin_subscription_metadata WHERE topic_key = $topic;
+                """;
+            clearChildren.Parameters.AddWithValue("$topic", topicKey);
+            clearChildren.ExecuteNonQuery();
+        }
+
+        for (var subscriptionIndex = 0; subscriptionIndex < topic.Configuration.Subscriptions.Count; subscriptionIndex++)
+        {
+            var subscription = topic.Configuration.Subscriptions[subscriptionIndex];
+            var subscriptionKey = Normalize(subscription.Name);
+            using (var saveSubscription = transaction.Connection!.CreateCommand())
+            {
+                saveSubscription.Transaction = transaction;
+                saveSubscription.CommandText = """
+                    INSERT INTO admin_subscription_metadata (
+                        topic_key, normalized_name, name, description_xml, create_default_rule_when_empty, ordinal)
+                    VALUES ($topic, $key, $name, $description, $default, $ordinal);
+                    """;
+                saveSubscription.Parameters.AddWithValue("$topic", topicKey);
+                saveSubscription.Parameters.AddWithValue("$key", subscriptionKey);
+                saveSubscription.Parameters.AddWithValue("$name", subscription.Name);
+                saveSubscription.Parameters.AddWithValue("$description", SubscriptionRuleAdministration.SerializeSubscription(subscription));
+                saveSubscription.Parameters.AddWithValue("$default", subscription.CreateDefaultRuleWhenEmpty ? 1 : 0);
+                saveSubscription.Parameters.AddWithValue("$ordinal", subscriptionIndex);
+                saveSubscription.ExecuteNonQuery();
+            }
+
+            for (var ruleIndex = 0; ruleIndex < subscription.Rules.Count; ruleIndex++)
+            {
+                var rule = subscription.Rules[ruleIndex];
+                using var saveRule = transaction.Connection!.CreateCommand();
+                saveRule.Transaction = transaction;
+                saveRule.CommandText = """
+                    INSERT INTO admin_rule_metadata (
+                        topic_key, subscription_key, normalized_name, name, description_xml, ordinal)
+                    VALUES ($topic, $subscription, $key, $name, $description, $ordinal);
+                    """;
+                saveRule.Parameters.AddWithValue("$topic", topicKey);
+                saveRule.Parameters.AddWithValue("$subscription", subscriptionKey);
+                saveRule.Parameters.AddWithValue("$key", Normalize(rule.Name));
+                saveRule.Parameters.AddWithValue("$name", rule.Name);
+                saveRule.Parameters.AddWithValue("$description", SubscriptionRuleAdministration.SerializeRule(rule));
+                saveRule.Parameters.AddWithValue("$ordinal", ruleIndex);
+                saveRule.ExecuteNonQuery();
+            }
+        }
+    }
+
+    private static void DeleteTopology(SqliteTransaction transaction, TopicMetadata topic)
+    {
+        var key = Normalize(topic.Name);
+        var scheduledKey = key + "/$SCHEDULED";
+        Broker.SqliteQueueStore.DeleteAll(transaction, scheduledKey, scheduledKey + "/$DEADLETTERQUEUE");
+        foreach (var subscription in topic.Configuration.Subscriptions)
+            DeleteSubscriptionQueueRows(transaction, topic.Name, subscription.Name);
+
+        using var command = transaction.Connection!.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = """
+            DELETE FROM admin_rule_metadata WHERE topic_key = $topic;
+            DELETE FROM admin_subscription_metadata WHERE topic_key = $topic;
+            DELETE FROM admin_topic_metadata WHERE normalized_name = $topic;
+            """;
+        command.Parameters.AddWithValue("$topic", key);
+        command.ExecuteNonQuery();
+    }
+
+    private static void DeleteSubscriptionQueueRows(SqliteTransaction transaction, string topicName, string subscriptionName)
+    {
+        var queueKey = Normalize($"{topicName}/Subscriptions/{subscriptionName}");
+        Broker.SqliteQueueStore.DeleteAll(transaction, queueKey, queueKey + "/$DEADLETTERQUEUE");
+    }
+
+    private static void DeleteChangedSubscriptionRows(
+        SqliteTransaction transaction,
+        TopicMetadata existing,
+        TopicMetadata updated)
+    {
+        var before = existing.Configuration.Subscriptions
+            .Select(subscription => subscription.Name)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var after = updated.Configuration.Subscriptions
+            .Select(subscription => subscription.Name)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var name in before.Where(name => !after.Contains(name))
+            .Concat(after.Where(name => !before.Contains(name))))
+            DeleteSubscriptionQueueRows(transaction, existing.Name, name);
+    }
+
+    private TopicMutationResult MutateAdminTopic(
+        string topicName,
+        Func<TopicConfiguration, (TopicMutationResult Result, TopicConfiguration? Configuration)> change,
+        string? descriptionXml = null)
+    {
+        lock (_gate)
+            lock (QueueSync)
+            {
+                if (!_topics.TryGetValue(topicName, out var existing))
+                    return TopicMutationResult.NotFound;
+                if (existing.IsConfigurationOwned)
+                    return TopicMutationResult.ConfigurationOwned;
+
+                var (result, configuration) = change(existing.Configuration);
+                if (result != TopicMutationResult.Success)
+                    return result;
+
+                var updated = existing with
+                {
+                    Configuration = configuration!,
+                    DescriptionXml = descriptionXml ?? existing.DescriptionXml
+                };
+                using var transaction = BeginMetadataTransaction();
+                if (transaction is not null)
+                {
+                    SaveTopology(transaction, updated);
+                    DeleteChangedSubscriptionRows(transaction, existing, updated);
+                }
+
+                if (UpdateLiveTopic is { } update)
+                    update(updated, Commit);
+                else
+                    Commit();
+                _topics[topicName] = updated;
+                return TopicMutationResult.Success;
+
+                void Commit() => transaction?.Commit();
+            }
+    }
+
+    private static (TopicMutationResult Result, TopicConfiguration? Configuration) ChangeSubscription(
+        TopicConfiguration configuration,
+        string name,
+        Func<SubscriptionConfiguration, (TopicMutationResult Result, SubscriptionConfiguration? Subscription)> change)
+    {
+        var index = IndexOf(configuration.Subscriptions, name, item => item.Name);
+        if (index < 0)
+            return (TopicMutationResult.NotFound, null);
+        var (result, subscription) = change(configuration.Subscriptions[index]);
+        return result != TopicMutationResult.Success
+            ? (result, null)
+            : (result, configuration with { Subscriptions = Replace(configuration.Subscriptions, index, subscription!) });
+    }
+
+    private static int IndexOf<T>(IReadOnlyList<T> items, string name, Func<T, string> getName)
+    {
+        for (var index = 0; index < items.Count; index++)
+            if (string.Equals(getName(items[index]), name, StringComparison.OrdinalIgnoreCase))
+                return index;
+        return -1;
+    }
+
+    private static IReadOnlyList<T> Replace<T>(IReadOnlyList<T> items, int index, T value) =>
+        items.Select((item, itemIndex) => itemIndex == index ? value : item).ToArray();
 }

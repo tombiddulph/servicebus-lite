@@ -106,7 +106,7 @@ internal static class TopicAdministration
             }
 
             var updating = context.Request.Headers.ContainsKey("If-Match");
-            var topic = TopicMetadataOptionsMapper.FromDescription(name, descriptions[0], topics.GetTopic(name));
+            var topic = TopicMetadataOptionsMapper.FromDescription(name, descriptions[0]);
             TopicMutationResult result = updating ? topics.TryUpdateTopic(topic) : topics.TryAddTopic(topic);
             if (result != TopicMutationResult.Success)
             {

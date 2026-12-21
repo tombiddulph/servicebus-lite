@@ -1,0 +1,365 @@
+using System.Globalization;
+using System.Text;
+using System.Text.Json;
+using System.Xml;
+using System.Xml.Linq;
+using Microsoft.AspNetCore.Http;
+using ServiceBusLite.Broker.Configuration;
+
+namespace ServiceBusLite.Administration;
+
+internal static class SubscriptionRuleAdministration
+{
+    private const string AtomNamespace = "http://www.w3.org/2005/Atom";
+    private const string ServiceBusNamespace = "http://schemas.microsoft.com/netservices/2010/10/servicebus/connect";
+    private const string XmlSchemaNamespace = "http://www.w3.org/2001/XMLSchema";
+    private static readonly XNamespace Atom = AtomNamespace;
+    private static readonly XNamespace ServiceBus = ServiceBusNamespace;
+    private static readonly XNamespace Xsi = "http://www.w3.org/2001/XMLSchema-instance";
+    private static readonly XNamespace Xsd = XmlSchemaNamespace;
+
+    public static async Task<bool> TryHandleAsync(HttpContext context, QueueMetadataStore store)
+    {
+        var path = context.Request.Path.Value?.Trim('/');
+        if (string.IsNullOrWhiteSpace(path))
+            return false;
+
+        var parts = path.Split('/');
+        if (parts.Length is < 2 or > 5 || !parts[1].Equals("Subscriptions", StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        var topic = store.GetTopic(parts[0]);
+        if (parts.Length == 2)
+        {
+            if (context.Request.Method != HttpMethods.Get)
+            {
+                context.Response.StatusCode = StatusCodes.Status405MethodNotAllowed;
+                return true;
+            }
+
+            if (topic is null)
+                context.Response.StatusCode = StatusCodes.Status404NotFound;
+            else
+                await WriteFeedAsync(context, topic.Configuration.Subscriptions, SubscriptionEntry, GetSkip(context), GetTop(context));
+            return true;
+        }
+
+        if (topic is null)
+        {
+            context.Response.StatusCode = StatusCodes.Status404NotFound;
+            return true;
+        }
+
+        var subscriptionName = parts[2];
+        if (parts.Length == 3)
+        {
+            await HandleSubscriptionAsync(context, store, topic, subscriptionName);
+            return true;
+        }
+
+        if (parts.Length == 4 && parts[3].Equals("Rules", StringComparison.OrdinalIgnoreCase))
+        {
+            if (context.Request.Method != HttpMethods.Get)
+            {
+                context.Response.StatusCode = StatusCodes.Status405MethodNotAllowed;
+                return true;
+            }
+
+            var subscription = Find(topic.Configuration.Subscriptions, subscriptionName);
+            if (subscription is null)
+                context.Response.StatusCode = StatusCodes.Status404NotFound;
+            else
+                await WriteFeedAsync(context, subscription.Rules, RuleEntry, GetSkip(context), GetTop(context));
+            return true;
+        }
+
+        if (parts.Length == 5 && parts[3].Equals("Rules", StringComparison.OrdinalIgnoreCase))
+        {
+            await HandleRuleAsync(context, store, topic, subscriptionName, parts[4]);
+            return true;
+        }
+
+        return false;
+    }
+
+    private static async Task HandleSubscriptionAsync(
+        HttpContext context,
+        QueueMetadataStore store,
+        TopicMetadata topic,
+        string name)
+    {
+        var subscription = Find(topic.Configuration.Subscriptions, name);
+        switch (context.Request.Method)
+        {
+            case "GET" when subscription is not null:
+                await WriteEntryAsync(context, SubscriptionEntry(subscription));
+                return;
+            case "DELETE" when subscription is not null:
+                context.Response.StatusCode = MutationStatus(store.TryRemoveSubscription(topic.Name, name));
+                return;
+            case "PUT":
+                try
+                {
+                    var parsed = SubscriptionRuleXmlParser.ParseSubscription(name, await ReadBodyAsync(context));
+                    var updating = context.Request.Headers.ContainsKey("If-Match");
+                    var result = updating
+                        ? store.TryUpdateSubscription(topic.Name, parsed)
+                        : store.TryAddSubscription(topic.Name, parsed);
+                    if (result != TopicMutationResult.Success)
+                    {
+                        context.Response.StatusCode = MutationStatus(result);
+                        return;
+                    }
+
+                    var current = store.GetTopic(topic.Name);
+                    var updated = current is null ? parsed : Find(current.Configuration.Subscriptions, name) ?? parsed;
+                    await WriteEntryAsync(context, SubscriptionEntry(updated));
+                }
+                catch (Exception ex) when (IsBadRequest(ex))
+                {
+                    context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                }
+                return;
+            default:
+                context.Response.StatusCode = StatusCodes.Status404NotFound;
+                return;
+        }
+    }
+
+    private static async Task HandleRuleAsync(
+        HttpContext context,
+        QueueMetadataStore store,
+        TopicMetadata topic,
+        string subscriptionName,
+        string ruleName)
+    {
+        var subscription = Find(topic.Configuration.Subscriptions, subscriptionName);
+        if (subscription is null)
+        {
+            context.Response.StatusCode = StatusCodes.Status404NotFound;
+            return;
+        }
+
+        var existing = Find(subscription.Rules, ruleName);
+        switch (context.Request.Method)
+        {
+            case "GET" when existing is not null:
+                await WriteEntryAsync(context, RuleEntry(existing));
+                return;
+            case "DELETE" when existing is not null:
+                context.Response.StatusCode = MutationStatus(
+                    store.TryRemoveRule(topic.Name, subscriptionName, ruleName));
+                return;
+            case "PUT":
+                try
+                {
+                    var parsed = SubscriptionRuleXmlParser.ParseRule(await ReadBodyAsync(context));
+                    if (!parsed.Name.Equals(ruleName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                        return;
+                    }
+
+                    var updating = context.Request.Headers.ContainsKey("If-Match");
+                    var result = updating
+                        ? store.TryUpdateRule(topic.Name, subscriptionName, parsed)
+                        : store.TryAddRule(topic.Name, subscriptionName, parsed);
+                    if (result != TopicMutationResult.Success)
+                    {
+                        context.Response.StatusCode = MutationStatus(result);
+                        return;
+                    }
+
+                    await WriteEntryAsync(context, RuleEntry(parsed));
+                }
+                catch (Exception ex) when (IsBadRequest(ex))
+                {
+                    context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                }
+                return;
+            default:
+                context.Response.StatusCode = StatusCodes.Status404NotFound;
+                return;
+        }
+    }
+
+    private static bool IsBadRequest(Exception exception) =>
+        exception is XmlException or FormatException or OverflowException or ArgumentException or InvalidOperationException or NotSupportedException;
+
+    private static int MutationStatus(TopicMutationResult result) => result switch
+    {
+        TopicMutationResult.Success => StatusCodes.Status204NoContent,
+        TopicMutationResult.AlreadyExists or TopicMutationResult.ConfigurationOwned => StatusCodes.Status409Conflict,
+        _ => StatusCodes.Status404NotFound
+    };
+
+    private static async Task<string> ReadBodyAsync(HttpContext context)
+    {
+        using var reader = new StreamReader(context.Request.Body, Encoding.UTF8, detectEncodingFromByteOrderMarks: true, leaveOpen: true);
+        return await reader.ReadToEndAsync(context.RequestAborted);
+    }
+
+    private static int GetSkip(HttpContext context) =>
+        int.TryParse(context.Request.Query["$skip"], NumberStyles.None, CultureInfo.InvariantCulture, out var skip)
+            ? skip
+            : 0;
+
+    private static int GetTop(HttpContext context) =>
+        int.TryParse(context.Request.Query["$top"], NumberStyles.None, CultureInfo.InvariantCulture, out var top)
+            ? top
+            : 100;
+
+    private static async Task WriteFeedAsync<T>(
+        HttpContext context,
+        IEnumerable<T> items,
+        Func<T, XElement> entry,
+        int skip,
+        int top)
+    {
+        var feed = new XElement(Atom + "feed",
+            new XElement(Atom + "title", "Service Bus entities"),
+            new XElement(Atom + "id", "urn:servicebuslite:" + Uri.EscapeDataString(context.Request.Path.Value ?? "")),
+            new XElement(Atom + "updated", XmlConvert.ToString(DateTime.UtcNow, XmlDateTimeSerializationMode.Utc)),
+            items.Skip(skip).Take(top).Select(entry));
+        context.Response.ContentType = "application/atom+xml;type=feed;charset=utf-8";
+        await context.Response.WriteAsync(new XDocument(feed).ToString(SaveOptions.DisableFormatting), context.RequestAborted);
+    }
+
+    private static Task WriteEntryAsync(HttpContext context, XElement entry)
+    {
+        context.Response.ContentType = "application/atom+xml;type=entry;charset=utf-8";
+        return context.Response.WriteAsync(entry.ToString(SaveOptions.DisableFormatting), context.RequestAborted);
+    }
+
+    private static XElement SubscriptionEntry(SubscriptionConfiguration subscription) =>
+        Entry(subscription.Name, SubscriptionDescription(subscription));
+
+    private static XElement RuleEntry(RuleConfiguration rule) =>
+        Entry(rule.Name, RuleDescription(rule));
+
+    internal static string SerializeSubscription(SubscriptionConfiguration subscription) =>
+        SubscriptionEntry(subscription).ToString(SaveOptions.DisableFormatting);
+
+    internal static string SerializeRule(RuleConfiguration rule) =>
+        RuleEntry(rule).ToString(SaveOptions.DisableFormatting);
+
+    private static XElement Entry(string title, XElement description) =>
+        new(Atom + "entry",
+            new XElement(Atom + "title", title),
+            new XElement(Atom + "content", new XAttribute("type", "application/xml"), description));
+
+    private static XElement SubscriptionDescription(SubscriptionConfiguration subscription)
+    {
+        var properties = subscription.Properties;
+        var description = new XElement(ServiceBus + "SubscriptionDescription",
+            Duration("LockDuration", properties.LockDuration),
+            Duration("DefaultMessageTimeToLive", properties.DefaultMessageTimeToLive),
+            Boolean("DeadLetteringOnMessageExpiration", properties.DeadLetteringOnMessageExpiration),
+            Integer("MaxDeliveryCount", properties.MaxDeliveryCount),
+            Boolean("RequiresSession", properties.RequiresSession));
+        if (properties.ForwardTo is not null)
+            description.Add(new XElement(ServiceBus + "ForwardTo", properties.ForwardTo));
+        if (properties.ForwardDeadLetteredMessagesTo is not null)
+            description.Add(new XElement(ServiceBus + "ForwardDeadLetteredMessagesTo", properties.ForwardDeadLetteredMessagesTo));
+        if (subscription.Rules.FirstOrDefault(rule => rule.Name.Equals("$Default", StringComparison.OrdinalIgnoreCase)) is { } defaultRule)
+        {
+            var defaultDescription = RuleDescription(defaultRule);
+            defaultDescription.Name = ServiceBus + "DefaultRuleDescription";
+            description.Add(defaultDescription);
+        }
+        return description;
+    }
+
+    private static XElement RuleDescription(RuleConfiguration rule)
+    {
+        XElement filter;
+        XElement? action = null;
+        switch (rule.Filter)
+        {
+            case SqlRuleFilter sql:
+                var filterType = (rule.ActionExpression, sql.Expression) switch
+                {
+                    (null, "1=1") => "TrueFilter",
+                    (null, "1=0") => "FalseFilter",
+                    _ => "SqlFilter"
+                };
+                filter = new XElement(ServiceBus + "Filter",
+                    new XAttribute(Xsi + "type", filterType),
+                    new XElement(ServiceBus + "SqlExpression", sql.Expression));
+                if (rule.ActionExpression is { } expression)
+                    action = new XElement(ServiceBus + "Action",
+                        new XAttribute(Xsi + "type", "SqlRuleAction"),
+                        new XElement(ServiceBus + "SqlExpression", expression));
+                break;
+            case CorrelationRuleFilter correlation:
+                filter = CorrelationFilter(correlation);
+                break;
+            default:
+                throw new NotSupportedException($"Rule filter '{rule.Filter.GetType().Name}' cannot be represented as Service Bus XML.");
+        }
+
+        var description = new XElement(ServiceBus + "RuleDescription",
+            new XElement(ServiceBus + "Name", rule.Name),
+            filter);
+        if (action is not null)
+            description.Add(action);
+        return description;
+    }
+
+    private static XElement CorrelationFilter(CorrelationRuleFilter filter)
+    {
+        var element = new XElement(ServiceBus + "Filter",
+            new XAttribute(Xsi + "type", "CorrelationFilter"));
+        Add(element, "CorrelationId", filter.CorrelationId);
+        Add(element, "ContentType", filter.ContentType);
+        Add(element, "Label", filter.Label);
+        Add(element, "MessageId", filter.MessageId);
+        Add(element, "ReplyTo", filter.ReplyTo);
+        Add(element, "ReplyToSessionId", filter.ReplyToSessionId);
+        Add(element, "SessionId", filter.SessionId);
+        Add(element, "To", filter.To);
+        if (filter.Properties.Count > 0)
+            element.Add(new XElement(ServiceBus + "Properties", filter.Properties.Select(pair =>
+                new XElement(ServiceBus + "KeyValueOfstringanyType",
+                    new XElement(ServiceBus + "Key", pair.Key),
+                    ScalarElement(pair.Value)))));
+        return element;
+    }
+
+    private static XElement ScalarElement(JsonElement value)
+    {
+        var (type, text) = value.ValueKind switch
+        {
+            JsonValueKind.String => ("string", value.GetString()!),
+            JsonValueKind.True => ("boolean", XmlConvert.ToString(true)),
+            JsonValueKind.False => ("boolean", XmlConvert.ToString(false)),
+            JsonValueKind.Number when value.TryGetInt64(out var number) => ("long", XmlConvert.ToString(number)),
+            JsonValueKind.Number when value.TryGetDecimal(out var number) => ("decimal", XmlConvert.ToString(number)),
+            JsonValueKind.Number => ("double", XmlConvert.ToString(value.GetDouble())),
+            _ => throw new NotSupportedException($"Correlation property kind '{value.ValueKind}' cannot be represented as Service Bus XML.")
+        };
+        return new XElement(ServiceBus + "Value", new XAttribute(Xsi + "type", "xsd:" + type),
+            new XAttribute(XNamespace.Xmlns + "xsd", Xsd), text);
+    }
+
+    private static void Add(XElement parent, string name, string? value)
+    {
+        if (value is not null)
+            parent.Add(new XElement(ServiceBus + name, value));
+    }
+
+    private static XElement? Duration(string name, TimeSpan? value) =>
+        value is { } duration ? new XElement(ServiceBus + name, XmlConvert.ToString(duration)) : null;
+
+    private static XElement? Boolean(string name, bool? value) =>
+        value is { } boolean ? new XElement(ServiceBus + name, XmlConvert.ToString(boolean)) : null;
+
+    private static XElement? Integer(string name, int? value) =>
+        value is { } integer ? new XElement(ServiceBus + name, XmlConvert.ToString(integer)) : null;
+
+    private static SubscriptionConfiguration? Find(IReadOnlyList<SubscriptionConfiguration> subscriptions, string name) =>
+        subscriptions.FirstOrDefault(subscription => subscription.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+
+    private static RuleConfiguration? Find(IReadOnlyList<RuleConfiguration> rules, string name) =>
+        rules.FirstOrDefault(rule => rule.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+}

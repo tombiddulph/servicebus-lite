@@ -12,32 +12,65 @@ using BrokerMessage = ServiceBusLite.Broker.Message;
 
 public sealed class TopicEndpoint : IMessageProcessor
 {
-    private readonly IReadOnlyList<(MessageQueue Queue, SubscriptionRouter Router)> _subscriptions;
+    private IReadOnlyList<(MessageQueue Queue, SubscriptionRouter Router)> _subscriptions;
     private readonly MessageQueue? _scheduled;
+    private readonly object _sync;
+    private bool _deleted;
 
     public int Credit => 100;
 
     public TopicEndpoint(
         TopicConfiguration config,
         IReadOnlyDictionary<string, MessageQueue> subscriptions)
-        : this(config, subscriptions, null)
+        : this(config, subscriptions, new object(), null)
     {
     }
 
     internal TopicEndpoint(
         TopicConfiguration config,
         IReadOnlyDictionary<string, MessageQueue> subscriptions,
+        object sync,
         MessageQueue? scheduled)
     {
         ArgumentNullException.ThrowIfNull(config);
         ArgumentNullException.ThrowIfNull(subscriptions);
         _scheduled = scheduled;
+        _sync = sync;
+        _subscriptions = BuildSubscriptions(config, subscriptions);
+    }
 
+    internal void UpdateConfiguration(
+        TopicConfiguration config,
+        IReadOnlyDictionary<string, MessageQueue> subscriptions,
+        Action commit)
+    {
+        var routes = BuildSubscriptions(config, subscriptions);
+        lock (_sync)
+        {
+            // Keep the old routes and queues usable if the metadata transaction fails.
+            commit();
+            _subscriptions = routes;
+        }
+    }
+
+    internal void MarkDeleted()
+    {
+        lock (_sync)
+        {
+            _deleted = true;
+            _subscriptions = [];
+        }
+    }
+
+    private static IReadOnlyList<(MessageQueue Queue, SubscriptionRouter Router)> BuildSubscriptions(
+        TopicConfiguration config,
+        IReadOnlyDictionary<string, MessageQueue> subscriptions)
+    {
         var queues = subscriptions.ToDictionary(
             pair => pair.Key,
             pair => pair.Value,
             StringComparer.OrdinalIgnoreCase);
-        _subscriptions = config.Subscriptions.Select(subscription =>
+        return config.Subscriptions.Select(subscription =>
         {
             if (!queues.TryGetValue(subscription.Name, out var queue))
                 throw new ArgumentException($"No queue was supplied for subscription '{subscription.Name}'.", nameof(subscriptions));
@@ -47,41 +80,50 @@ public sealed class TopicEndpoint : IMessageProcessor
 
     public void Process(MessageContext messageContext)
     {
-        using var operation = Telemetry.StartOperation("publish");
-        if (messageContext.Message.Encode().Length > 256 * 1024)
+        lock (_sync)
         {
-            messageContext.Complete(new Error("amqp:link:message-size-exceeded"));
-            return;
-        }
-        try
-        {
-            var prepared = new List<(MessageQueue Queue, BrokerMessage Message, DateTimeOffset? ScheduledFor)>();
-            foreach (var message in BatchDecoder.Decode(messageContext.Message))
+            if (_deleted)
             {
-                if (_scheduled is not null && AmqpHost.ScheduledEnqueueTime(message) is { } due)
-                {
-                    ReadProperties(message);
-                    prepared.Add((_scheduled, new BrokerMessage { Payload = Encode(message) }, due));
-                }
-                else
-                {
-                    PrepareRoutes(message, prepared);
-                }
+                messageContext.Complete(new Error(ErrorCode.NotFound));
+                return;
             }
-            MessageQueue.EnqueueBatch(prepared);
+
+            using var operation = Telemetry.StartOperation("publish");
+            if (messageContext.Message.Encode().Length > 256 * 1024)
+            {
+                messageContext.Complete(new Error("amqp:link:message-size-exceeded"));
+                return;
+            }
+            try
+            {
+                var prepared = new List<(MessageQueue Queue, BrokerMessage Message, DateTimeOffset? ScheduledFor)>();
+                foreach (var message in BatchDecoder.Decode(messageContext.Message))
+                {
+                    if (_scheduled is not null && AmqpHost.ScheduledEnqueueTime(message) is { } due)
+                    {
+                        ReadProperties(message);
+                        prepared.Add((_scheduled, new BrokerMessage { Payload = Encode(message) }, due));
+                    }
+                    else
+                    {
+                        PrepareRoutes(message, prepared);
+                    }
+                }
+                MessageQueue.EnqueueBatch(prepared);
+            }
+            catch (Microsoft.Data.Sqlite.SqliteException)
+            {
+                messageContext.Complete(new Error(ErrorCode.InternalError) { Description = "Message storage failed." });
+                return;
+            }
+            catch (Exception ex) when (ex is InvalidDataException or AmqpException or ArgumentException or InvalidOperationException or InvalidCastException)
+            {
+                messageContext.Complete(new Error(ErrorCode.InvalidField));
+                return;
+            }
+            messageContext.Complete();
+            operation?.Succeed();
         }
-        catch (Microsoft.Data.Sqlite.SqliteException)
-        {
-            messageContext.Complete(new Error(ErrorCode.InternalError) { Description = "Message storage failed." });
-            return;
-        }
-        catch (Exception ex) when (ex is InvalidDataException or AmqpException or ArgumentException or InvalidOperationException or InvalidCastException)
-        {
-            messageContext.Complete(new Error(ErrorCode.InvalidField));
-            return;
-        }
-        messageContext.Complete();
-        operation?.Succeed();
     }
 
     internal void PublishDue() => _scheduled?.PublishDue(pending =>
@@ -95,9 +137,15 @@ public sealed class TopicEndpoint : IMessageProcessor
 
     internal void ProcessMessage(AmqpMessage message)
     {
-        var prepared = new List<(MessageQueue Queue, BrokerMessage Message, DateTimeOffset? ScheduledFor)>();
-        PrepareRoutes(message, prepared);
-        MessageQueue.EnqueueBatch(prepared);
+        lock (_sync)
+        {
+            if (_deleted)
+                throw new AmqpException(ErrorCode.NotFound, "Topic has been deleted.");
+
+            var prepared = new List<(MessageQueue Queue, BrokerMessage Message, DateTimeOffset? ScheduledFor)>();
+            PrepareRoutes(message, prepared);
+            MessageQueue.EnqueueBatch(prepared);
+        }
     }
 
     private void PrepareRoutes(AmqpMessage message, List<(MessageQueue Queue, BrokerMessage Message, DateTimeOffset? ScheduledFor)> prepared)

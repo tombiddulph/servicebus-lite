@@ -14,7 +14,7 @@ public sealed class SubscriptionRouter
         ArgumentNullException.ThrowIfNull(subscription);
 
         var router = new SubscriptionRouter();
-        if (subscription.Rules.Count > 0)
+        if (subscription.Rules.Count > 0 || !subscription.CreateDefaultRuleWhenEmpty)
             router.RemoveRule(Rule.DefaultName);
 
         foreach (RuleConfiguration configuredRule in subscription.Rules)

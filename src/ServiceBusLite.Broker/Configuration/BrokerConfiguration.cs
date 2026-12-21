@@ -30,7 +30,11 @@ public sealed record TopicProperties(
     TimeSpan? DuplicateDetectionHistoryTimeWindow,
     bool? RequiresDuplicateDetection);
 
-public sealed record SubscriptionConfiguration(string Name, SubscriptionProperties Properties, IReadOnlyList<RuleConfiguration> Rules);
+public sealed record SubscriptionConfiguration(
+    string Name,
+    SubscriptionProperties Properties,
+    IReadOnlyList<RuleConfiguration> Rules,
+    bool CreateDefaultRuleWhenEmpty = true);
 
 public sealed record SubscriptionProperties(
     bool? DeadLetteringOnMessageExpiration,

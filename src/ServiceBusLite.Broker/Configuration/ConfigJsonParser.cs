@@ -112,6 +112,12 @@ public static class ConfigJsonParser
         return new TopicConfiguration(name, topicProperties, subscriptions);
     }
 
+    internal static SubscriptionConfiguration ParseSubscriptionElement(JsonElement element) =>
+        ParseSubscription(element, "$.Subscription");
+
+    internal static RuleConfiguration ParseRuleElement(JsonElement element) =>
+        ParseRule(element, "$.Rule");
+
     private static SubscriptionConfiguration ParseSubscription(JsonElement element, string path)
     {
         var obj = Object(element, path);

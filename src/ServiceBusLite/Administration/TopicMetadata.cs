@@ -35,7 +35,7 @@ internal static class TopicMetadataOptionsMapper
             IsConfigurationOwned: true);
     }
 
-    public static TopicMetadata FromDescription(string name, XElement description, TopicMetadata? existing)
+    public static TopicMetadata FromDescription(string name, XElement description)
     {
         if (description.Name != ServiceBusNamespace + "TopicDescription")
             throw new XmlException("Topic metadata must have a Service Bus TopicDescription root.");
@@ -53,7 +53,7 @@ internal static class TopicMetadataOptionsMapper
         return new TopicMetadata(
             name,
             description.ToString(SaveOptions.DisableFormatting),
-            new TopicConfiguration(name, properties, existing?.Configuration.Subscriptions ?? []),
+            new TopicConfiguration(name, properties, []),
             IsConfigurationOwned: false);
     }
 

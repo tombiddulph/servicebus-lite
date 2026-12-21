@@ -140,6 +140,7 @@ public sealed class MessageQueue : IDisposable
     private readonly MessageQueue? _parent;
     private readonly SqliteQueueStore? _store;
     private readonly bool _ownsStore;
+    private readonly bool _loadFromStore;
     private readonly string _storageKey;
     private long _sequence;
     private MessageQueue? _deadLetterQueue;
@@ -156,13 +157,13 @@ public sealed class MessageQueue : IDisposable
     {
     }
 
-    internal MessageQueue(string name, QueueOptions? options, SqliteQueueStore? store, object sync)
-        : this(name, options, null, sync, null, store)
+    internal MessageQueue(string name, QueueOptions? options, SqliteQueueStore? store, object sync, bool loadFromStore = true)
+        : this(name, options, null, sync, null, store, loadFromStore: loadFromStore)
     {
     }
 
     private MessageQueue(string name, QueueOptions? options, TimeProvider? timeProvider, object? sync, MessageQueue? parent,
-        SqliteQueueStore? store, string? databasePath = null)
+        SqliteQueueStore? store, string? databasePath = null, bool loadFromStore = true)
     {
         Name = string.IsNullOrWhiteSpace(name)
             ? throw new ArgumentException("Queue name is required.", nameof(name))
@@ -173,10 +174,11 @@ public sealed class MessageQueue : IDisposable
         _parent = parent;
         _storageKey = name.ToUpperInvariant();
         _ownsStore = databasePath is not null;
+        _loadFromStore = loadFromStore;
         _store = _ownsStore ? new SqliteQueueStore(databasePath!) : store;
         try
         {
-            if (_store is not null)
+            if (_store is not null && _loadFromStore)
             {
                 foreach (var loaded in _store.Load(_storageKey))
                     _messages[loaded.SequenceNumber] = FromPersisted(loaded);
@@ -229,7 +231,7 @@ public sealed class MessageQueue : IDisposable
                 ThrowIfDisposed();
                 return _deadLetterQueue ??= new MessageQueue($"{Name}/$deadletterqueue",
                     new QueueOptions { MaxDeliveryCount = int.MaxValue, DeadLetterOnExpiration = false },
-                     _time, _sync, this, _store)
+                     _time, _sync, this, _store, loadFromStore: _loadFromStore)
                 { IsDeadLetterQueue = true };
             }
         }
