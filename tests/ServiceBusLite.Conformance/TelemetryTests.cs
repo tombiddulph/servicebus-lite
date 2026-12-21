@@ -29,9 +29,10 @@ public sealed class TelemetryTests
     }
 
     [Fact]
-    public void Explicit_opt_in_initializes_providers_but_sdk_disabled_wins()
+    public async Task Explicit_opt_in_initializes_providers_but_sdk_disabled_wins()
     {
-        using (var environment = new TelemetryEnvironment(enabled: "true"))
+        await using var server = new OtlpCaptureServer();
+        using (var environment = new TelemetryEnvironment(enabled: "true", otlpEndpoint: server.Endpoint))
         {
             using (var providers = Telemetry.StartIfEnabled())
             {
@@ -44,7 +45,7 @@ public sealed class TelemetryTests
             Assert.False(Telemetry.MetricsEnabled);
         }
 
-        using (var environment = new TelemetryEnvironment(enabled: "true", sdkDisabled: "true"))
+        using (var environment = new TelemetryEnvironment(enabled: "true", sdkDisabled: "true", otlpEndpoint: server.Endpoint))
         using (var providers = Telemetry.StartIfEnabled())
         {
             Assert.Null(providers);
@@ -122,7 +123,7 @@ public sealed class TelemetryTests
         {
             host.Start();
             var connectionString =
-                $"Endpoint=sb://localhost:{port};SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey={privateCredential};UseDevelopmentEmulator=true;";
+                $"Endpoint=sb://127.0.0.1:{port};SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey={privateCredential};UseDevelopmentEmulator=true;";
             await using var client = new ServiceBusClient(connectionString, new ServiceBusClientOptions
             {
                 RetryOptions = new ServiceBusRetryOptions { MaxRetries = 0, TryTimeout = TimeSpan.FromSeconds(10) }

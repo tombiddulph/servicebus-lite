@@ -137,7 +137,7 @@ public sealed class QueueMetadataStoreSeedTests
         new(name, new BrokerQueueProperties(null, null, null, null, null, null, null, null, null));
 
     private static ServiceBusAdministrationClient CreateAdminClient(QueueAdministrationServer server) =>
-        new($"Endpoint=sb://localhost:{server.Port};SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;",
+        new($"Endpoint=sb://127.0.0.1:{server.Port};SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;",
             new ServiceBusAdministrationClientOptions
             {
                 Retry = { MaxRetries = 0, NetworkTimeout = TimeSpan.FromSeconds(10) }

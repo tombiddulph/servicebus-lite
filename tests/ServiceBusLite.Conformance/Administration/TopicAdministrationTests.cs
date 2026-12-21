@@ -13,7 +13,7 @@ public sealed class TopicAdministrationTests
         await using var server = await QueueAdministrationServer.StartAsync();
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var admin = new ServiceBusAdministrationClient(
-            $"Endpoint=sb://localhost:{server.Port};SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;",
+            $"Endpoint=sb://127.0.0.1:{server.Port};SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;",
             new ServiceBusAdministrationClientOptions
             {
                 Retry = { MaxRetries = 0, NetworkTimeout = TimeSpan.FromSeconds(10) }
