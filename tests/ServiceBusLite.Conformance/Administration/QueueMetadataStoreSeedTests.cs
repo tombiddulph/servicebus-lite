@@ -83,7 +83,7 @@ public sealed class QueueMetadataStoreSeedTests
     }
 
     [Fact]
-    public void Topics_are_rejected_without_writing_queues()
+    public void Topic_names_are_reserved_and_cannot_replace_a_persisted_queue()
     {
         using var store = new QueueMetadataStore();
         var config = Configuration(Queue("orders")) with
@@ -91,11 +91,12 @@ public sealed class QueueMetadataStoreSeedTests
             Topics = [new TopicConfiguration("events", new BrokerTopicProperties(null, null, null), [])]
         };
 
-        Assert.Throws<NotSupportedException>(() => store.SeedQueues(
-            config,
-            _ => throw new Xunit.Sdk.XunitException("Unexpected warning.")));
-
-        Assert.Empty(store.GetAll());
+        store.SeedQueues(config, _ => { });
+        Assert.False(store.TryAdd(new QueueMetadata("EVENTS", "<QueueDescription/>")));
+        using var existing = new QueueMetadataStore();
+        Assert.True(existing.TryAdd(new QueueMetadata("events", "<QueueDescription/>")));
+        Assert.Throws<InvalidOperationException>(() => existing.SeedQueues(config, _ => { }));
+        Assert.Null(existing.Get("orders"));
     }
 
     [Fact]

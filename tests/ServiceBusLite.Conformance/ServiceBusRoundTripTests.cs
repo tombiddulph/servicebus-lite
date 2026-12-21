@@ -12,6 +12,49 @@ public sealed class ServiceBusRoundTripTests
     private static readonly TimeSpan CallTimeout = TimeSpan.FromSeconds(10);
 
     [Fact]
+    public async Task TopicRoutesMatchingMessagesWithoutMutatingTheDefaultSubscription()
+    {
+        var topic = Broker.Configuration.ConfigJsonParser.Parse("""
+            {"UserConfig":{"Namespaces":[{"Name":"local","Topics":[{"Name":"events","Subscriptions":[
+                {"Name":"all"},
+                {"Name":"west","Rules":[{"Name":"western","Properties":{"FilterType":"Sql",
+                    "SqlFilter":{"SqlExpression":"region = 'west'"},"Action":{"SqlExpression":"SET routed = 'yes'"}}}]}
+            ]}]}]}}
+            """).Topics.Single();
+        var port = GetFreeLoopbackPort();
+        using var host = new AmqpHost(port);
+        host.AddTopic(topic);
+        host.Start();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var ct = timeout.Token;
+        await using var client = new ServiceBusClient(ConnectionString(port), new ServiceBusClientOptions
+        {
+            RetryOptions = new ServiceBusRetryOptions { MaxRetries = 0, TryTimeout = CallTimeout }
+        });
+        await using var sender = client.CreateSender("events");
+        await using var all = client.CreateReceiver("events", "all");
+        await using var west = client.CreateReceiver("events", "west");
+        var regions = new[] { "east", "west" };
+        await sender.SendMessagesAsync(regions.Select(region => new ServiceBusMessage(region)
+        {
+            ApplicationProperties = { ["region"] = region }
+        }), ct);
+        foreach (var region in regions)
+        {
+            var original = await all.ReceiveMessageAsync(CallTimeout, ct);
+            Assert.NotNull(original);
+            Assert.Equal(region, original.Body.ToString());
+            Assert.False(original.ApplicationProperties.ContainsKey("routed"));
+            await all.CompleteMessageAsync(original, ct);
+        }
+        var copy = await west.ReceiveMessageAsync(CallTimeout, ct);
+        Assert.NotNull(copy);
+        Assert.Equal("west", copy.Body.ToString());
+        Assert.Equal("yes", copy.ApplicationProperties["routed"]);
+        await west.CompleteMessageAsync(copy, ct);
+    }
+
+    [Fact]
     public async Task AbandonRedeliversWithANewTokenAndDeadLetterMovesToSubqueue()
     {
         var port = GetFreeLoopbackPort();

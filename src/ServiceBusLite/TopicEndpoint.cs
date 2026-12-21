@@ -1,0 +1,178 @@
+namespace ServiceBusLite;
+
+using Amqp;
+using Amqp.Framing;
+using Amqp.Listener;
+using Amqp.Types;
+using ServiceBusLite.Broker;
+using ServiceBusLite.Broker.Configuration;
+using ServiceBusLite.Broker.Routing;
+using AmqpMessage = Amqp.Message;
+using BrokerMessage = ServiceBusLite.Broker.Message;
+
+public sealed class TopicEndpoint : IMessageProcessor
+{
+    private readonly IReadOnlyList<(MessageQueue Queue, SubscriptionRouter Router)> _subscriptions;
+
+    public int Credit => 100;
+
+    public TopicEndpoint(
+        TopicConfiguration config,
+        IReadOnlyDictionary<string, MessageQueue> subscriptions)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        ArgumentNullException.ThrowIfNull(subscriptions);
+
+        var queues = subscriptions.ToDictionary(
+            pair => pair.Key,
+            pair => pair.Value,
+            StringComparer.OrdinalIgnoreCase);
+        _subscriptions = config.Subscriptions.Select(subscription =>
+        {
+            if (!queues.TryGetValue(subscription.Name, out var queue))
+                throw new ArgumentException($"No queue was supplied for subscription '{subscription.Name}'.", nameof(subscriptions));
+            return (queue, SubscriptionRouter.FromConfiguration(subscription));
+        }).ToArray();
+    }
+
+    public void Process(MessageContext messageContext)
+    {
+        using var operation = Telemetry.StartOperation("publish");
+        if (messageContext.Message.Encode().Length > 256 * 1024)
+        {
+            messageContext.Complete(new Error("amqp:link:message-size-exceeded"));
+            return;
+        }
+        try
+        {
+            var prepared = new List<(MessageQueue Queue, BrokerMessage Message)>();
+            foreach (var message in BatchDecoder.Decode(messageContext.Message))
+                PrepareRoutes(message, prepared);
+            EnqueueRoutes(prepared);
+        }
+        catch (Exception ex) when (ex is InvalidDataException or AmqpException or ArgumentException or InvalidOperationException or InvalidCastException)
+        {
+            messageContext.Complete(new Error(ErrorCode.InvalidField));
+            return;
+        }
+        messageContext.Complete();
+        operation?.Succeed();
+    }
+
+    internal void ProcessMessage(AmqpMessage message)
+    {
+        var prepared = new List<(MessageQueue Queue, BrokerMessage Message)>();
+        PrepareRoutes(message, prepared);
+        EnqueueRoutes(prepared);
+    }
+
+    private void PrepareRoutes(AmqpMessage message, List<(MessageQueue Queue, BrokerMessage Message)> prepared)
+    {
+        ArgumentNullException.ThrowIfNull(message);
+
+        byte[] encoded = Encode(message);
+        var (systemProperties, applicationProperties) = ReadProperties(message);
+
+        foreach (var (queue, router) in _subscriptions)
+        {
+            foreach (RoutedMessage routed in router.Route(systemProperties, applicationProperties))
+            {
+                var copy = AmqpMessage.Decode(new ByteBuffer(encoded, 0, encoded.Length, encoded.Length));
+                if (message.ApplicationProperties is not null || routed.ApplicationProperties.Count != 0)
+                {
+                    copy.ApplicationProperties = new ApplicationProperties();
+                    foreach (var property in routed.ApplicationProperties)
+                        copy.ApplicationProperties[property.Key] = property.Value;
+                }
+
+                prepared.Add((queue, new BrokerMessage
+                {
+                    Payload = Encode(copy),
+                    MessageId = StringProperty(routed.SystemProperties, "MessageId"),
+                    ContentType = StringProperty(routed.SystemProperties, "ContentType"),
+                    CorrelationId = StringProperty(routed.SystemProperties, "CorrelationId"),
+                    Subject = StringProperty(routed.SystemProperties, "Subject"),
+                    PartitionKey = PartitionKey(message),
+                    TimeToLive = message.Header is { Ttl: > 0 and < uint.MaxValue } header ? TimeSpan.FromMilliseconds(header.Ttl) : null,
+                    UserProperties = routed.ApplicationProperties.ToDictionary(
+                        property => property.Key,
+                        property => property.Value is byte[] bytes ? bytes.ToArray() : property.Value,
+                        StringComparer.Ordinal)
+                }));
+            }
+        }
+    }
+
+    private static void EnqueueRoutes(List<(MessageQueue Queue, BrokerMessage Message)> prepared)
+    {
+        foreach (var (queue, routedMessage) in prepared)
+            queue.Enqueue(routedMessage);
+    }
+
+    private static (Dictionary<string, object?> System, Dictionary<string, object?> Application) ReadProperties(
+        AmqpMessage message)
+    {
+        var system = new Dictionary<string, object?>(StringComparer.Ordinal);
+        var properties = message.Properties;
+        if (properties is not null)
+        {
+            Add(system, "MessageId", StringIdentifier(properties.GetMessageId()));
+            Add(system, "To", properties.To);
+            Add(system, "ReplyTo", properties.ReplyTo);
+            Add(system, "CorrelationId", StringIdentifier(properties.GetCorrelationId()));
+            var contentType = properties.ContentType?.ToString();
+            if (!string.IsNullOrEmpty(contentType))
+                system["ContentType"] = contentType;
+            Add(system, "Subject", properties.Subject);
+            Add(system, "Label", properties.Subject);
+            Add(system, "SessionId", properties.GroupId);
+            Add(system, "ReplyToSessionId", properties.ReplyToGroupId);
+        }
+
+        var application = new Dictionary<string, object?>(StringComparer.Ordinal);
+        if (message.ApplicationProperties?.Map is { } map)
+        {
+            foreach (var property in map)
+                application.Add((string)property.Key, property.Value);
+        }
+
+        return (system, application);
+    }
+
+    private static string? StringProperty(IReadOnlyDictionary<string, object?> properties, string name) =>
+        properties.TryGetValue(name, out var value) ? value as string : null;
+
+    private static string? PartitionKey(AmqpMessage message)
+    {
+        if (message.MessageAnnotations?.Map is not { } annotations)
+            return null;
+
+        foreach (var annotation in annotations)
+        {
+            if (Equals(annotation.Key, new Symbol("x-opt-partition-key")))
+                return annotation.Value as string;
+        }
+
+        return null;
+    }
+
+    private static byte[] Encode(AmqpMessage message)
+    {
+        ByteBuffer encoded = message.Encode();
+        return encoded.Buffer.AsSpan(encoded.Offset, encoded.Length).ToArray();
+    }
+
+    private static void Add(Dictionary<string, object?> properties, string name, object? value)
+    {
+        if (value is not null)
+            properties[name] = value;
+    }
+
+    private static string? StringIdentifier(object? value) => value switch
+    {
+        null => null,
+        byte[] bytes => Convert.ToBase64String(bytes),
+        IFormattable formattable => formattable.ToString(null, System.Globalization.CultureInfo.InvariantCulture),
+        _ => value.ToString()
+    };
+}

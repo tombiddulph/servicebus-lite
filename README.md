@@ -13,7 +13,7 @@ dotnet run --project src/ServiceBusLite
 
 Connect with `Endpoint=sb://localhost;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;`. See [tested scenarios](docs/compatibility.md) and the [MVP backlog](../../issues/21) for the distinction between working features and targets.
 
-With no configuration file, startup creates the `orders` queue. Set `SERVICEBUSLITE_CONFIG_PATH` to a file like [samples/Config.json](samples/Config.json) to declare queues. Startup validates the file and adds missing queues in one transaction. Existing definitions take precedence. Topic provisioning is still pending.
+With no configuration file, startup creates the `orders` queue. Set `SERVICEBUSLITE_CONFIG_PATH` to a file like [samples/Config.json](samples/Config.json) to declare queues, topics and subscriptions. Startup validates the file and adds missing queues in one transaction; existing queue definitions take precedence. Topics and subscriptions are loaded from the file at every startup and support [correlation and SQL rules](docs/filters.md).
 
 Use the administration client with `Endpoint=sb://localhost:5300;` and the same credentials to create or delete queues. Set `SERVICEBUSLITE_METADATA_PATH` to a SQLite file in an existing directory to retain queue definitions across restarts. Queue settings currently round-trip as metadata. Messages remain in memory.
 

@@ -13,6 +13,7 @@ public sealed class QueueMetadataStore : IDisposable
         "http://schemas.microsoft.com/netservices/2010/10/servicebus/connect";
     private readonly object _gate = new();
     private readonly SqliteConnection _connection;
+    private HashSet<string> _topicNames = new(StringComparer.OrdinalIgnoreCase);
 
     internal event Action<string>? Added;
     internal event Action<string>? Removed;
@@ -60,6 +61,8 @@ public sealed class QueueMetadataStore : IDisposable
     {
         lock (_gate)
         {
+            if (_topicNames.Contains(queue.Name))
+                return false;
             using var command = _connection.CreateCommand();
             command.CommandText = """
                 INSERT INTO queue_metadata (normalized_name, name, description_xml)
@@ -82,17 +85,24 @@ public sealed class QueueMetadataStore : IDisposable
             throw new ArgumentException("Configuration topics cannot be null.", nameof(config));
         }
 
-        if (config.Topics.Count != 0)
-        {
-            throw new NotSupportedException("Topic seeding is not supported.");
-        }
-
         if (config.Queues is null)
         {
             throw new ArgumentException("Configuration queues cannot be null.", nameof(config));
         }
 
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var topic in config.Topics)
+        {
+            ValidateQueueName(topic.Name, names);
+            var subscriptions = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var subscription in topic.Subscriptions)
+            {
+                ValidateQueueName(subscription.Name, subscriptions);
+                // Reject invalid predicates before making any persistent changes.
+                Broker.Routing.SubscriptionRouter.FromConfiguration(subscription);
+            }
+        }
+        var topics = new HashSet<string>(names, StringComparer.OrdinalIgnoreCase);
         var queues = new List<QueueMetadata>(config.Queues.Count);
         foreach (var queue in config.Queues)
         {
@@ -112,6 +122,9 @@ public sealed class QueueMetadataStore : IDisposable
 
         lock (_gate)
         {
+            foreach (var topic in topics)
+                if (Get(topic) is not null)
+                    throw new InvalidOperationException($"Topic '{topic}' conflicts with a persisted queue.");
             using var transaction = _connection.BeginTransaction();
             try
             {
@@ -157,6 +170,7 @@ public sealed class QueueMetadataStore : IDisposable
                 }
 
                 transaction.Commit();
+                _topicNames = topics;
             }
             catch
             {

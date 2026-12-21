@@ -45,16 +45,41 @@ public sealed class AmqpHost : IDisposable
         }
     }
 
-    private void AddQueue(string name)
+    internal void AddTopic(Broker.Configuration.TopicConfiguration topic)
     {
-        var queue = new Broker.MessageQueue(name);
+        var subscriptions = new Dictionary<string, Broker.MessageQueue>(StringComparer.OrdinalIgnoreCase);
+        foreach (var sub in topic.Subscriptions)
+        {
+            var path = $"{topic.Name}/Subscriptions/{sub.Name}";
+            var queue = new Broker.MessageQueue(path, new Broker.QueueOptions
+            {
+                DefaultTimeToLive = sub.Properties.DefaultMessageTimeToLive ?? topic.Properties.DefaultMessageTimeToLive,
+                MaxDeliveryCount = sub.Properties.MaxDeliveryCount ?? 10,
+                LockDuration = sub.Properties.LockDuration ?? TimeSpan.FromMinutes(1),
+                DeadLetterOnExpiration = sub.Properties.DeadLetteringOnMessageExpiration ?? false
+            });
+            subscriptions.Add(sub.Name, queue);
+            RegisterQueue(queue, allowSend: false);
+        }
+
+        var publisher = new TopicEndpoint(topic, subscriptions);
+        _host.RegisterMessageProcessor(topic.Name, publisher);
+        _host.RegisterMessageProcessor("/" + topic.Name, publisher);
+    }
+
+    private void AddQueue(string name) => RegisterQueue(new Broker.MessageQueue(name), allowSend: true);
+
+    private void RegisterQueue(Broker.MessageQueue queue, bool allowSend)
+    {
+        var name = queue.Name;
         var endpoint = new QueueEndpoint(queue);
         endpoint.DeadLetters = new QueueEndpoint(queue.DeadLetterQueue);
         _queues.Add(name, endpoint);
         // SDKs differ on whether a link address starts with a slash.
         foreach (var address in new[] { "/" + name, name })
         {
-            _host.RegisterMessageProcessor(address, endpoint);
+            if (allowSend)
+                _host.RegisterMessageProcessor(address, endpoint);
             _host.RegisterMessageSource(address, endpoint);
             _host.RegisterMessageSource(address + "/$DeadLetterQueue", endpoint.DeadLetters);
         }
