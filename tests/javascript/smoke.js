@@ -1,12 +1,11 @@
-// Live smoke test: official @azure/service-bus SDK against servicebus-lite on localhost:5672.
-// Expects a broker listening on localhost:5672 with an "orders" queue.
+// Expects a broker listening on IPv4 loopback port 5672 with an "orders" queue.
 
 const assert = require("node:assert/strict");
 const { randomUUID } = require("node:crypto");
 const { ServiceBusClient } = require("@azure/service-bus");
 
 const CONNECTION_STRING =
-  "Endpoint=sb://localhost:5672;SharedAccessKeyName=RootManageSharedAccessKey;" +
+  "Endpoint=sb://127.0.0.1:5672;SharedAccessKeyName=RootManageSharedAccessKey;" +
   "SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;";
 const QUEUE = "orders";
 const RECEIVE_WAIT_MS = 10000;
