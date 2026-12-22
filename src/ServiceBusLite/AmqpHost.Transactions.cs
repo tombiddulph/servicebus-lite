@@ -160,7 +160,12 @@ public sealed partial class AmqpHost
             RequireWithinLimits(transaction, 1, messages.Count, 0);
             var pending = new List<(MessageQueue, Broker.Message, DateTimeOffset?)>(messages.Count);
             foreach (var message in messages)
+            {
+                if (queue.RequiresSession && string.IsNullOrWhiteSpace(message.Properties?.GroupId))
+                    throw new AmqpException(ErrorCode.InvalidField,
+                        "SessionId is required when sending to a session-enabled entity.");
                 PrepareQueueSend(message, queue, pending);
+            }
             var pendingBytes = StagedBytes(pending);
             RequireWithinLimits(transaction, 1, pending.Count, pendingBytes);
             var expanded = MessageQueue.ExpandForwarding(pending);

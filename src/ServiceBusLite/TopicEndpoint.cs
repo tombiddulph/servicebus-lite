@@ -374,6 +374,9 @@ public sealed class TopicEndpoint : IMessageProcessor
                         copy.ApplicationProperties[property.Key] = property.Value;
                 }
 
+                var sessionId = StringProperty(routed.SystemProperties, "SessionId");
+                if (queue.RequiresSession && string.IsNullOrWhiteSpace(sessionId))
+                    throw new AmqpException(ErrorCode.InvalidField, "SessionId is required for a session-enabled subscription.");
                 prepared.Add((queue, new BrokerMessage
                 {
                     Payload = Encode(copy),
@@ -385,6 +388,7 @@ public sealed class TopicEndpoint : IMessageProcessor
                     CorrelationId = StringProperty(routed.SystemProperties, "CorrelationId"),
                     Subject = StringProperty(routed.SystemProperties, "Subject"),
                     PartitionKey = PartitionKey(message),
+                    SessionId = sessionId,
                     TimeToLive = AmqpHost.MessageTtl(message),
                     DuplicateChecks = checks,
                     UserProperties = routed.ApplicationProperties.ToDictionary(

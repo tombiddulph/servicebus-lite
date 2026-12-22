@@ -136,7 +136,9 @@ internal sealed class AuthorizingRequestProcessor(
         {
             "com.microsoft:schedule-message" or "com.microsoft:cancel-scheduled-message" => SasRights.Send,
             "com.microsoft:peek-message" or "com.microsoft:receive-by-sequence-number" or
-                "com.microsoft:renew-lock" or "com.microsoft:update-disposition" => SasRights.Listen,
+                "com.microsoft:renew-lock" or "com.microsoft:update-disposition" or
+                "com.microsoft:renew-session-lock" or "com.microsoft:get-session-state" or
+                "com.microsoft:set-session-state" or "com.microsoft:get-message-sessions" => SasRights.Listen,
             _ => SasRights.Manage
         };
     }

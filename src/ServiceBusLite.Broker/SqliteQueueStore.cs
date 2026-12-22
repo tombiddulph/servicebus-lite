@@ -11,6 +11,7 @@ internal sealed record PersistedMessage(
     string? CorrelationId,
     string? Subject,
     string? PartitionKey,
+    string? SessionId,
     long? TimeToLiveTicks,
     string? UserPropertiesJson,
     DateTimeOffset EnqueuedAt,
@@ -25,6 +26,9 @@ internal sealed record PersistedMessage(
 
 /// <summary>A persisted message row paired with its sequence number.</summary>
 internal sealed record LoadedMessage(long SequenceNumber, PersistedMessage Message);
+
+/// <summary>Durable session state; session leases are held by live links only.</summary>
+internal sealed record PersistedSession(string SessionId, byte[]? State, DateTimeOffset? StateUpdatedAt);
 
 /// <summary>
 /// Row-per-message SQLite store, keyed by queue name so several queues can share one file.
@@ -48,6 +52,7 @@ internal sealed class SqliteQueueStore : IDisposable
             correlation_id TEXT,
             subject TEXT,
             partition_key TEXT,
+            session_id TEXT,
             time_to_live_ticks INTEGER,
             user_properties TEXT,
             enqueued_at TEXT NOT NULL,
@@ -74,6 +79,14 @@ internal sealed class SqliteQueueStore : IDisposable
 
         CREATE INDEX IF NOT EXISTS ix_duplicate_history_expires
             ON duplicate_history (expires_at);
+
+        CREATE TABLE IF NOT EXISTS queue_sessions (
+            queue_name TEXT NOT NULL,
+            session_id TEXT NOT NULL,
+            state BLOB,
+            state_updated_at TEXT,
+            PRIMARY KEY (queue_name, session_id)
+        ) WITHOUT ROWID;
         """;
 
     private readonly object _gate = new();
@@ -112,6 +125,22 @@ internal sealed class SqliteQueueStore : IDisposable
         using var command = connection.CreateCommand();
         command.CommandText = Schema;
         command.ExecuteNonQuery();
+
+        using var columns = connection.CreateCommand();
+        columns.CommandText = "PRAGMA table_info(queue_messages);";
+        var hasSessionId = false;
+        using (var reader = columns.ExecuteReader())
+        {
+            while (reader.Read())
+                if (string.Equals(reader.GetString(1), "session_id", StringComparison.OrdinalIgnoreCase))
+                    hasSessionId = true;
+        }
+        if (!hasSessionId)
+        {
+            using var migrate = connection.CreateCommand();
+            migrate.CommandText = "ALTER TABLE queue_messages ADD COLUMN session_id TEXT;";
+            migrate.ExecuteNonQuery();
+        }
     }
 
     /// <summary>
@@ -194,6 +223,7 @@ internal sealed class SqliteQueueStore : IDisposable
                         UPDATE queue_messages SET
                             payload = $payload, message_id = $message_id, content_type = $content_type,
                             correlation_id = $correlation_id, subject = $subject, partition_key = $partition_key,
+                            session_id = $session_id,
                             time_to_live_ticks = $ttl, user_properties = $user_properties, enqueued_at = $enqueued_at,
                             expires_at = $expires_at, scheduled_for = $scheduled_for, state = $state,
                             delivery_count = $delivery_count, lock_token = $lock_token, locked_until = $locked_until,
@@ -442,6 +472,7 @@ internal sealed class SqliteQueueStore : IDisposable
             DELETE FROM queue_messages WHERE queue_name IN ($queue, $dead_letters);
             DELETE FROM queue_sequences WHERE queue_name IN ($queue, $dead_letters);
             DELETE FROM duplicate_history WHERE entity_name IN ($queue, $dead_letters);
+            DELETE FROM queue_sessions WHERE queue_name IN ($queue, $dead_letters);
             """;
         command.Parameters.AddWithValue("$queue", queueName);
         command.Parameters.AddWithValue("$dead_letters", deadLetterQueue);
@@ -455,7 +486,7 @@ internal sealed class SqliteQueueStore : IDisposable
             using var command = _connection.CreateCommand();
             command.CommandText = """
                 SELECT sequence_number, payload, message_id, content_type, correlation_id,
-                       subject, partition_key, time_to_live_ticks, user_properties, enqueued_at,
+                       subject, partition_key, session_id, time_to_live_ticks, user_properties, enqueued_at,
                        expires_at, scheduled_for, state, delivery_count, lock_token, locked_until,
                        dead_letter_reason, dead_letter_description
                 FROM queue_messages WHERE queue_name = $queue ORDER BY sequence_number;
@@ -473,20 +504,75 @@ internal sealed class SqliteQueueStore : IDisposable
                     ReadNullableString(reader, 4),
                     ReadNullableString(reader, 5),
                     ReadNullableString(reader, 6),
-                    reader.IsDBNull(7) ? null : reader.GetInt64(7),
-                    ReadNullableString(reader, 8),
-                    DateTimeOffset.Parse(reader.GetString(9), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind),
-                    ReadNullableTime(reader, 10),
+                    ReadNullableString(reader, 7),
+                    reader.IsDBNull(8) ? null : reader.GetInt64(8),
+                    ReadNullableString(reader, 9),
+                    DateTimeOffset.Parse(reader.GetString(10), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind),
                     ReadNullableTime(reader, 11),
-                    (MessageState)reader.GetInt32(12),
-                    reader.GetInt32(13),
-                    ReadNullableString(reader, 14),
-                    ReadNullableTime(reader, 15),
-                    ReadNullableString(reader, 16),
-                    ReadNullableString(reader, 17));
+                    ReadNullableTime(reader, 12),
+                    (MessageState)reader.GetInt32(13),
+                    reader.GetInt32(14),
+                    ReadNullableString(reader, 15),
+                    ReadNullableTime(reader, 16),
+                    ReadNullableString(reader, 17),
+                    ReadNullableString(reader, 18));
                 rows.Add(new LoadedMessage(sequence, message));
             }
             return rows;
+        }
+    }
+
+    public IReadOnlyList<PersistedSession> LoadSessions(string queueName)
+    {
+        lock (_gate)
+        {
+            using var command = _connection.CreateCommand();
+            command.CommandText = """
+                SELECT session_id, state, state_updated_at
+                FROM queue_sessions WHERE queue_name = $queue ORDER BY session_id;
+                """;
+            command.Parameters.AddWithValue("$queue", queueName);
+            using var reader = command.ExecuteReader();
+            var sessions = new List<PersistedSession>();
+            while (reader.Read())
+            {
+                sessions.Add(new PersistedSession(
+                    reader.GetString(0),
+                    reader.IsDBNull(1) ? null : reader.GetFieldValue<byte[]>(1),
+                    ReadNullableTime(reader, 2)));
+            }
+            return sessions;
+        }
+    }
+
+    public void SaveSession(string queueName, string sessionId, byte[] state, DateTimeOffset updatedAt)
+    {
+        lock (_gate)
+        {
+            using var command = _connection.CreateCommand();
+            command.CommandText = """
+                INSERT INTO queue_sessions (queue_name, session_id, state, state_updated_at)
+                VALUES ($queue, $session, $state, $updated)
+                ON CONFLICT(queue_name, session_id) DO UPDATE SET
+                    state = excluded.state, state_updated_at = excluded.state_updated_at;
+                """;
+            command.Parameters.AddWithValue("$queue", queueName);
+            command.Parameters.AddWithValue("$session", sessionId);
+            command.Parameters.AddWithValue("$state", state);
+            command.Parameters.AddWithValue("$updated", updatedAt.ToString("O", CultureInfo.InvariantCulture));
+            command.ExecuteNonQuery();
+        }
+    }
+
+    public void DeleteSession(string queueName, string sessionId)
+    {
+        lock (_gate)
+        {
+            using var command = _connection.CreateCommand();
+            command.CommandText = "DELETE FROM queue_sessions WHERE queue_name = $queue AND session_id = $session;";
+            command.Parameters.AddWithValue("$queue", queueName);
+            command.Parameters.AddWithValue("$session", sessionId);
+            command.ExecuteNonQuery();
         }
     }
 
@@ -536,12 +622,12 @@ internal sealed class SqliteQueueStore : IDisposable
         command.CommandText = """
             INSERT INTO queue_messages (
                 queue_name, sequence_number, payload, message_id, content_type, correlation_id,
-                subject, partition_key, time_to_live_ticks, user_properties, enqueued_at, expires_at,
+                subject, partition_key, session_id, time_to_live_ticks, user_properties, enqueued_at, expires_at,
                 scheduled_for, state, delivery_count, lock_token, locked_until,
                 dead_letter_reason, dead_letter_description)
             VALUES (
                 $queue, $sequence, $payload, $message_id, $content_type, $correlation_id,
-                $subject, $partition_key, $ttl, $user_properties, $enqueued_at, $expires_at,
+                $subject, $partition_key, $session_id, $ttl, $user_properties, $enqueued_at, $expires_at,
                 $scheduled_for, $state, $delivery_count, $lock_token, $locked_until,
                 $dl_reason, $dl_description);
             """;
@@ -560,6 +646,7 @@ internal sealed class SqliteQueueStore : IDisposable
         p.AddWithValue("$correlation_id", (object?)message.CorrelationId ?? DBNull.Value);
         p.AddWithValue("$subject", (object?)message.Subject ?? DBNull.Value);
         p.AddWithValue("$partition_key", (object?)message.PartitionKey ?? DBNull.Value);
+        p.AddWithValue("$session_id", (object?)message.SessionId ?? DBNull.Value);
         p.AddWithValue("$ttl", (object?)message.TimeToLiveTicks ?? DBNull.Value);
         p.AddWithValue("$user_properties", (object?)message.UserPropertiesJson ?? DBNull.Value);
         p.AddWithValue("$enqueued_at", message.EnqueuedAt.ToString("O", CultureInfo.InvariantCulture));

@@ -285,9 +285,9 @@ reference.
 |---|---|
 | `UserConfig` | `Namespaces` (exactly one) and optional `Logging.Type` |
 | Namespace | `Name`, `Queues`, `Topics` |
-| Queue `Properties` | `Status`, `DeadLetteringOnMessageExpiration`, `DefaultMessageTimeToLive`, `DuplicateDetectionHistoryTimeWindow`, `LockDuration`, `MaxDeliveryCount`, `RequiresDuplicateDetection`, `RequiresSession: false`, local `ForwardTo` and `ForwardDeadLetteredMessagesTo` |
+| Queue `Properties` | `Status`, `DeadLetteringOnMessageExpiration`, `DefaultMessageTimeToLive`, `DuplicateDetectionHistoryTimeWindow`, `LockDuration`, `MaxDeliveryCount`, `RequiresDuplicateDetection`, `RequiresSession`, local `ForwardTo` and `ForwardDeadLetteredMessagesTo` |
 | Topic `Properties` | `Status`, `DefaultMessageTimeToLive`, `DuplicateDetectionHistoryTimeWindow`, `RequiresDuplicateDetection` |
-| Subscription `Properties` | `Status`, `DeadLetteringOnMessageExpiration`, `DefaultMessageTimeToLive`, `LockDuration`, `MaxDeliveryCount`, `RequiresSession: false`, local `ForwardTo` and `ForwardDeadLetteredMessagesTo`, and `Rules` |
+| Subscription `Properties` | `Status`, `DeadLetteringOnMessageExpiration`, `DefaultMessageTimeToLive`, `LockDuration`, `MaxDeliveryCount`, `RequiresSession`, local `ForwardTo` and `ForwardDeadLetteredMessagesTo`, and `Rules` |
 | Rule `Properties` | `FilterType: "Sql"` with `SqlFilter.SqlExpression` and optional `Action.SqlExpression`, or `FilterType: "Correlation"` with `CorrelationFilter` scalar properties |
 
 Names are unique case-insensitively within their scope. TTL and lock durations
@@ -301,7 +301,6 @@ history across restarts. Use a fresh ID to test a distinct delivery.
 
 Explicitly unsupported in configuration and at runtime:
 
-- sessions (`RequiresSession: true`)
 - remote/cross-namespace forwarding, forwarding to subscriptions, forwarding
   cycles or missing targets, and scheduling messages on a forwarding queue;
   `ForwardTo` and `ForwardDeadLetteredMessagesTo` accept local queue or topic
@@ -315,6 +314,18 @@ Explicitly unsupported in configuration and at runtime:
 Forwarded deliveries participate in duplicate checks and count toward
 [transaction staging limits](compatibility.md#transactions). Use one SDK
 client for sends and settlements in the same `TransactionScope`.
+
+Local sessions (`RequiresSession: true` on queues or subscriptions) support
+ordered exclusive delivery, session locks and renewal, session state, deferred
+retrieval, session listing and SQLite persistence of session messages and state.
+Duplicate detection is entity-wide across session IDs. Session IDs are preserved
+through transactional sends and local forwarding, including dead-letter
+forwarding; forwarding a message without a `SessionId` to a session-enabled
+queue is rejected. Non-exclusive session locking and transactional settlements on
+session receivers are not supported and are rejected. Local management/Explorer
+send does not expose a `SessionId`, and management session operations must come
+from the active owning connection and link. See
+[session compatibility and limits](compatibility.md#sessions).
 
 ### MassTransit integration results
 

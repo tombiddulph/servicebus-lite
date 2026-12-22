@@ -239,15 +239,17 @@ public sealed class ConfigJsonParserTests
         Assert.Equal(TimeSpan.FromSeconds(30), topic.DuplicateDetectionHistoryTimeWindow);
     }
 
-    [Theory]
-    [InlineData("\"RequiresSession\":true", "RequiresSession")]
-    public void RejectsUnsupportedEnabledQueueFeatures(string property, string errorPath)
+    [Fact]
+    public void AcceptsSessionEnabledQueuesAndSubscriptions()
     {
-        var exception = Assert.Throws<ConfigurationParseException>(() => ConfigJsonParser.Parse(
-            """{"UserConfig":{"Namespaces":[{"Name":"local","Queues":[{"Name":"q","Properties":{""" + property + """}}]}]}}"""));
+        const string json = """
+            {"UserConfig":{"Namespaces":[{"Name":"local","Queues":[{"Name":"ordered","Properties":{"RequiresSession":true}}],"Topics":[{"Name":"events","Subscriptions":[{"Name":"ordered","Properties":{"RequiresSession":true}}]}]}]}}
+            """;
 
-        Assert.Contains(errorPath, exception.Message);
-        Assert.Contains("not supported", exception.Message);
+        var result = ConfigJsonParser.Parse(json);
+
+        Assert.True(result.Queues[0].Properties.RequiresSession);
+        Assert.True(result.Topics[0].Subscriptions[0].Properties.RequiresSession);
     }
 
     [Theory]

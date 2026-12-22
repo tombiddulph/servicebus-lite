@@ -90,7 +90,9 @@ public sealed partial class AmqpHost : IDisposable
             store.UpdateLiveTopic = UpdateTopic;
             store.TopicRemoved += RemoveTopic;
         }
-        _host.RegisterLinkProcessor(new EntityLinks(this, new CbsLinkProcessor(validator, authorizations, _transactionCoordinator)));
+        var cbs = new CbsLinkProcessor(validator, authorizations, _transactionCoordinator);
+        _host.RegisterLinkProcessor(new EntityLinks(this,
+            new HostLinkProcessor(new SessionLinkProcessor(this), cbs)));
 
         foreach (var listener in _host.Listeners)
         {
@@ -147,7 +149,7 @@ public sealed partial class AmqpHost : IDisposable
             foreach (var queue in subscriptions.Values)
                 RegisterQueue(queue, allowSend: false);
             _host.RegisterRequestProcessor(address + "/$MANAGEMENT",
-                AuthorizeManagement(new QueueManagement(scheduled, scheduleOnly: true), address + "/$MANAGEMENT"));
+                AuthorizeManagement(new QueueManagement(scheduled, this, scheduleOnly: true), address + "/$MANAGEMENT"));
         }
         catch
         {
@@ -223,6 +225,7 @@ public sealed partial class AmqpHost : IDisposable
             MaxDeliveryCount = subscription.Properties.MaxDeliveryCount ?? 10,
             LockDuration = subscription.Properties.LockDuration ?? TimeSpan.FromMinutes(1),
             DeadLetterOnExpiration = subscription.Properties.DeadLetteringOnMessageExpiration ?? false,
+            RequiresSession = subscription.Properties.RequiresSession ?? false,
             ForwardTo = subscription.Properties.ForwardTo,
             ForwardDeadLetteredMessagesTo = subscription.Properties.ForwardDeadLetteredMessagesTo
         };
@@ -302,13 +305,13 @@ public sealed partial class AmqpHost : IDisposable
         var deadLetters = queue.DeadLetterQueue;
         var endpoint = new QueueEndpoint(queue, this) { AllowSend = allowSend };
         endpoint.DeadLetters = new QueueEndpoint(deadLetters, this);
-        var management = new QueueManagement(queue);
+        var management = new QueueManagement(queue, this);
         _queues.Add(name, endpoint);
         var address = "/" + name.ToUpperInvariant();
         _host.RegisterRequestProcessor(address + "/$MANAGEMENT",
             AuthorizeManagement(management, address + "/$MANAGEMENT"));
         _host.RegisterRequestProcessor(address + "/$DEADLETTERQUEUE/$MANAGEMENT",
-            AuthorizeManagement(new QueueManagement(deadLetters), address + "/$DEADLETTERQUEUE/$MANAGEMENT"));
+            AuthorizeManagement(new QueueManagement(deadLetters, this), address + "/$DEADLETTERQUEUE/$MANAGEMENT"));
     }
 
     private void RemoveQueue(string name)
@@ -353,9 +356,31 @@ public sealed partial class AmqpHost : IDisposable
                                 context.Complete(DisabledError());
                                 return;
                             }
-                            var source = dead ? queue.DeadLetters! : queue;
-                            context.Complete(new DrainableSource(source, host.AuthorizeReceiver(source, address), context.Link), 0);
-                            return;
+                            var hasSessionFilter = attach.Source is Source source &&
+                                SessionLinkProcessor.HasSessionFilter(source);
+                            var requiresSession = queue.Queue.RequiresSession;
+                            if (requiresSession && !hasSessionFilter)
+                            {
+                                context.Complete(new Error(ErrorCode.NotAllowed)
+                                {
+                                    Description = "The messaging entity requires a session receiver."
+                                });
+                                return;
+                            }
+                            if (!requiresSession && hasSessionFilter)
+                            {
+                                context.Complete(new Error(ErrorCode.NotAllowed)
+                                {
+                                    Description = "The messaging entity is not session-enabled."
+                                });
+                                return;
+                            }
+                            if (!requiresSession)
+                            {
+                                var endpoint = dead ? queue.DeadLetters! : queue;
+                                context.Complete(new DrainableSource(endpoint, host.AuthorizeReceiver(endpoint, address), context.Link), 0);
+                                return;
+                            }
                         }
                     }
                     else
@@ -556,7 +581,8 @@ public sealed partial class AmqpHost : IDisposable
             CorrelationId = TopicEndpoint.StringIdentifier(message.Properties?.GetCorrelationId()),
             Subject = message.Properties?.Subject,
             ContentType = message.Properties?.ContentType?.ToString(),
-            DuplicateChecks = duplicateChecks ?? Array.Empty<Broker.DuplicateCheck>()
+            DuplicateChecks = duplicateChecks ?? Array.Empty<Broker.DuplicateCheck>(),
+            SessionId = message.Properties?.GroupId
         };
 
     internal const int MaxMessageSize = 256 * 1024;
@@ -683,7 +709,12 @@ public sealed partial class AmqpHost : IDisposable
                 }
                 var pending = new List<(Broker.MessageQueue, Broker.Message, DateTimeOffset?)>(messages.Count);
                 foreach (var message in messages)
+                {
+                    if (queue.RequiresSession && string.IsNullOrWhiteSpace(message.Properties?.GroupId))
+                        throw new AmqpException(ErrorCode.InvalidField,
+                            "SessionId is required when sending to a session-enabled entity.");
                     PrepareQueueSend(message, queue, pending);
+                }
                 lock (queue.SyncRoot)
                 {
                     if (!queue.CanSend)
@@ -771,15 +802,8 @@ public sealed partial class AmqpHost : IDisposable
             return null;
         }
 
-        private static ReceiveContext Delivery(ListenerLink link, Broker.ReceivedMessage received, string targetIdentity)
-        {
-            using var operation = Telemetry.StartOperation("receive", deferTrace: true, targetKind: "queue", targetIdentity: targetIdentity);
-            var message = DecodeDelivery(received);
-            operation?.StartTrace(message);
-            var context = new ReceiveContext(link, message) { UserToken = received.LockToken };
-            operation?.Succeed();
-            return context;
-        }
+        private static ReceiveContext Delivery(ListenerLink link, Broker.ReceivedMessage received, string targetIdentity) =>
+            CreateDeliveryContext(link, received, targetIdentity);
 
         public void DisposeMessage(ReceiveContext receiveContext, DispositionContext dispositionContext)
         {
@@ -852,7 +876,7 @@ public sealed partial class AmqpHost : IDisposable
                 operation?.Succeed();
         }
 
-        private static DeliveryState SettlementAcknowledgement(DeliveryState outcome, Error? error)
+        internal static DeliveryState SettlementAcknowledgement(DeliveryState outcome, Error? error)
         {
             if (error is not null)
                 return new Rejected { Error = error };

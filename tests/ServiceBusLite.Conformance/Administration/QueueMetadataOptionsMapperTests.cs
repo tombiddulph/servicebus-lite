@@ -20,6 +20,7 @@ public sealed class QueueMetadataOptionsMapperTests
         Assert.Equal(TimeSpan.FromMinutes(1), options.LockDuration);
         Assert.Equal(10, options.MaxDeliveryCount);
         Assert.False(options.DeadLetterOnExpiration);
+        Assert.False(options.RequiresSession);
     }
 
     [Fact]
@@ -33,6 +34,7 @@ public sealed class QueueMetadataOptionsMapperTests
               <DeadLetteringOnMessageExpiration>true</DeadLetteringOnMessageExpiration>
               <RequiresDuplicateDetection>true</RequiresDuplicateDetection>
               <DuplicateDetectionHistoryTimeWindow>PT30S</DuplicateDetectionHistoryTimeWindow>
+              <RequiresSession>true</RequiresSession>
             </QueueDescription>
             """);
 
@@ -42,6 +44,7 @@ public sealed class QueueMetadataOptionsMapperTests
         Assert.True(options.DeadLetterOnExpiration);
         Assert.True(options.RequiresDuplicateDetection);
         Assert.Equal(TimeSpan.FromSeconds(30), options.DuplicateDetectionHistoryTimeWindow);
+        Assert.True(options.RequiresSession);
     }
 
     [Fact]

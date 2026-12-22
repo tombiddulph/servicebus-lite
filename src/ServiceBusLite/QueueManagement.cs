@@ -8,7 +8,7 @@ using ServiceBusLite.Broker;
 
 namespace ServiceBusLite;
 
-internal sealed class QueueManagement(MessageQueue queue, bool scheduleOnly = false) : IRequestProcessor
+internal sealed class QueueManagement(MessageQueue queue, AmqpHost host, bool scheduleOnly = false) : IRequestProcessor
 {
     public int Credit => 10;
 
@@ -26,21 +26,32 @@ internal sealed class QueueManagement(MessageQueue queue, bool scheduleOnly = fa
             if (body is null)
                 throw new ArgumentException("Management request body must be an AMQP map.");
 
+            var associatedLink = request.ApplicationProperties?["associated-link-name"] as string;
+            var sessionOwner = host.ResolveSessionOwner(requestContext.Link.Session.Connection, associatedLink);
             lock (queue.SyncRoot)
             {
                 // Existing locks can still be renewed or settled. A status change only
                 // prevents new work in the disabled direction.
                 responseBody = operation switch
                 {
-                    "com.microsoft:peek-message" when !scheduleOnly => Peek(body, properties),
+                    "com.microsoft:peek-message" when !scheduleOnly => Peek(body, properties, sessionOwner),
                     "com.microsoft:receive-by-sequence-number" when !scheduleOnly =>
-                        queue.CanReceive ? ReceiveBySequenceNumber(body, properties) : Disabled(properties),
+                        queue.CanReceive ? ReceiveBySequenceNumber(body, properties, sessionOwner) : Disabled(properties),
                     "com.microsoft:schedule-message" when !queue.IsDeadLetterQueue =>
                         queue.CanSend ? Schedule(body) : Disabled(properties),
                     "com.microsoft:cancel-scheduled-message" when !queue.IsDeadLetterQueue =>
                         queue.CanSend ? Cancel(body) : Disabled(properties),
                     "com.microsoft:renew-lock" when !scheduleOnly => RenewLock(body, properties),
-                    "com.microsoft:update-disposition" when !scheduleOnly => UpdateDisposition(body, properties),
+                    "com.microsoft:update-disposition" when !scheduleOnly =>
+                        UpdateDisposition(body, properties, sessionOwner),
+                    "com.microsoft:renew-session-lock" when !scheduleOnly =>
+                        RenewSessionLock(body, properties, sessionOwner),
+                    "com.microsoft:get-session-state" when !scheduleOnly =>
+                        GetSessionState(body, properties, sessionOwner),
+                    "com.microsoft:set-session-state" when !scheduleOnly =>
+                        SetSessionState(body, properties, sessionOwner),
+                    "com.microsoft:get-message-sessions" when !scheduleOnly =>
+                        GetMessageSessions(body),
                     _ => throw new ArgumentException("Unsupported management operation."),
                 };
             }
@@ -77,12 +88,24 @@ internal sealed class QueueManagement(MessageQueue queue, bool scheduleOnly = fa
         return new Map();
     }
 
-    private Map Peek(Map body, ApplicationProperties response)
+    private Map Peek(Map body, ApplicationProperties response, string? owner)
     {
         var from = Convert.ToInt64(body["from-sequence-number"]);
         var count = Convert.ToInt32(body["message-count"]);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(count);
-        var messages = queue.Peek(count, from)
+        var sessionId = ReadSessionId(body);
+        if (queue.RequiresSession)
+        {
+            if (sessionId is null)
+                throw new ArgumentException("SessionId is required for session-enabled entities.");
+            if (owner is null || !queue.ValidateSessionLock(sessionId, owner))
+                return SessionLockLost(properties: response);
+        }
+        else if (sessionId is not null)
+        {
+            throw new ArgumentException("SessionId is only valid for session-enabled entities.");
+        }
+        var messages = queue.Peek(count, from, sessionId)
             .Select(message =>
             {
                 using var wireMessage = AmqpHost.DecodeDelivery(message, peek: true);
@@ -95,7 +118,7 @@ internal sealed class QueueManagement(MessageQueue queue, bool scheduleOnly = fa
         return new Map { ["messages"] = messages };
     }
 
-    private Map ReceiveBySequenceNumber(Map body, ApplicationProperties response)
+    private Map ReceiveBySequenceNumber(Map body, ApplicationProperties response, string? owner)
     {
         var sequenceNumbers = ReadCollection(body, "sequence-numbers").Cast<long>().ToArray();
         if (sequenceNumbers.Length == 0)
@@ -109,7 +132,27 @@ internal sealed class QueueManagement(MessageQueue queue, bool scheduleOnly = fa
             1 => ReceiveMode.PeekLock,
             _ => throw new ArgumentException("Invalid receiver-settle-mode.")
         };
-        var receivedMessages = queue.RetrieveDeferred(sequenceNumbers, mode);
+        var sessionId = ReadSessionId(body);
+        IReadOnlyList<ReceivedMessage> receivedMessages;
+        if (queue.RequiresSession)
+        {
+            if (sessionId is null)
+                throw new ArgumentException("SessionId is required for session-enabled entities.");
+            if (owner is null || !queue.ValidateSessionLock(sessionId, owner))
+                return SessionLockLost(properties: response);
+            var sessionMessages = queue.RetrieveDeferredSession(sessionId, owner, sequenceNumbers, mode);
+            if (sessionMessages is null)
+                return SessionLockLost(properties: response);
+            receivedMessages = sessionMessages;
+        }
+        else if (sessionId is not null)
+        {
+            throw new ArgumentException("SessionId is only valid for session-enabled entities.");
+        }
+        else
+        {
+            receivedMessages = queue.RetrieveDeferred(sequenceNumbers, mode);
+        }
         if (receivedMessages.Count == 0)
         {
             response["statusCode"] = 404;
@@ -131,7 +174,7 @@ internal sealed class QueueManagement(MessageQueue queue, bool scheduleOnly = fa
         return new Map { ["messages"] = messages };
     }
 
-    private Map UpdateDisposition(Map body, ApplicationProperties response)
+    private Map UpdateDisposition(Map body, ApplicationProperties response, string? owner)
     {
         if (body.ContainsKey("properties-to-modify"))
             throw new ArgumentException("Modifying message properties during disposition is not supported.");
@@ -143,6 +186,18 @@ internal sealed class QueueManagement(MessageQueue queue, bool scheduleOnly = fa
         var disposition = body["disposition-status"] as string
             ?? throw new ArgumentException("Missing management disposition-status.");
         var lockToken = Convert.ToHexString(lockTokens[0].ToByteArray());
+        var sessionId = ReadSessionId(body);
+        if (queue.RequiresSession)
+        {
+            if (sessionId is null)
+                throw new ArgumentException("SessionId is required for session-enabled entities.");
+            if (owner is null || !queue.ValidateSessionMessageToken(sessionId, owner, lockToken))
+                return SessionLockLost(properties: response);
+        }
+        else if (sessionId is not null)
+        {
+            throw new ArgumentException("SessionId is only valid for session-enabled entities.");
+        }
         var result = disposition switch
         {
             "completed" => queue.Complete(lockToken),
@@ -155,6 +210,8 @@ internal sealed class QueueManagement(MessageQueue queue, bool scheduleOnly = fa
 
         if (result == SettlementResult.LockLost)
         {
+            if (sessionId is not null)
+                return SessionLockLost(properties: response);
             response["statusCode"] = 410;
             response["statusDescription"] = "Message lock was lost.";
         }
@@ -182,6 +239,8 @@ internal sealed class QueueManagement(MessageQueue queue, bool scheduleOnly = fa
             using var decoded = Amqp.Message.Decode(buffer);
             if (buffer.Length != 0 || decoded is null)
                 throw new ArgumentException("Invalid scheduled message payload.");
+            if (queue.RequiresSession && string.IsNullOrWhiteSpace(decoded.Properties?.GroupId))
+                throw new ArgumentException("SessionId is required when scheduling to a session-enabled entity.");
             var scheduledFor = AmqpHost.ScheduledEnqueueTime(decoded)
                 ?? throw new ArgumentException("Scheduled message is missing x-opt-scheduled-enqueue-time.");
             var ttl = !scheduleOnly && decoded.Header is { Ttl: > 0 and < uint.MaxValue } header
@@ -201,8 +260,75 @@ internal sealed class QueueManagement(MessageQueue queue, bool scheduleOnly = fa
         return new Map();
     }
 
+    private Map RenewSessionLock(Map body, ApplicationProperties response, string? owner)
+    {
+        var sessionId = RequiredString(body, "session-id");
+        if (!queue.RequiresSession || owner is null || queue.RenewSessionLock(sessionId, owner) is not { } expiration)
+            return SessionLockLost(properties: response);
+        return new Map { ["expiration"] = expiration.UtcDateTime };
+    }
+
+    private Map GetSessionState(Map body, ApplicationProperties response, string? owner)
+    {
+        var sessionId = RequiredString(body, "session-id");
+        if (!queue.RequiresSession || owner is null ||
+            !queue.TryGetSessionState(sessionId, owner, out var state))
+            return SessionLockLost(properties: response);
+        var result = new Map();
+        result["session-state"] = state is null ? null! : state;
+        return result;
+    }
+
+    private Map SetSessionState(Map body, ApplicationProperties response, string? owner)
+    {
+        var sessionId = RequiredString(body, "session-id");
+        var raw = body.ContainsKey("session-state") ? body["session-state"] : null;
+        var state = raw switch
+        {
+            null => null,
+            byte[] bytes => bytes,
+            System.ArraySegment<byte> segment => segment.ToArray(),
+            _ => throw new ArgumentException("Session state must be binary.")
+        };
+        if (!queue.RequiresSession || owner is null || !queue.TrySetSessionState(sessionId, owner, state))
+            return SessionLockLost(properties: response);
+        return new Map();
+    }
+
+    private Map GetMessageSessions(Map body)
+    {
+        var lastUpdated = body["last-updated-time"] switch
+        {
+            DateTime time => new DateTimeOffset(DateTime.SpecifyKind(time, DateTimeKind.Utc)),
+            DateTimeOffset time => time,
+            _ => throw new ArgumentException("Missing last-updated-time.")
+        };
+        var skip = Convert.ToInt32(body["skip"]);
+        var top = Convert.ToInt32(body["top"]);
+        var ids = queue.GetMessageSessions(lastUpdated, skip, top);
+        return new Map { ["sessions-ids"] = ids.ToArray() };
+    }
+
+    private static Map SessionLockLost(ApplicationProperties properties)
+    {
+        properties["statusCode"] = 410;
+        properties["errorCondition"] = new Symbol("com.microsoft:session-lock-lost");
+        properties["statusDescription"] = "Session lock was lost.";
+        return new Map();
+    }
+
+    private static string RequiredString(Map body, string key) =>
+        body[key] as string ?? throw new ArgumentException($"Management field '{key}' must be a string.");
+
+    private static string? ReadSessionId(Map body) =>
+        !body.ContainsKey("session-id")
+            ? null
+            : body["session-id"] as string ?? throw new ArgumentException("Management field 'session-id' must be a string.");
+
     private Map RenewLock(Map body, ApplicationProperties response)
     {
+        if (queue.RequiresSession)
+            throw new ArgumentException("Renewing message locks is not supported for session-enabled entities; renew the session lock instead.");
         var expirations = new List<DateTime>();
         foreach (var token in ReadCollection(body, "lock-tokens"))
         {

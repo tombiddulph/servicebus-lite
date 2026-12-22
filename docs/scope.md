@@ -10,6 +10,7 @@ Target: match the **documented feature surface of the official Azure Service Bus
 | Auth | Accept `UseDevelopmentEmulator=true` connection strings with the documented shared-access placeholder key | No SAS validation by default; optional local SAS policies require TLS and synthetic credentials |
 | Entities | Queues | Single and batch send, receive (peek-lock and receive-and-delete), basic prefetch, peek, complete, abandon, dead-letter, defer, retrieve deferred, renew lock |
 | Entities | Topics and subscriptions | Fan-out to all subscriptions; per-subscription rules |
+| Entities | Sessions | Session-enabled queues and subscriptions, exclusive ordered session receivers, session lock renewal and expiry, session state, deferred retrieval, session-aware management checks, and session IDs preserved through transactions and forwarding |
 | Rules | Correlation filters | Match system and application properties |
 | Rules | SQL filter and action expressions | Supported subset documented in code; unsupported syntax returns a clear error |
 | Message features | TTL, dead-letter on expiration, max delivery count, scheduled messages + cancel | |
@@ -32,7 +33,6 @@ See the [compatibility matrix](compatibility.md#sdks) for tested versions and th
 
 ## In scope — post-MVP (`stretch`)
 
-- Sessions (ordered, stateful message processing)
 - Advanced prefetch tuning
 - Optional TLS and local SAS policy validation (synthetic HMAC policies only; no Entra ID/RBAC or production auth)
 - [Prometheus metrics endpoint](telemetry.md) — available as a separate opt-in from OTLP.

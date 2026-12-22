@@ -211,7 +211,13 @@ The policy file has a strict shape (unknown properties, duplicate names and empt
 
 `Key` is the `SharedAccessKey` string; signatures use HMAC-SHA256 over the URL-encoded resource, a newline and the Unix expiry, matching the official SDK. Use only isolated synthetic credentials and restrict file permissions. `Rights` may be a string such as `"Send,Listen"` or an array of `Send`, `Listen` and `Manage`; no right implies another.
 
-SAS validation checks CBS `put-token` requests of type `servicebus.windows.net:sastoken`: the policy name must exist, the signature must match, the token must not be expired, the audience host must match the token resource host and the configured `SERVICEBUSLITE_SAS_NAMESPACE_HOST`, and the token resource path must cover the requested entity. `Send` authorizes sends and schedule/cancel management operations; `Listen` authorizes receives and peek, deferred receive, lock renewal and disposition management operations; `Manage` authorizes other management operations. Invalid tokens receive a CBS `401 Unauthorized` response, which the .NET SDK surfaces as `UnauthorizedAccessException`. Connections with no token fail closed for send, receive and management operations. Expiry is checked again at operation time without a clock-skew allowance, so keep client and broker clocks aligned.
+SAS validation checks CBS `put-token` requests of type `servicebus.windows.net:sastoken`: the policy name must exist, the signature must match, the token must not be expired, the audience host must match the token resource host and the configured `SERVICEBUSLITE_SAS_NAMESPACE_HOST`, and the token resource path must cover the requested entity.
+
+- `Send` authorizes sends, scheduling and cancellation.
+- `Listen` authorizes receives, peek, deferred receive, lock renewal and settlement. It also permits session enumeration, session lock renewal and reading or writing session state. Renewal and state operations require the owning session link.
+- `Manage` authorizes other AMQP management operations.
+
+Invalid tokens receive a CBS `401 Unauthorized` response, which the .NET SDK surfaces as `UnauthorizedAccessException`. Connections with no token fail closed for send, receive and management operations. Expiry is checked again at operation time without a clock-skew allowance, so keep client and broker clocks aligned.
 
 With the official .NET SDK, omit `UseDevelopmentEmulator=true` because that flag disables TLS. Use the normal `sb://` connection string with `SharedAccessKeyName` and `SharedAccessKey` and a hostname matching `SERVICEBUSLITE_SAS_NAMESPACE_HOST`, set `ServiceBusClientOptions.CustomEndpointAddress` to `amqps://127.0.0.1:<port>` when the port is not 5671, and trust the configured certificate with `CertificateValidationCallback` or a local trust store. For example:
 
@@ -316,6 +322,36 @@ including SQL actions, run before a forwarded copy reaches a target topic.
   Forwarding to a subscription is not supported. `Config.json` and the official
   administration client manage the fields; Explorer edits preserve stored
   forwarding settings but do not expose separate fields for them.
+
+### Sessions
+
+Session-enabled queues and subscriptions (configured with `RequiresSession` or the
+administration client) accept messages carrying `SessionId`. Verified with
+`Azure.Messaging.ServiceBus` 7.21.0: ordered delivery within a session on a queue and
+topic subscription, exclusive session locks and `SessionCannotBeLocked` for competing
+receivers, `AcceptSessionAsync`, `AcceptNextSessionAsync`, `ServiceBusSessionProcessor`
+automatic lock renewal, session lock expiry losing the lease, release on receiver close,
+session state get/set, session listing and SQLite persistence of session messages and
+state across restart. Session receivers are exclusive; non-exclusive session locking is
+rejected. Deferred retrieval is scoped to the owning session lock: another session sees
+`MessageNotFound` for a foreign sequence, expiry loses the lease with `SessionLockLost`,
+and completion of management-retrieved deferred messages is session-lock-aware. Peek and
+management disposition requests require the receiver's active session lock and session
+ID; renewing an individual message lock through management is rejected for session
+entities. `RequiresDuplicateDetection` works with session-enabled queues and topic
+subscriptions: duplicate history is entity-wide across session IDs and persists in SQLite
+alongside session messages and state. Session messages must be sent through the messaging
+SDK with `SessionId`; local management/Explorer send does not expose a session ID.
+Session IDs are preserved through transactional sends, queue and topic forwarding, and
+dead-letter forwarding to session-enabled targets; forwarding a message without a
+`SessionId` to a session-enabled queue is rejected. Transactional settlements on session
+receivers are not supported and are explicitly rejected, leaving the message locked and
+redeliverable after the session closes. Management session operations bind the supplied
+`associated-link-name` to the active owning AMQP connection and link rather than trusting
+the session ID alone; a different connection or a closed/missing owner link receives
+`SessionLockLost`. The >5-minute real-time processor check is opt-in with
+`SERVICEBUSLITE_SESSION_LONG_RUNNING=YES`; routine CI uses a deterministic broker clock
+and a short-lock processor renewal test.
 
 ### Opt-in .NET reference queue smoke test
 

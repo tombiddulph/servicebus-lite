@@ -148,6 +148,9 @@ public sealed partial class AmqpHost
                 throw new ManagementException(ManagementError.InvalidRequest,
                     "Scheduling messages on a forwarding queue is not supported.");
             }
+            if (destination.Kind == EntityKind.Queue && queue.RequiresSession)
+                throw new ManagementException(ManagementError.InvalidRequest,
+                    "Session-enabled entities require a SessionId; use the messaging SDK to send session messages.");
             var pending = new List<(MessageQueue, Message, DateTimeOffset?)>();
             try
             {

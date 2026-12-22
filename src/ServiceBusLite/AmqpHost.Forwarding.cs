@@ -108,6 +108,7 @@ public sealed partial class AmqpHost
                 CorrelationId = message.CorrelationId,
                 Subject = message.Subject,
                 PartitionKey = message.PartitionKey,
+                SessionId = message.SessionId,
                 TimeToLive = message.TimeToLive,
                 UserProperties = message.UserProperties.ToDictionary(
                     property => property.Key,
@@ -138,6 +139,9 @@ public sealed partial class AmqpHost
                 throw new InvalidOperationException($"Forwarding cycle detected at '{queue.Name}'.");
             if (!queue.CanSend)
                 throw new Amqp.AmqpException(DisabledError());
+            if (queue.RequiresSession && string.IsNullOrWhiteSpace(message.SessionId))
+                throw new InvalidOperationException(
+                    $"Forwarding to session-enabled queue '{queue.Name}' requires a SessionId.");
             var checkedMessage = queue.AppendDuplicateCheck(message);
             if (!string.IsNullOrEmpty(queue.Options.ForwardTo))
             {

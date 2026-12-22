@@ -93,7 +93,6 @@ public static class ConfigJsonParser
             OptionalForwarding(properties, "ForwardTo", $"{path}.Properties"),
             OptionalStatus(properties, "Status", $"{path}.Properties", MessagingStatusParser.ParseQueue));
 
-        RejectEnabled(result.RequiresSession, $"{path}.Properties.RequiresSession");
         return new QueueConfiguration(name, result);
     }
 
@@ -141,7 +140,6 @@ public static class ConfigJsonParser
             OptionalForwarding(properties, "ForwardDeadLetteredMessagesTo", $"{path}.Properties"),
             OptionalForwarding(properties, "ForwardTo", $"{path}.Properties"),
             OptionalStatus(properties, "Status", $"{path}.Properties", MessagingStatusParser.ParseSubscription));
-        RejectEnabled(subscriptionProperties.RequiresSession, $"{path}.Properties.RequiresSession");
 
         var rules = ReadArray(obj, "Rules", path, (rule, rulePath) => ParseRule(rule, rulePath, sqlOptions));
         EnsureUnique(rules.Select(rule => rule.Name), $"{path}.Rules");
@@ -359,12 +357,6 @@ public static class ConfigJsonParser
         {
             throw Error($"{path}.{name}", exception.Message);
         }
-    }
-
-    private static void RejectEnabled(bool? value, string path)
-    {
-        if (value is true)
-            throw Error(path, "is not supported; set it to false or remove it");
     }
 
     private static (List<QueueConfiguration> Queues, List<TopicConfiguration> Topics) ValidateForwarding(

@@ -186,6 +186,34 @@ public sealed class LocalSecurityTests
     }
 
     [Fact]
+    public async Task Session_receiver_can_renew_and_store_state_without_manage_rights()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var ct = timeout.Token;
+        var key = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
+        using var security = CreateSecurity(key, "Send,Listen");
+        using var store = new ServiceBusLite.Administration.QueueMetadataStore();
+        store.SeedQueues(ConfigJsonParser.Parse("""
+            {"UserConfig":{"Namespaces":[{"Name":"local","Queues":[
+              {"Name":"orders","Properties":{"RequiresSession":true}}
+            ]}]}}
+            """), _ => { });
+        var port = FreePort();
+        using var host = new AmqpHost(port, store, security: security);
+        host.Start();
+        await using var client = CreateTlsClient(port, "root", key, security.TlsCertificate!);
+        await using var sender = client.CreateSender("orders");
+        await sender.SendMessageAsync(new ServiceBusMessage("item") { SessionId = "order" }, ct);
+        await using var receiver = await client.AcceptSessionAsync("orders", "order", cancellationToken: ct);
+        var item = await receiver.ReceiveMessageAsync(CallTimeout, ct);
+        Assert.NotNull(item);
+        await receiver.RenewSessionLockAsync(ct);
+        await receiver.SetSessionStateAsync(new BinaryData("received"), ct);
+        Assert.Equal("received", (await receiver.GetSessionStateAsync(ct))?.ToString());
+        await receiver.CompleteMessageAsync(item, ct);
+    }
+
+    [Fact]
     public async Task Authenticated_connection_can_commit_and_rollback_transactional_sends()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));

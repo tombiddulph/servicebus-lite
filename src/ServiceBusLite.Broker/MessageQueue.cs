@@ -46,6 +46,7 @@ public sealed class Message
     public string? CorrelationId { get; init; }
     public string? Subject { get; init; }
     public string? PartitionKey { get; init; }
+    public string? SessionId { get; init; }
 
     /// <summary>Message-level TTL. <c>null</c> falls back to the queue default.</summary>
     public TimeSpan? TimeToLive { get; init; }
@@ -75,6 +76,7 @@ public sealed class Message
             CorrelationId = CorrelationId,
             Subject = Subject,
             PartitionKey = PartitionKey,
+            SessionId = SessionId,
             TimeToLive = TimeToLive,
             UserProperties = UserProperties,
             PublishTopic = PublishTopic,
@@ -116,6 +118,7 @@ public sealed class ReceivedMessage
     public string? CorrelationId => Message.CorrelationId;
     public string? Subject => Message.Subject;
     public string? PartitionKey => Message.PartitionKey;
+    public string? SessionId => Message.SessionId;
     public IReadOnlyDictionary<string, object?> UserProperties => Message.UserProperties;
     public string? DeadLetterReason => Message.DeadLetterReason;
     public string? DeadLetterDescription => Message.DeadLetterDescription;
@@ -161,6 +164,9 @@ public sealed class QueueOptions
 
     /// <summary>Local queue or topic that receives messages dead-lettered by this entity.</summary>
     public string? ForwardDeadLetteredMessagesTo { get; init; }
+
+    /// <summary>Messages carry a session identifier and are received in ordered, exclusive session leases.</summary>
+    public bool RequiresSession { get; init; }
 }
 
 internal delegate IReadOnlyList<(MessageQueue Queue, Message Message, DateTimeOffset? ScheduledFor)> ForwardingRouter(
@@ -168,6 +174,9 @@ internal delegate IReadOnlyList<(MessageQueue Queue, Message Message, DateTimeOf
 
 internal delegate IReadOnlyList<(MessageQueue Queue, Message Message, DateTimeOffset? ScheduledFor)> DeadLetterForwardingRouter(
     MessageQueue source, Message message, string reason, string? description, HashSet<string> path);
+
+/// <summary>An exclusive session lease held by one receiver link.</summary>
+public sealed record SessionAcquisition(string SessionId, DateTimeOffset LockedUntil);
 
 /// <summary>
 /// A single logical, thread-safe in-memory queue. Payloads are opaque bytes (encoded AMQP);
@@ -193,9 +202,19 @@ public sealed partial class MessageQueue : IDisposable
         public DateTimeOffset? LockedUntil { get; set; }
     }
 
+    private sealed class SessionEntry
+    {
+        public required string SessionId { get; init; }
+        public byte[]? State { get; set; }
+        public DateTimeOffset? StateUpdatedAt { get; set; }
+        public string? LockOwner { get; set; }
+        public DateTimeOffset? LockedUntil { get; set; }
+    }
+
     private readonly object _sync;
     private readonly TimeProvider _time;
     private readonly SortedDictionary<long, Entry> _messages = new();
+    private readonly Dictionary<string, SessionEntry> _sessions = new(StringComparer.Ordinal);
     private readonly MessageQueue? _parent;
     private readonly SqliteQueueStore? _store;
     private readonly bool _ownsStore;
@@ -246,6 +265,15 @@ public sealed partial class MessageQueue : IDisposable
                 foreach (var loaded in _store.Load(_storageKey))
                     TrackAdd(FromPersisted(loaded));
                 _sequence = _store.GetLastSequence(_storageKey);
+                foreach (var loaded in _store.LoadSessions(_storageKey))
+                {
+                    _sessions[loaded.SessionId] = new SessionEntry
+                    {
+                        SessionId = loaded.SessionId,
+                        State = loaded.State,
+                        StateUpdatedAt = loaded.StateUpdatedAt
+                    };
+                }
             }
         }
         catch
@@ -276,6 +304,7 @@ public sealed partial class MessageQueue : IDisposable
     // Check permissions and perform the operation under the same lock as live settings
     // updates. Dead-letter receivers follow the parent without copying stale options.
     internal object SyncRoot => _sync;
+    public bool RequiresSession => (_parent ?? this).Options.RequiresSession;
     internal bool CanReceive => (_parent ?? this).Options.Status is
         Configuration.MessagingStatus.Active or Configuration.MessagingStatus.SendDisabled;
     internal bool CanSend => !IsDeadLetterQueue && Options.Status is
@@ -653,19 +682,248 @@ public sealed partial class MessageQueue : IDisposable
         lock (_sync)
         {
             ProcessDue();
-            return ReceiveNext(mode);
+            return RequiresSession ? null : ReceiveNext(mode);
+        }
+    }
+
+    /// <summary>
+    /// Acquires a named session for exclusive ordered delivery until the lease expires.
+    /// Returns <c>null</c> when another active receiver holds the session.
+    /// </summary>
+    public SessionAcquisition? TryAcquireSession(string sessionId, string owner)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(owner);
+        lock (_sync)
+        {
+            ThrowIfDisposed();
+            if (!RequiresSession)
+                throw new InvalidOperationException("The entity is not session-enabled.");
+            ProcessDue();
+            var now = _time.GetUtcNow();
+            if (_sessions.TryGetValue(sessionId, out var existing) &&
+                existing.LockOwner is not null && existing.LockedUntil > now)
+                return null;
+
+            var session = existing ?? (_sessions[sessionId] = new SessionEntry { SessionId = sessionId });
+            var until = AddDuration(now, Options.LockDuration);
+            session.LockOwner = owner;
+            session.LockedUntil = until;
+            NoteDue(until);
+            return new SessionAcquisition(sessionId, until);
+        }
+    }
+
+    /// <summary>Acquires the earliest unlocked session with an active message, if any.</summary>
+    public SessionAcquisition? AcquireNextSession(string owner)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(owner);
+        lock (_sync)
+        {
+            ThrowIfDisposed();
+            if (!RequiresSession)
+                throw new InvalidOperationException("The entity is not session-enabled.");
+            ProcessDue();
+            var now = _time.GetUtcNow();
+            foreach (var entry in _messages.Values)
+            {
+                if (entry.State != MessageState.Active || string.IsNullOrWhiteSpace(entry.Message.SessionId))
+                    continue;
+                var sessionId = entry.Message.SessionId;
+                if (_sessions.TryGetValue(sessionId, out var existing) &&
+                    existing.LockOwner is not null && existing.LockedUntil > now)
+                    continue;
+
+                var session = existing ?? (_sessions[sessionId] = new SessionEntry { SessionId = sessionId });
+                var until = AddDuration(now, Options.LockDuration);
+                session.LockOwner = owner;
+                session.LockedUntil = until;
+                NoteDue(until);
+                return new SessionAcquisition(sessionId, until);
+            }
+            return null;
+        }
+    }
+
+    public bool ValidateSessionLock(string sessionId, string owner)
+    {
+        lock (_sync)
+        {
+            ProcessDue();
+            return HasSessionLock(sessionId, owner);
+        }
+    }
+
+    /// <summary>Releases an owned session lease and returns its locked messages for redelivery.</summary>
+    public bool ReleaseSessionLock(string sessionId, string owner)
+    {
+        lock (_sync)
+        {
+            ThrowIfDisposed();
+            ProcessDue();
+            if (!HasSessionLock(sessionId, owner))
+                return false;
+            var session = _sessions[sessionId];
+            session.LockOwner = null;
+            session.LockedUntil = null;
+            ReleaseSessionMessages(sessionId, abandoned: true);
+            CleanupSession(sessionId);
+            return true;
+        }
+    }
+
+    /// <summary>Extends an owned session lease and all messages currently locked in that session.</summary>
+    public DateTimeOffset? RenewSessionLock(string sessionId, string owner)
+    {
+        lock (_sync)
+        {
+            ThrowIfDisposed();
+            ProcessDue();
+            if (!HasSessionLock(sessionId, owner))
+                return null;
+            var session = _sessions[sessionId];
+            var until = AddDuration(_time.GetUtcNow(), Options.LockDuration);
+            var locked = _messages.Values
+                .Where(entry => entry.State == MessageState.Locked && entry.Message.SessionId == sessionId)
+                .ToArray();
+            if (_store is not null && locked.Length > 0)
+            {
+                _store.UpdateBatch(_storageKey, locked.Select(entry =>
+                    (entry.SequenceNumber, ToPersisted(entry, MessageState.Locked, entry.DeliveryCount, entry.LockToken, until))).ToArray());
+            }
+            session.LockedUntil = until;
+            NoteDue(until);
+            foreach (var entry in locked)
+            {
+                entry.LockedUntil = until;
+                NoteDue(until);
+                Record(entry, LockRenewed);
+            }
+            return until;
+        }
+    }
+
+    public bool TryGetSessionState(string sessionId, string owner, out byte[]? state)
+    {
+        lock (_sync)
+        {
+            ProcessDue();
+            state = null;
+            if (!HasSessionLock(sessionId, owner))
+                return false;
+            state = _sessions[sessionId].State is { } bytes ? bytes.ToArray() : null;
+            return true;
+        }
+    }
+
+    public bool TrySetSessionState(string sessionId, string owner, byte[]? state)
+    {
+        lock (_sync)
+        {
+            ThrowIfDisposed();
+            ProcessDue();
+            if (!HasSessionLock(sessionId, owner))
+                return false;
+            var session = _sessions[sessionId];
+            var normalized = state is { Length: > 0 } ? state.ToArray() : null;
+            var updated = normalized is null ? (DateTimeOffset?)null : _time.GetUtcNow();
+            if (_store is not null)
+            {
+                if (normalized is null)
+                    _store.DeleteSession(_storageKey, sessionId);
+                else
+                    _store.SaveSession(_storageKey, sessionId, normalized, updated!.Value);
+            }
+            session.State = normalized;
+            session.StateUpdatedAt = updated;
+            if (normalized is null)
+                CleanupSession(sessionId);
+            return true;
+        }
+    }
+
+    /// <summary>Lists session IDs with active messages or stored state, paged for the management API.</summary>
+    public IReadOnlyList<string> GetMessageSessions(DateTimeOffset lastUpdatedTime, int skip, int top)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(skip);
+        ArgumentOutOfRangeException.ThrowIfNegative(top);
+        lock (_sync)
+        {
+            ProcessDue();
+            var ids = new HashSet<string>(StringComparer.Ordinal);
+            if (lastUpdatedTime >= DateTimeOffset.MaxValue.AddDays(-1))
+            {
+                foreach (var entry in _messages.Values)
+                    if (entry.State == MessageState.Active && !string.IsNullOrWhiteSpace(entry.Message.SessionId))
+                        ids.Add(entry.Message.SessionId);
+                foreach (var session in _sessions.Values)
+                    if (session.State is not null)
+                        ids.Add(session.SessionId);
+            }
+            else
+            {
+                foreach (var session in _sessions.Values)
+                    if (session.State is not null && session.StateUpdatedAt >= lastUpdatedTime)
+                        ids.Add(session.SessionId);
+            }
+            return ids.Order(StringComparer.Ordinal).Skip(skip).Take(top).ToArray();
+        }
+    }
+
+    /// <summary>
+    /// Receives the next active message in one owned session in sequence order.
+    /// Returns false when the session lock is no longer held.
+    /// </summary>
+    public bool TryReceiveSession(string sessionId, string owner, ReceiveMode mode, out ReceivedMessage? received)
+    {
+        lock (_sync)
+        {
+            ThrowIfDisposed();
+            ProcessDue();
+            received = null;
+            if (!HasSessionLock(sessionId, owner))
+                return false;
+            while (_messages.Values.FirstOrDefault(entry =>
+                       entry.State == MessageState.Active && entry.Message.SessionId == sessionId) is { } entry)
+            {
+                if (mode == ReceiveMode.ReceiveAndDelete)
+                {
+                    CommitDelete(entry);
+                    Record(entry, ReceivedAndDeleted, nextAttempt: true);
+                    received = ToReceived(entry, MessageState.Active, null, null);
+                    return true;
+                }
+
+                var deliveryCount = entry.DeliveryCount + 1;
+                if (!IsDeadLetterQueue && deliveryCount > Options.MaxDeliveryCount)
+                {
+                    TransferToDeadLetter(entry, "MaxDeliveryCountExceeded",
+                        $"Maximum delivery count of {Options.MaxDeliveryCount} exceeded.");
+                    continue;
+                }
+
+                var lockToken = NewToken();
+                var lockedUntil = _sessions[sessionId].LockedUntil ??
+                    AddDuration(_time.GetUtcNow(), Options.LockDuration);
+                CommitUpdate(entry, MessageState.Locked, deliveryCount, lockToken, lockedUntil);
+                Record(entry, Delivered);
+                received = ToReceived(entry, MessageState.Locked, lockToken, lockedUntil);
+                return true;
+            }
+            return true;
         }
     }
 
     /// <summary>Reads up to <paramref name="maxMessages"/> active messages without locking them.</summary>
-    public IReadOnlyList<ReceivedMessage> Peek(int maxMessages = 100, long fromSequenceNumber = 0)
+    public IReadOnlyList<ReceivedMessage> Peek(int maxMessages = 100, long fromSequenceNumber = 0, string? sessionId = null)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxMessages);
         lock (_sync)
         {
             ProcessDue();
             return _messages.Values
-                .Where(e => e.State == MessageState.Active && e.SequenceNumber >= fromSequenceNumber)
+                .Where(e => e.State == MessageState.Active && e.SequenceNumber >= fromSequenceNumber &&
+                            (sessionId is null || e.Message.SessionId == sessionId))
                 .Take(maxMessages)
                 .Select(e => ToReceived(e, MessageState.Active, null, null))
                 .ToList();
@@ -874,6 +1132,81 @@ public sealed partial class MessageQueue : IDisposable
         }
     }
 
+    /// <summary>
+    /// Atomically retrieves deferred messages for one owned session. Returns <c>null</c>
+    /// when the session lock is lost, or an empty list when any sequence is unavailable
+    /// or belongs to another session.
+    /// </summary>
+    public IReadOnlyList<ReceivedMessage>? RetrieveDeferredSession(string sessionId, string owner,
+        IReadOnlyList<long> sequenceNumbers, ReceiveMode mode)
+    {
+        if (sequenceNumbers.Distinct().Count() != sequenceNumbers.Count)
+            throw new ArgumentException("Deferred sequence numbers must be unique.", nameof(sequenceNumbers));
+
+        lock (_sync)
+        {
+            ThrowIfDisposed();
+            ProcessDue();
+            if (!HasSessionLock(sessionId, owner))
+                return null;
+
+            var entries = sequenceNumbers.Select(sequenceNumber =>
+                _messages.TryGetValue(sequenceNumber, out var entry) &&
+                entry.State == MessageState.Deferred && entry.Message.SessionId == sessionId ? entry : null).ToArray();
+            if (entries.Any(entry => entry is null))
+                return [];
+
+            var validEntries = entries.Select(entry => entry!).ToArray();
+            if (mode == ReceiveMode.ReceiveAndDelete)
+            {
+                _store?.DeleteBatch(_storageKey, sequenceNumbers);
+                foreach (var entry in validEntries)
+                {
+                    TrackRemove(entry.SequenceNumber);
+                    Record(entry, DeferredRetrieved, nextAttempt: true);
+                    Record(entry, ReceivedAndDeleted, nextAttempt: true);
+                }
+                return validEntries.Select(entry => ToReceived(entry, MessageState.Active, null, null)).ToArray();
+            }
+
+            if (!IsDeadLetterQueue && validEntries.FirstOrDefault(entry => entry.DeliveryCount >= Options.MaxDeliveryCount) is { } exhausted)
+            {
+                TransferToDeadLetter(exhausted, "MaxDeliveryCountExceeded",
+                    $"Maximum delivery count of {Options.MaxDeliveryCount} exceeded.");
+                return [];
+            }
+
+            var until = _sessions[sessionId].LockedUntil ??
+                AddDuration(_time.GetUtcNow(), Options.LockDuration);
+            var deliveries = validEntries.Select(entry =>
+                (Entry: entry, Token: NewToken(), Count: entry.DeliveryCount + 1)).ToArray();
+            _store?.UpdateBatch(_storageKey, deliveries.Select(item =>
+                (item.Entry.SequenceNumber, ToPersisted(item.Entry, MessageState.Locked, item.Count, item.Token, until))).ToArray());
+            foreach (var item in deliveries)
+            {
+                SetState(item.Entry, MessageState.Locked);
+                item.Entry.DeliveryCount = item.Count;
+                item.Entry.LockToken = item.Token;
+                item.Entry.LockedUntil = until;
+                NoteDue(until);
+                Record(item.Entry, DeferredRetrieved);
+            }
+            return deliveries.Select(item => ToReceived(item.Entry, MessageState.Locked, item.Token, until)).ToArray();
+        }
+    }
+
+    /// <summary>Validates an owned session lock and that a token belongs to a locked message in that session.</summary>
+    public bool ValidateSessionMessageToken(string sessionId, string owner, string lockToken)
+    {
+        lock (_sync)
+        {
+            ProcessDue();
+            return HasSessionLock(sessionId, owner) &&
+                _messages.Values.Any(entry => entry.State == MessageState.Locked &&
+                    entry.LockToken == lockToken && entry.Message.SessionId == sessionId);
+        }
+    }
+
     /// <summary>Moves a locked message to this queue's dead-letter queue with a reason.</summary>
     public SettlementResult DeadLetter(string lockToken, string reason, string? description = null)
     {
@@ -917,6 +1250,16 @@ public sealed partial class MessageQueue : IDisposable
             return;
         var earliest = DateTimeOffset.MaxValue;
         List<(Entry Entry, string Reason, string Description)>? due = null;
+        List<SessionEntry>? expiredSessions = null;
+        foreach (var session in _sessions.Values)
+        {
+            if (session.LockOwner is null)
+                continue;
+            if (session.LockedUntil is { } sessionDeadline && sessionDeadline <= now)
+                (expiredSessions ??= []).Add(session);
+            else if (session.LockedUntil is { } future && future < earliest)
+                earliest = future;
+        }
         foreach (var entry in _messages.Values)
         {
             if (entry.State == MessageState.Scheduled && entry.ScheduledFor is { } scheduledFor && scheduledFor < earliest)
@@ -952,19 +1295,63 @@ public sealed partial class MessageQueue : IDisposable
             }
         }
         _nextDue = earliest;
-
-        if (due is null)
-            return;
-
-        foreach (var (entry, reason, description) in due)
+        if (expiredSessions is not null)
         {
-            var expired = reason == "MessageTimeToLiveExpired";
-            DiagnosticEventKind? release = entry.State == MessageState.Locked ? LockExpired : null;
-            if (!IsDeadLetterQueue && (!expired || Options.DeadLetterOnExpiration))
-                TransferToDeadLetter(entry, reason, description, release, expired);
-            else
-                DeleteExpired(entry, release);
+            foreach (var session in expiredSessions)
+            {
+                session.LockOwner = null;
+                session.LockedUntil = null;
+            }
         }
+
+        if (due is not null)
+        {
+            foreach (var (entry, reason, description) in due)
+            {
+                var expired = reason == "MessageTimeToLiveExpired";
+                DiagnosticEventKind? release = entry.State == MessageState.Locked ? LockExpired : null;
+                if (!IsDeadLetterQueue && (!expired || Options.DeadLetterOnExpiration))
+                    TransferToDeadLetter(entry, reason, description, release, expired);
+                else
+                    DeleteExpired(entry, release);
+            }
+        }
+        if (expiredSessions is not null)
+        {
+            foreach (var session in expiredSessions)
+                CleanupSession(session.SessionId);
+        }
+    }
+
+    private bool HasSessionLock(string sessionId, string owner) =>
+        _sessions.TryGetValue(sessionId, out var session) &&
+        session.LockOwner == owner &&
+        session.LockedUntil is { } until && until > _time.GetUtcNow();
+
+    private void ReleaseSessionMessages(string sessionId, bool abandoned)
+    {
+        foreach (var entry in _messages.Values
+                     .Where(entry => entry.State == MessageState.Locked && entry.Message.SessionId == sessionId)
+                     .ToArray())
+        {
+            if (entry.State != MessageState.Locked)
+                continue;
+            if (!ExpireReleased(entry, abandoned))
+            {
+                CommitUpdate(entry, MessageState.Active, entry.DeliveryCount, null, null);
+                Record(entry, Abandoned);
+            }
+        }
+    }
+
+    private void CleanupSession(string sessionId)
+    {
+        if (!_sessions.TryGetValue(sessionId, out var session) ||
+            session.LockOwner is not null || session.State is not null)
+            return;
+        if (_messages.Values.Any(entry => entry.Message.SessionId == sessionId))
+            return;
+        _sessions.Remove(sessionId);
     }
 
     private QueueCounts Counts() =>
@@ -1006,6 +1393,8 @@ public sealed partial class MessageQueue : IDisposable
     {
         while (_messages.Values.FirstOrDefault(e => e.State == MessageState.Active) is { } entry)
         {
+            if (RequiresSession)
+                return null;
             var received = Deliver(entry, mode);
             if (received is not null)
                 return received;
@@ -1366,6 +1755,7 @@ public sealed partial class MessageQueue : IDisposable
             _store?.DeleteAll(_storageKey, _storageKey + "/$DEADLETTERQUEUE");
             RecordRemovals();
             _messages.Clear();
+            _sessions.Clear();
             _sequence = 0;
             Array.Clear(_stateCounts);
             _nextDue = DateTimeOffset.MaxValue;
@@ -1373,6 +1763,7 @@ public sealed partial class MessageQueue : IDisposable
             if (_deadLetterQueue is not null)
             {
                 _deadLetterQueue._messages.Clear();
+                _deadLetterQueue._sessions.Clear();
                 _deadLetterQueue._sequence = 0;
                 Array.Clear(_deadLetterQueue._stateCounts);
                 _deadLetterQueue._nextDue = DateTimeOffset.MaxValue;
@@ -1421,6 +1812,7 @@ public sealed partial class MessageQueue : IDisposable
             entry.Message.CorrelationId,
             entry.Message.Subject,
             entry.Message.PartitionKey,
+            entry.Message.SessionId,
             entry.Message.TimeToLive?.Ticks,
             SerializeUserProperties(entry.Message.UserProperties),
             entry.EnqueuedTime,
@@ -1441,6 +1833,7 @@ public sealed partial class MessageQueue : IDisposable
             entry.Message.CorrelationId,
             entry.Message.Subject,
             entry.Message.PartitionKey,
+            entry.Message.SessionId,
             entry.Message.TimeToLive?.Ticks,
             SerializeUserProperties(entry.Message.UserProperties),
             entry.EnqueuedTime,
@@ -1463,6 +1856,7 @@ public sealed partial class MessageQueue : IDisposable
             CorrelationId = loaded.Message.CorrelationId,
             Subject = loaded.Message.Subject,
             PartitionKey = loaded.Message.PartitionKey,
+            SessionId = loaded.Message.SessionId,
             TimeToLive = loaded.Message.TimeToLiveTicks is long ttl ? TimeSpan.FromTicks(ttl) : null,
             UserProperties = DeserializeUserProperties(loaded.Message.UserPropertiesJson),
             DeadLetterReason = loaded.Message.DeadLetterReason,
@@ -1552,6 +1946,7 @@ public sealed partial class MessageQueue : IDisposable
         CorrelationId = message.CorrelationId,
         Subject = message.Subject,
         PartitionKey = message.PartitionKey,
+        SessionId = message.SessionId,
         TimeToLive = message.TimeToLive,
         UserProperties = message.UserProperties.ToDictionary(
             property => property.Key,

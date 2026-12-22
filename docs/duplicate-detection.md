@@ -49,6 +49,10 @@ deleted.
   the destination.
 - During administration send, a dropped queue send has a `null` sequence
   number; a dropped topic send has no sequence number.
+- Detection is entity-wide, not scoped by session ID. On a session-enabled queue
+  or topic subscription, the same `MessageId` in a different session within the
+  window is still a duplicate and is dropped. Session messages, duplicate
+  history and session state persist together in SQLite across restarts.
 
 ### Auto-forwarding
 
@@ -113,7 +117,8 @@ deleted.
   in-memory or SQLite backing store. There is no cross-process sharing.
 - A standalone in-memory `TopicEndpoint` implements the same topic-level
   check; its history is not durable and failed routing does not record an ID.
-- Sessions and partitioned entities are not implemented, so duplicate
-  detection has no session- or partition-key scoping.
+- Duplicate detection has no session- or partition-key scoping: session-enabled
+  entities share one duplicate history across all sessions, and partitioned
+  entities are not implemented.
 - The history window is not capped beyond the configured duration and available
   storage; expired SQLite rows are pruned during accepted writes.

@@ -38,6 +38,7 @@ internal static class QueueMetadataOptionsMapper
             RequiresDuplicateDetection = Boolean(root, "RequiresDuplicateDetection") ?? defaults.RequiresDuplicateDetection,
             DuplicateDetectionHistoryTimeWindow = Duration(root, "DuplicateDetectionHistoryTimeWindow") ??
                 defaults.DuplicateDetectionHistoryTimeWindow,
+            RequiresSession = Boolean(root, "RequiresSession") ?? defaults.RequiresSession,
             Status = Status(root),
             ForwardTo = Forwarding(root, "ForwardTo"),
             ForwardDeadLetteredMessagesTo = Forwarding(root, "ForwardDeadLetteredMessagesTo")
