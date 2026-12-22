@@ -77,7 +77,9 @@ async Task Launch(string name, string executable)
 
 async Task Verify(string name, string admin, string amqp, Process? broker = null)
 {
-    Console.WriteLine($"Checking {name}, Explorer={enabled}");
+    // Only these fixed stage labels can be forwarded to CI on failure.
+    void Stage(string phase) => Console.WriteLine($"Probe: {name} {phase}");
+    Stage("startup");
     using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
     var token = timeout.Token;
     var root = $"http://{admin}/$explorer/";
@@ -92,16 +94,20 @@ async Task Verify(string name, string admin, string amqp, Process? broker = null
         catch (HttpRequestException) { }
         await Task.Delay(150, token);
     }
+    Stage("administration");
     var sdk = new ServiceBusAdministrationClient(Connection(admin));
     Check((await sdk.QueueExistsAsync("orders", token)).Value, "SDK administration failed.");
     await using var client = new ServiceBusClient(Connection(amqp));
     await using var sender = client.CreateSender("orders");
     await using var receiver = client.CreateReceiver("orders");
+    Stage("send");
     await sender.SendMessageAsync(new ServiceBusMessage("offline"), token);
+    Stage("peek");
     Check((await receiver.PeekMessageAsync(cancellationToken: token))?.Body.ToString() == "offline", "SDK peek failed.");
     const string entity = "entities?queue=orders";
     if (!enabled)
     {
+        Stage("disabled");
         foreach (var path in new[] { "", entity, "_framework/blazor.web.js", "_blazor", "api/v1/namespace" })
         {
             using var response = await http.GetAsync(path, token);
@@ -110,6 +116,7 @@ async Task Verify(string name, string admin, string amqp, Process? broker = null
         return;
     }
 
+    Stage("assets");
     using var info = JsonDocument.Parse(await http.GetStringAsync("api/v1/namespace", token));
     Check(info.RootElement.GetProperty("version").GetString() == version, $"Unexpected {name} broker version.");
     foreach (var asset in assets)
@@ -120,6 +127,7 @@ async Task Verify(string name, string admin, string amqp, Process? broker = null
             && (await response.Content.ReadAsByteArrayAsync(token)).Length > 0, $"Missing or invalid {asset}.");
     }
 
+    Stage("browser");
     await using var context = await browser!.NewContextAsync(new() { ServiceWorkers = ServiceWorkerPolicy.Block });
     var page = await context.NewPageAsync();
     var failed = false;
@@ -145,24 +153,29 @@ async Task Verify(string name, string admin, string amqp, Process? broker = null
     for (var i = 0; i < 2; i++)
     {
         connected = false;
+        Stage(i == 0 ? "navigate" : "reload");
         if (i == 0) await page.GotoAsync(root + entity);
         else await page.ReloadAsync();
+        Stage("interactive");
         await Expect(page.GetByRole(AriaRole.Button, new() { Name = "Skip to content" })).ToBeEnabledAsync();
         await Expect(page.GetByRole(AriaRole.Button, new() { Name = "Commands and entities" })).ToBeEnabledAsync();
         await Expect(page.GetByLabel("Switch to Queue: orders")).ToBeVisibleAsync();
         await Expect(page.GetByRole(AriaRole.Heading, new() { Name = "orders", Exact = true })).ToBeVisibleAsync();
+        Stage("inspect");
         await page.GetByRole(AriaRole.Button, new() { Name = "Inspect 1", Exact = true }).ClickAsync();
         await Expect(page.GetByLabel("Message body")).ToHaveValueAsync("offline");
         var split = page.GetByRole(AriaRole.Separator, new() { Name = "Inspector height" });
         await Expect(split).ToBeVisibleAsync();
         if (i == 1)
         {
+            Stage("compose");
             await page.GetByRole(AriaRole.Button, new() { Name = "Send message", Exact = true }).ClickAsync();
             await page.GetByLabel("Body format").SelectOptionAsync("JSON");
             await Expect(page.GetByRole(AriaRole.Textbox, new() { Name = "JSON body" })).ToBeVisibleAsync();
             await page.GetByRole(AriaRole.Tab, new() { Name = "Properties", Exact = true }).ClickAsync();
             await Expect(page.GetByLabel("Subject", new() { Exact = true })).ToBeVisibleAsync();
         }
+        Stage("offline");
         Check(await page.EvaluateAsync<bool>("""
             () => [...document.styleSheets].some(s => s.href?.includes('/explorer.') && s.cssRules.length)
                && ['/blazor.web.', '/explorer.'].every(name => [...document.scripts].some(s => s.src.includes(name)))

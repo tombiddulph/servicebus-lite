@@ -316,6 +316,13 @@ string Run(string name, string command, params string[] arguments)
     if (process.ExitCode != 0)
     {
         var log = output + errors.Result;
+        if (ci && command == "dotnet" && arguments.FirstOrDefault() == "probe/smoke.dll")
+        {
+            // Exclude raw probe output, which can contain credentials, URLs or payloads.
+            foreach (var line in output.Split('\n', StringSplitOptions.TrimEntries))
+                if (Regex.IsMatch(line, @"^Probe: (container|published|tool) (startup|administration|send|peek|disabled|assets|browser|navigate|reload|interactive|inspect|compose|offline)\z"))
+                    Console.Error.WriteLine(line);
+        }
         if (!ci) Console.Error.WriteLine(log);
         else foreach (var code in Regex.Matches(log, @"\b(?:NU|CS|MSB|NETSDK)\d{4}\b").Select(m => m.Value).Distinct())
             Console.Error.WriteLine(code);
