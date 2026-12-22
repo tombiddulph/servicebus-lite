@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Net;
+using System.Security.Cryptography.X509Certificates;
 using System.Xml;
 using System.Xml.Linq;
 using Microsoft.AspNetCore.Builder;
@@ -17,6 +18,8 @@ namespace ServiceBusLite.Administration;
 
 public sealed class QueueAdministrationServer : IAsyncDisposable
 {
+    internal const string CertificateError = "Set SERVICEBUSLITE_ADMIN_HTTPS_PEM to a readable, currently valid PEM certificate with its private key.";
+    private X509Certificate2? _certificate;
     private const string AtomNamespace = "http://www.w3.org/2005/Atom";
     private const string ServiceBusNamespace = "http://schemas.microsoft.com/netservices/2010/10/servicebus/connect";
     private readonly WebApplication _app;
@@ -48,7 +51,8 @@ public sealed class QueueAdministrationServer : IAsyncDisposable
         string? adminAlias = null,
         string? uiOrigin = null,
         bool? prometheusEnabled = null,
-        AmqpHost? metricsHost = null)
+        AmqpHost? metricsHost = null,
+        string? httpsCertificatePath = null)
     {
         var enablePrometheus = prometheusEnabled ?? ReadPrometheusEnabled();
         if (metricsHost is null && reader is IHostMetricsSource hostSource)
@@ -64,11 +68,7 @@ public sealed class QueueAdministrationServer : IAsyncDisposable
         builder.Configuration.Sources.Clear();
         // Hosting diagnostics include the SignalR connection token in request URLs.
         builder.Logging.AddFilter("Microsoft.AspNetCore.Hosting.Diagnostics", LogLevel.Warning);
-        builder.WebHost.ConfigureKestrel(options =>
-        {
-            options.Limits.MaxRequestBodySize = 256 * 1024;
-            options.Listen(listenOnAllInterfaces ? IPAddress.Any : IPAddress.Loopback, port);
-        });
+        X509Certificate2? certificate = null;
         if (reader is not null)
         {
             builder.AddExplorer(reader);
@@ -83,10 +83,35 @@ public sealed class QueueAdministrationServer : IAsyncDisposable
             }
         }
 
-        var app = builder.Build();
+        WebApplication? app = null;
         PrometheusMetrics? prometheus = null;
         try
         {
+            if (httpsCertificatePath is not null)
+            {
+                try
+                {
+                    certificate = X509Certificate2.CreateFromPemFile(httpsCertificatePath);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException
+                    or System.Security.Cryptography.CryptographicException or NotSupportedException)
+                {
+                    throw new InvalidOperationException(CertificateError);
+                }
+                var now = DateTime.UtcNow;
+                if (now < certificate.NotBefore.ToUniversalTime() || now > certificate.NotAfter.ToUniversalTime())
+                    throw new InvalidOperationException(CertificateError);
+            }
+            builder.WebHost.ConfigureKestrel(options =>
+            {
+                options.Limits.MaxRequestBodySize = 256 * 1024;
+                options.Listen(listenOnAllInterfaces ? IPAddress.Any : IPAddress.Loopback, port, listen =>
+                {
+                    if (certificate is not null)
+                        listen.UseHttps(certificate);
+                });
+            });
+            app = builder.Build();
             app.UseAdministrationBoundary(listenOnAllInterfaces, reader is not null, adminAlias, uiOrigin);
             if (reader is not null)
                 app.MapExplorer();
@@ -108,10 +133,12 @@ public sealed class QueueAdministrationServer : IAsyncDisposable
         {
             try
             {
-                await app.DisposeAsync();
+                if (app is not null)
+                    await app.DisposeAsync();
             }
             finally
             {
+                certificate?.Dispose();
                 prometheus?.Dispose();
                 if (ownsStore)
                 {
@@ -123,8 +150,9 @@ public sealed class QueueAdministrationServer : IAsyncDisposable
 
         var addresses = app.Services.GetRequiredService<IServer>()
             .Features.Get<IServerAddressesFeature>()!.Addresses;
-        var endpoint = new Uri(addresses.Single(address => address.StartsWith("http://", StringComparison.Ordinal)));
-        return new QueueAdministrationServer(app, store, endpoint, ownsStore, prometheus);
+        var scheme = httpsCertificatePath is null ? "http://" : "https://";
+        var endpoint = new Uri(addresses.Single(address => address.StartsWith(scheme, StringComparison.Ordinal)));
+        return new QueueAdministrationServer(app, store, endpoint, ownsStore, prometheus) { _certificate = certificate };
     }
 
     private static bool ReadPrometheusEnabled() =>
@@ -138,6 +166,7 @@ public sealed class QueueAdministrationServer : IAsyncDisposable
         }
         finally
         {
+            _certificate?.Dispose();
             _prometheus?.Dispose();
             if (_ownsStore)
             {
@@ -290,7 +319,7 @@ public sealed class QueueAdministrationServer : IAsyncDisposable
     private static XElement ToEntry(HttpContext context, QueueMetadata queue)
     {
         // The JS client derives the name from the Atom ID. Never reflect the request Host.
-        var id = $"http://127.0.0.1:{context.Connection.LocalPort}/{Uri.EscapeDataString(queue.Name)}";
+        var id = $"{context.Request.Scheme}://127.0.0.1:{context.Connection.LocalPort}/{Uri.EscapeDataString(queue.Name)}";
         return new XElement(XName.Get("entry", AtomNamespace),
             new XElement(XName.Get("id", AtomNamespace), id),
             new XElement(XName.Get("title", AtomNamespace), queue.Name),

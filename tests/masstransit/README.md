@@ -6,6 +6,12 @@ Reproducible .NET example running the official MassTransit Azure Service Bus tra
 
 ## Run
 
+On Linux, set `SERVICEBUSLITE_MASSTRANSIT_HTTPS=true` when running the script
+to also exercise the scenario over HTTPS administration. This requires OpenSSL.
+The script generates a temporary self-signed certificate for `127.0.0.1`,
+uses `curl --cacert` for readiness, and scopes `SSL_CERT_FILE` to the probe.
+AMQP stays on the ordinary plaintext endpoint.
+
 From the repository root:
 
 ```bash
