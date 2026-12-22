@@ -59,6 +59,7 @@ Run `dotnet test -c Release` from the repository root with the .NET 11 SDK. Test
 | `Azure.Messaging.ServiceBus` 7.21.0 | Topic, subscription, and rule administration over HTTP, immediate AMQP routing after edits, and SQLite restart recovery of SDK-created topology and pending schedules. |
 | `Azure.Messaging.ServiceBus` 7.21.0 | Defer and retrieve queue messages by sequence number. Batch retrieval is atomic in peek-lock and receive-and-delete; a missing sequence leaves the other messages deferred. |
 | `Azure.Messaging.ServiceBus` 7.21.0 | Typed errors for missing entities and deferred messages, lost locks, oversized messages, busy storage, and invalid dead-letter settlement. A failed SQLite commit leaves no partial topic fan-out and can be retried. |
+| `Azure.Messaging.ServiceBus` 7.21.0 | Tagged differential scenarios against isolated in-memory and SQLite local brokers: lock expiry and renewal, deferred retrieval, DLQ settlement, TTL, schedule cancellation, routing, subscription updates and typed errors. Opt-in dedicated reference targets are separate and never run in normal CI; see [differential conformance](differential-conformance.md). |
 | `Azure.Messaging.ServiceBus` 7.21.0 | Opt-in reference smoke: send an SDK batch, abandon and redeliver one tagged message, then complete the tagged messages on an explicitly authorized empty dedicated queue. |
 | `azure-servicebus` 7.15.0 | Live smoke: send, peek-lock receive, complete and empty receive on `orders`; create an HTTP-admin queue, use it over AMQP with different casing, delete it, and verify the SDK reports the missing entity. |
 | `@azure/service-bus` 7.10.0 | Live smoke: send, peek-lock receive, complete and empty receive on `orders`. Queue administration over HTTP: create, get, list across one-item pages, update, read back and delete. |
@@ -128,6 +129,8 @@ dotnet test tests/ServiceBusLite.Conformance/ServiceBusLite.Conformance.csproj -
 ```
 
 Replace the connection string and queue name with the authorized reference endpoint and its dedicated empty queue. Keep credentials in a secret store or local environment rather than shell history where possible. The scenario uses unique message IDs and a 30-second overall timeout; SDK exception details are withheld from test output to avoid printing the endpoint or credentials.
+
+The wider tagged differential lifecycle suite and its separately opted-in, explicitly authorized dedicated Azure and Microsoft emulator targets are documented in [differential conformance](differential-conformance.md). Normal CI runs only its local memory and SQLite cases.
 
 ### Recorded Microsoft emulator reference
 
