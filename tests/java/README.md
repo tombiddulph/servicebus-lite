@@ -127,7 +127,7 @@ Evidence is in [`MessagingLiveTest.java`](src/test/java/io/servicebuslite/sdk/Me
 | Routed subscription | Verified: topic publish fans out to a default subscription and a SQL-filtered subscription; SQL action property appears only on the matching subscription; non-matching message is absent |
 | Empty queue | Verified with a 2-second receive timeout (returns empty and waits) |
 | Missing entity | Verified within 20-second timeouts. Send raises `ServiceBusException` with reason `GENERAL_ERROR` and a cause containing `status-code: NOT_FOUND` / `No processor was found`; receive raises a terminated-receiver `RuntimeException` wrapping the same AMQP not-found cause. Java 7.19.2 does not surface `MESSAGING_ENTITY_NOT_FOUND` for this broker link-detach text |
-| WebSocket transport | Verified rejected: `AmqpTransportType.AMQP_WEB_SOCKETS` fails with `ServiceBusException` before the timeout |
+| WebSocket transport | `AMQP_WEB_SOCKETS` send must fail with `ServiceBusException` or Reactor's blocking-read `IllegalStateException` caused by `TimeoutException` (3-second SDK timeout, no retries). A plain AMQP peek confirms the queue is empty. Both checks must finish within 15 seconds. |
 | Non-loopback network guard | Verified: direct socket and official SDK connection attempts to `192.0.2.1` are blocked and recorded; no external connections from other tests |
 
 The broker's settlement acknowledgement echoes the requested AMQP outcome type and preserves

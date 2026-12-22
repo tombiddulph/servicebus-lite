@@ -25,6 +25,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.TimeoutException;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -328,8 +329,20 @@ class MessagingLiveTest {
                             0, Duration.ofMillis(100), Duration.ofMillis(500), Duration.ofSeconds(3)));
             assertTimeout(Duration.ofSeconds(15), () -> {
                 try (ServiceBusSenderClient sender = websocketBuilder.sender().queueName(queue).buildClient()) {
-                    assertThrows(ServiceBusException.class,
+                    RuntimeException failure = assertThrows(RuntimeException.class,
                             () -> sender.sendMessage(new ServiceBusMessage("websocket-must-not-work")));
+                    // Reactor's blocking read can time out before the SDK wraps the transport failure.
+                    if (!(failure instanceof ServiceBusException)
+                            && !(failure instanceof IllegalStateException
+                                && failure.getCause() instanceof TimeoutException
+                                && failure.getMessage() != null
+                                && failure.getMessage().startsWith("Timeout on blocking read for "))) {
+                        throw failure;
+                    }
+                }
+                try (ServiceBusReceiverClient receiver = LiveTestSupport.builder().receiver()
+                        .queueName(queue).buildClient()) {
+                    assertNull(receiver.peekMessage(), "failed WebSocket send must leave the queue empty");
                 }
             });
             LiveTestSupport.assertNoExternalConnections();
