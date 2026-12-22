@@ -12,6 +12,42 @@ public sealed class EntityNavigationTests(ITestOutputHelper output)
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public Task Two_tabs_reconcile_an_SDK_drain_on_refresh_and_reconnect(bool sqlite) =>
+        BrowserBroker.RunAsync(output, sqlite, async broker =>
+        {
+            await using var sender = broker.Client.CreateSender("orders");
+            await sender.SendMessagesAsync([new("complete"), new("reject")]);
+            var first = broker.Page;
+            var second = await first.Context.NewPageAsync();
+            await second.AddInitScriptAsync("""
+                window.WebSocket = class extends WebSocket {
+                    constructor(...args) { super(...args); window.socket = this; }
+                };
+                """);
+            foreach (var page in new[] { first, second })
+            {
+                await page.GotoAsync("/$explorer/entities?queue=orders");
+                await Expect(Count(page, "Active")).ToHaveTextAsync("2");
+                await Expect(Count(page, "Dead-letter")).ToHaveTextAsync("0");
+            }
+            await using var receiver = broker.Client.CreateReceiver("orders");
+            await receiver.CompleteMessageAsync(await receiver.ReceiveMessageAsync(TimeSpan.FromSeconds(5)));
+            await receiver.DeadLetterMessageAsync(await receiver.ReceiveMessageAsync(TimeSpan.FromSeconds(5)), "Test");
+            await first.GetByRole(AriaRole.Button, new() { Name = "Refresh entities" }).ClickAsync();
+            await second.EvaluateAsync("window.socket.close(4001)");
+            foreach (var page in new[] { first, second })
+            {
+                await Expect(Count(page, "Active")).ToHaveTextAsync("0", new() { Timeout = 15000 });
+                await Expect(Count(page, "Dead-letter")).ToHaveTextAsync("1");
+            }
+
+            static ILocator Count(IPage page, string name) =>
+                page.Locator(".counts div").Filter(new() { HasText = name }).Locator("dd");
+        });
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public Task Refresh_reconciles_sdk_changes_and_rejects_recreated_targets(bool sqlite) =>
         BrowserBroker.RunAsync(output, sqlite, async broker =>
         {

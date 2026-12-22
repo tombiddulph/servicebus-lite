@@ -62,15 +62,25 @@ with a private cache. DCP manages the process tree. No global tool or
 diagnostic suppression is required.
 
 If the package is missing, rerun the pack command and check the feed path.
-If startup fails, check the resource logs and `dotnet --list-sdks` on the
-AppHost machine. Put `dotnet` on `PATH` and install a released .NET 11 SDK
-with `dotnet tool exec` support. If `exec` is unavailable, use the
-[private tool-path install](dotnet-tool.md) and run the command separately
-on two unused loopback ports. That manual fallback has no Aspire lifecycle.
+If startup fails, check the `messaging` resource logs. Put `dotnet` on the
+AppHost's `PATH` and run `dotnet --list-sdks` there. The launcher's private
+`global.json` requests `11.0.100` with `latestFeature` roll-forward and
+excludes previews. With no compatible SDK, the log reports
+`A compatible .NET SDK was not found` and the requested version. Install a
+released .NET 11 SDK with `dotnet tool exec` support. If `exec` is unavailable,
+use the [private tool-path install](dotnet-tool.md) and run the command
+separately on two unused loopback ports. That manual fallback has no Aspire lifecycle.
 For an occupied port, remove fixed endpoint overrides and restart the AppHost.
-If the launcher exits after reaching `Running` but before health passes,
-Aspire 17.0.2 can keep dependents waiting. Restart the resource or cancel
-the AppHost. Use a cancellation deadline in tests.
+
+In Aspire 17.0.2, `WaitForResourceHealthyAsync` with
+`WaitBehavior.StopOnResourceUnavailable` throws `DistributedApplicationException`
+when the launcher exits before health passes. A dependent using `WaitFor`
+with the same behavior can still stay in `Waiting` if it saw the launcher
+reach `Running` first. The consumer never starts in that state, and
+`app.StartAsync()` itself can remain pending. Fix the cause and restart the
+resource, or cancel the AppHost. In tests, pass a deadline token to
+`StartAsync` as well as to health waits, and call `StopAsync` with a fresh
+token during cleanup.
 
 ## Docker-free verification
 
@@ -84,3 +94,7 @@ SERVICEBUSLITE_TEST_TOOL_FEED="$PWD/local feed" \
 dotnet test tests/ServiceBusLite.Aspire.Hosting.Tests -c Release -warnaserror \
   --filter FullyQualifiedName~ServiceBusLiteToolResourceTests
 ```
+
+The missing-SDK test limits `sdk.paths` to the tool's temporary directory
+before starting it. It checks the SDK diagnostic and dependent startup
+without changing any installed SDK or the AppHost's SDK selection.

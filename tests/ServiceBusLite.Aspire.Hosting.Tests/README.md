@@ -3,7 +3,7 @@
 `dotnet test tests/ServiceBusLite.Aspire.Hosting.Tests -c Release -warnaserror`
 checks the resource model, reference injection and publish rejection without Docker.
 
-Run `bash tests/aspire-smoke.sh` from the repository root to test the packed
+Run `dotnet run --file tests/integration.cs -c Release -- aspire` from the repository root to test the packed
 library with Docker. It uses a temporary feed, package cache and image tag.
 
 To include the Docker test, run these commands from the repository root in Bash.
@@ -13,7 +13,7 @@ Use an absolute path for the Aspire 17 bundle. If you already have a local
 ```sh
 docker build -t servicebus-lite:local .
 bundle_root="$(mktemp -d)"
-dotnet tool exec --yes Aspire.Cli@17.0.2 -- setup --install-path "$bundle_root"
+ASPIRE_LAYOUT_PATH="$bundle_root" dotnet tool exec --yes Aspire.Cli@17.0.2 -- setup --install-path "$bundle_root"
 ASPIRE_DCP_PATH="$bundle_root/bundle/dcp" \
 ASPIRE_DASHBOARD_PATH="$bundle_root/bundle/dashboard" \
 SERVICEBUSLITE_TEST_IMAGE_TAG=local \

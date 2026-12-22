@@ -42,7 +42,33 @@ public sealed class ActivityReaderTests
         Assert.Empty(activity.ReadActivity(query).Events);
         capture.SetCapture(false);
         history.Record(Abandoned, message, "orders");
-        Assert.Equal(new ActivityStatus(history.BrokerInstanceId, 10_053, 10_053, false), activity.GetActivityStatus());
+        Assert.Equal(new ActivityStatus(history.BrokerInstanceId, 10_053, 10_053, false,
+            BodyByteBudget: DiagnosticHistory.MaxBodyByteBudget), activity.GetActivityStatus());
+    }
+
+    [Fact]
+    public void Body_capture_requires_explicit_consent_and_withdrawal_drops_only_bodies()
+    {
+        using var host = new AmqpHost(5672);
+        var activity = Assert.IsAssignableFrom<IActivityReader>(host.CreateManagementReader());
+        var capture = Assert.IsAssignableFrom<IActivityCapture>(activity);
+        var history = host.History;
+        history.Record(Published, new DiagnosticMessage("order"), "orders", body: [1, 2]);
+
+        Assert.False(activity.GetActivityStatus().CaptureBodies);
+        Assert.Equal(1024 * 1024, activity.GetActivityStatus().BodyByteBudget);
+        Assert.Null(activity.ReadCapturedBody(history.BrokerInstanceId, 1));
+
+        capture.SetBodyCapture(true);
+        Assert.True(activity.GetActivityStatus().CaptureBodies);
+        Assert.Equal(DiagnosticHistory.MaxBodyByteBudget, activity.GetActivityStatus().BodyByteBudget);
+        history.Record(Published, new DiagnosticMessage("order"), "orders", body: [1, 2]);
+        Assert.Equal(new byte[] { 1, 2 }, activity.ReadCapturedBody(history.BrokerInstanceId, 2));
+
+        capture.SetBodyCapture(false);
+        Assert.Null(activity.ReadCapturedBody(history.BrokerInstanceId, 2));
+        Assert.Equal(2, activity.ReadActivity(new(history.BrokerInstanceId, activity.GetActivityStatus().Latest)).Events.Count);
+        Assert.Null(activity.ReadCapturedBody(Guid.NewGuid(), 2));
     }
 
     [Fact]

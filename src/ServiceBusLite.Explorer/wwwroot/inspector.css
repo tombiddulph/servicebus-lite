@@ -1,7 +1,7 @@
 .inspector [role="tablist"], .inspector-controls { display: flex; flex-wrap: wrap; gap: .75rem; align-items: center; margin-bottom: 1rem; }
 .inspector [role="tab"] { background: transparent; color: #075da5; padding: .4rem; }
 .inspector [role="tab"]:hover { background: #e2f1fd; }
-.inspector [role="tab"][aria-selected="true"] { background: #075da5; color: white; }
+.inspector [role="tab"][aria-selected="true"] { background: #075da5; color: white; text-decoration: underline; text-underline-offset: .2em; }
 .inspector [role="tab"]:disabled { cursor: default; }
 .inspector [type="range"] { vertical-align: middle; }
 .inspector [role="tabpanel"] { height: 16rem; overflow: auto; }

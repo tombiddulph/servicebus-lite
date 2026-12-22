@@ -23,7 +23,9 @@ public sealed partial class AmqpHost
             Interlocked.Exchange(ref _lastPosition, cursor.Position);
             var head = history.ReadAfter(limit: 1);
             var missing = head.Gap?.Last ?? 0;
-            return new(history.BrokerInstanceId, Math.Max(cursor.Position, missing), missing, head.Enabled);
+            var budget = history.BodyByteBudget;
+            return new(history.BrokerInstanceId, Math.Max(cursor.Position, missing), missing, head.Enabled,
+                budget > 0, budget > 0 ? budget : DiagnosticHistory.MaxBodyByteBudget);
         }
 
         public ActivityPage ReadActivity(ActivityQuery query)
@@ -61,7 +63,8 @@ public sealed partial class AmqpHost
                         continue;
                     if (rows.Count == 100) return new(rows, e.Cursor.Position);
                     rows.Add(new(e.Cursor.Position, e.TimestampUtc, result, e.EntityPath, e.SequenceNumber,
-                        e.DeliveryAttempt, e.RuleName, m.InstanceId, m.ParentInstanceId, m.MessageId, m.CorrelationId));
+                        e.DeliveryAttempt, e.RuleName, m.InstanceId, m.ParentInstanceId, m.MessageId,
+                        m.CorrelationId, e.CapturedBodyBytes));
                 }
                 if (page.Gap is not null) break;
                 end = start;
@@ -83,7 +86,14 @@ public sealed partial class AmqpHost
                 snapshot.IsTruncated);
         }
 
+        public byte[]? ReadCapturedBody(Guid brokerInstanceId, long position)
+        {
+            var history = host.History;
+            return brokerInstanceId == history.BrokerInstanceId ? history.ReadBody(new(brokerInstanceId, position)) : null;
+        }
+
         public void SetCapture(bool enabled) => host.History.Enabled = enabled;
+        public void SetBodyCapture(bool enabled) => host.History.CaptureBodies = enabled;
         public void ClearHistory() => host.History.Clear();
     }
 }

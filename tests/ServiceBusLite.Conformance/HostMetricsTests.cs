@@ -85,8 +85,9 @@ public sealed class HostMetricsTests
         var sample = source.Read();
         Assert.Equal(4097, sample.Gauges.MainDepth);
         Assert.Equal(0, sample.Gauges.DeadLetterDepth);
-        Assert.Null(sample.Gauges.Active);
-        Assert.Null(sample.Entities![queue].Gauges.Active);
+        // Counts are maintained on every transition, so they stay exact without a scan budget.
+        Assert.Equal(4097, sample.Gauges.Active);
+        Assert.Equal(4097, sample.Entities![queue].Gauges.Active);
 
         for (int i = 0; i < 64; i++)
             host.AddTopic(new TopicConfiguration($"events{i}", new(null, null, null), []));

@@ -127,6 +127,20 @@ internal static class ManagementEnvelope
         }, Convert.ToString(value, CultureInfo.InvariantCulture))
     };
 
+    /// <summary>Decoded body for optional diagnostics capture, or null for unsupported body kinds.</summary>
+    internal static byte[]? CapturedBody(Message message)
+    {
+        try
+        {
+            var (bytes, kind, _) = Body(message);
+            return kind is "data" or "value:string" ? bytes.ToArray() : null;
+        }
+        catch (InvalidDataException)
+        {
+            return null;
+        }
+    }
+
     private static (ReadOnlyMemory<byte> Bytes, string Kind, int[]? Lengths) Body(Message message)
     {
         switch (message.BodySection)

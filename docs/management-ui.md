@@ -11,7 +11,20 @@ Run `dotnet run --project src/ServiceBusLite` at the repository root. Open `http
 3. Open **Dead letters**, follow the failed delivery and choose **Send a copy**. Change the quantity to `2` and send it with a fresh ID. The original remains in the DLQ. A subscription copy publishes to its parent topic, so every matching subscription can get a copy.
 4. For a failure you have **not** already copied, **Resubmit or move** lets you edit the message, review its destination and confirm the source name. The replacement and source removal commit together. For a subscription, the default destination is its parent topic. Check the predicted fan-out before confirming.
 5. To remove the original you copied earlier, select **Dead-letter (DLQ)** in the grid, inspect the exact sequence and open **Delete messages**. Review that single deletion or the displayed page of up to 100 rows. For a subset, open **Search and export messages**, set **Search subqueue**, run the search and check the rows to remove. Open **Delete messages** within those results. Verify the name, scope and eligible sequences before typing the entity name. Each batch commits separately. New arrivals, active locks, deferred and scheduled messages survive. Refresh after an interrupted operation before deciding whether to try again.
-6. Open **Activity** for recent transitions and AMQP connections, or **Metrics** for local rates and depths. Diagnostic history is bounded, metadata-only and lost on restart. **Configuration** exports definitions and compares an uploaded file without changing the broker.
+6. Open **Activity** for recent transitions and AMQP connections, or **Metrics** for local rates and depths. Diagnostic history is bounded, metadata-only by default and lost on restart. **Configuration** exports definitions and compares an uploaded file without changing the broker.
+
+### Recover several dead letters
+
+Use this when the consumer has been fixed and the original bodies are ready to process unchanged. For a bad quantity, edit the individual message first. Replaying invalid data can put it straight back into the DLQ.
+
+1. On a private `orders` queue, send two valid synthetic orders. Receive and dead-letter both with reason `WorkerOffline`. Stop any competing worker for this walkthrough.
+2. Open **Search and export messages**, set **Search subqueue** to **Dead-letter (DLQ)**, enter `WorkerOffline` under **DLQ reason**, then choose **Search entity**. Check the two rows. Only checked rows on this results page qualify, even if the filter matches more messages.
+3. Choose **Review DLQ recovery**. Verify the exact sequences, exclusions and copy counts. The destination is the original queue or the subscription's parent topic. Topic rules run again, including actions; one message may reach several subscriptions. The original ID, body and application properties are reused. The TTL starts again and the original schedule is cleared.
+4. Type `orders` and choose **Move eligible messages** within two minutes. Check **Main** for the replacements and rerun the DLQ search. The review excludes later arrivals, locks, changed deliveries and changes to topic routing.
+
+Each `Committed` move delivered all its copies and removed its source atomically. **Cancel** stops between moves; earlier commits stand. `Skipped` means excluded or changed, `Failed` means the move did not commit, and `Cancelled` means it was not attempted. `Unknown` stops further moves. After a disconnect or unknown result, inspect both sides and the worker logs, then select only messages that still require recovery and make a fresh review. See the [API example](management-api.md#review-and-recover-dead-letters).
+
+### Try topic routing
 
 For topic routing, stop the first process and run this from Bash:
 
@@ -97,6 +110,7 @@ Use `/$explorer/api/v1` on the same origin. See the [operation reference and scr
 | `POST /rules`, `PUT /rule`, `DELETE /rule`, `POST /preview-routing` | Change rules with version checks or simulate a topic publish. |
 | `POST /receive`, `POST /receive-deferred`, `POST /settle` | Receive, retrieve deferred sequences, settle or renew owned deliveries. |
 | `POST /preview-removal`, `POST /remove` | Review exact sequences, then confirm deletion of eligible messages. |
+| `POST /redrive`, `POST /preview-redrive`, `POST /redrive-batch` | Move one edited draft or review and recover checked DLQ messages unchanged. |
 
 Pass explicit entity kind, names and subqueue as query fields for reads or JSON fields for writes. Validate combinations server-side. Represent 64-bit sequence numbers as decimal strings for JavaScript. Return stable error codes for invalid input, missing targets, conflicts, lost locks, oversized requests and busy storage. Keep failed drafts; never auto-retry a send or destructive action after an uncertain response.
 
@@ -122,9 +136,9 @@ Each workflow has an independent acceptance check. The epics below break them in
 | ADM-01 Manage entities | Settings, CRUD, rules, ownership checks and deletion confirmations. | Create a topic and subscription in the UI, change its rule and verify immediate SDK routing. Confirm configured topology rejects edits through direct JSON calls. Verify SQLite restart and unchanged SDK administration. |
 | EXP-02 Inspect lifecycle | State counts, scheduled and deferred views, schedule cancellation. | Exercise queue and topic deadlines with a controlled clock. Cancellation racing activation has one winner. Browsing a locked message reveals no settlement token. |
 | MSG-02 Receive and settle | Explicit **Receive** mode, lock countdown, renew, complete, abandon, defer, retrieve deferred and dead-letter with reason. | A competing SDK receiver cannot take the locked delivery. Expired and reused tokens fail safely. Closing the page lets the lock expire. No recursive dead-lettering. |
-| DLQ-01 Destructive tools | Separate, confirmed receive-and-delete and scoped purge. | Require typed `purge` and show target and scope. Delete only available messages from the selected main queue or DLQ. Preserve locks, schedules, deferred messages, sibling queues and sequence allocation, including after SQLite restart. |
+| DLQ-01 Destructive tools | Separate, confirmed receive-and-delete, scoped purge and DLQ recovery. | Show target and scope and require the exact entity name for purge and recovery. Delete only available messages from the selected main queue or DLQ. Preserve locks, schedules, deferred messages, sibling queues and sequence allocation, including after SQLite restart. |
 
-`MessageQueue.Purge()` currently clears the parent and DLQ and resets sequence numbers. DLQ-01 needs a separate transactional broker operation. Do not wire the existing method to a toolbar button.
+`MessageQueue.Purge()` clears the parent and DLQ and resets sequence numbers. Explorer uses separate transactional operations for scoped deletion and recovery.
 
 ### Diagnostics and Aspire
 

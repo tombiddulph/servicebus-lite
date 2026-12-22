@@ -11,7 +11,7 @@ After building and installing Chromium, run this subset in the same shell:
 
 ```powershell
 dotnet test $project -c Release --no-build --artifacts-path $artifacts `
-  --results-directory "$work/results" --filter 'FullyQualifiedName~AccessibilityTests|FullyQualifiedName~ReceiveTests'
+  --results-directory "$work/results" --filter 'FullyQualifiedName~Accessibility|FullyQualifiedName~ReceiveTests'
 ```
 
 [`AccessibilityTests`](../tests/ServiceBusLite.UI.Tests/AccessibilityTests.cs)
@@ -21,7 +21,46 @@ unsent draft open. The SDK checks which messages remain and the delivery count
 after reconnect. [`ReceiveTests`](../tests/ServiceBusLite.UI.Tests/ReceiveTests.cs)
 also checks a short lock with renewal enabled and a competing receiver.
 
+## Headless verification · 2026-12-22
+
+Windows 11 Pro (build 26300), Chromium headless shell 161.0.8219.4,
+Playwright .NET 1.66.1, Release build from `c9c1993` with the working changes
+for #143. No screen reader was running. All 18 cases in the subset above
+passed, including keyboard send, inspection and settlement, both cancellation
+paths and a pending receive interrupted by closing the hub socket. After
+reconnect the draft retained focus, the SDK received the next message with
+delivery count 1, and the separate short-lock test confirmed renewal stopped.
+One earlier run timed out waiting for **Send message** to regain focus after
+discarding the draft on reconnect. Both reruns passed. Check this transition
+explicitly in the manual pass.
+
+[`AccessibilityRenderingTests`](../tests/ServiceBusLite.UI.Tests/AccessibilityRenderingTests.cs)
+checks the backlog headers and named count links, inspector tabs, panel and
+height control using Playwright ARIA snapshots. The selected tab now has an
+underline that follows the selection in emulated forced colours.
+
+Overview, the `orders` queue and the composer fit at 1280×800, 640×400 and
+320×200 CSS pixels, and at 1280×800 with the root font size doubled. The two
+smaller viewports approximate 200% and 400% zoom. The sticky composer footer
+covered **Content type** at 320×200 and **TTL** with doubled text. It now
+scrolls with the form on short screens and reserves scroll space on taller
+ones. The test tabs from the body through TTL and checks that each focused
+input is visible at its centre.
+
+Computed text contrast in System mode with emulated light and dark appearances
+(WCAG 1.4.3, minimum 4.5:1 for these samples):
+
+| Text | Light | Dark before | Dark after |
+| --- | ---: | ---: | ---: |
+| Dead-letter filter hint | 5.78:1 | 2.77:1 | 11.00:1 |
+| Invalid JSON in rule simulation | 8.36:1 | 1.69:1 | 7.81:1 |
+| Batch preview body | 13.69:1 | 1.00:1 | 16.04:1 |
+
 ## Manual keyboard and screen reader checklist
+
+**Outstanding:** NVDA and VoiceOver speech, platform shortcuts, native
+contrast themes, visual contrast and actual browser zoom. The automated run
+does not sign off any of the checks below.
 
 Record the build, OS, browser and screen reader versions, theme, zoom and
 viewport. Try NVDA with Edge or Chrome, then VoiceOver with Safari. Use focus
@@ -54,8 +93,9 @@ headers. Record the focused element and words spoken for each failure.
 - [ ] Start a 30-second peek-lock receive on an empty queue. Open a draft.
   Switch the browser offline briefly, then online. Verify the connection
   dialog announces the interruption and blocks commands. After recovery,
-  check the draft, focus and queue. Close the draft and check the receiver
-  status before retrying. Send one SDK message; its first SDK receive must
+  check the draft, focus and queue. Press Escape, choose **Keep editing**,
+  then Escape and **Discard draft**. Verify focus returns to **Send message**.
+  Check the receiver status before retrying. Send one SDK message; its first SDK receive must
   have delivery count 1. On a short-lock queue, disconnect after enabling
   renewal. Confirm renewal stays off, expiry is textual and the stale delivery
   cannot be completed. Verify redelivery with another receiver.
@@ -65,6 +105,3 @@ headers. Record the focused element and words spoken for each failure.
   pixel viewport. Check focus outlines, selected states, errors and disabled
   actions without relying on colour. Scroll wide tables locally; verify
   keyboard focus remains visible and dialog actions never cover the editor.
-
-Browser assertions cover focus, roles, text and layout. Actual speech, visual
-contrast, platform shortcuts and browser zoom require the manual pass.

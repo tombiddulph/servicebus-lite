@@ -8,7 +8,7 @@ or reproduce a delivery with synthetic data. Explorer works offline with OTLP di
 | What happened to this delivery? | **Activity → Live activity & history** | Metadata capture on; one in-memory history per broker run. |
 | Which consumers are connected? | **Activity → Connections** | Current AMQP snapshot, independent of capture. |
 | Is the backlog growing? | **Metrics** | Local samples taken on demand, shared by viewers. |
-| Can I read the body? | **Entities → Peek** and the message inspector | Reads a current message. The host retains no diagnostic bodies. |
+| Can I read the body? | **Entities → Peek** for live messages; **Activity → Lifecycle** for captured messages | Body capture is off by default. |
 | Which client operation led to this span? | An OTLP collector or [Aspire dashboard](aspire-dashboard.md) | External trace and metric export off until enabled. |
 
 ## Activity and retention
@@ -28,8 +28,8 @@ at a time. **Resume** returns to the latest page.
 Under **Activity → Capture and retention**, changes affect **everyone using this broker**:
 
 - **Clear history** removes retained events and leaves capture running.
-- **Disable capture** clears history and drops subsequent events. Positions still
-  advance. **Enable capture** collects future events only.
+- **Disable capture** clears history and resets body consent. Positions still
+  advance. **Enable capture** collects metadata for future events only.
 - Neither action deletes queued messages, settles deliveries, erases earlier chart
   samples or recalls files and telemetry already exported.
 
@@ -51,16 +51,24 @@ Missing events can leave only part of that history visible.
 It includes the position, UTC time, result, entity, sequence, attempt, rule, instance
 and parent IDs, message ID and correlation ID where available. Message IDs, correlation
 IDs and rule names over 128 characters and entity paths over 512 characters are omitted. Treat these names
-and IDs as potentially sensitive. Activity omits bodies, application properties,
+and IDs as potentially sensitive. The metadata export omits bodies, application properties,
 dead-letter descriptions, credentials and settlement tokens.
 
-**Optional body capture is a library capability.** The host uses a zero-byte budget
-and supplies no bodies. An embedder using [DiagnosticHistory](../src/ServiceBusLite.Broker/Diagnostics/DiagnosticHistory.cs)
-must explicitly set a positive `bodyByteBudget` and pass decoded bytes to `Record`.
-A body larger than the budget is omitted; fitting bodies can evict whole older events
-to stay within budget. `ReadBody` returns a copy for a retained cursor only. Explorer
-has no switch for this or replay from history. Template and message downloads can
-still contain payloads; see [cleanup](diagnostic-workflows.md#clean-up).
+### Optional body capture
+
+Use synthetic messages on a trusted broker. **Capture message bodies → Confirm enable
+body capture** allows every Explorer user to read captured bodies, including after
+settlement. It applies to new AMQP data and string bodies across the broker. History keeps up to **1 MiB**
+of decoded bodies in memory. This can evict entire older events before either the
+age or event limit. Unsupported AMQP body types and events recorded before consent
+have no body to show. Restarting the broker discards history and resets consent.
+
+Select a **Lifecycle** event and choose **Show captured body**. Binary data appears
+as Base64. **Export selected with body** includes the selected body as Base64 in
+`activity-with-body.json`. **Stop capturing bodies** removes retained bodies while
+keeping event metadata. Clearing history leaves capture settings in place. Neither
+operation can recall downloads or data already sent to clients. See the
+[replay and cleanup walkthrough](diagnostic-workflows.md#replay-a-captured-body).
 
 ## Local metrics
 

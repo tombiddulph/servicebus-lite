@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using Azure.Messaging.ServiceBus;
+using ServiceBusLite.Management;
 using Xunit;
 
 namespace ServiceBusLite.Conformance;
@@ -74,6 +75,36 @@ public sealed class TraceCorrelationTests
             Assert.All(trace, span => Assert.Equal(producer.SpanId, span.ParentSpanId));
         }
         Assert.All(broker, AssertRedacted);
+    }
+
+    [Fact]
+    public async Task Reviewed_recovery_traces_only_the_confirmed_publish_with_the_original_parent()
+    {
+        var port = FreePort();
+        using var host = new AmqpHost(port);
+        host.Start();
+        await using var client = Client(port);
+        await using var sender = client.CreateSender("orders");
+        await using var receiver = client.CreateReceiver("orders");
+        await sender.SendMessageAsync(new ServiceBusMessage(Private) { ApplicationProperties = { ["traceparent"] = First } });
+        var delivery = await receiver.ReceiveMessageAsync(TimeSpan.FromSeconds(5));
+        Assert.NotNull(delivery);
+        await receiver.DeadLetterMessageAsync(delivery);
+
+        var reader = host.CreateManagementReader();
+        var queue = Assert.Single((await reader.ListEntitiesAsync(new(EntityKind.Queue), default)).Items).Id;
+        var session = ((IMessageRemoval)reader).CreateRemovalSession();
+        var spans = new ConcurrentQueue<Activity>();
+        using var listener = Listen(spans);
+        var review = session.PreviewRedrive(new(queue, Subqueue.DeadLetter, [1]), default);
+        Assert.Empty(spans);
+        var results = session.Redrive(new(review.ReviewId, queue, Subqueue.DeadLetter, queue.Name), default);
+        Assert.Equal(RedriveOutcome.Committed, Assert.Single(results).Outcome);
+        var publish = Assert.Single(spans);
+        Assert.Equal("servicebuslite.publish", publish.OperationName);
+        Assert.Equal(First, publish.ParentId);
+        Assert.Equal("success", publish.GetTagItem("servicebuslite.outcome"));
+        AssertRedacted(publish);
     }
 
     [Fact]
@@ -179,7 +210,7 @@ public sealed class TraceCorrelationTests
     {
         var listener = new ActivityListener
         {
-            ShouldListenTo = source => source == Telemetry.ActivitySource
+            ShouldListenTo = source => source.Name == Telemetry.SourceName
                 || sdk && source.Name == "Azure.Messaging.ServiceBus.Message",
             Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllDataAndRecorded,
             ActivityStopped = spans.Enqueue

@@ -39,6 +39,7 @@ public sealed class BrowserBoundaryTests(ITestOutputHelper output)
                         reject('send', { method: 'POST', body }),
                         ...['POST send', 'POST cancel-scheduled', 'POST preview-routing', 'POST search',
                             'POST receive', 'POST receive-deferred', 'POST settle', 'POST redrive',
+                            'POST preview-redrive', 'POST redrive-batch',
                             'POST preview-removal', 'POST remove', 'POST entities', 'PUT entity', 'DELETE entity',
                             'POST rules', 'PUT rule', 'DELETE rule'].map(route => {
                                 const [method, path] = route.split(' ');

@@ -69,7 +69,7 @@ return result.Snapshot.ExitCode ?? 1;
 CS
     dotnet build -c Release -warnaserror --disable-build-servers --artifacts-path "$work/consumer" \
         -p:RestorePackagesPath="$work/cs/obj/packages"
-    aspire setup --install-path "$work/runtime"
+    ASPIRE_LAYOUT_PATH="$work/runtime" aspire setup --install-path "$work/runtime"
     export ASPIRE_DCP_PATH="$work/runtime/bundle/dcp" ASPIRE_DASHBOARD_PATH="$work/runtime/bundle/dashboard"
     dotnet "$work/consumer/bin/AppHost/release/AppHost.dll" "${SERVICEBUSLITE_TEST_IMAGE_TAG:-local}"
 )

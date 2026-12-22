@@ -61,6 +61,12 @@ internal static class ManagementCommands
                     Results.Json(await sessions.For(context).Receiver.SettleAsync(request, ct), Json)));
             if (sender is IMessageRemoval)
             {
+                group.MapPost("/preview-redrive", (HttpContext context, IAntiforgery proof) =>
+                    RunAsync<RemovalSelection>(context, proof, (request, ct) =>
+                        Task.FromResult(Results.Json(sessions.For(context).Removal!.PreviewRedrive(request, ct), Json))));
+                group.MapPost("/redrive-batch", (HttpContext context, IAntiforgery proof) =>
+                    RunAsync<ConfirmRemoval>(context, proof, (request, ct) =>
+                        Task.FromResult(Results.Json(sessions.For(context).Removal!.Redrive(request, ct), Json))));
                 group.MapPost("/preview-removal", (HttpContext context, IAntiforgery proof) =>
                     RunAsync<RemovalSelection>(context, proof, (request, ct) =>
                         Task.FromResult(Results.Json(sessions.For(context).Removal!.Preview(request, ct), Json))));

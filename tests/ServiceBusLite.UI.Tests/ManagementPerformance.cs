@@ -15,12 +15,17 @@ namespace ServiceBusLite.UI.Tests;
 // Run alone: the Blazor circuit counters and managed heap belong to the test process.
 public sealed class ManagementPerformance(ITestOutputHelper output)
 {
+    // Keep enough messages to exercise history eviction even in the scaled check.
+    private readonly bool _small = Environment.GetEnvironmentVariable("SBL_BENCHMARK") == "small";
+    private int Total => _small ? 11_000 : 100_000;
+    private int Pairs => _small ? 30 : 100;
+
     private sealed class BenchmarkAttribute : TheoryAttribute
     {
         public BenchmarkAttribute()
         {
-            if (Environment.GetEnvironmentVariable("SBL_BENCHMARK") != "1")
-                Skip = "Opt in with SBL_BENCHMARK=1; see docs/management-performance.md.";
+            if (Environment.GetEnvironmentVariable("SBL_BENCHMARK") is not ("1" or "small"))
+                Skip = "Opt in with SBL_BENCHMARK=1 (or =small for the scaled harness check); see docs/management-performance.md.";
         }
     }
 
@@ -49,10 +54,10 @@ public sealed class ManagementPerformance(ITestOutputHelper output)
             var reader = host.CreateManagementReader();
             var id = Assert.Single((await reader.ListEntitiesAsync(new(EntityKind.Queue), default)).Items).Id;
             await SeedAsync(sender);
-            Assert.Equal(100_000, (await reader.GetCountsAsync(id, default)).Active);
+            Assert.Equal(Total, (await reader.GetCountsAsync(id, default)).Active);
             var history = host.History.ReadAfter(limit: 1000);
             Assert.Equal(256, history.Events.Count);
-            Assert.Equal(90_000, history.Gap?.Last);
+            Assert.Equal(Total - 10_000, history.Gap?.Last);
             host.History.Enabled = false;
 
             async Task PairAsync()
@@ -74,17 +79,17 @@ public sealed class ManagementPerformance(ITestOutputHelper output)
                     var start = Stopwatch.GetTimestamp();
                     await PairAsync();
                     pairs.Add(Stopwatch.GetElapsedTime(start).TotalMilliseconds);
-                } while (viewer is null ? pairs.Count < 100 : !viewer.IsCompleted);
+                } while (viewer is null ? pairs.Count < Pairs : !viewer.IsCompleted);
                 if (viewer is not null) await viewer;
                 output.WriteLine($"{mode}: {pairs.Count / total.Elapsed.TotalSeconds:F1} completed/s");
                 Report("pair", pairs);
-                Assert.Equal(100_000, (await reader.GetCountsAsync(id, default)).Active);
+                Assert.Equal(Total, (await reader.GetCountsAsync(id, default)).Active);
             }
 
             await using (var disabled = await QueueAdministrationServer.StartAsync(store))
                 await MeasureAsync("disabled");
 
-            long circuits = 0;
+            long circuits = 0, opened = 0;
             var disposed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             using var listener = new MeterListener();
             listener.InstrumentPublished = (instrument, meter) =>
@@ -94,6 +99,7 @@ public sealed class ManagementPerformance(ITestOutputHelper output)
             };
             listener.SetMeasurementEventCallback<long>((_, delta, _, _) =>
             {
+                if (delta > 0) Interlocked.Add(ref opened, delta);
                 if (Interlocked.Add(ref circuits, delta) == 0) disposed.TrySetResult();
             });
             listener.Start();
@@ -104,8 +110,9 @@ public sealed class ManagementPerformance(ITestOutputHelper output)
             output.WriteLine($"Chromium {browser.Version}, .NET {Environment.Version}");
             var baseline = Heap();
             var page = await browser.NewPageAsync();
+            var entities = new Uri(admin.Endpoint, "/$explorer/entities").AbsoluteUri;
             var start = Stopwatch.GetTimestamp();
-            await page.GotoAsync(new Uri(admin.Endpoint, "/$explorer/entities").AbsoluteUri);
+            await page.GotoAsync(entities);
             await page.Locator("button.skip:enabled").First.WaitForAsync();
             output.WriteLine($"interactive {Stopwatch.GetElapsedTime(start).TotalMilliseconds:F1} ms");
             Assert.Equal(1, Interlocked.Read(ref circuits));
@@ -143,8 +150,62 @@ public sealed class ManagementPerformance(ITestOutputHelper output)
             await passive.CloseAsync();
             await page.CloseAsync();
             await MeasureAsync("disconnected");
-            output.WriteLine($"managed MiB before={baseline:F2} open={active:F2} closed={Heap():F2}; circuits={circuits}");
+            var warm = Heap();
+            output.WriteLine($"managed MiB before={baseline:F2} open={active:F2} closed={warm:F2}; circuits={circuits}");
             Assert.Equal(0, Interlocked.Read(ref circuits));
+
+            for (int cycle = 1; cycle <= 3; cycle++)
+            {
+                disposed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                var viewer = await browser.NewPageAsync();
+                await viewer.AddInitScriptAsync("""
+                    window.WebSocket = class extends WebSocket {
+                        constructor(...args) {
+                            super(...args);
+                            if (this.url.includes("/_blazor")) window.hub = this;
+                        }
+                    };
+                    """);
+                await viewer.GotoAsync(entities);
+                await viewer.Locator("button.skip:enabled").First.WaitForAsync();
+                start = Stopwatch.GetTimestamp();
+                await viewer.RunAndWaitForWebSocketAsync(() => viewer.EvaluateAsync("window.hub.close(4001)"),
+                    new() { Predicate = socket => socket.Url.Contains("/_blazor") });
+                var modal = viewer.Locator("#components-reconnect-modal");
+                await modal.WaitForAsync(new() { State = WaitForSelectorState.Hidden });
+                await viewer.GetByRole(AriaRole.Link, new() { Name = "orders", Exact = true }).PressAsync("Enter");
+                await viewer.Locator(".message-grid tbody tr:nth-child(100)").WaitForAsync();
+                output.WriteLine($"cycle {cycle} reconnect + 100 {Stopwatch.GetElapsedTime(start).TotalMilliseconds:F1} ms");
+                Assert.Equal(2 + cycle, Interlocked.Read(ref opened));
+                Assert.Equal(1, Interlocked.Read(ref circuits));
+                await BrowseAsync(viewer, singlePage: true);
+                var open = Heap();
+                start = Stopwatch.GetTimestamp();
+                if (cycle == 3)
+                {
+                    // Prevent both reconnection and the page unload beacon.
+                    await viewer.Context.SetOfflineAsync(true);
+                    await viewer.EvaluateAsync("window.hub.close(4001)");
+                    await modal.WaitForAsync();
+                    await viewer.CloseAsync();
+                    await MeasureAsync("abrupt");
+                    Assert.Equal(1, Interlocked.Read(ref circuits));
+                    output.WriteLine($"abrupt retained={Heap():F2} MiB; circuits={circuits}");
+                    await disposed.Task.WaitAsync(TimeSpan.FromMinutes(4));
+                }
+                else
+                {
+                    await viewer.EvaluateAsync("Blazor.disconnect()");
+                    await disposed.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                    await viewer.CloseAsync();
+                }
+                var elapsed = Stopwatch.GetElapsedTime(start);
+                Assert.Equal(0, Interlocked.Read(ref circuits));
+                var closed = Heap();
+                output.WriteLine($"cycle {cycle} disposal={elapsed.TotalSeconds:F2} s; circuits={circuits}; " +
+                    $"managed MiB open={open:F2} closed={closed:F2} delta from warm={closed - warm:F2}");
+                Assert.True(closed <= warm + 4, $"Retained {closed - warm:F2} MiB above the warm disconnected heap.");
+            }
         }
         finally
         {
@@ -152,11 +213,11 @@ public sealed class ManagementPerformance(ITestOutputHelper output)
         }
     }
 
-    private static async Task SeedAsync(ServiceBusSender sender)
+    private async Task SeedAsync(ServiceBusSender sender)
     {
         var small = new string('s', 256);
         var large = new string('L', 250 * 1024);
-        for (int end = 200; end <= 100_000; end += 200)
+        for (int end = 200; end <= Total; end += 200)
         {
             bool nearLimit = end % 1000 == 0;
             await sender.SendMessagesAsync(Enumerable.Range(end - 199, nearLimit ? 199 : 200)
@@ -165,11 +226,13 @@ public sealed class ManagementPerformance(ITestOutputHelper output)
         }
     }
 
-    private async Task BrowseAsync(IPage page)
+    private async Task BrowseAsync(IPage page, bool singlePage = false)
     {
         var from = page.GetByLabel("From sequence");
         List<double> pages = [], details = [], large = [];
-        for (int sequence = 50_000; sequence < 70_000; sequence += 1000)
+        var first = _small ? 8_000 : 50_000;
+        var pagesToRead = singlePage ? 1 : _small ? 3 : 20;
+        for (int sequence = first; sequence < first + pagesToRead * 1000; sequence += 1000)
         {
             await from.FillAsync(sequence.ToString());
             var start = Stopwatch.GetTimestamp();
@@ -186,6 +249,7 @@ public sealed class ManagementPerformance(ITestOutputHelper output)
                 (i == 0 ? large : details).Add(Stopwatch.GetElapsedTime(start).TotalMilliseconds);
             }
         }
+        if (singlePage) return;
         Report("100 rows", pages);
         Report("256 B detail", details);
         Report("250 KiB detail", large);
@@ -197,13 +261,35 @@ public sealed class ManagementPerformance(ITestOutputHelper output)
         await search.GetByText("Search and export messages").ClickAsync();
         await search.GetByLabel("Search body").CheckAsync();
         await search.GetByLabel("Body contains").FillAsync("absent");
+        // A bounded search can finish before the next Playwright round trip.
+        await search.EvaluateAsync("""
+            el => {
+                const observer = new MutationObserver(() => {
+                    const button = [...el.querySelectorAll("button")].find(b => b.textContent === "Cancel");
+                    if (button) {
+                        observer.disconnect();
+                        window.cancelStart = performance.now();
+                        button.click();
+                    }
+                });
+                observer.observe(el, { childList: true, subtree: true });
+                window.stopObserver = () => observer.disconnect();
+            }
+            """);
         await search.GetByText("Search entity").ClickAsync();
-        var cancel = search.GetByRole(AriaRole.Button, new() { Name = "Cancel" });
-        await cancel.WaitForAsync();
-        var start = Stopwatch.GetTimestamp();
-        await cancel.PressAsync("Enter");
-        await search.GetByText("Operation cancelled.").WaitForAsync();
-        output.WriteLine($"cancel acknowledged {Stopwatch.GetElapsedTime(start).TotalMilliseconds:F1} ms");
+        var status = search.GetByRole(AriaRole.Status);
+        await search.GetByText("Operation cancelled.").Or(search.GetByText("Search paused.")).WaitForAsync();
+        await page.EvaluateAsync("window.stopObserver()");
+        if (await status.InnerTextAsync() == "Operation cancelled.")
+        {
+            var elapsed = await page.EvaluateAsync<double>("performance.now() - window.cancelStart");
+            output.WriteLine($"cancel acknowledged {elapsed:F1} ms");
+        }
+        else
+        {
+            await search.GetByText("Partial results.", new() { Exact = false }).WaitForAsync();
+            output.WriteLine("bounded search finished before cancellation");
+        }
     }
 
     private static double Heap() => GC.GetTotalMemory(forceFullCollection: true) / 1048576d;

@@ -9,6 +9,44 @@ namespace ServiceBusLite.UI.Tests;
 
 public sealed class SearchTests(ITestOutputHelper output)
 {
+    [Fact]
+    public Task RecoveryRequiresAReviewOfTheCurrentSelectionAndPreservesLockedMessages() =>
+        BrowserBroker.RunAsync(output, sqlite: true, async broker =>
+        {
+            await using var sender = broker.Client.CreateSender("orders");
+            await using var receiver = broker.Client.CreateReceiver("orders");
+            await using var dlq = broker.Client.CreateReceiver("orders", new ServiceBusReceiverOptions { SubQueue = SubQueue.DeadLetter });
+            await sender.SendMessagesAsync([new("locked"), new("move"), new("keep")]);
+            for (var i = 0; i < 3; i++)
+                await receiver.DeadLetterMessageAsync(await receiver.ReceiveMessageAsync(TimeSpan.FromSeconds(5)), "Retry");
+            var page = broker.Page;
+            await page.GotoAsync("/$explorer/entities?queue=orders");
+            var search = page.GetByRole(AriaRole.Region, new() { Name = "Message search", Exact = true });
+            ILocator Button(string name) => search.GetByRole(AriaRole.Button, new() { Name = name });
+            await Button("Search and export messages").ClickAsync();
+            await search.GetByLabel("Search subqueue").SelectOptionAsync("DeadLetter");
+            await Button("Search entity").ClickAsync();
+            await search.GetByLabel("Select 1").CheckAsync();
+            var review = Button("Review DLQ recovery");
+            await review.PressAsync("Enter");
+            await Expect(Button("Cancel recovery")).ToBeFocusedAsync();
+            await page.Keyboard.PressAsync("Enter");
+            await Expect(review).ToBeFocusedAsync();
+            await review.ClickAsync();
+            await Expect(Button("Move eligible messages")).ToBeDisabledAsync();
+            await search.GetByLabel("Select 2").CheckAsync();
+            await Expect(Button("Move eligible messages")).ToHaveCountAsync(0);
+            await Button("Review DLQ recovery (2)").ClickAsync();
+            await Expect(search.GetByText("#2: orders × 1")).ToBeVisibleAsync();
+            var locked = await dlq.ReceiveMessageAsync(TimeSpan.FromSeconds(5));
+            await search.GetByLabel("Type orders to confirm recovery").FillAsync("orders");
+            await Button("Move eligible messages").PressAsync("Enter");
+            await Expect(search.GetByRole(AriaRole.Status)).ToContainTextAsync("#1: Skipped; #2: Committed");
+            await dlq.CompleteMessageAsync(locked);
+            Assert.Equal("keep", Assert.Single(await dlq.PeekMessagesAsync(5)).Body.ToString());
+            Assert.Equal("move", Assert.Single(await receiver.PeekMessagesAsync(5)).Body.ToString());
+        });
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

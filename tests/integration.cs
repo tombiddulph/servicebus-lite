@@ -1,0 +1,296 @@
+#:property PublishAot=false
+#:package Microsoft.Playwright@1.66.1
+
+using System.Diagnostics;
+using System.IO.Compression;
+using System.Runtime.InteropServices;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using System.Xml.Linq;
+using static System.Environment;
+
+var lane = args.Length == 0 ? GetEnvironmentVariable("LANE") : args.Single();
+if (lane is not ("browser" or "oci" or "aspire"))
+{
+    Console.Error.WriteLine("Usage: dotnet run --file tests/integration.cs -c Release -- browser|oci|aspire");
+    return 2;
+}
+
+const string tool = "ServiceBusLite";
+const string hosting = "ServiceBusLite.Aspire.Hosting";
+var ci = GetEnvironmentVariable("GITHUB_ACTIONS") == "true";
+var work = Directory.CreateTempSubdirectory("sbl-").FullName;
+var build = Path.Combine(work, "build");
+var feed = Path.Combine(work, lane == "aspire" ? "obj/feed" : "feed");
+var results = Path.Combine(work, "results");
+var tag = $"integration-{Guid.NewGuid():N}";
+var image = $"servicebus-lite:{tag}";
+var stage = "prerequisites";
+try
+{
+    foreach (var key in new[] { "TEMP", "TMP", "TMPDIR" }) SetEnvironmentVariable(key, work);
+    SetEnvironmentVariable("DOTNET_NOLOGO", "1");
+    SetEnvironmentVariable("DOTNET_ADD_GLOBAL_TOOLS_TO_PATH", "false");
+    var sdk = Run("SDK version", "dotnet", "--version");
+    if (ci && sdk != "11.0.101") throw new InvalidOperationException("Expected SDK 11.0.101.");
+    if (OperatingSystem.IsLinux() && Run("runner UID", "id", "-u") == "0")
+        throw new InvalidOperationException("Run integration checks as a non-root user.");
+    Report($"{lane}: {GetEnvironmentVariable("GITHUB_SHA")} {RuntimeInformation.RuntimeIdentifier}, SDK {sdk}, .NET {Environment.Version}");
+    if (lane != "browser") Run("Docker daemon", "docker", "info");
+    if (lane != "aspire")
+    {
+        stage = "Chromium installation";
+        if (Microsoft.Playwright.Program.Main(ci ? ["install", "--with-deps", "--only-shell", "chromium"]
+            : ["install", "--only-shell", "chromium"]) != 0)
+            throw new InvalidOperationException();
+    }
+    if (lane == "browser")
+    {
+        Test("ServiceBusLite.UI.Tests");
+        return 0;
+    }
+
+    var version = PackageVersion(tool);
+    var hostingVersion = PackageVersion(hosting);
+    stage = "package versions";
+    if (!Compatible(version, hostingVersion, version)) throw new InvalidDataException("Missing or incompatible package version.");
+    foreach (var bad in new[] { "", version + ".1" })
+        if (Compatible(bad, version, version) || Compatible(version, bad, version) || Compatible(version, version, bad))
+            throw new InvalidOperationException("Accepted a missing or mismatched version.");
+
+    if (lane == "oci")
+    {
+        var smoke = Run("Docker smoke", "dotnet", "run", "--file", "tests/docker/smoke.cs", "-c", "Release",
+            "--artifacts-path", Path.Combine(work, "docker"));
+        if (!smoke.EndsWith("Docker smoke: OK", StringComparison.Ordinal)) throw new InvalidDataException();
+        Report("Docker smoke: OK");
+        Run("build artifact probe", "dotnet", "build", "tests/artifacts/smoke.cs", "-c", "Release", "-p:TreatWarningsAsErrors=true",
+            "--artifacts-path", Path.Combine(work, "check"), "-o", Path.Combine(work, "probe"));
+        Run("publish broker", "dotnet", "publish", $"src/{tool}", "-c", "Release", "-warnaserror",
+            "--artifacts-path", build, "--disable-build-servers", "-p:DebugType=None", "-o", Path.Combine(work, "published"));
+        Pack(tool, feed, build);
+        Inspect(tool, version);
+    }
+    else
+    {
+        File.Copy("samples/Aspire/NuGet.Config", Path.Combine(work, "NuGet.Config"));
+        Pack(hosting, feed, build);
+        Inspect(hosting, version);
+        Pack(tool, Path.Combine(work, "tools"), Path.Combine(work, "tool-build"));
+        // Aspire validates the extracted layout via discovery, even with an explicit install path.
+        SetEnvironmentVariable("ASPIRE_LAYOUT_PATH", Path.Combine(work, "aspire"));
+        Run("Aspire 17 setup", "dotnet", "tool", "exec", "--yes", "Aspire.Cli@17.0.2", "--", "setup",
+            "--install-path", Path.Combine(work, "aspire"));
+    }
+    Run("build broker image", "docker", "build", "-q", "-t", image, ".");
+    try
+    {
+        var label = Run("image version", "docker", "image", "inspect", "-f",
+            """{{index .Config.Labels "org.opencontainers.image.version"}}""", image);
+        if (!Compatible(version, hostingVersion, label)) throw new InvalidDataException("Missing or incompatible OCI version.");
+        if (lane == "oci") Artifacts(version);
+        else
+        {
+            SetEnvironmentVariable("ASPIRE_DCP_PATH", Path.Combine(work, "aspire", "bundle", "dcp"));
+            SetEnvironmentVariable("ASPIRE_DASHBOARD_PATH", Path.Combine(work, "aspire", "bundle", "dashboard"));
+            SetEnvironmentVariable("SERVICEBUSLITE_TEST_IMAGE_TAG", tag);
+            SetEnvironmentVariable("SERVICEBUSLITE_TEST_TOOL_FEED", Path.Combine(work, "tools"));
+            Test($"{hosting}.Tests", $"-p:HostingPackageVersion={version}",
+                $"-p:RestoreConfigFile={work}/NuGet.Config", $"-p:RestorePackagesPath={work}/packages");
+            Report("Aspire smoke: OK");
+        }
+    }
+    finally { Run("remove broker image", "docker", "image", "rm", image); }
+    return 0;
+}
+catch (Exception ex)
+{
+    Console.Error.WriteLine(ci ? $"::error::{stage} failed ({ex.GetType().Name}). Run tests/integration.cs -- {lane} locally." : ex);
+    return 1;
+}
+finally
+{
+    for (int retry = 0; ; retry++)
+    {
+        try { Directory.Delete(work, recursive: true); break; }
+        catch (IOException) when (retry < 3) { Thread.Sleep(500 << retry); }
+    }
+}
+
+string PackageVersion(string id) => Run($"{id} version", "dotnet", "msbuild", $"src/{id}/{id}.csproj", "-getProperty:PackageVersion");
+
+static bool Compatible(string version, string hostingVersion, string label) =>
+    Regex.IsMatch(version, @"^\d+\.\d+\.\d+(-[A-Za-z0-9.-]+)?\z") && hostingVersion == version && label == version;
+
+void Pack(string id, string output, string artifacts) =>
+    Run($"pack {id}", "dotnet", "pack", $"src/{id}", "-c", "Release", "-warnaserror", "--disable-build-servers",
+        "--artifacts-path", artifacts, "-o", output, "-p:DebugType=None", $"-p:IncludeContentInPack={id == hosting}");
+
+void Test(string project, params string[] options)
+{
+    var trx = Path.Combine(results, "checks.trx");
+    XElement[] tests = [];
+    stage = $"test {project}";
+    try
+    {
+        Run(stage, "dotnet", ["test", $"tests/{project}", "-c", "Release", "-warnaserror",
+            "--disable-build-servers", "--artifacts-path", Path.Combine(work, "test"), "--results-directory", results,
+            "--logger", "trx;LogFileName=checks.trx", "--blame-hang-timeout", lane == "browser" ? "60s" : "180s",
+            "--blame-hang-dump-type", "none", .. options, "--", "RunConfiguration.TreatNoTestsAsError=true"]);
+    }
+    finally
+    {
+        if (File.Exists(trx))
+        {
+            var doc = XDocument.Load(trx);
+            tests = doc.Descendants(doc.Root!.Name.Namespace + "UnitTestResult").ToArray();
+            var passed = tests.Count(t => (string?)t.Attribute("outcome") == "Passed");
+            var skipped = tests.Count(t => (string?)t.Attribute("outcome") == "NotExecuted");
+            Report($"{project}: {passed} passed, {skipped} skipped, {tests.Length - passed - skipped} failed");
+            foreach (var t in tests.Where(t => (string?)t.Attribute("outcome") == "Failed"))
+            {
+                var name = Regex.Match((string?)t.Attribute("testName") ?? "", @"^[\w.]+").Value;
+                var error = t.Descendants().FirstOrDefault(e => e.Name.LocalName == "Message")?.Value ?? "";
+                var trace = t.Descendants().FirstOrDefault(e => e.Name.LocalName == "StackTrace")?.Value ?? "";
+                Console.Error.WriteLine($"Failed {name}: {Regex.Match(error, @"^[\w.]+")} {Regex.Match(trace, @"\w+Tests\.cs:line \d+")}");
+            }
+        }
+    }
+    if (!tests.Any(t => (string?)t.Attribute("outcome") == "Passed"))
+        throw new InvalidDataException("No passing tests reported.");
+    if (lane != "aspire") return;
+    if (tests.Any(t => (string?)t.Attribute("outcome") != "Passed"))
+        throw new InvalidDataException("Expected the packed Aspire suite to run without skips.");
+    foreach (var required in new[]
+    {
+        "WaitFor_reports_failed_startup_and_releases_healthy_sdk_consumers",
+        "AppHosts_isolate_ports_and_storage_and_restart_the_packed_tool",
+        "Missing_sdk_reports_the_required_version_and_blocks_the_consumer",
+        "Occupied_port_fails_readiness",
+        "Concurrent_apphosts_isolate_brokers_and_route_project_and_container_clients"
+    })
+        if (!tests.Any(t => ((string?)t.Attribute("testName"))?.EndsWith("." + required, StringComparison.Ordinal) == true))
+            throw new InvalidDataException($"Missing test: {required}");
+}
+
+void Artifacts(string version)
+{
+    var platform = Run("image platform", "docker", "image", "inspect", "-f", "{{.Os}}/{{.Architecture}}", image);
+    File.Copy("global.json", Path.Combine(work, "global.json"));
+    File.WriteAllLines(Path.Combine(work, "assets"), Directory.EnumerateFiles("src/ServiceBusLite.Explorer/wwwroot")
+        .Where(f => Path.GetExtension(f) is ".css" or ".js").Select(f => Path.GetFileName(f)));
+    var repo = CurrentDirectory;
+    CurrentDirectory = work;
+    SetEnvironmentVariable("DOTNET_CLI_HOME", work);
+    SetEnvironmentVariable("DOTNET_GENERATE_ASPNET_CERTIFICATE", "false");
+    SetEnvironmentVariable("DOTNET_CLI_TELEMETRY_OPTOUT", "1");
+    string[] modes = ["true", "false"];
+    try
+    {
+        foreach (var mode in modes)
+        {
+            SetEnvironmentVariable("NUGET_PACKAGES", Path.Combine(work, $"packages-{mode}"));
+            Run("install local tool", "dotnet", "tool", "install", tool, "--version", version, "--source", "feed",
+                "--tool-path", $"tool-{mode}");
+        }
+        if (!OperatingSystem.IsWindows())
+        {
+            Run("protect installs", "chmod", "-R", "a-w", "published", "tool-true", "tool-false");
+            if (OperatingSystem.IsLinux() && Run("check permissions", "find", "published", "tool-true", "tool-false",
+                "-writable", "-print", "-quit") != "") throw new InvalidOperationException("Writable install.");
+            Report("Artifact install: published executable and both tools are read-only.");
+        }
+        foreach (var mode in modes)
+        {
+            var id = Run("create broker", "docker", "create", "--pull=never", "--read-only", "--tmpfs", "/tmp",
+                "--tmpfs", "/data:mode=1777", "-e", "SERVICEBUSLITE_METADATA_PATH=/data/broker.db",
+                "-e", "SERVICEBUSLITE_CONTAINER_BIND=true", "-e", $"SERVICEBUSLITE_UI_ENABLED={mode}",
+                "-p", "127.0.0.1::5672", "-p", "127.0.0.1::5300", image);
+            try
+            {
+                Run("start broker", "docker", "start", id);
+                if (Run("container UID", "docker", "exec", id, "id", "-u") == "0") throw new InvalidOperationException();
+                Run("read-only container", "docker", "exec", id, "test", "!", "-w", "/app");
+                var http = Run("HTTP port", "docker", "port", id, "5300");
+                var amqp = Run("AMQP port", "docker", "port", id, "5672");
+                var output = Run($"artifact probe (Explorer={mode})", "dotnet", "probe/smoke.dll", mode, http, amqp, version);
+                foreach (var line in output.Split('\n').Where(l => l.StartsWith("Artifact host: "))) Report(line.Trim());
+                Run("SQLite data", "docker", "exec", id, "test", "-s", "/data/broker.db");
+            }
+            finally { Run("remove broker", "docker", "rm", "-f", id); }
+        }
+        Report($"Artifact smoke: OK ({version}, executable, tool and OCI {platform}, Explorer on/off)");
+    }
+    finally
+    {
+        CurrentDirectory = repo;
+        if (!OperatingSystem.IsWindows() && Directory.Exists(Path.Combine(work, "tool-false")))
+            Run("restore permissions", "chmod", "-R", "u+w", $"{work}/published", $"{work}/tool-true", $"{work}/tool-false");
+    }
+}
+
+void Inspect(string id, string version)
+{
+    stage = $"inspect {id}";
+    using var zip = ZipFile.OpenRead(Path.Combine(feed, $"{id}.{version}.nupkg"));
+    using var spec = zip.GetEntry($"{id}.nuspec")!.Open();
+    var root = XDocument.Load(spec).Root!;
+    var ns = root.Name.Namespace;
+    var meta = root.Element(ns + "metadata")!;
+    if ((string?)meta.Element(ns + "id") != id || (string?)meta.Element(ns + "version") != version)
+        throw new InvalidDataException("Package metadata mismatch.");
+    if (zip.Entries.Any(e => Regex.IsMatch(e.Name,
+        @"^\.env($|\.)|^(appsettings.*|config|secrets)\.json$|\.(db|sqlite3?)(-.*)?$|\.(log|trx|pem|pfx|key|pdb|PackageAssets\.json)$",
+        RegexOptions.IgnoreCase))) throw new InvalidDataException("Unexpected data in package.");
+    if (id == tool ? !meta.Descendants(ns + "packageType").Any(t => (string?)t.Attribute("name") == "DotnetTool")
+        : new[] { "README.md", $"lib/net10.0/{id}.dll", $"lib/net11.0/{id}.dll" }.Any(f => zip.GetEntry(f) is null))
+        throw new InvalidDataException("Incomplete package.");
+    Report($"Artifact package: {id} {version}, {zip.Entries.Count} entries, license {(meta.Element(ns + "license") == null ? "undeclared" : "declared")}.");
+    using var assets = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(build, "obj", id, "project.assets.json")));
+    var packages = assets.RootElement.GetProperty("project").GetProperty("restore").GetProperty("packagesPath").GetString()!;
+    foreach (var item in assets.RootElement.GetProperty("libraries").EnumerateObject())
+    {
+        if (item.Value.GetProperty("type").GetString() != "package") continue;
+        var parts = item.Name.Split('/');
+        if (id == tool && parts[1].Contains('-')) throw new InvalidDataException($"Prerelease dependency {item.Name}.");
+        var path = Path.Combine(packages, item.Value.GetProperty("path").GetString()!, parts[0].ToLowerInvariant() + ".nuspec");
+        var license = XDocument.Load(path).Descendants().FirstOrDefault(e => e.Name.LocalName == "license");
+        var label = (string?)license?.Attribute("type") switch
+        {
+            "expression" => Regex.IsMatch(license.Value, @"^[a-zA-Z0-9.+() -]+\z") ? license.Value : "review-required",
+            "file" => "license-file",
+            _ => "undeclared"
+        };
+        Report($"Artifact dependency: {item.Name} {label}");
+    }
+}
+
+string Run(string name, string command, params string[] arguments)
+{
+    var previous = stage;
+    stage = name;
+    Console.WriteLine($"Running {name}");
+    var info = new ProcessStartInfo(command) { RedirectStandardOutput = true, RedirectStandardError = true };
+    foreach (var argument in arguments) info.ArgumentList.Add(argument);
+    using var process = Process.Start(info)!;
+    var errors = process.StandardError.ReadToEndAsync();
+    var output = process.StandardOutput.ReadToEnd();
+    process.WaitForExit();
+    if (process.ExitCode != 0)
+    {
+        var log = output + errors.Result;
+        if (!ci) Console.Error.WriteLine(log);
+        else foreach (var code in Regex.Matches(log, @"\b(?:NU|CS|MSB|NETSDK)\d{4}\b").Select(m => m.Value).Distinct())
+            Console.Error.WriteLine(code);
+        throw new InvalidOperationException($"{name} exited {process.ExitCode}.");
+    }
+    stage = previous;
+    return output.Trim();
+}
+
+static void Report(string text)
+{
+    Console.WriteLine(text);
+    if (GetEnvironmentVariable("GITHUB_STEP_SUMMARY") is { Length: > 0 } summary)
+        File.AppendAllText(summary, $"    {text}\n");
+}

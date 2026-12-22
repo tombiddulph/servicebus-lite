@@ -422,15 +422,17 @@ public sealed partial class AmqpHost : IDisposable
             _ => throw new InvalidDataException("Invalid scheduled enqueue time.")
         };
 
-    internal static Broker.Message StoredEnvelope(Message message, byte[] payload, TimeSpan? ttl = null) => new()
-    {
-        Payload = payload,
-        TimeToLive = ttl,
-        MessageId = TopicEndpoint.StringIdentifier(message.Properties?.GetMessageId()),
-        CorrelationId = TopicEndpoint.StringIdentifier(message.Properties?.GetCorrelationId()),
-        Subject = message.Properties?.Subject,
-        ContentType = message.Properties?.ContentType?.ToString()
-    };
+    internal static Broker.Message StoredEnvelope(Message message, byte[] payload, TimeSpan? ttl = null,
+        bool captureBody = false) => new()
+        {
+            Payload = payload,
+            DiagnosticBody = captureBody ? ManagementEnvelope.CapturedBody(message) : null,
+            TimeToLive = ttl,
+            MessageId = TopicEndpoint.StringIdentifier(message.Properties?.GetMessageId()),
+            CorrelationId = TopicEndpoint.StringIdentifier(message.Properties?.GetCorrelationId()),
+            Subject = message.Properties?.Subject,
+            ContentType = message.Properties?.ContentType?.ToString()
+        };
 
     internal const int MaxMessageSize = 256 * 1024;
     internal const string SizeExceeded = "amqp:link:message-size-exceeded";
@@ -455,7 +457,8 @@ public sealed partial class AmqpHost : IDisposable
         List<(Broker.MessageQueue, Broker.Message, DateTimeOffset?)> pending)
     {
         var encoded = EncodeSend(message);
-        pending.Add((queue, StoredEnvelope(message, encoded, MessageTtl(message)), ScheduledEnqueueTime(message)));
+        pending.Add((queue, StoredEnvelope(message, encoded, MessageTtl(message),
+            queue.History is { CaptureBodies: true }), ScheduledEnqueueTime(message)));
     }
 
     private sealed class QueueEndpoint(Broker.MessageQueue queue) : IMessageProcessor, IMessageSource

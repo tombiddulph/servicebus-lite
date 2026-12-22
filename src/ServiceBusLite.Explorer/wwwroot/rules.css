@@ -8,4 +8,4 @@
 .rules code { white-space: pre-wrap; }
 .rules small, .rules details { display: block; margin-block: .6rem; }
 .rules summary { cursor: pointer; }
-.rules [role="alert"] { color: #95220e; }
+.rules [role="alert"] { color: light-dark(#95220e, #ffac99); }

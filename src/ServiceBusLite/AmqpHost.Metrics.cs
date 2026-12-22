@@ -37,7 +37,6 @@ public sealed partial class AmqpHost
         {
             public EntityId Id => id;
             public MessageTotals Totals = Zero;
-            public QueueCounts? States;
             public int Links;
         }
 
@@ -79,22 +78,21 @@ public sealed partial class AmqpHost
                             counter.Links++;
 
                 var inputs = new Dictionary<EntityId, LocalMetricInput>();
-                int budget = 4096;
-                long? active = 0, locked = 0, deferred = 0, scheduled = 0;
+                long active = 0, locked = 0, deferred = 0, scheduled = 0;
                 long main = 0, dead = 0;
                 foreach (var (path, counter) in entities)
                 {
                     var queue = counter.Id.Kind == EntityKind.Topic ? host._topics[path].Scheduled : host._queues[path].Queue;
-                    var depth = queue.MetricDepth(ref budget, gap ? null : counter.States);
-                    var states = counter.States = depth.States;
-                    active += states?.Active;
-                    locked += states?.Locked;
-                    deferred += states?.Deferred;
-                    scheduled += states?.Scheduled;
+                    var depth = queue.MetricDepth();
+                    var states = depth.States;
+                    active += states.Active;
+                    locked += states.Locked;
+                    deferred += states.Deferred;
+                    scheduled += states.Scheduled;
                     main += depth.Main;
                     dead += depth.Dead;
-                    inputs.Add(counter.Id, new(counter.Totals, new(states?.Active, states?.Locked, states?.Deferred,
-                        states?.Scheduled, depth.Dead, Links: knownLinks ? counter.Links : null, MainDepth: depth.Main)));
+                    inputs.Add(counter.Id, new(counter.Totals, new(states.Active, states.Locked, states.Deferred,
+                        states.Scheduled, depth.Dead, Links: knownLinks ? counter.Links : null, MainDepth: depth.Main)));
                 }
                 MetricGauges gauges = truncated ? default : new(active, locked, deferred, scheduled, dead, MainDepth: main);
                 return new(_totals, gauges with
@@ -131,7 +129,6 @@ public sealed partial class AmqpHost
                     }
                     if (_entities.TryGetValue(MainPath(item.EntityPath), out var entity))
                     {
-                        entity.States = null;
                         entity.Totals = Count(entity.Totals, item.Kind);
                         if (item.Kind == Copied && entity.Id.Topic is { } topic && _entities.TryGetValue(topic, out var parent))
                             parent.Totals = Count(parent.Totals, Copied);

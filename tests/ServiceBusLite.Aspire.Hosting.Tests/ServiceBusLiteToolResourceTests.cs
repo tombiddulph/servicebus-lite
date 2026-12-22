@@ -1,10 +1,12 @@
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
+using System.Text.Json.Nodes;
 using Aspire.Hosting;
 using Aspire.Hosting.ApplicationModel;
 using Azure.Messaging.ServiceBus;
 using Azure.Messaging.ServiceBus.Administration;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 
@@ -124,6 +126,52 @@ public class ServiceBusLiteToolResourceTests
 
         Task Healthy(DistributedApplication app) => app.ResourceNotifications
             .WaitForResourceHealthyAsync("messaging", WaitBehavior.StopOnResourceUnavailable, ct);
+    }
+
+    [LocalToolFact]
+    public async Task Missing_sdk_reports_the_required_version_and_blocks_the_consumer()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(1));
+        var ct = deadline.Token;
+        var builder = CreateBuilder();
+        var bus = builder.AddServiceBusLiteTool("messaging", Feed!).WithExplicitStart();
+        builder.AddExecutable("consumer", "dotnet", ".", "--version")
+            .WithReference(bus).WaitFor(bus, WaitBehavior.StopOnResourceUnavailable);
+        await using var app = builder.Build();
+        var startup = app.StartAsync(ct);
+        try
+        {
+            await app.ResourceNotifications.WaitForResourceAsync("consumer", KnownResourceStates.Waiting, ct);
+            // Search only this launcher's working directory, which contains no SDK.
+            var path = Path.Combine(bus.Resource.WorkingDirectory, "global.json");
+            var config = JsonNode.Parse(File.ReadAllText(path))!;
+            Assert.False(config["sdk"]!["allowPrerelease"]!.GetValue<bool>());
+            config["sdk"]!["paths"] = new JsonArray(".");
+            File.WriteAllText(path, config.ToJsonString());
+
+            var start = await app.ResourceCommands.ExecuteCommandAsync("messaging", KnownResourceCommands.StartCommand, ct);
+            Assert.True(start.Success, start.Message);
+            await Assert.ThrowsAsync<DistributedApplicationException>(() => app.ResourceNotifications
+                .WaitForResourceHealthyAsync("messaging", WaitBehavior.StopOnResourceUnavailable, ct));
+            var logs = app.Services.GetRequiredService<ResourceLoggerService>();
+            var lines = await logs.GetAllAsync(bus.Resource).ToListAsync(ct);
+            var output = string.Join('\n', lines.SelectMany(batch => batch).Select(line => line.Content));
+            Assert.Contains("11.0.100", output);
+            Assert.Contains("aka.ms/dotnet/sdk-not-found", output);
+            Assert.True(app.ResourceNotifications.TryGetCurrentState("consumer", out var consumer));
+            // A very fast exit can be observed before Running, failing the dependency immediately.
+            if (consumer.Snapshot.State?.Text == KnownResourceStates.Waiting)
+                Assert.False(startup.IsCompleted);
+            else
+                Assert.Equal(KnownResourceStates.FailedToStart, consumer.Snapshot.State?.Text);
+        }
+        finally
+        {
+            await deadline.CancelAsync();
+            try { await startup; }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+            await app.StopAsync();
+        }
     }
 
     [LocalToolFact]

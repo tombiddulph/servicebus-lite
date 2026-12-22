@@ -7,7 +7,7 @@
 
 <dialog class="composer" aria-label="Message composer" @ref="dialog">
     <div class="heading">
-        <h2>@(Move ? "Resubmit or move" : Source is null ? "Send message" : "Send a copy")</h2>
+        <h2>@(Move ? "Resubmit or move" : Replay ? "Replay message" : Source is null ? "Send message" : "Send a copy")</h2>
         <button class="close" disabled="@busy" @onclick="RequestCloseAsync">Close</button>
     </div>
     @if (Move)
@@ -15,6 +15,10 @@
         var key = Source!.Summary.Key;
         <p>Moving removes @key.Entity.Topic @key.Entity.Name / DLQ #@key.SequenceNumber when the replacement commits.
             Close and choose Send a copy to keep the original.</p>
+    }
+    else if (Replay)
+    {
+        <p>A replay creates a new message from the captured body. The history entry is unchanged. Review the draft before sending.</p>
     }
     else if (Source is not null)
     {
@@ -251,6 +255,7 @@
 @code {
     [Parameter, EditorRequired] public EntityId Destination { get; set; } = default!;
     [Parameter] public MessageDetail? Source { get; set; }
+    [Parameter] public bool Replay { get; set; }
     [Parameter] public EventCallback Sent { get; set; }
     [Parameter] public EventCallback Closed { get; set; }
     [Parameter] public bool Move { get; set; }

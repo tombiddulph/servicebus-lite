@@ -4,3 +4,4 @@
 .activity .message-rows small { display: block; margin: 0; }
 .activity .message-rows td:first-child { min-width: 7rem; }
 .activity dl { font-size: .9rem; }
+.activity .captured-body { width: 100%; box-sizing: border-box; resize: vertical; padding: .75rem; font: .95rem/1.5 monospace; color: inherit; background: var(--canvas); }

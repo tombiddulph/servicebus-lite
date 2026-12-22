@@ -75,6 +75,29 @@ assert match["items"][0]["messageId"] == sent["messageId"]
 print("Sent and peeked sequence", sent["sequenceNumber"])
 ```
 
+### Review and recover dead letters
+
+Continue in the same Python session after creating the two `WorkerOffline` dead letters in the [Explorer walkthrough](management-ui.md#recover-several-dead-letters). Choose exact sequences from the printed list. The preview sends nothing. Check each destination and copy count before typing the queue name.
+
+```python
+scope = {"entity": queue, "subqueue": "DeadLetter"}
+page = post("search", {"query": {**scope, "deadLetterReason": "WorkerOffline"}})
+available = {row["key"]["sequenceNumber"] for row in page["items"]}
+print("Matching sequences on this page:", sorted(available))
+selected = input("Sequences to review, separated by spaces: ").split()
+if not selected or not set(selected) <= available:
+    raise ValueError("Choose sequences from this page")
+review = post("preview-redrive", {**scope, "sequenceNumbers": selected})
+print(json.dumps(review, indent=2))
+name = input("Type the queue name to move eligible messages, or Enter to cancel: ")
+if name == queue["name"]:
+    results = post("redrive-batch", {**scope, "reviewId": review["reviewId"], "confirmation": name})
+    for item in results:
+        print(item["sequenceNumber"], item["outcome"], item["newSequenceNumber"])
+```
+
+Each move has its own transaction. `Committed` includes a new sequence for a queue; a topic can create multiple deliveries. `Skipped` covers exclusions and changes after preview, `Failed` a rejected move, and `Cancelled` an unattempted move. `Unknown` stops the batch. A lost response can hide committed moves. Inspect the DLQ, destinations and consumer logs before selecting any remaining items for a new review.
+
 ## Commands
 
 Command routes are registered separately under the same version prefix when their services are available. Obtain `/antiforgery` first. Retain its cookie, send the token in `RequestVerificationToken`, and set `Origin` to the exact scheme, host and port of the listener. Send `Content-Type: application/json` with optional UTF-8 charset. The 256 KiB request limit includes JSON and base64 overhead; the encoded AMQP message has its own 256 KiB limit. Keep bodies, credentials and proof out of URLs and logs.
@@ -91,10 +114,12 @@ Use the full `id` from `/entities` as `entity` or `destination`. Use the full `k
 | `/receive-deferred` | `entity`, `subqueue`, `sequenceNumbers` (1–100 distinct decimal strings). Acquires all requested deferred messages together or none. Both receive routes require `confirmDelete: true` for `mode: "ReceiveAndDelete"`, which permanently removes deliveries on receipt. |
 | `/settle` | `entity`, `subqueue`, `handles` from this interaction, `action`: `Complete`, `Abandon`, `Renew`, `Defer` or `DeadLetter` (supply `reason` and optionally `description`). Check each `outcome` and `lockedUntil`. |
 | `/redrive` | `source`, immediate `replacement` draft and `confirmation` equal to the exact source entity name. Atomically removes one available source and delivers its replacement. A topic with zero matches rejects the move. To retain the original, use `/send` instead. |
+| `/preview-redrive` | `entity`, `subqueue: "DeadLetter"`, `sequenceNumbers` (1–100 unique positive decimal strings). Returns `reviewId`, `expiresAt`, `destination` and `items` with copy counts by path or an exclusion. Supports up to 100 routing rules, counting an empty subscription as one. A new recovery or deletion review replaces the previous one for this interaction. |
+| `/redrive-batch` | `reviewId`, same `entity` and `subqueue`, `confirmation` equal to the exact source name. Single-use, two-minute recovery review. Moves unchanged messages back to their queue or parent topic. No matching subscriptions means no move. Returns one result per sequence. |
 | `/preview-removal` | `entity`, `subqueue`, `sequenceNumbers` (1–100 distinct positive decimal strings). Review `eligible`, `skipped`, `stale` and `expiresAt`. A new preview replaces the previous review for this interaction. |
 | `/remove` | `reviewId`, same `entity` and `subqueue`, `confirmation` equal to the exact entity name. The two-minute review can commit once. Inspect `removed`, `skipped` and `stale`. Only unchanged, available messages qualify. Each reviewed batch commits independently. |
 
-The server tracks up to 64 automation interactions for receiving and deletion, with a ten-minute idle limit. Each interaction can own up to 1,000 lock handles. Renew before the returned deadline. Losing the cookie or changing the proof loses access to those handles; outstanding locks expire on the broker. Never infer ownership from a peeked sequence.
+The server tracks up to 64 automation interactions for receiving, deletion and recovery, with a ten-minute idle limit. Each interaction can own up to 1,000 lock handles. Renew before the returned deadline. Losing the cookie or changing the proof loses access to those handles; outstanding locks expire on the broker. Never infer ownership from a peeked sequence.
 
 ### Entity and rule administration
 

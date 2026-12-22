@@ -11,6 +11,84 @@ namespace ServiceBusLite.Conformance;
 public sealed class ManagementRedriveTests
 {
     [Fact]
+    public async Task Batch_subscription_preview_matches_committed_copies_and_cancellation_requires_fresh_review()
+    {
+        using var store = new QueueMetadataStore();
+        using var host = Start(store);
+        var reader = host.CreateManagementReader();
+        var topic = await Entity(reader, EntityKind.Topic);
+        var sub = await Entity(reader, EntityKind.Subscription, topic);
+        await ((IMessageSender)reader).SendAsync(Matching(topic), default);
+        await FailTwo(reader, sub);
+        var session = ((IMessageRemoval)reader).CreateRemovalSession();
+        var review = session.PreviewRedrive(new(sub, Subqueue.DeadLetter, [1, 2]), default);
+        Assert.Equal(topic, review.Destination);
+        Assert.All(review.Items, i => Assert.Equal(2, i.Copies["events/Subscriptions/west"]));
+        var confirm = new ConfirmRemoval(review.ReviewId, sub, Subqueue.DeadLetter, sub.Name);
+        using var stop = new CancellationTokenSource();
+        var results = session.Redrive(confirm, stop.Token, _ => stop.Cancel());
+        Assert.Equal([RedriveOutcome.Committed, RedriveOutcome.Cancelled], results.Select(r => r.Outcome));
+        Assert.Throws<ManagementException>(() => session.Redrive(confirm, default));
+        Assert.Equal(2, (await reader.GetCountsAsync(sub, default)).Active);
+        Assert.Equal(2, Assert.Single((await reader.ListMessagesAsync(new(sub, Subqueue.DeadLetter), default)).Items).Key.SequenceNumber);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Batch_sqlite_failures_preserve_uncommitted_items_and_stop_on_unknown(bool uncertain)
+    {
+        var directory = Directory.CreateTempSubdirectory("sbl-batch-");
+        try
+        {
+            var path = Path.Combine(directory.FullName, "broker.db");
+            using (var store = new QueueMetadataStore(path))
+            using (var host = Start(store))
+            {
+                var reader = host.CreateManagementReader();
+                var queue = await Entity(reader, EntityKind.Queue);
+                foreach (var id in new[] { "first", "second", "sibling" })
+                    await ((IMessageSender)reader).SendAsync(new(queue, default, MessageId: id), default);
+                await FailTwo(reader, queue);
+                var session = ((IMessageRemoval)reader).CreateRemovalSession();
+                var review = session.PreviewRedrive(new(queue, Subqueue.DeadLetter, [1, 2]), default);
+                // Force a live index collision after commit, or roll back only the first replacement.
+                Execute(path, uncertain ? """
+                    DELETE FROM queue_messages WHERE message_id = 'sibling';
+                    UPDATE queue_sequences SET last_value=2 WHERE queue_name='ORDERS';
+                    """ : """
+                    CREATE TRIGGER fail_first BEFORE INSERT ON queue_messages
+                    WHEN NEW.message_id = 'first' BEGIN SELECT RAISE(ABORT, 'rejected'); END;
+                    """);
+                var results = session.Redrive(new(review.ReviewId, queue, Subqueue.DeadLetter, queue.Name), default);
+                Assert.Equal(uncertain ? RedriveOutcome.Unknown : RedriveOutcome.Failed, results[0].Outcome);
+                Assert.Equal(uncertain ? RedriveOutcome.Cancelled : RedriveOutcome.Committed, results[1].Outcome);
+            }
+            using var reopened = new QueueMetadataStore(path);
+            using var restarted = Start(reopened);
+            var final = restarted.CreateManagementReader();
+            var source = await Entity(final, EntityKind.Queue);
+            Assert.Equal(uncertain ? "second" : "first",
+                Assert.Single((await final.ListMessagesAsync(new(source, Subqueue.DeadLetter), default)).Items).MessageId);
+            var active = (await final.ListMessagesAsync(new(source), default)).Items;
+            Assert.Equal(uncertain ? ["first"] : new[] { "sibling", "second" }, active.Select(r => r.MessageId));
+            var next = await ((IMessageSender)final).SendAsync(new(source, default), default);
+            Assert.Equal(active[^1].Key.SequenceNumber + 1, next.SequenceNumber);
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    private static async Task FailTwo(IManagementReader reader, EntityId entity)
+    {
+        using var receiver = ((IManagementReceiver)reader).CreateSession();
+        var received = await receiver.ReceiveAsync(new(entity, MaxMessages: 2), default);
+        Assert.Equal(2, received.Items.Count);
+        var settled = await receiver.SettleAsync(new(entity, received.Items.Select(d => d.Handle!.Value).ToArray(),
+            SettlementAction.DeadLetter, Reason: "Test"), default);
+        Assert.All(settled, s => Assert.Equal(SettlementOutcome.Succeeded, s.Outcome));
+    }
+
+    [Fact]
     public async Task Same_queue_replacement_requires_the_exact_source_and_a_valid_immediate_send()
     {
         using var host = Start();

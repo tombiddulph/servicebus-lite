@@ -149,6 +149,9 @@ public sealed class DiagnosticHistoryTests
         Assert.Null(history.ReadBody(first));
         Assert.Equal(new byte[] { 3 }, history.ReadBody(third.Next));
         history.Enabled = false;
+        Assert.False(history.CaptureBodies);
+        history.CaptureBodies = true; // A stale confirmation while capture is disabled.
+        Assert.False(history.CaptureBodies);
         history.Record(Delivered, message, "orders", body: [4]);
         var disabled = history.ReadAfter();
         Assert.False(disabled.Enabled);
@@ -156,9 +159,10 @@ public sealed class DiagnosticHistoryTests
         Assert.Null(history.ReadBody(third.Next));
 
         history.Enabled = true;
-        history.Record(Completed, message, "orders");
+        history.Record(Completed, message, "orders", body: [5]);
         var resumed = history.ReadAfter(third.Next);
         Assert.True(resumed.Enabled);
+        Assert.Null(history.ReadBody(resumed.Next));
         Assert.Equal(new DiagnosticGap(4, 4), resumed.Gap);
         Assert.Equal(5, Assert.Single(resumed.Events).Cursor.Position);
     }
@@ -201,6 +205,37 @@ public sealed class DiagnosticHistoryTests
         Assert.Equal(Enumerable.Range(1702, 300).Select(i => (long)i), retained.Select(e => e.Cursor.Position));
         Assert.Equal(600, retained.Sum(e => e.CapturedBodyBytes));
         Assert.Empty(history.ReadAfter(rest.Next).Events);
+    }
+
+    [Fact]
+    public void BodyConsentGatesRetentionAndWithdrawalKeepsMetadata()
+    {
+        var history = new DiagnosticHistory();
+        var message = new DiagnosticMessage("order");
+        history.Record(Published, message, "orders", body: [1, 2]);
+        Assert.False(history.CaptureBodies);
+        Assert.Equal(0, history.BodyByteBudget);
+        var initial = history.ReadAfter();
+        Assert.Null(Assert.Single(initial.Events).CapturedBodyBytes);
+        Assert.Null(history.ReadBody(initial.Next));
+
+        history.CaptureBodies = true;
+        Assert.True(history.CaptureBodies);
+        Assert.Equal(DiagnosticHistory.MaxBodyByteBudget, history.BodyByteBudget);
+        history.Record(Published, message, "orders", body: [3, 4]);
+        var captured = history.ReadAfter();
+        Assert.Equal(new int?[] { null, 2 }, captured.Events.Select(e => e.CapturedBodyBytes));
+        Assert.Equal(new byte[] { 3, 4 }, history.ReadBody(captured.Next));
+
+        history.CaptureBodies = false;
+        Assert.False(history.CaptureBodies);
+        Assert.Null(history.ReadBody(captured.Next));
+        var retained = history.ReadAfter();
+        Assert.Equal(2, retained.Events.Count);
+        Assert.All(retained.Events, e => Assert.Null(e.CapturedBodyBytes));
+
+        history.CaptureBodies = true;
+        Assert.Null(history.ReadBody(captured.Next));
     }
 
     [Fact]

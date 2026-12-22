@@ -132,7 +132,7 @@ public sealed class TopicEndpoint : IMessageProcessor
         var bytes = pending.Payload;
         using var message = AmqpMessage.Decode(new ByteBuffer(bytes, 0, bytes.Length, bytes.Length));
         var prepared = new List<(MessageQueue Queue, BrokerMessage Message, DateTimeOffset? ScheduledFor)>();
-        PrepareRoutes(message, bytes, prepared);
+        PrepareRoutes(message, bytes, prepared, null);
         return prepared;
     });
 
@@ -153,25 +153,28 @@ public sealed class TopicEndpoint : IMessageProcessor
     {
         ArgumentNullException.ThrowIfNull(message);
         var encoded = AmqpHost.EncodeSend(message);
+        var capture = _scheduled?.History is { CaptureBodies: true };
         if (_scheduled is not null && AmqpHost.ScheduledEnqueueTime(message) is { } due)
         {
             ReadProperties(message);
-            prepared.Add((_scheduled, AmqpHost.StoredEnvelope(message, encoded), due));
+            prepared.Add((_scheduled, AmqpHost.StoredEnvelope(message, encoded, captureBody: capture), due));
             return;
         }
+        var body = capture ? ManagementEnvelope.CapturedBody(message) : null;
         // A publish can match zero rules. Keep it in the same commit as its copies.
         if (_scheduled?.TopicName is { } topic)
             prepared.Add((_scheduled, new BrokerMessage
             {
                 PublishTopic = topic,
+                DiagnosticBody = body,
                 MessageId = StringIdentifier(message.Properties?.GetMessageId()),
                 CorrelationId = StringIdentifier(message.Properties?.GetCorrelationId())
             }, null));
-        PrepareRoutes(message, encoded, prepared);
+        PrepareRoutes(message, encoded, prepared, body);
     }
 
     private void PrepareRoutes(AmqpMessage message, byte[] encoded,
-        List<(MessageQueue Queue, BrokerMessage Message, DateTimeOffset? ScheduledFor)> prepared)
+        List<(MessageQueue Queue, BrokerMessage Message, DateTimeOffset? ScheduledFor)> prepared, byte[]? body)
     {
         var scheduledFor = AmqpHost.ScheduledEnqueueTime(message);
         var (systemProperties, applicationProperties) = ReadProperties(message);
@@ -195,6 +198,7 @@ public sealed class TopicEndpoint : IMessageProcessor
                 {
                     Payload = Encode(copy),
                     CopyRule = rules[index],
+                    DiagnosticBody = body,
                     MessageId = StringProperty(routed.SystemProperties, "MessageId"),
                     ContentType = StringProperty(routed.SystemProperties, "ContentType"),
                     CorrelationId = StringProperty(routed.SystemProperties, "CorrelationId"),

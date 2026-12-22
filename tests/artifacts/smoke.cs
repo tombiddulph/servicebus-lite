@@ -149,7 +149,7 @@ async Task Verify(string name, string admin, string amqp, Process? broker = null
         else await page.ReloadAsync();
         await Expect(page.GetByRole(AriaRole.Button, new() { Name = "Skip to content" })).ToBeEnabledAsync();
         await Expect(page.GetByRole(AriaRole.Heading, new() { Name = "orders", Exact = true })).ToBeVisibleAsync();
-        await page.GetByRole(AriaRole.Button, new() { Name = "Inspect 1", Exact = true }).PressAsync("Enter");
+        await page.GetByRole(AriaRole.Button, new() { Name = "Inspect 1", Exact = true }).ClickAsync();
         await Expect(page.GetByLabel("Message body")).ToHaveValueAsync("offline");
         Check(await page.EvaluateAsync<bool>("""
             () => [...document.styleSheets].some(s => s.href?.includes('/explorer.') && s.cssRules.length)

@@ -62,7 +62,7 @@
             {
                 <label>Filter this results page only (ID or subject)
                     <input type="search" maxlength="256" disabled="@Busy" autocomplete="off"
-                           @bind="pageFilter" @bind:event="oninput" @bind:after="selected.Clear" />
+                           @bind="pageFilter" @bind:event="oninput" @bind:after="ClearSelection" />
                 </label>
                 <div class="message-rows" tabindex="0" role="region" aria-label="Search results">
                     <table>
@@ -89,7 +89,34 @@
                 @if (!Busy && selected.Count > 0 && Entity.Kind != EntityKind.Topic && Reader is IMessageRemoval)
                 {
                     var selection = SelectedRows();
-                    <RemovalPanel @key="string.Join(',', selected)" Rows="selection" Scope="selected search results" Changed="RemovedAsync" />
+                    @if (recovery is null)
+                    {
+                        <RemovalPanel @key="string.Join(',', selected)" Rows="selection" Scope="selected search results" Changed="RemovedAsync" />
+                        @if (subqueue == Subqueue.DeadLetter)
+                        {
+                            <button type="button" @ref="reviewButton" @onclick="ReviewAsync">Review DLQ recovery (@selection.Length)</button>
+                        }
+                    }
+                    else
+                    {
+                        <p><strong>@Entity.Topic @Entity.Name / Dead-letter → @recovery.Destination.Kind @recovery.Destination.Name</strong></p>
+                        <p>Move checked messages without editing. Each move removes its original and keeps its message ID.
+                            The TTL starts again. Subscription rules run again and may deliver multiple copies.</p>
+                        <ul>
+                            @foreach (var item in recovery.Items)
+                            {
+                                <li>#@item.SequenceNumber: @(item.Exclusion ?? string.Join(", ", item.Copies.Select(pair => $"{pair.Key} × {pair.Value}")))</li>
+                            }
+                        </ul>
+                        <p>Review expires at @recovery.ExpiresAt.UtcDateTime.ToString("HH:mm:ss") UTC.
+                            Locked, changed and later arrivals are excluded. Cancel stops after the current move.</p>
+                        <label>Type @Entity.Name to confirm recovery
+                            <input autocomplete="off" @bind="confirmation" @bind:event="oninput" />
+                        </label>
+                        <button type="button" @ref="cancelButton" @onclick="CancelReview">Cancel recovery</button>
+                        <button type="button" class="danger" disabled="@(confirmation != Entity.Name || recovery.Items.All(i => i.Exclusion is not null))"
+                                @onclick="RecoverAsync">Move eligible messages</button>
+                    }
                 }
             }
             @if (page.NextSequence is long resume)
@@ -113,6 +140,11 @@
     private string pageFilter = "", status = "";
     private MessageSearchPage? page;
     private readonly HashSet<long> selected = [];
+    private IRemovalSession? session;
+    private RedriveReview? recovery;
+    private string confirmation = "";
+    private ElementReference reviewButton, cancelButton;
+    private bool focus;
     private CancellationTokenSource? pending;
     private bool Busy => pending is not null;
 
@@ -122,9 +154,15 @@
         ResetResults();
     }
 
-    private void ResetResults()
+    private void ClearSelection()
     {
         selected.Clear();
+        recovery = null;
+    }
+
+    private void ResetResults()
+    {
+        ClearSelection();
         pageFilter = status = "";
         page = null;
     }
@@ -166,6 +204,58 @@
         ResetResults();
         status = outcome;
         return Changed.InvokeAsync();
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!focus) return;
+        focus = false;
+        try { await (recovery is null ? reviewButton : cancelButton).FocusAsync(); }
+        catch (JSDisconnectedException) { }
+    }
+
+    private void CancelReview()
+    {
+        recovery = null;
+        focus = true;
+    }
+
+    private Task ReviewAsync()
+    {
+        if (Busy || selected.Count == 0 || subqueue != Subqueue.DeadLetter) return Task.CompletedTask;
+        session ??= ((IMessageRemoval)Reader).CreateRemovalSession();
+        var selection = new RemovalSelection(Entity, subqueue, SelectedRows().Select(r => r.Key.SequenceNumber).ToArray());
+        confirmation = "";
+        return RunAsync("Reviewing DLQ messages…", async token =>
+        {
+            var review = await Task.Run(() => session.PreviewRedrive(selection, token), token);
+            token.ThrowIfCancellationRequested();
+            recovery = review;
+            status = "";
+            focus = true;
+        });
+    }
+
+    private Task RecoverAsync()
+    {
+        if (Busy || recovery is null || confirmation != Entity.Name) return Task.CompletedTask;
+        var command = new ConfirmRemoval(recovery.ReviewId, Entity, subqueue, confirmation);
+        var total = recovery.Items.Count;
+        recovery = null;
+        return RunAsync("Moving DLQ messages…", async token =>
+        {
+            var count = 0;
+            var results = await Task.Run(() => session!.Redrive(command, token, item =>
+            {
+                _ = InvokeAsync(() =>
+                {
+                    status = $"{++count}/{total} · #{item.SequenceNumber}: {item.Outcome}";
+                    StateHasChanged();
+                });
+            }), token);
+            var report = string.Join("; ", results.Select(item => $"#{item.SequenceNumber}: {item.Outcome}"));
+            await RemovedAsync(report + ". Check both queues before reviewing a retry, especially for unknown outcomes.");
+        });
     }
 
     private Task DownloadAsync()
@@ -223,6 +313,7 @@
 
     private void Select(long number, object? value)
     {
+        recovery = null;
         if (value is true) selected.Add(number);
         else selected.Remove(number);
     }

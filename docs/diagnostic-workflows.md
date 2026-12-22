@@ -59,7 +59,7 @@ Within a subscription, matches without actions share one copy; Activity
 attributes it to the first match. Each matching action creates a separate copy.
 Preview allows up to 500 rules, counting at least one per subscription.
 For automation, `POST /$explorer/api/v1/preview-routing` accepts a topic send request
-under the [command safeguards](management-api.md#commands-and-errors). Publishing
+under the [command safeguards](management-api.md#commands). Publishing
 requires a separate `/send` request.
 
 ## Explain a retry
@@ -133,7 +133,25 @@ saves the draft body, typed properties, destination, substitution choice and sup
 send fields, including any explicit ID or schedule. **Send a copy** from a current
 message opens an editable draft and preserves the original; sending from a subscription
 republishes to its topic. **Confirm move** on a dead letter removes the original on a
-successful move. History cannot replay a body.
+successful move.
+
+## Replay a captured body
+
+1. Use only synthetic data. In **Activity → Capture and retention**, choose **Capture
+   message bodies → Confirm enable body capture**. This affects all users and entities.
+2. Send `test replay` to `orders`. In **Activity**, select **Lifecycle** on the new
+   `Published` event. **Show captured body** reveals the text. **Export selected
+   metadata** still omits the body.
+3. Choose **Replay in composer**, edit the text and check the destination. This
+   creates a new draft. Review the ID and add any properties needed for routing;
+   history does not retain the original envelope. For a topic use the publication
+   event. Only **Send** publishes the draft. Peek to verify the new sequence.
+4. **Stop capturing bodies** and confirm. The original events remain visible.
+   See [retention and privacy](telemetry.md#optional-body-capture).
+
+Deliveries and settlements do not capture the body again, so each payload is retained
+once per publication or routed copy. A body that expired, was evicted or belonged to an
+earlier broker run cannot replay, and the event's entity path must name one queue or topic.
 
 ## Clean up
 
@@ -142,7 +160,7 @@ successful move. History cannot replay a body.
    Peek at `orders` again: the message remains. **Disable capture** also clears history
    broker-wide. Re-enable it to collect future events.
 2. Review or delete files separately. **Export selected metadata** contains one
-   event. Templates, the inspector's **Download original** and message search's
+   event. **Export selected with body**, templates, the inspector's **Download original** and message search's
    **Download selected** contain payloads. Clearing history leaves files, saved grid
    views and recent entity names in place.
 3. Stop this disposable broker to discard remaining in-memory messages. With SQLite,

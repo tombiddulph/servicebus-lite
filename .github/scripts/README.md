@@ -6,14 +6,16 @@ Each job needs its own ARC pod: the SDK clients use loopback ports 5672 and
 5300, and each job installs its own tool under `RUNNER_TEMP`.
 
 **Integration** runs manually from Actions. Choose one lane or `all` for
-parallel Ubuntu VMs. Missing inputs fail before setup. Each VM has a private
-`TMPDIR`, .NET 11, and only the selected lane's additional setup.
+parallel Ubuntu VMs. Each VM has private NuGet caches and .NET 11. The
+[file-based app](../../tests/integration.cs) runs the same checks locally
+from the repository root. It installs the pinned Chromium shell for browser
+and OCI tests. Install Chromium's OS dependencies separately outside Actions.
 
 | Lane | Owner entry point | Required evidence |
 | --- | --- | --- |
-| `browser` (#102) | [Playwright project](../../tests/ServiceBusLite.UI.Tests/README.md) | Build, install Chromium with PowerShell 7, run the Release tests with test discovery required. |
-| `oci` (#99) | `dotnet run --file tests/docker/smoke.cs -c Release` | Docker daemon, local image checks, exit zero and print `Docker smoke: OK`. |
-| `aspire` | `bash tests/aspire-smoke.sh` | Docker daemon, packed resource model, readiness and SDK checks, exit zero and print `Aspire smoke: OK`. Distributed sample coverage follows in #141. |
+| `browser` (#102) | `dotnet run --file tests/integration.cs -c Release -- browser` | Run the [Playwright project](../../tests/ServiceBusLite.UI.Tests/README.md) with test discovery required. |
+| `oci` (#99) | `dotnet run --file tests/integration.cs -c Release -- oci` | Docker daemon, persistence, packaging, version and offline Explorer checks. |
+| `aspire` | `dotnet run --file tests/integration.cs -c Release -- aspire` | Docker daemon, packed hosting library, isolated AppHosts, readiness, tool and SDK checks without skips. |
 
 Use synthetic fixtures, ephemeral loopback ports and per-run storage. Close
 processes and remove owned containers and volumes on failure too. Keep real

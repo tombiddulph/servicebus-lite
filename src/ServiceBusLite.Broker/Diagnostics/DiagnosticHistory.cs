@@ -3,16 +3,20 @@ namespace ServiceBusLite.Broker.Diagnostics;
 /// <summary>
 /// One history per broker lifetime. Positions start at one and survive clear and disable.
 /// Expiration runs on access. Readers take bounded metadata snapshots and never hold a subscription.
+/// Events stay metadata-only until <see cref="CaptureBodies"/> is granted, and a captured body never outlives its event.
 /// </summary>
 public sealed class DiagnosticHistory
 {
     private sealed record Entry(DiagnosticEvent Event, byte[]? Body);
 
+    /// <summary>Total bytes held across captured bodies once consent is granted.</summary>
+    public const int MaxBodyByteBudget = 1024 * 1024;
+
     private readonly Lock _sync = new();
     private readonly Entry?[] _entries;
     private readonly TimeProvider _time;
     private readonly TimeSpan _retention;
-    private readonly int _bodyByteBudget;
+    private int _bodyByteBudget;
     private int _bodyBytes;
     private bool _enabled = true;
     private long _first = 1;
@@ -32,6 +36,9 @@ public sealed class DiagnosticHistory
 
     public Guid BrokerInstanceId { get; } = Guid.NewGuid();
 
+    /// <summary>Current retained-body budget. Zero means bodies are not captured.</summary>
+    public int BodyByteBudget { get { lock (_sync) return _bodyByteBudget; } }
+
     public bool Enabled
     {
         get { lock (_sync) return _enabled; }
@@ -40,7 +47,37 @@ public sealed class DiagnosticHistory
             lock (_sync)
             {
                 _enabled = value;
-                if (!value) Clear();
+                if (!value)
+                {
+                    _bodyByteBudget = 0;
+                    Clear();
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Explicit runtime consent to retain bodies. Off by default: records stay metadata-only.
+    /// Granting consent uses the standard byte cap; withdrawing it drops captured bodies and
+    /// keeps the metadata events. The cap, not the consent, is what evicts on pressure.
+    /// </summary>
+    public bool CaptureBodies
+    {
+        get { lock (_sync) return _bodyByteBudget > 0; }
+        set
+        {
+            lock (_sync)
+            {
+                if (!_enabled || value == (_bodyByteBudget > 0)) return;
+                _bodyByteBudget = value ? MaxBodyByteBudget : 0;
+                if (value) return;
+                for (long position = _first; position <= _last; position++)
+                {
+                    int index = Index(position);
+                    if (_entries[index] is not { } entry || entry.Body is null) continue;
+                    _entries[index] = new(entry.Event with { CapturedBodyBytes = null }, null);
+                }
+                _bodyBytes = 0;
             }
         }
     }

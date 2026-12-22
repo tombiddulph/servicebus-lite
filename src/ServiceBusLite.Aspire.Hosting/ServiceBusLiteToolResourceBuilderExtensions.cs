@@ -55,7 +55,7 @@ public static class ServiceBusLiteToolResourceBuilderExtensions
             }
 
             var path = e.Services.GetRequiredKeyedService<TempDirectory>(resource).Path;
-            File.WriteAllText(Path.Combine(path, "global.json"), """{"sdk":{"version":"11.0.100","rollForward":"latestFeature"}}""");
+            File.WriteAllText(Path.Combine(path, "global.json"), """{"sdk":{"version":"11.0.100","rollForward":"latestFeature","allowPrerelease":false}}""");
             tool.WithWorkingDirectory(path)
                 .WithEnvironment("DOTNET_CLI_HOME", path)
                 .WithEnvironment("NUGET_PACKAGES", Path.Combine(path, "packages"))

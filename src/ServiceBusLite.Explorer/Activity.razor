@@ -32,7 +32,8 @@ else if (status is not null)
                 <h2>@(selected is not null ? "Lifecycle" : paused ? "History · paused" : "Live activity")</h2>
                 <button @onclick="TogglePause">@(paused ? "Resume" : "Pause")</button>
             </div>
-            <p>Newest first · 100 events per page · UTC. Only metadata is shown and exported.</p>
+            <p>Newest first · 100 events per page · UTC. Metadata exports exclude bodies.
+                Show a captured body to export it with the selected event as Base64 in JSON.</p>
             @if (!status.Enabled)
             {
                 <p role="status">Capture disabled. New events are dropped.</p>
@@ -56,11 +57,33 @@ else if (status is not null)
                     <div><dt>Selected event</dt><dd>#@selected.Position · @selected.Result</dd></div>
                     <div><dt>Instance</dt><dd>@selected.InstanceId</dd></div>
                     <div><dt>Parent</dt><dd>@(selected.ParentInstanceId?.ToString() ?? "Original publication")</dd></div>
+                    <div><dt>Captured body</dt><dd>@(selected.CapturedBodyBytes is { } bytes ? $"{bytes} bytes" : "Not captured")</dd></div>
                 </dl>
                 <div class="activity-actions">
                     <button @onclick="() => Select(null)">Back to results</button>
                     <a href="@download" download="activity.json" data-enhance-nav="false">Export selected metadata</a>
+                    @if (selected.CapturedBodyBytes is not null)
+                    {
+                        <button @onclick="LoadBody">@(preview is null ? "Show captured body" : "Hide captured body")</button>
+                        @if (canReplay)
+                        {
+                            <button @onclick="ReplayAsync">Replay in composer</button>
+                        }
+                        @if (bodyExport is not null)
+                        {
+                            <a href="@bodyExport" download="activity-with-body.json" data-enhance-nav="false">Export selected with body</a>
+                        }
+                    }
                 </div>
+                @if (replayNote is not null)
+                {
+                    <p role="alert">@replayNote</p>
+                }
+                @if (preview is not null)
+                {
+                    <p>@(preview.Format == "Base64" ? "Binary body shown as Base64." : "Decoded body. Review it before replaying.")</p>
+                    <textarea class="captured-body" aria-label="Captured message body" readonly rows="7">@preview.Body</textarea>
+                }
             }
             @if (page.Events.Count == 0)
             {
@@ -118,7 +141,10 @@ else if (status is not null)
             <details>
                 <summary>Capture and retention</summary>
                 <p>In-memory history expires after 30 minutes, at 10,000 events or on broker restart.
-                    Disabling capture clears history for everyone. Current messages are preserved.</p>
+                    Disabling capture clears history for everyone and turns off body capture. Current messages are preserved.</p>
+                <p>Body capture is off by default. When enabled, Explorer users can view and export sensitive message data.
+                    Up to @Size(status.BodyByteBudget) of decoded bodies are kept in memory across all events.
+                    Stopping body capture removes those bodies and keeps the events. Downloaded files are unaffected.</p>
                 @if (reader is IActivityCapture capture)
                 {
                     <div class="activity-actions">
@@ -131,6 +157,14 @@ else if (status is not null)
                         {
                             <button @onclick='() => pending = ("clear history", capture.ClearHistory)'>Clear history</button>
                             <button @onclick='() => pending = ("disable capture", () => capture.SetCapture(false))'>Disable capture</button>
+                            @if (status.CaptureBodies)
+                            {
+                                <button @onclick='() => pending = ("stop capturing bodies", () => capture.SetBodyCapture(false))'>Stop capturing bodies</button>
+                            }
+                            else
+                            {
+                                <button @onclick='() => pending = ("enable body capture", () => capture.SetBodyCapture(true))'>Capture message bodies</button>
+                            }
                         }
                         else
                         {
@@ -140,6 +174,11 @@ else if (status is not null)
                 }
             </details>
         </section>
+    }
+    @if (replay is { } item)
+    {
+        <MessageComposer Destination="item.Destination" Source="item.Detail" Replay="true"
+                         Sent="ReplaySent" Closed="CloseReplay" />
     }
 }
 
@@ -151,15 +190,21 @@ else if (status is not null)
     private ActivityEvent? selected;
     private ConnectionActivity? connections;
     private string entity = "", result = "", id = "";
-    private string? download;
+    private string? download, replayNote, bodyExport;
+    private MessageDraft? preview;
+    private (EntityId Destination, MessageDetail Detail)? replay;
+    private IManagementReader? management;
     private (string Description, Action Execute)? pending;
     private long? through;
     private long latest;
-    private bool paused, restarted;
+    private bool paused, restarted, canReplay;
+    private static readonly IReadOnlyDictionary<string, PropertyValue> NoProperties = new Dictionary<string, PropertyValue>();
 
     protected override void OnInitialized()
     {
         reader = Services.GetService(typeof(IActivityReader)) as IActivityReader;
+        management = Services.GetService(typeof(IManagementReader)) as IManagementReader;
+        canReplay = Services.GetService(typeof(IMessageSender)) is not null;
         if (reader is not null && RendererInfo.IsInteractive)
             Refresh();
     }
@@ -198,12 +243,20 @@ else if (status is not null)
             selected = null;
             download = null;
             pending = null;
+            ResetBody();
         }
-        bool redraw = !paused || status?.MissingThrough != next.MissingThrough || status?.Enabled != next.Enabled;
+        bool captureChanged = status?.Enabled != next.Enabled || status?.CaptureBodies != next.CaptureBodies;
+        if (captureChanged) pending = null;
+        bool redraw = !paused || status?.MissingThrough != next.MissingThrough || captureChanged;
         status = next;
         if (!paused) latest = next.Latest;
         if (selected?.Position <= next.MissingThrough) Select(null);
-        else if (redraw) Load();
+        else if (redraw)
+        {
+            if (!next.CaptureBodies && selected?.CapturedBodyBytes is not null)
+                Select(selected with { CapturedBodyBytes = null });
+            Load();
+        }
         return redraw;
     }
 
@@ -242,8 +295,81 @@ else if (status is not null)
         selected = row;
         download = row is null ? null : "data:application/json;base64," + Convert.ToBase64String(
             JsonSerializer.SerializeToUtf8Bytes(new { status!.BrokerInstanceId, Event = row }, JsonSerializerOptions.Web));
+        ResetBody();
         if (changeScope) FirstPage();
     }
+
+    private void ResetBody()
+    {
+        preview = null;
+        bodyExport = null;
+        replayNote = null;
+        replay = null;
+    }
+
+    private void LoadBody()
+    {
+        if (selected is null) return;
+        if (preview is not null)
+        {
+            ResetBody();
+            return;
+        }
+        if (ReadBody(selected) is not { } bytes) return;
+        preview = new MessageDraft(null);
+        preview.Load(bytes, null);
+        bodyExport = "data:application/json;base64," + Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(
+            new { status!.BrokerInstanceId, Event = selected, BodyBase64 = bytes },
+            JsonSerializerOptions.Web));
+    }
+
+    private byte[]? ReadBody(ActivityEvent row)
+    {
+        var bytes = reader!.ReadCapturedBody(status!.BrokerInstanceId, row.Position);
+        if (bytes is null) ResetBody();
+        replayNote = bytes is null ? "Captured body is no longer available." : null;
+        return bytes;
+    }
+
+    private async Task ReplayAsync()
+    {
+        if (selected is not { } row) return;
+        var destination = await ResolveDestinationAsync(row.EntityPath);
+        if (selected != row || ReadBody(row) is not { } capturedBody) return;
+        if (destination is null)
+        {
+            replayNote = $"Replay unavailable: no unique queue or topic named '{selected.EntityPath}'.";
+            return;
+        }
+        var summary = new MessageSummary(
+            new MessageKey(destination, Subqueue.Main, selected.SequenceNumber ?? 0),
+            DeliveryState.Active, selected.TimestampUtc, selected.DeliveryAttempt ?? 0, capturedBody.Length,
+            selected.MessageId, selected.CorrelationId);
+        replay = (destination, new MessageDetail(summary, capturedBody, NoProperties, NoProperties, NoProperties));
+    }
+
+    private async Task<EntityId?> ResolveDestinationAsync(string? path)
+    {
+        if (management is null || string.IsNullOrEmpty(path)) return null;
+        var matches = new List<EntityId>();
+        foreach (var kind in (EntityKind[])[EntityKind.Queue, EntityKind.Topic])
+        {
+            try
+            {
+                var found = await management.ListEntitiesAsync(new(kind, Search: path, Limit: 1, ExactName: true), default);
+                matches.AddRange(found.Items.Select(i => i.Id)
+                    .Where(id => id.Name.Equals(path, StringComparison.OrdinalIgnoreCase)));
+            }
+            catch (ManagementException) { return null; }
+        }
+        return matches.Count == 1 ? matches[0] : null;
+    }
+
+    private void CloseReplay() => replay = null;
+
+    private void ReplaySent() => Refresh();
+
+    private static string Size(int bytes) => bytes >= 1024 * 1024 ? $"{bytes / (1024 * 1024)} MiB" : $"{bytes / 1024} KiB";
 
     private void Confirm()
     {
@@ -253,7 +379,12 @@ else if (status is not null)
         Refresh();
     }
 
-    private void ShowConnections() => connections = reader!.GetConnections();
+    private void ShowConnections()
+    {
+        pending = null;
+        ResetBody();
+        connections = reader!.GetConnections();
+    }
 
     private void ShowEvents()
     {

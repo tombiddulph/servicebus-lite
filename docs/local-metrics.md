@@ -67,10 +67,9 @@ unknown. Independent depth and connection gauges can still be available.
 
 The series tracks at most 64 entities (queues and subscriptions first, then topics).
 When truncated, namespace depths are unknown; namespace rates still cover all events.
-Main and DLQ totals use constant-time collection counts per entity. Unchanged state
-breakdowns are reused. Recounts share a budget of 4,096 main entries per sample;
-when a queue would exceed the remaining budget its breakdown and aggregate state
-counts are unknown. No message body is read. A truncated AMQP snapshot suppresses
+Main and DLQ totals and per-state counters are read in constant time per entity.
+Sampling observes committed transitions without activating schedules, expiring
+locks or reading message bodies. A truncated AMQP snapshot suppresses
 connection and link counts. Missing link paths suppress entity link counts.
 
 For standalone sampler users only, `SuccessfulPublishOperations`, `SuccessfulReceiveOperations` and

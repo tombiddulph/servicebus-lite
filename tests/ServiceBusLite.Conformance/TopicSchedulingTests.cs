@@ -4,6 +4,7 @@ using Azure.Messaging.ServiceBus;
 using Microsoft.Data.Sqlite;
 using ServiceBusLite.Administration;
 using ServiceBusLite.Broker.Configuration;
+using ServiceBusLite.Broker.Diagnostics;
 using Xunit;
 
 namespace ServiceBusLite.Conformance;
@@ -31,6 +32,7 @@ public sealed class TopicSchedulingTests
                 var port = GetFreeLoopbackPort();
                 using var host = new AmqpHost(port, store);
                 host.Start();
+                host.History.CaptureBodies = true;
                 await using var client = CreateClient(port);
                 await using var sender = client.CreateSender("events");
                 await using var receiver = client.CreateReceiver("events", "first");
@@ -40,6 +42,9 @@ public sealed class TopicSchedulingTests
                 Assert.NotEqual(sequences[0], sequences[1]);
                 await sender.CancelScheduledMessageAsync(sequences[0], ct);
                 await sender.SendMessageAsync(new ServiceBusMessage("second due") { ScheduledEnqueueTime = due }, ct);
+                var scheduled = host.History.ReadAfter().Events.Where(e => e.Kind == DiagnosticEventKind.Scheduled);
+                Assert.Equal(["cancel", "first due", "second due"], scheduled.Select(e =>
+                    System.Text.Encoding.UTF8.GetString(host.History.ReadBody(e.Cursor)!)));
                 Assert.Null(await receiver.ReceiveMessageAsync(TimeSpan.FromMilliseconds(200), ct));
             }
             {
@@ -63,6 +68,7 @@ public sealed class TopicSchedulingTests
                 var port = GetFreeLoopbackPort();
                 using var host = new AmqpHost(port, store);
                 host.Start();
+                Assert.False(host.History.CaptureBodies);
                 await using var client = CreateClient(port);
                 await using (var receiver = client.CreateReceiver("events", "first"))
                 {
@@ -88,6 +94,7 @@ public sealed class TopicSchedulingTests
                     }
                     Assert.Null(await receiver.PeekMessageAsync(cancellationToken: ct));
                 }
+                Assert.All(host.History.ReadAfter().Events, e => Assert.Null(e.CapturedBodyBytes));
             }
         }
         finally

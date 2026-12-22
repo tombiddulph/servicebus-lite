@@ -8,10 +8,14 @@
 .composer textarea { font: .95rem/1.5 monospace; resize: vertical; }
 .composer output { margin-right: .75rem; }
 .composer .property { border-left: 3px solid #ced9e3; padding-left: .75rem; }
-.composer .actions { position: sticky; bottom: -1.25rem; padding-block: .75rem; background: white; border-top: 1px solid #dae2ea; }
+.composer .actions { padding-block: .75rem; background: white; border-top: 1px solid #dae2ea; }
+@media (min-height: 30rem) {
+    .composer { scroll-padding-bottom: 10rem; }
+    .composer .actions { position: sticky; bottom: -1.25rem; }
+}
 .composer .actions p { margin: 0 0 .5rem; }
 .composer [role="alert"] { color: #95220e; }
 .composer button:disabled { cursor: default; }
 .composer .substitute { display: flex; align-items: center; padding-block: .5rem; }
-.composer pre { max-height: 12rem; overflow: auto; white-space: pre-wrap; background: #f4f7fa; padding: .75rem; }
+.composer pre { max-height: 12rem; overflow: auto; white-space: pre-wrap; background: var(--canvas); padding: .75rem; }
 .composer fieldset > h2 { margin: 1rem 0 .5rem; }

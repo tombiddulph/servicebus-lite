@@ -12,6 +12,64 @@ namespace ServiceBusLite.Conformance.Administration;
 public sealed class ManagementWorkflowTests
 {
     [Fact]
+    public async Task Batch_recovery_is_single_use_and_excludes_new_arrivals_and_competing_SDK_receives()
+    {
+        var port = FreePort();
+        using var host = new AmqpHost(port);
+        host.Start();
+        await using var server = await QueueAdministrationServer.StartAsync(reader: host.CreateManagementReader());
+        using var owner = await SessionAsync(server);
+        using var other = await SessionAsync(server);
+        await using var client = new ServiceBusClient(Connection(port));
+        await using var sender = client.CreateSender("orders");
+        await using var receiver = client.CreateReceiver("orders");
+        await using var dlq = client.CreateReceiver("orders", new ServiceBusReceiverOptions { SubQueue = SubQueue.DeadLetter });
+        async Task Fail(string id)
+        {
+            await sender.SendMessageAsync(new(id) { MessageId = id, ApplicationProperties = { ["n"] = 42 } });
+            await receiver.DeadLetterMessageAsync(await receiver.ReceiveMessageAsync(TimeSpan.FromSeconds(5)), "Test");
+        }
+        await Fail("locked");
+        await Fail("abandoned");
+        await Fail("recover");
+        var queues = await owner.GetFromJsonAsync<JsonElement>("entities?kind=Queue");
+        var entity = queues.GetProperty("items")[0].GetProperty("id");
+        var selection = new { entity, subqueue = "DeadLetter", sequenceNumbers = new[] { "1", "2", "3", "4" } };
+        Assert.Equal(HttpStatusCode.BadRequest,
+            (await owner.PostAsJsonAsync("preview-redrive", selection with { subqueue = "Main" })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest,
+            (await owner.PostAsJsonAsync("preview-redrive", selection with { sequenceNumbers = ["1", "1"] })).StatusCode);
+        using var preview = await owner.PostAsJsonAsync("preview-redrive", selection);
+        preview.EnsureSuccessStatusCode();
+        var review = await preview.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("Missing", review.GetProperty("items").EnumerateArray().Single(i =>
+            i.GetProperty("sequenceNumber").GetString() == "4").GetProperty("exclusion").GetString());
+        var command = new { reviewId = review.GetProperty("reviewId"), entity, selection.subqueue, confirmation = "orders" };
+        Assert.Equal(HttpStatusCode.Conflict, (await other.PostAsJsonAsync("redrive-batch", command)).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await owner.PostAsJsonAsync("remove", command)).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict,
+            (await owner.PostAsJsonAsync("redrive-batch", command with { subqueue = "Main" })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest,
+            (await owner.PostAsJsonAsync("redrive-batch", command with { confirmation = "Orders" })).StatusCode);
+        await Fail("new");
+        var locked = await dlq.ReceiveMessageAsync(TimeSpan.FromSeconds(5));
+        await dlq.AbandonMessageAsync(await dlq.ReceiveMessageAsync(TimeSpan.FromSeconds(5)));
+        using var response = await owner.PostAsJsonAsync("redrive-batch", command);
+        response.EnsureSuccessStatusCode();
+        var results = (await response.Content.ReadFromJsonAsync<JsonElement>()).EnumerateArray()
+            .ToDictionary(row => row.GetProperty("sequenceNumber").GetString()!, row => row.GetProperty("outcome").GetString()!);
+        Assert.Equal(["Skipped", "Skipped", "Committed", "Skipped"], new[] { results["1"], results["2"], results["3"], results["4"] });
+        Assert.Equal(HttpStatusCode.Conflict, (await owner.PostAsJsonAsync("redrive-batch", command)).StatusCode);
+        await dlq.CompleteMessageAsync(locked);
+        Assert.Equal(["abandoned", "new"], (await dlq.PeekMessagesAsync(5)).Select(m => m.MessageId));
+        var copy = Assert.Single(await receiver.PeekMessagesAsync(5));
+        Assert.Equal("recover", copy.MessageId);
+        Assert.Equal("recover", copy.Body.ToString());
+        Assert.Equal(42, copy.ApplicationProperties["n"]);
+        Assert.Null(copy.DeadLetterReason);
+    }
+
+    [Fact]
     public async Task A_removal_review_is_bound_to_its_owner_scope_and_exact_sequences()
     {
         var port = FreePort();
@@ -121,7 +179,34 @@ public sealed class ManagementWorkflowTests
         (await http.PostAsJsonAsync("send", draft)).EnsureSuccessStatusCode();
         var copy = await receiver.ReceiveMessageAsync(TimeSpan.FromSeconds(5));
         Assert.Equal("yes", copy.ApplicationProperties["routed"]);
-        await receiver.CompleteMessageAsync(copy);
+        await receiver.DeadLetterMessageAsync(copy, "Test");
+        var subs = await http.GetFromJsonAsync<JsonElement>(
+            $"entities?kind=Subscription&topic=products&topicInstanceId={destination.GetProperty("instanceId")}");
+        var entity = subs.GetProperty("items")[0].GetProperty("id");
+        var selection = new { entity, subqueue = "DeadLetter", sequenceNumbers = new[] { "1" } };
+        using var plan = await http.PostAsJsonAsync("preview-redrive", selection);
+        var review = await plan.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(1, review.GetProperty("items")[0].GetProperty("copies").GetProperty("products/Subscriptions/local").GetInt32());
+        var current = await http.GetFromJsonAsync<JsonElement>("rules?topic=products&subscription=local");
+        using var updated = await http.PutAsJsonAsync("rule", edit with
+        {
+            version = current.GetProperty("version"),
+            rule = rule with { sqlFilter = "region = 'east'" }
+        });
+        updated.EnsureSuccessStatusCode();
+        using var recovered = await http.PostAsJsonAsync("redrive-batch", new
+        {
+            entity,
+            selection.subqueue,
+            reviewId = review.GetProperty("reviewId"),
+            confirmation = "local"
+        });
+        Assert.Equal("Skipped", (await recovered.Content.ReadFromJsonAsync<JsonElement>())[0].GetProperty("outcome").GetString());
+        using var retry = await http.PostAsJsonAsync("preview-redrive", selection);
+        var item = (await retry.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("items")[0];
+        Assert.Equal("No matching subscription", item.GetProperty("exclusion").GetString());
+        await using var dead = client.CreateReceiver("products", "local", new ServiceBusReceiverOptions { SubQueue = SubQueue.DeadLetter });
+        Assert.Equal(copy.MessageId, (await dead.PeekMessageAsync()).MessageId);
     }
 
     [Fact]
