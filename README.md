@@ -1,19 +1,33 @@
 # servicebus-lite
 
-A local, clean-room Azure Service Bus emulator for development and testing. It speaks AMQP 1.0 and works with the official Azure Service Bus SDKs, while avoiding the quota caps, restart data loss, and SQL Server dependency of the vendor emulator.
+A local, clean-room Azure Service Bus emulator for development and testing.
+Run a single process with in-memory storage or SQLite, then use your existing
+AMQP client or the built-in offline Explorer. No Azure subscription or SQL
+Server is required. This independent project is not affiliated with or endorsed by Microsoft.
 
 **Status: development preview.** The executable serves AMQP on `127.0.0.1:5672` and queue administration on `127.0.0.1:5300`. It accepts development credentials without validating them. Use synthetic data only.
 
-With the .NET 11 SDK, run:
+## Quick start
+
+From the repository root with the [.NET 11 SDK](global.json), run:
 
 ```sh
-dotnet test -c Release
 dotnet run --project src/ServiceBusLite
 ```
 
 Open [Explorer](http://127.0.0.1:5300/$explorer/) and select **Entities → orders → Send message**. Enter a test body, send it, then choose its sequence number to inspect it without consuming it. Use **Receive messages** to lock and settle deliveries. [Explorer](docs/management-ui.md) works offline and shares the administration port with the [local JSON API](docs/management-api.md). Both can change or delete data. Set `SERVICEBUSLITE_UI_ENABLED=false` to disable them. Container binds require [explicit opt-in](docs/docker.md).
 
-Connect with `Endpoint=sb://localhost;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;`. See [tested scenarios](docs/compatibility.md) and the [MVP backlog](../../issues/21) for the distinction between working features and targets.
+Connect a local messaging client with this development connection string:
+
+```text
+Endpoint=sb://localhost;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;
+```
+
+See [tested SDK versions and limitations](docs/compatibility.md#sdks).
+For containers, follow the [local Docker build and run instructions](docs/docker.md).
+Stop the broker with Ctrl+C. In-memory data is discarded on shutdown.
+
+## Configuration
 
 TLS and SAS policy validation are optional and off by default. Configure `SERVICEBUSLITE_TLS_CERT_PATH` (plus optional key path/password), `SERVICEBUSLITE_SAS_POLICIES_PATH` and the expected `SERVICEBUSLITE_SAS_NAMESPACE_HOST` with synthetic credentials to require `amqps` and validate HMAC-SHA256 SAS tokens; see [local TLS and SAS validation](docs/compatibility.md#local-tls-and-sas-validation) for policy format, fail-closed rules and limitations. HTTP administration remains plaintext and unauthenticated.
 
@@ -56,7 +70,7 @@ See [docs/scope.md](docs/scope.md) for the detailed feature matrix.
 - [docs/architecture.md](docs/architecture.md) — proposed components, tech choices, clean-room policy
 - [docs/message-lifecycle.md](docs/message-lifecycle.md) — delivery, settlement and recovery contract
 - [Compatibility matrix](docs/compatibility.md#sdks) — messaging, administration, framework and platform results with runnable checks
-- [Roadmap](docs/roadmap.md) — priorities, milestones and release criteria · [GitHub tracker #170](https://github.com/tombiddulph/servicebus-lite/issues/170)
+- [Roadmap](docs/roadmap.md) — priorities, milestones and release criteria
 - [docs/management-ui.md](docs/management-ui.md) — local Explorer, diagnostics and Aspire hosting: scope and implementation status
 - [Aspire hosting](src/ServiceBusLite.Aspire.Hosting/README.md) — start a local broker from a .NET 11 AppHost using Aspire 17
 - [Aspire orders sample](samples/Aspire/README.md) — trace a failed order and send a corrected copy from Explorer
@@ -65,12 +79,13 @@ See [docs/scope.md](docs/scope.md) for the detailed feature matrix.
 - [docs/functions.md](docs/functions.md) — isolated Azure Functions Service Bus trigger Docker probe
 - [docs/migration.md](docs/migration.md) — migrate from Microsoft's emulator, choose a runtime and troubleshoot setup failures
 
-## How we work
+## Contributing and security
 
-- Each piece of work is an issue with context, acceptance criteria and a clear owner.
-- Labels: `epic`, `protocol`, `broker`, `admin`, `storage`, `filters`, `tooling`, `docs`, `stretch`.
-- Issues in the **MVP** milestone are required for the first usable release; `stretch` issues are post-MVP.
+Run `dotnet test -c Release` to check the solution. See [Contributing](CONTRIBUTING.md)
+for SDK checks and clean-room requirements, and [Security](SECURITY.md) for
+private vulnerability reporting and local safety limits.
 
 ## License
 
-To be decided before the first release.
+Project licensing is pending owner approval. See [third-party notices](THIRD-PARTY-NOTICES.md)
+for bundled components and dependency inventories.

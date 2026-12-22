@@ -1,0 +1,32 @@
+version: 2
+updates:
+  # Keep SDK proposals separate so a failed interoperability check identifies
+  # one changed client. The normal PR workflow tests against a loopback broker.
+  - package-ecosystem: nuget
+    directory: /tests/ServiceBusLite.Conformance
+    schedule: {interval: weekly}
+    allow:
+      - dependency-name: Azure.Messaging.ServiceBus
+  - package-ecosystem: pip
+    directory: /tests/python
+    schedule: {interval: weekly}
+    allow:
+      - dependency-name: azure-servicebus
+  - package-ecosystem: npm
+    directory: /tests/javascript
+    schedule: {interval: weekly}
+    allow:
+      - dependency-name: "@azure/service-bus"
+  - package-ecosystem: maven
+    directory: /tests/java
+    schedule: {interval: weekly}
+    allow:
+      - dependency-name: "com.azure:azure-messaging-servicebus"
+  - package-ecosystem: gomod
+    directory: /tests/go
+    schedule: {interval: weekly}
+    allow:
+      - dependency-name: github.com/Azure/azure-sdk-for-go/sdk/messaging/azservicebus
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: {interval: weekly}

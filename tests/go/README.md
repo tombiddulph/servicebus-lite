@@ -2,8 +2,8 @@
 
 Live compatibility evidence for the official
 [`github.com/Azure/azure-sdk-for-go/sdk/messaging/azservicebus`](https://pkg.go.dev/github.com/Azure/azure-sdk-for-go/sdk/messaging/azservicebus)
-package against a local `servicebus-lite` broker. Part of
-[issue #184](https://github.com/tombiddulph/servicebus-lite/issues/184).
+package against a local `servicebus-lite` broker. See the
+[SDK compatibility matrix](../../docs/compatibility.md#sdks).
 
 ## Pinned versions and transport
 

@@ -9,3 +9,14 @@
 **/*.sqlite
 **/*.sqlite-*
 **/*.sqlite3
+**/*.sqlite3-*
+**/.env
+**/.env.*
+**/*.pem
+**/*.pfx
+**/*.p12
+**/*.key
+**/.private
+**/*.log
+**/*.dmp
+**/*.har

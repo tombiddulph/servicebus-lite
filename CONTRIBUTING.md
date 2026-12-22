@@ -38,6 +38,13 @@ Check the [test workflow](.github/workflows/test.yml) for relevant additional
 checks. Add a regression test for a bug fix and update documentation for
 user-visible changes.
 
+[Dependabot](.github/dependabot.yml) checks the five Service Bus client
+manifests and GitHub Actions weekly. Review each proposed version separately.
+Keep lockfiles and related pins consistent, check the release notes for
+transport and retry changes, and update the [compatibility matrix](docs/compatibility.md#sdks)
+with the tests actually run. Keep actions pinned to full commit SHAs.
+Updates require review; the repository has no automatic merge workflow.
+
 ## Sign commits and protect your email
 
 Copy your GitHub-provided noreply address from **Settings → Emails**.

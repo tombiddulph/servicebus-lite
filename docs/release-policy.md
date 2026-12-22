@@ -1,5 +1,10 @@
 # Release policy
 
+The [source visibility checklist](public-source.md) is separate from artifact
+release approval. Numbered records in this policy refer to the original private
+tracker. If the repository moves, update and verify the approval record location
+in the rehearsal tool before accepting any evidence from the new location.
+
 This policy applies to the private rehearsal and any future publication tracked by
 [the roadmap](roadmap.md) and #170. It does not authorize publishing. The first
 preview gate is #193; release evidence and license decisions remain under #147.
@@ -64,7 +69,7 @@ preview candidate is considered only when all of these are true:
 1. The candidate commit is clean, tested and recorded with exact SHA, versions,
    platforms and evidence under #147 and #193.
 2. Required Test workflow checks pass: Release build with warnings as errors,
-   .NET unit/conformance tests and Python/JavaScript installed-tool SDK smokes.
+   .NET unit/conformance tests and Python, JavaScript, Java and Go SDK checks.
 3. Required Integration lanes pass for the changed scope: browser safety and
    manual accessibility (#143), OCI persistence/negative version checks, and
    Aspire isolated AppHosts. Record skips and outstanding follow-ups explicitly.

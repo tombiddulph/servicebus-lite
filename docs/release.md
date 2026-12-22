@@ -2,18 +2,18 @@
 
 **Local verification only.** Distribution requires a license decision and separate release-owner approval. Run the checks on a clean checkout of the same candidate commit. Use synthetic data, unprivileged Linux users and isolated Docker daemons. Keep payloads, credentials, databases, dumps and raw logs out of CI summaries and uploads. See the [release policy](release-policy.md), [changelog](../CHANGELOG.md) and [private rehearsal](../tools/release/README.md) for versioning, checksums, inventories, notices, provenance, rollback and the separate manual promotion gates (#192).
 
-For each candidate, record the SHA, package versions, OS/architecture, SDK and runtimes, Docker platform, browser version, pass/fail/skip counts and links to runs in [#147](https://github.com/tombiddulph/servicebus-lite/issues/147). Name the owner and follow-up for each outstanding check. Track standalone and Aspire decisions separately.
+For each candidate, record the SHA, package versions, OS/architecture, SDK and runtimes, Docker platform, browser version, pass/fail/skip counts and links to runs in the private release record. Name the owner and follow-up for each outstanding check. Track standalone and Aspire decisions separately.
 
 ## Standalone broker
 
-- [ ] Confirm **Test** passes the Release build, .NET SDK conformance suite and installed-tool Python and JavaScript SDK smokes. Record SDK versions and any opt-in skips.
-- [ ] Run **Integration → browser**. Review [origin and host checks](browser-safety.md) and complete [keyboard and assistive technology checks](explorer-accessibility.md) ([#143](https://github.com/tombiddulph/servicebus-lite/issues/143)). Run the [opt-in backlog benchmark](management-performance.md) separately ([#145](https://github.com/tombiddulph/servicebus-lite/issues/145)).
+- [ ] Confirm **Test** passes the Release build, .NET SDK conformance suite and installed-tool Python, JavaScript, Java and Go SDK checks. Record SDK versions and any opt-in skips.
+- [ ] Run **Integration → browser**. Review [origin and host checks](browser-safety.md) and complete [keyboard and assistive technology checks](explorer-accessibility.md). Run the [opt-in backlog benchmark](management-performance.md) separately.
 - [ ] Run **Integration → oci**. Check persistence and startup failure cases, the negative version tests and all six combinations of published executable, installed tool and non-root image with Explorer on/off. Require non-writable installs, separate writable SQLite storage, SDK access and local-only browser assets.
-- [ ] Run the [local automation example](management-api.md) and [recovery walkthrough](management-ui.md) ([#146](https://github.com/tombiddulph/servicebus-lite/issues/146)).
+- [ ] Run the [local automation example](management-api.md) and [recovery walkthrough](management-ui.md).
 
 ## Aspire integration
 
-- [ ] Run **Integration → aspire** with the matching tool and image. Verify the packed hosting library, isolated AppHosts, dynamic endpoints and container client. Check the [generated APIs](aspire-exports.md) for every advertised language. Record optional container-free coverage separately ([#137](https://github.com/tombiddulph/servicebus-lite/issues/137)).
+- [ ] Run **Integration → aspire** with the matching tool and image. Verify the packed hosting library, isolated AppHosts, dynamic endpoints and container client. Check the [generated APIs](aspire-exports.md) for every advertised language. Record optional container-free coverage separately.
 - [ ] Follow the [orders sample](../samples/Aspire/README.md) from a fresh directory. Confirm the worker accepts the correction and the original remains in the DLQ.
 
 For each ARM64 candidate, repeat the [native Linux ARM64 workflow](arm64.md) and retain the results for that revision. Emulated runs are not native evidence.
