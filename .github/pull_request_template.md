@@ -2,7 +2,7 @@
 
 ## Change and motivation
 
-<!-- Explain the behavior before and after. Link only public issues or references. -->
+<!-- Explain the behaviour before and after. Link only public issues or references. -->
 
 ## Verification
 

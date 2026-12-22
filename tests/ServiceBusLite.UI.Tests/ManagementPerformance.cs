@@ -25,7 +25,7 @@ public sealed class ManagementPerformance(ITestOutputHelper output)
         public BenchmarkAttribute()
         {
             if (Environment.GetEnvironmentVariable("SBL_BENCHMARK") is not ("1" or "small"))
-                Skip = "Opt in with SBL_BENCHMARK=1 (or =small for the scaled harness check); see docs/management-performance.md.";
+                Skip = "Opt in with SBL_BENCHMARK=1 (or =small for the scaled harness check); see docs/maintainers/management-performance.md.";
         }
     }
 

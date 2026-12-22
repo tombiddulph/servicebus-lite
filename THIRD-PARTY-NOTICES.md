@@ -8,7 +8,7 @@ This file contains the bundled redistribution notices for the
 the OCI image. It is generated and checked by
 [`tools/release/generate_notices.py`](tools/release/generate_notices.py) from the
 local NuGet package cache and verified upstream licence files. It does not replace
-the release-owner review or the [distribution review](docs/release.md).
+the release-owner review or the [distribution review](docs/maintainers/release-runbook.md).
 
 ## What is bundled
 
@@ -1687,7 +1687,7 @@ The 16 MIT texts are kept inside the bundle itself and are not repeated here.
   asserted here.
 - **Release gate:** this file documents sources and required texts but does not
   itself grant rights or constitute release-owner approval. Complete the
-  [distribution review](docs/release.md), including the base image/runtime terms,
+  [distribution review](docs/maintainers/release-runbook.md), including the base image/runtime terms,
   the separate Aspire dependency decision and per-architecture OCI review, and
   re-run the verification script whenever a dependency or bundle changes.
 

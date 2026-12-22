@@ -224,7 +224,7 @@ public sealed class ReferenceConformanceFactAttribute : FactAttribute
     {
         if (!ReferenceTargetEnvironment.IsAnyOptInVariableSet())
         {
-            Skip = "Set SERVICEBUS_DIFFERENTIAL_TARGET=MicrosoftEmulator or Azure and the target-specific dedicated-target opt-in variables; see docs/differential-conformance.md. Normal CI uses local memory and SQLite targets only.";
+            Skip = "Set SERVICEBUS_DIFFERENTIAL_TARGET=MicrosoftEmulator or Azure and the target-specific dedicated-target opt-in variables; see docs/maintainers/differential-conformance.md. Normal CI uses local memory and SQLite targets only.";
             return;
         }
         if (emulatorKnownIssue > 0 &&
