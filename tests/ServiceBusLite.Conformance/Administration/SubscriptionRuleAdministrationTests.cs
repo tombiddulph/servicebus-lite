@@ -12,6 +12,56 @@ namespace ServiceBusLite.Conformance.Administration;
 
 public sealed class SubscriptionRuleAdministrationTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Populated_subscription_preserves_waiting_message_across_delivery_setting_changes(bool durable)
+    {
+        var directory = durable ? Directory.CreateTempSubdirectory("subscription-settings-") : null;
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            var ct = timeout.Token;
+            using var store = new QueueMetadataStore(directory is null ? null : Path.Combine(directory.FullName, "broker.db"));
+            var port = GetFreeLoopbackPort();
+            using var host = new AmqpHost(port, store);
+            host.Start();
+            await using var http = await QueueAdministrationServer.StartAsync(store, ct);
+            var admin = CreateAdminClient(http.Port);
+            await using var client = CreateClient(port);
+            await admin.CreateTopicAsync("events", ct);
+            var settings = (await admin.CreateSubscriptionAsync("events", "west", ct)).Value;
+            await using var sender = client.CreateSender("events");
+            await using var receiver = client.CreateReceiver("events", "west");
+            await sender.SendMessageAsync(new ServiceBusMessage("waiting") { MessageId = "original" }, ct);
+            var original = await receiver.PeekMessageAsync(cancellationToken: ct);
+            Assert.NotNull(original);
+
+            settings.MaxDeliveryCount = 5;
+            foreach (var seconds in new[] { 30, 90 })
+            {
+                settings.LockDuration = TimeSpan.FromSeconds(seconds);
+                await admin.UpdateSubscriptionAsync(settings, ct);
+                var saved = (await admin.GetSubscriptionAsync("events", "west", ct)).Value;
+                Assert.Equal(settings.LockDuration, saved.LockDuration);
+                Assert.Equal(5, saved.MaxDeliveryCount);
+                var peeked = await receiver.PeekMessageAsync(original.SequenceNumber, ct);
+                Assert.Equal(original.SequenceNumber, peeked?.SequenceNumber);
+            }
+
+            var received = await receiver.ReceiveMessageAsync(TimeSpan.FromSeconds(5), ct);
+            Assert.NotNull(received);
+            Assert.Equal("original", received.MessageId);
+            Assert.Equal(original.SequenceNumber, received.SequenceNumber);
+            Assert.Equal(1, received.DeliveryCount);
+            await receiver.CompleteMessageAsync(received, ct);
+        }
+        finally
+        {
+            directory?.Delete(recursive: true);
+        }
+    }
+
     [Fact]
     public async Task Admin_topic_subscription_and_rule_crud_updates_live_routing_without_replacing_queues()
     {

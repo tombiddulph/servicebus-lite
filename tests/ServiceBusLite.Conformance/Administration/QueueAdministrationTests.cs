@@ -1,3 +1,4 @@
+using System.Xml.Linq;
 using Azure.Messaging.ServiceBus;
 using Azure.Messaging.ServiceBus.Administration;
 using ServiceBusLite.Administration;
@@ -7,6 +8,24 @@ namespace ServiceBusLite.Conformance.Administration;
 
 public sealed class QueueAdministrationTests
 {
+    [Fact]
+    public async Task Atom_ids_use_the_listener_and_preserve_queue_casing_in_entries_and_feeds()
+    {
+        await using var server = await QueueAdministrationServer.StartAsync();
+        using var http = new HttpClient { BaseAddress = server.Endpoint };
+        http.DefaultRequestHeaders.Host = $"localhost:{server.Port}";
+        http.DefaultRequestHeaders.Add("X-Forwarded-Host", "untrusted.invalid");
+        await CreateAdminClient(server).CreateQueueAsync("OrderQueue");
+        XNamespace atom = "http://www.w3.org/2005/Atom";
+        foreach (var path in new[] { "orderqueue", "$Resources/Queues" })
+        {
+            var document = XDocument.Parse(await http.GetStringAsync(path));
+            var entry = Assert.Single(document.Descendants(atom + "entry"));
+            Assert.Equal($"http://127.0.0.1:{server.Port}/OrderQueue", entry.Element(atom + "id")?.Value);
+            Assert.Equal("OrderQueue", entry.Element(atom + "title")?.Value);
+        }
+    }
+
     [Fact]
     public async Task Official_client_manages_queues_over_development_emulator_http_endpoint()
     {

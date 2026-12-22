@@ -1,26 +1,111 @@
-// Expects a broker listening on IPv4 loopback port 5672 with an "orders" queue.
+// Expects a broker listening on IPv4 loopback with AMQP on 5672 (including an
+// "orders" queue) and HTTP administration on 5300.
 
 const assert = require("node:assert/strict");
 const { randomUUID } = require("node:crypto");
-const { ServiceBusClient } = require("@azure/service-bus");
+const { ServiceBusAdministrationClient, ServiceBusClient } = require("@azure/service-bus");
 
-const CONNECTION_STRING =
+const MESSAGING_CONNECTION_STRING =
   "Endpoint=sb://127.0.0.1:5672;SharedAccessKeyName=RootManageSharedAccessKey;" +
+  "SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;";
+const ADMIN_CONNECTION_STRING =
+  "Endpoint=sb://127.0.0.1:5300;SharedAccessKeyName=RootManageSharedAccessKey;" +
   "SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;";
 const QUEUE = "orders";
 const RECEIVE_WAIT_MS = 10000;
 const EMPTY_CHECK_WAIT_MS = 2000;
 const OVERALL_TIMEOUT_MS = 60000;
 
-async function main() {
-  const watchdog = setTimeout(() => {
-    console.error(`javascript smoke: timed out after ${OVERALL_TIMEOUT_MS} ms`);
-    process.exit(1);
-  }, OVERALL_TIMEOUT_MS);
-  watchdog.unref();
+function assertQueueProperties(queue, expected) {
+  assert.equal(queue.name, expected.name);
+  assert.equal(queue.maxDeliveryCount, expected.maxDeliveryCount);
+  assert.equal(queue.enableBatchedOperations, expected.enableBatchedOperations);
+  assert.equal(queue.enablePartitioning, expected.enablePartitioning);
+  assert.equal(queue.requiresSession, false);
+  assert.equal(queue.requiresDuplicateDetection, false);
+  assert.equal(queue.deadLetteringOnMessageExpiration, false);
+  assert.equal(queue.enableExpress, false);
+  assert.equal(queue.status, "Active");
+  for (const property of [
+    "lockDuration",
+    "defaultMessageTimeToLive",
+    "duplicateDetectionHistoryTimeWindow",
+  ]) {
+    assert.equal(typeof queue[property], "string", `missing ${property}`);
+    assert.ok(queue[property].length > 0, `empty ${property}`);
+  }
+  assert.equal(typeof queue.maxSizeInMegabytes, "number", "missing maxSizeInMegabytes");
+  assert.ok(queue.maxSizeInMegabytes > 0, "invalid maxSizeInMegabytes");
+}
 
+async function exerciseAdministration() {
+  const queueName = `SmokeQueue-${randomUUID()}`;
+  const admin = new ServiceBusAdministrationClient(ADMIN_CONNECTION_STRING, {
+    retryOptions: { maxRetries: 0 },
+  });
+  const expected = {
+    name: queueName,
+    maxDeliveryCount: 8,
+    enableBatchedOperations: false,
+    enablePartitioning: false,
+  };
+  let exists = false;
+  try {
+    const created = await admin.createQueue(queueName, {
+      maxDeliveryCount: expected.maxDeliveryCount,
+      enableBatchedOperations: expected.enableBatchedOperations,
+    });
+    exists = true;
+    assertQueueProperties(created, expected);
+
+    const fetched = await admin.getQueue(queueName.toLowerCase());
+    assertQueueProperties(fetched, expected);
+
+    const listed = [];
+    for await (const page of admin.listQueues().byPage({ maxPageSize: 1 })) {
+      assert.equal(page.length, 1);
+      listed.push(page[0]);
+    }
+    assert.equal(
+      listed.filter((listedQueue) => listedQueue.name === QUEUE).length,
+      1,
+      "orders queue missing from list",
+    );
+    const matching = listed.filter((listedQueue) => listedQueue.name === queueName);
+    assert.equal(matching.length, 1, `expected queue once in list, got ${matching.length}`);
+    assertQueueProperties(matching[0], expected);
+
+    await assert.rejects(admin.createQueue(queueName), (error) => {
+      assert.equal(error.code, "MessageEntityAlreadyExistsError");
+      assert.equal(error.statusCode, 409);
+      return true;
+    });
+
+    fetched.maxDeliveryCount = 7;
+    const updated = await admin.updateQueue(fetched);
+    const expectedUpdated = { ...expected, maxDeliveryCount: 7 };
+    assertQueueProperties(updated, expectedUpdated);
+
+    const readBack = await admin.getQueue(queueName);
+    assertQueueProperties(readBack, expectedUpdated);
+
+    await admin.deleteQueue(queueName);
+    exists = false;
+    await assert.rejects(admin.getQueue(queueName), (error) => {
+      assert.equal(error.code, "MessageEntityNotFoundError");
+      assert.equal(error.statusCode, 404);
+      return true;
+    });
+  } finally {
+    if (exists) {
+      await admin.deleteQueue(queueName).catch(() => {});
+    }
+  }
+}
+
+async function exerciseMessaging() {
   const body = `smoke-${randomUUID()}`;
-  const client = new ServiceBusClient(CONNECTION_STRING, {
+  const client = new ServiceBusClient(MESSAGING_CONNECTION_STRING, {
     retryOptions: { maxRetries: 2, retryDelayInMs: 200, maxRetryDelayInMs: 1000, timeoutInMs: 10000 },
   });
   let sender;
@@ -41,6 +126,19 @@ async function main() {
     await receiver?.close();
     await sender?.close();
     await client.close();
+  }
+}
+
+async function main() {
+  const watchdog = setTimeout(() => {
+    console.error(`javascript smoke: timed out after ${OVERALL_TIMEOUT_MS} ms`);
+    process.exit(1);
+  }, OVERALL_TIMEOUT_MS);
+  watchdog.unref();
+  try {
+    await exerciseMessaging();
+    await exerciseAdministration();
+  } finally {
     clearTimeout(watchdog);
   }
 

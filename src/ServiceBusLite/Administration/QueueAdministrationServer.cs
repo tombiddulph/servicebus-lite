@@ -144,7 +144,7 @@ public sealed class QueueAdministrationServer : IAsyncDisposable
             return;
         }
 
-        if (path == "$Resources/queues")
+        if (string.Equals(path, "$Resources/queues", StringComparison.OrdinalIgnoreCase))
         {
             if (context.Request.Method != HttpMethods.Get)
             {
@@ -246,8 +246,7 @@ public sealed class QueueAdministrationServer : IAsyncDisposable
             top = 100;
         }
 
-        var feed = new XElement(XName.Get("feed", AtomNamespace),
-            queues.Skip(skip).Take(top).Select(ToEntry));
+        var feed = AtomFeed.Create(context, "queues", queues, skip, top, queue => ToEntry(context, queue));
         context.Response.ContentType = "application/atom+xml;type=feed;charset=utf-8";
         await context.Response.WriteAsync(new XDocument(feed).ToString(SaveOptions.DisableFormatting), context.RequestAborted);
     }
@@ -255,13 +254,46 @@ public sealed class QueueAdministrationServer : IAsyncDisposable
     private static Task WriteEntryAsync(HttpContext context, QueueMetadata queue)
     {
         context.Response.ContentType = "application/atom+xml;type=entry;charset=utf-8";
-        return context.Response.WriteAsync(ToEntry(queue).ToString(SaveOptions.DisableFormatting), context.RequestAborted);
+        return context.Response.WriteAsync(ToEntry(context, queue).ToString(SaveOptions.DisableFormatting), context.RequestAborted);
     }
 
-    private static XElement ToEntry(QueueMetadata queue) =>
-        new(XName.Get("entry", AtomNamespace),
+    private static XElement ToEntry(HttpContext context, QueueMetadata queue)
+    {
+        // The JS client derives the name from the Atom ID. Never reflect the request Host.
+        var id = $"http://127.0.0.1:{context.Connection.LocalPort}/{Uri.EscapeDataString(queue.Name)}";
+        return new XElement(XName.Get("entry", AtomNamespace),
+            new XElement(XName.Get("id", AtomNamespace), id),
             new XElement(XName.Get("title", AtomNamespace), queue.Name),
             new XElement(XName.Get("content", AtomNamespace),
                 new XAttribute("type", "application/xml"),
-                XElement.Parse(queue.DescriptionXml)));
+                ResponseDescription(queue)));
+    }
+
+    private static XElement ResponseDescription(QueueMetadata queue)
+    {
+        // Sparse PUTs and configured queues omit fields required by the JS deserializer.
+        // Fill only missing response values; keep persisted metadata and explicit settings intact.
+        var description = XElement.Parse(queue.DescriptionXml);
+        var defaults = new Broker.QueueOptions();
+        void Default(string name, object value)
+        {
+            var field = XName.Get(name, ServiceBusNamespace);
+            if (description.Element(field) is null)
+                description.Add(new XElement(field, value));
+        }
+
+        Default("LockDuration", defaults.LockDuration);
+        Default("MaxSizeInMegabytes", 1024);
+        Default("RequiresDuplicateDetection", false);
+        Default("RequiresSession", false);
+        Default("DefaultMessageTimeToLive", TimeSpan.MaxValue);
+        Default("DeadLetteringOnMessageExpiration", defaults.DeadLetterOnExpiration);
+        Default("DuplicateDetectionHistoryTimeWindow", TimeSpan.FromMinutes(10));
+        Default("MaxDeliveryCount", defaults.MaxDeliveryCount);
+        Default("EnableBatchedOperations", true);
+        Default("Status", "Active");
+        Default("EnablePartitioning", false);
+        Default("EnableExpress", false);
+        return description;
+    }
 }

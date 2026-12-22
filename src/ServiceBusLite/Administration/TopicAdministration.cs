@@ -134,7 +134,7 @@ internal static class TopicAdministration
         if (!int.TryParse(context.Request.Query["$top"], NumberStyles.None, CultureInfo.InvariantCulture, out var top))
             top = 100;
 
-        var feed = new XElement(XName.Get("feed", AtomNamespace), all.Skip(skip).Take(top).Select(ToEntry));
+        var feed = AtomFeed.Create(context, "topics", all, skip, top, ToEntry);
         context.Response.ContentType = "application/atom+xml;type=feed;charset=utf-8";
         await context.Response.WriteAsync(new XDocument(feed).ToString(SaveOptions.DisableFormatting), context.RequestAborted);
     }

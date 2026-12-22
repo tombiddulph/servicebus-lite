@@ -4,6 +4,8 @@ The [overall epic #170](https://github.com/tombiddulph/servicebus-lite/issues/17
 tracks the broker, Explorer, SDK compatibility and releases. Follow its sub-issues
 for current status and dependencies. The priorities below describe the proposed
 order of work. See [SDK compatibility](compatibility.md) for verified support.
+The [implementation plan](implementation-plan.md) splits the work into parallel
+pull requests and defines the checks required before merging.
 
 ## Next priorities
 
