@@ -38,6 +38,11 @@ jobs:
       - name: Restore .NET dependencies
         id: restore
         run: bash .github/scripts/restore-dotnet.sh
+      - name: Verify bundled notices against restored dependencies
+        run: |
+          python3 tools/release/generate_notices.py --check \
+            --assets src/ServiceBusLite/obj/project.assets.json \
+            --packages "${NUGET_PACKAGES:-$HOME/.nuget/packages}"
       - name: Build Release with warnings as errors
         id: build
         run: dotnet build --no-restore -c Release -warnaserror

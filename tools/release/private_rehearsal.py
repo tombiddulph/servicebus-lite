@@ -57,6 +57,15 @@ FORBIDDEN_PACKAGE_RE = re.compile(
     re.IGNORECASE,
 )
 SPDX_RE = re.compile(r"^[a-zA-Z0-9.+() -]+$")
+EXPECTED_LICENSE_SPDX = "Apache-2.0"
+OCI_LICENSE_LABEL = "org.opencontainers.image.licenses"
+OCI_REVISION_LABEL = "org.opencontainers.image.revision"
+PACKAGE_REQUIRED_ROOT_FILES = ("README.md", "LICENSE", "THIRD-PARTY-NOTICES.md")
+NOTICE_CONTENT_FILES = ("LICENSE", "THIRD-PARTY-NOTICES.md")
+IMAGE_NOTICE_CONTENT_FILES = (
+    ("/app/LICENSE", "LICENSE"),
+    ("/app/THIRD-PARTY-NOTICES.md", "THIRD-PARTY-NOTICES.md"),
+)
 
 ARTIFACTS = {
     "tool": {
@@ -216,9 +225,15 @@ def source_inputs(repo: Path) -> dict[str, str]:
     paths = [
         f"src/{TOOL_ID}/{TOOL_ID}.csproj",
         f"src/{ASPIRE_ID}/{ASPIRE_ID}.csproj",
+        f"src/{TOOL_ID}/README.md",
+        f"src/{ASPIRE_ID}/README.md",
+        "tools/release/generate_notices.py",
+        ".dockerignore",
         "Dockerfile",
         "global.json",
         "CHANGELOG.md",
+        "LICENSE",
+        "THIRD-PARTY-NOTICES.md",
     ]
     result = {}
     for rel in paths:
@@ -271,6 +286,150 @@ def parse_nuspec(path: Path) -> tuple[dict, list[str]]:
         "readme": (child("readme").text or "").strip() if child("readme") is not None else None,
     }
     return info, names
+
+
+def normalize_archive_path(name: str) -> str:
+    """Normalize a zip/tar entry path to a canonical root-relative POSIX path."""
+    text = name.replace("\\", "/")
+    while text.startswith("/"):
+        text = text[1:]
+    parts: list[str] = []
+    for part in text.split("/"):
+        if part in ("", "."):
+            continue
+        if part == "..":
+            return ""
+        parts.append(part)
+    return "/".join(parts)
+
+
+def package_license_diagnostics(filename: str, meta: dict) -> list[str]:
+    license_info = meta.get("license")
+    if (
+        not isinstance(license_info, dict)
+        or license_info.get("type") != "expression"
+        or license_info.get("value") != EXPECTED_LICENSE_SPDX
+    ):
+        return [
+            diagnostic(
+                "license-mismatch",
+                f"{filename} license metadata must be an SPDX expression exactly {EXPECTED_LICENSE_SPDX!r}, got {license_info!r}",
+            )
+        ]
+    return []
+
+
+def package_repository_diagnostics(filename: str, meta: dict, expected_commit: str) -> list[str]:
+    diagnostics: list[str] = []
+    if meta.get("readme") != "README.md":
+        diagnostics.append(diagnostic("package-incomplete", f"{filename} must declare README.md"))
+    repository = meta.get("repository") or {}
+    if repository.get("type") != "git":
+        diagnostics.append(
+            diagnostic(
+                "provenance-mismatch",
+                f"{filename} repository type {repository.get('type')!r} != 'git'",
+            )
+        )
+    if repository.get("url") != REPO_URL:
+        diagnostics.append(
+            diagnostic(
+                "provenance-mismatch",
+                f"{filename} repository url {repository.get('url')!r} != {REPO_URL!r}",
+            )
+        )
+    repo_commit = repository.get("commit")
+    if repo_commit != expected_commit:
+        diagnostics.append(
+            diagnostic(
+                "commit-mismatch",
+                f"{filename} repository commit {repo_commit!r} != {expected_commit}",
+            )
+        )
+    return diagnostics
+
+
+def package_root_file_diagnostics(path: Path, repo: Path) -> list[str]:
+    diagnostics: list[str] = []
+    with zipfile.ZipFile(path) as archive:
+        matches: dict[str, list[zipfile.ZipInfo]] = {name: [] for name in PACKAGE_REQUIRED_ROOT_FILES}
+        for info in archive.infolist():
+            if info.is_dir():
+                continue
+            normalized = normalize_archive_path(info.filename)
+            if normalized in matches:
+                matches[normalized].append(info)
+        for required in PACKAGE_REQUIRED_ROOT_FILES:
+            infos = matches[required]
+            if not infos:
+                diagnostics.append(
+                    diagnostic("package-incomplete", f"{path.name} missing root {required}")
+                )
+                continue
+            if len(infos) > 1:
+                diagnostics.append(
+                    diagnostic("package-invalid", f"{path.name} has duplicate root {required}")
+                )
+                continue
+            data = archive.read(infos[0])
+            if required == "README.md":
+                try:
+                    populated = bool(data.decode("utf-8").strip())
+                except UnicodeDecodeError:
+                    populated = False
+                if not populated:
+                    diagnostics.append(
+                        diagnostic("package-incomplete", f"{path.name} root README.md is not populated")
+                    )
+                continue
+            repo_path = repo / required
+            if not repo_path.is_file():
+                diagnostics.append(
+                    diagnostic(
+                        "notice-mismatch",
+                        f"repository {required} is missing; cannot verify {path.name} root {required}",
+                    )
+                )
+                continue
+            if data != repo_path.read_bytes():
+                diagnostics.append(
+                    diagnostic(
+                        "notice-mismatch",
+                        f"{path.name} root {required} content does not match repository {required}",
+                    )
+                )
+    return diagnostics
+
+
+def image_notice_content_diagnostics(image: dict, repo: Path) -> list[str]:
+    diagnostics: list[str] = []
+    notice_files = image.get("appNoticeFiles", {})
+    for image_path, repo_name in IMAGE_NOTICE_CONTENT_FILES:
+        normalized = normalize_archive_path(image_path)
+        recorded = notice_files.get(normalized)
+        if not isinstance(recorded, dict):
+            diagnostics.append(
+                diagnostic("missing-notice", f"OCI image final filesystem is missing {image_path}")
+            )
+            continue
+        repo_path = repo / repo_name
+        if not repo_path.is_file():
+            diagnostics.append(
+                diagnostic(
+                    "notice-mismatch",
+                    f"repository {repo_name} is missing; cannot verify OCI {image_path}",
+                )
+            )
+            continue
+        expected = repo_path.read_bytes()
+        if recorded.get("sha256") != sha256_bytes(expected) or recorded.get("size") != len(expected):
+            diagnostics.append(
+                diagnostic(
+                    "notice-mismatch",
+                    f"OCI {image_path} content does not match repository {repo_name}",
+                )
+            )
+    return diagnostics
 
 
 def package_entries(path: Path) -> list[dict]:
@@ -354,8 +513,16 @@ def dependency_inventory(assets_path: Path) -> list[dict]:
     return dependencies
 
 
-def inspect_package(path: Path, artifact: str, expected_version: str, assets_path: Path, expected_commit: str) -> tuple[dict, list[str]]:
+def inspect_package(
+    path: Path,
+    artifact: str,
+    expected_version: str,
+    assets_path: Path,
+    expected_commit: str,
+    repo: Path | None = None,
+) -> tuple[dict, list[str]]:
     diagnostics: list[str] = []
+    repo = Path(repo) if repo is not None else ROOT
     meta, names = parse_nuspec(path)
     entries = package_entries(path)
     expected_id = ARTIFACTS[artifact]["id"]
@@ -363,9 +530,9 @@ def inspect_package(path: Path, artifact: str, expected_version: str, assets_pat
         diagnostics.append(diagnostic("version-mismatch", f"{path.name} id {meta['id']} != {expected_id}"))
     if meta["version"] != expected_version:
         diagnostics.append(diagnostic("version-mismatch", f"{path.name} version {meta['version']} != {expected_version}"))
-    repo_commit = meta["repository"].get("commit")
-    if repo_commit != expected_commit:
-        diagnostics.append(diagnostic("commit-mismatch", f"{path.name} repository commit {repo_commit!r} != {expected_commit}"))
+    diagnostics.extend(package_license_diagnostics(path.name, meta))
+    diagnostics.extend(package_repository_diagnostics(path.name, meta, expected_commit))
+    diagnostics.extend(package_root_file_diagnostics(path, repo))
     if artifact == "tool":
         if "DotnetTool" not in meta["packageTypes"]:
             diagnostics.append(diagnostic("package-incomplete", f"{path.name} is not a DotnetTool package"))
@@ -378,7 +545,6 @@ def inspect_package(path: Path, artifact: str, expected_version: str, assets_pat
                 diagnostics.append(diagnostic("package-incomplete", f"{path.name} missing {required}"))
     else:
         for required in [
-            "README.md",
             f"lib/net10.0/{ASPIRE_ID}.dll",
             f"lib/net11.0/{ASPIRE_ID}.dll",
         ]:
@@ -477,7 +643,7 @@ def inspect_image_tar(path: Path) -> dict:
             raise CheckError("Unsupported OCI archive format")
 
         layer_inventory = []
-        app_notice_paths: set[str] = set()
+        final_entries: dict[str, dict] = {}
         for layer_name in layers:
             if layer_name not in names:
                 layer_inventory.append({"path": layer_name, "missing": True})
@@ -487,15 +653,34 @@ def inspect_image_tar(path: Path) -> dict:
             entries_count = 0
             app_files = []
             notice_paths = set()
+            layer_entries: list[tuple[str, str, dict | None]] = []
+            whiteouts: list[tuple[str, str]] = []
             try:
                 with tarfile.open(fileobj=io.BytesIO(raw), mode="r:*") as inner:
                     for m in inner.getmembers():
+                        clean = normalize_archive_path(m.name)
+                        if not clean:
+                            continue
+                        base = clean.rsplit("/", 1)[-1]
+                        parent = clean.rsplit("/", 1)[0] if "/" in clean else ""
+                        if base == ".wh..wh..opq":
+                            whiteouts.append(("opaque", parent))
+                            continue
+                        if base.startswith(".wh."):
+                            target = f"{parent}/{base[4:]}" if parent else base[4:]
+                            whiteouts.append(("whiteout", target))
+                            continue
+                        if m.isdir():
+                            layer_entries.append((clean, "dir", None))
+                            continue
                         if not m.isfile():
+                            if clean == "app" or clean.startswith("app/"):
+                                layer_entries.append((clean, "non-file", None))
                             continue
                         entries_count += 1
-                        clean = m.name.lstrip("./").lstrip("/")
                         if NOTICE_NAME_RE.match(Path(clean).name):
                             notice_paths.add(clean)
+                        app_entry = None
                         if clean.startswith("app/"):
                             stream = inner.extractfile(m)
                             digest = hashlib.sha256()
@@ -504,11 +689,40 @@ def inspect_image_tar(path: Path) -> dict:
                                 for chunk in iter(lambda: stream.read(1024 * 1024), b""):
                                     digest.update(chunk)
                                     size += len(chunk)
-                            app_files.append({"path": clean, "size": size, "sha256": digest.hexdigest()})
-                            if NOTICE_NAME_RE.match(Path(clean).name):
-                                app_notice_paths.add(clean)
-            except tarfile.TarError:
-                notice_paths = set()
+                            app_entry = {"path": clean, "size": size, "sha256": digest.hexdigest()}
+                            app_files.append(app_entry)
+                        layer_entries.append((clean, "file", app_entry))
+            except tarfile.TarError as error:
+                raise CheckError(f"Unable to read layer {layer_name} from {path.name}: {error}")
+            # OCI whiteouts in an upper layer hide matching paths from lower layers.
+            for whiteout_kind, target in whiteouts:
+                if whiteout_kind == "opaque":
+                    prefix = f"{target}/" if target else ""
+                    for key in [k for k in final_entries if k.startswith(prefix)]:
+                        del final_entries[key]
+                else:
+                    for key in [
+                        k
+                        for k in final_entries
+                        if k == target or k.startswith(f"{target}/")
+                    ]:
+                        del final_entries[key]
+            for clean, entry_kind, app_entry in layer_entries:
+                if clean != "app" and not clean.startswith("app/"):
+                    continue
+                if entry_kind == "dir":
+                    final_entries[clean] = {"type": "directory"}
+                else:
+                    for key in [k for k in final_entries if k.startswith(f"{clean}/")]:
+                        del final_entries[key]
+                    if entry_kind == "file" and app_entry is not None:
+                        final_entries[clean] = {
+                            "type": "file",
+                            "size": app_entry["size"],
+                            "sha256": app_entry["sha256"],
+                        }
+                    else:
+                        final_entries[clean] = {"type": "non-file"}
             layer_inventory.append(
                 {
                     "path": layer_name,
@@ -518,6 +732,15 @@ def inspect_image_tar(path: Path) -> dict:
                     "appFiles": sorted(app_files, key=lambda x: x["path"]),
                 }
             )
+
+        app_notice_files = {
+            key: {"size": entry["size"], "sha256": entry["sha256"]}
+            for key, entry in sorted(final_entries.items())
+            if entry.get("type") == "file"
+            and key.startswith("app/")
+            and NOTICE_NAME_RE.match(Path(key).name)
+        }
+        app_notice_paths = sorted(app_notice_files)
 
     config = config_meta.get("config") or {}
     labels = config.get("Labels") or {}
@@ -532,12 +755,14 @@ def inspect_image_tar(path: Path) -> dict:
         "exposedPorts": sorted((config.get("ExposedPorts") or {}).keys()),
         "archiveEntries": archive_entries,
         "layers": layer_inventory,
-        "appNoticePaths": sorted(app_notice_paths),
+        "appNoticePaths": app_notice_paths,
+        "appNoticeFiles": app_notice_files,
     }
 
 
-def inspect_image(path: Path, expected_version: str) -> tuple[dict, list[str]]:
+def inspect_image(path: Path, expected_version: str, repo: Path | None = None) -> tuple[dict, list[str]]:
     diagnostics: list[str] = []
+    repo = Path(repo) if repo is not None else ROOT
     image = inspect_image_tar(path)
     labels = image["labels"]
     if labels.get("org.opencontainers.image.version") != expected_version:
@@ -549,6 +774,14 @@ def inspect_image(path: Path, expected_version: str) -> tuple[dict, list[str]]:
         )
     if labels.get("org.opencontainers.image.source") != REPO_URL:
         diagnostics.append(diagnostic("provenance-mismatch", "OCI source label does not match the repository URL"))
+    if labels.get(OCI_LICENSE_LABEL) != EXPECTED_LICENSE_SPDX:
+        diagnostics.append(
+            diagnostic(
+                "license-mismatch",
+                f"OCI label {OCI_LICENSE_LABEL}={labels.get(OCI_LICENSE_LABEL)!r} != {EXPECTED_LICENSE_SPDX!r}",
+            )
+        )
+    diagnostics.extend(image_notice_content_diagnostics(image, repo))
     inventory = {
         "format": "servicebus-lite-artifact-inventory/v1",
         "artifact": {
@@ -617,8 +850,29 @@ def write_notice_files(staging: Path, inventories: dict[str, dict]) -> None:
         notice_paths = package.get("noticePaths", [])
         if metadata:
             declared_license = metadata.get("license") or metadata.get("licenseUrl")
-        image_ready = bool(inventory.get("image", {}).get("appNoticePaths"))
-        distribution_ready = bool(declared_license and notice_paths) if metadata else image_ready
+            license_info = metadata.get("license")
+            license_ready = (
+                isinstance(license_info, dict)
+                and license_info.get("type") == "expression"
+                and license_info.get("value") == EXPECTED_LICENSE_SPDX
+            )
+            entry_paths = {
+                normalize_archive_path(str(entry.get("path", "")))
+                for entry in package.get("entries", [])
+            }
+            root_files_ready = set(PACKAGE_REQUIRED_ROOT_FILES) <= entry_paths
+            distribution_ready = license_ready and root_files_ready
+        else:
+            image = inventory.get("image", {})
+            image_notice_files = image.get("appNoticeFiles", {})
+            image_ready = (
+                image.get("labels", {}).get(OCI_LICENSE_LABEL) == EXPECTED_LICENSE_SPDX
+                and all(
+                    isinstance(image_notice_files.get(normalize_archive_path(path)), dict)
+                    for path, _repo_name in IMAGE_NOTICE_CONTENT_FILES
+                )
+            )
+            distribution_ready = image_ready
         if metadata:
             lines.extend(
                 [
@@ -903,6 +1157,12 @@ def prepare(staging: Path, repo: Path, expected_commit: str | None = None) -> No
         )
 
     restore(f"src/{TOOL_ID}/{TOOL_ID}.csproj", build_tool)
+    tool_assets = build_tool / "obj" / TOOL_ID / "project.assets.json"
+    run(
+        [sys.executable, "tools/release/generate_notices.py", "--check", "--assets", str(tool_assets),
+         "--packages", json.loads(tool_assets.read_text(encoding="utf-8"))["project"]["restore"]["packagesPath"]],
+        repo, env,
+    )
     run(
         [
             dotnet,
@@ -955,7 +1215,8 @@ def prepare(staging: Path, repo: Path, expected_commit: str | None = None) -> No
     image_tag = f"servicebus-lite-private-rehearsal:{version}-{uuid.uuid4().hex[:12]}"
     built = False
     try:
-        run([docker, "build", "--pull=false", "--quiet", "-t", image_tag, "."], repo, env)
+        run([docker, "build", "--pull=false", "--quiet", "--label", f"{OCI_REVISION_LABEL}={commit}",
+             "-t", image_tag, "."], repo, env)
         built = True
         oci_tar = staging / "artifacts" / format_version("oci", version)
         run([docker, "save", "--output", str(oci_tar), image_tag], repo, env)
@@ -978,11 +1239,16 @@ def prepare(staging: Path, repo: Path, expected_commit: str | None = None) -> No
             version_expected,
             assets / "obj" / ARTIFACTS[key]["id"] / "project.assets.json",
             commit,
+            repo,
         )
         inventories[key] = inv
         all_diagnostics.extend(diags)
-    oci_inv, oci_diags = inspect_image(staging / "artifacts" / format_version("oci", version), version)
+    oci_inv, oci_diags = inspect_image(
+        staging / "artifacts" / format_version("oci", version), version, repo
+    )
     inventories["oci"] = oci_inv
+    if oci_inv["image"]["labels"].get(OCI_REVISION_LABEL) != commit:
+        all_diagnostics.append(diagnostic("commit-mismatch", "OCI image revision differs from candidate"))
     all_diagnostics.extend(oci_diags)
     if all_diagnostics:
         raise CheckError("; ".join(all_diagnostics))
@@ -1195,10 +1461,13 @@ def verify_staging(staging: Path, repo: Path, expected_commit: str | None = None
                 continue
             if inv_entries != actual_entries:
                 diagnostics.append(diagnostic("inventory-mismatch", f"{path.name} entries differ from inventory"))
+            if inventory.get("package", {}).get("metadata") != meta:
+                diagnostics.append(diagnostic("inventory-mismatch", f"{path.name} metadata differs from inventory"))
             if meta["id"] != spec["id"] or meta["version"] != version:
                 diagnostics.append(diagnostic("version-mismatch", f"{path.name} metadata id/version mismatch"))
-            if meta["repository"].get("commit") != commit:
-                diagnostics.append(diagnostic("commit-mismatch", f"{path.name} repository commit does not match candidate"))
+            diagnostics.extend(package_license_diagnostics(path.name, meta))
+            diagnostics.extend(package_repository_diagnostics(path.name, meta, commit))
+            diagnostics.extend(package_root_file_diagnostics(path, repo))
             if key == "tool" and "DotnetTool" not in meta["packageTypes"]:
                 diagnostics.append(diagnostic("package-incomplete", f"{path.name} is not a DotnetTool package"))
             if any(d.get("resolved") is not True for d in inventory.get("dependencies", [])):
@@ -1212,16 +1481,28 @@ def verify_staging(staging: Path, repo: Path, expected_commit: str | None = None
                 diagnostics.append(diagnostic("image-invalid", f"{path.name}: {error}"))
                 continue
             inv_image = inventory.get("image", {})
+            if image.get("labels", {}).get(OCI_REVISION_LABEL) != commit:
+                diagnostics.append(diagnostic("commit-mismatch", "OCI image revision differs from candidate"))
             if inv_image.get("labels", {}).get("org.opencontainers.image.version") != version:
                 diagnostics.append(diagnostic("version-mismatch", f"{path.name} OCI version label mismatch"))
             if inv_image.get("labels", {}).get("org.opencontainers.image.source") != REPO_URL:
                 diagnostics.append(diagnostic("provenance-mismatch", f"{path.name} OCI source label mismatch"))
+            if image.get("labels", {}).get(OCI_LICENSE_LABEL) != EXPECTED_LICENSE_SPDX:
+                diagnostics.append(
+                    diagnostic(
+                        "license-mismatch",
+                        f"{path.name} OCI {OCI_LICENSE_LABEL} label must be exactly {EXPECTED_LICENSE_SPDX!r}",
+                    )
+                )
             if image.get("archiveEntries") != inv_image.get("archiveEntries"):
                 diagnostics.append(diagnostic("inventory-mismatch", f"{path.name} archive entries differ from inventory"))
             if image.get("labels") != inv_image.get("labels"):
                 diagnostics.append(diagnostic("inventory-mismatch", f"{path.name} image labels differ from inventory"))
             if image.get("appNoticePaths") != inv_image.get("appNoticePaths"):
                 diagnostics.append(diagnostic("inventory-mismatch", f"{path.name} image notice paths differ from inventory"))
+            if image.get("appNoticeFiles") != inv_image.get("appNoticeFiles"):
+                diagnostics.append(diagnostic("inventory-mismatch", f"{path.name} image notice files differ from inventory"))
+            diagnostics.extend(image_notice_content_diagnostics(image, repo))
         diagnostics.extend(notice_file_covers(staging, key, inventory))
 
     notice_report_path = staging / "notices" / "notice-report.json"
@@ -1279,6 +1560,11 @@ def verify_staging(staging: Path, repo: Path, expected_commit: str | None = None
     return diagnostics
 
 
+# Only the reviewed, manual, login-only job may request OIDC. Review any
+# action update or other change before refreshing this normalized UTF-8 hash.
+NUGET_LOGIN_SHA256 = "d68a5ca474882e0f693a0d6725b5c7c1bcdd77c9ac6578e7c73f33696798fecf"
+
+
 def check_workflows(repo: Path) -> list[str]:
     diagnostics: list[str] = []
     workflow_dir = repo / ".github" / "workflows"
@@ -1289,6 +1575,10 @@ def check_workflows(repo: Path) -> list[str]:
         return [diagnostic("workflow-missing", "no workflow files found")]
     for path in files:
         raw = path.read_text(encoding="utf-8")
+        if path.name == "nuget.yml":
+            if hashlib.sha256(raw.encode("utf-8")).hexdigest() == NUGET_LOGIN_SHA256:
+                continue
+            diagnostics.append(diagnostic("workflow-unreviewed", "Review changes to the NuGet login workflow"))
         lines = [line for line in raw.splitlines() if not line.lstrip().startswith("#")]
         text = "\n".join(lines)
         lower = text.lower()

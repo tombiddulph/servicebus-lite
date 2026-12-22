@@ -12,7 +12,15 @@
     <PackageId>ServiceBusLite</PackageId>
     <PackageVersion>0.1.0-preview.1</PackageVersion>
     <Version>$(PackageVersion)</Version>
+    <Authors>Tom Biddulph</Authors>
     <Description>A local Azure Service Bus emulator for development and testing.</Description>
+    <PackageTags>servicebus emulator local development testing dotnet-tool azure</PackageTags>
+    <RepositoryUrl>https://github.com/tombiddulph/servicebus-lite</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PackageProjectUrl>$(RepositoryUrl)/blob/main/docs/dotnet-tool.md</PackageProjectUrl>
+    <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <TargetsForTfmSpecificContentInPackage>$(TargetsForTfmSpecificContentInPackage);PackRootFiles</TargetsForTfmSpecificContentInPackage>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../ServiceBusLite.Broker/ServiceBusLite.Broker.csproj" />
@@ -22,5 +30,21 @@
     <PackageReference Include="Microsoft.Data.Sqlite" Version="11.0.1" />
     <PackageReference Include="OpenTelemetry.Exporter.OpenTelemetryProtocol" Version="1.22.0" />
     <InternalsVisibleTo Include="ServiceBusLite.Conformance" />
+    <None Include="README.md" Pack="true" PackagePath="/" />
+    <None Include="../../LICENSE" Pack="true" PackagePath="/" />
+    <None Include="../../THIRD-PARTY-NOTICES.md" Pack="true" PackagePath="/" />
   </ItemGroup>
+  <Target Name="PackRootFiles" Condition="'$(IncludeContentInPack)' != 'true'">
+    <ItemGroup>
+      <TfmSpecificPackageFile Include="README.md">
+        <PackagePath>/</PackagePath>
+      </TfmSpecificPackageFile>
+      <TfmSpecificPackageFile Include="../../LICENSE">
+        <PackagePath>/</PackagePath>
+      </TfmSpecificPackageFile>
+      <TfmSpecificPackageFile Include="../../THIRD-PARTY-NOTICES.md">
+        <PackagePath>/</PackagePath>
+      </TfmSpecificPackageFile>
+    </ItemGroup>
+  </Target>
 </Project>

@@ -1,5 +1,7 @@
 **
 !global.json
+!LICENSE
+!THIRD-PARTY-NOTICES.md
 !src/
 !src/**
 **/bin
