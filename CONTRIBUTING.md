@@ -49,6 +49,20 @@ transport and retry changes, and update the [compatibility matrix](docs/compatib
 with the tests actually run. Keep actions pinned to full commit SHAs.
 Updates require review; the repository has no automatic merge workflow.
 
+When changing an action, update the [workflow lockfile](.github/workflows/actions.lock)
+from the repository root with GitHub's CLI extension:
+
+```sh
+gh extension install github/gh-actions-lock  # once
+gh actions-lock --no-narrow
+gh actions-lock --verify
+```
+
+Review the locked commits, release tags and repository IDs alongside the
+workflow changes. The `sha-as-ref` warnings reflect our explicit SHA pins.
+Investigate other warnings and resolve verification errors before merging.
+Commit the generated lockfile with the workflow changes; never edit it by hand.
+
 ## Sign commits and protect your email
 
 Copy your GitHub-provided noreply address from **Settings → Emails**.
