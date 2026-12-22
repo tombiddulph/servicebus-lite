@@ -1,5 +1,7 @@
 # Contributing to servicebus-lite
 
+Please follow the [code of conduct](CODE_OF_CONDUCT.md) in all project spaces.
+
 For suspected vulnerabilities, follow the [private reporting instructions](SECURITY.md).
 For other changes, search existing issues first. Discuss substantial changes
 before implementation and check the [project scope](docs/scope.md) and

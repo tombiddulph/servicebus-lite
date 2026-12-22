@@ -10,7 +10,7 @@ using Xunit;
 
 namespace ServiceBusLite.Conformance;
 
-/// <summary>Scale regression for #178; tested scale is a regression fixture, not a hard limit.</summary>
+/// <summary>The tested topology size is a regression fixture, not a broker limit.</summary>
 public sealed class TopologyScaleTests
 {
     private const int QueueCount = 55, TopicCount = 5, SubscriptionsPerTopic = 3;

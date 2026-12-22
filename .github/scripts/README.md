@@ -14,8 +14,8 @@ and OCI tests. Install Chromium's OS dependencies separately outside Actions.
 
 | Lane | Owner entry point | Required evidence |
 | --- | --- | --- |
-| `browser` (#102) | `dotnet run --file tests/integration.cs -c Release -- browser` | Run the [Playwright project](../../tests/ServiceBusLite.UI.Tests/README.md) with test discovery required. |
-| `oci` (#99) | `dotnet run --file tests/integration.cs -c Release -- oci` | Docker daemon, persistence, packaging, version and offline Explorer checks. |
+| `browser` | `dotnet run --file tests/integration.cs -c Release -- browser` | Run the [Playwright project](../../tests/ServiceBusLite.UI.Tests/README.md) with test discovery required. |
+| `oci` | `dotnet run --file tests/integration.cs -c Release -- oci` | Docker daemon, persistence, packaging, version and offline Explorer checks. |
 | `aspire` | `dotnet run --file tests/integration.cs -c Release -- aspire` | Docker daemon, packed hosting library, isolated AppHosts, readiness, tool and SDK checks without skips. |
 | `masstransit` | `dotnet run --file tests/integration.cs -c Release -- masstransit` | Private broker on 15671/15301, `MassTransit.Azure.ServiceBus.Core` 8.5.13 live probe with required local-only overrides, reproduced blockers and restart topology checks. |
 

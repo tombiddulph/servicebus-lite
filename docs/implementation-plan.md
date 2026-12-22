@@ -1,8 +1,8 @@
 # Roadmap implementation plan
 
-This plan describes the proposed merge order and acceptance checks.
-See the [roadmap](roadmap.md) for priorities.
-Each workstream owns its acceptance tests.
+This plan records the original merge order and acceptance checks. See the
+[roadmap](roadmap.md) for remaining work and [compatibility](compatibility.md)
+for current results.
 
 ## First three changes
 
@@ -14,8 +14,8 @@ and rerun the earlier clients after each merge.
 Split ownership in [Administration](../src/ServiceBusLite/Administration):
 Atom entries and queue properties; feed continuation in
 `QueueAdministrationServer`, `TopicAdministration` and `SubscriptionRuleAdministration`;
-and entity status in broker tests and storage. While the HTTP writers change,
-entity status can proceed in broker tests and storage. Integrate its XML changes last. Accepting `Status` in `SubscriptionRuleXmlParser` alone
+and entity status in broker tests and storage. Integrate the entity status XML
+changes last. Accepting `Status` in `SubscriptionRuleXmlParser` alone
 would let the SDK report success while existing AMQP links still deliver messages.
 
 1. **JavaScript administration.** A successful mutation can look like a
