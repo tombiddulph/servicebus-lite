@@ -13,6 +13,27 @@ Run `dotnet run --project src/ServiceBusLite` at the repository root. Open `http
 5. To remove the original you copied earlier, select **Dead-letter (DLQ)** in the grid, inspect the exact sequence and open **Delete messages**. Review that single deletion or the displayed page of up to 100 rows. For a subset, open **Search and export messages**, set **Search subqueue**, run the search and check the rows to remove. Open **Delete messages** within those results. Verify the name, scope and eligible sequences before typing the entity name. Each batch commits separately. New arrivals, active locks, deferred and scheduled messages survive. Refresh after an interrupted operation before deciding whether to try again.
 6. Open **Activity** for recent transitions and AMQP connections, or **Metrics** for local rates and depths. Diagnostic history is bounded, metadata-only by default and lost on restart. **Configuration** exports definitions and compares an uploaded file without changing the broker.
 
+### Navigate the workspace
+
+Choose a queue or topic in the sidebar. Selecting a topic also lists its subscriptions. **Manage entities** opens the entity table, settings and creation actions. On small screens use **Toggle sidebar** to switch between the directory and the current page. Drag the sidebar edge or focus it and use Left/Right. Double-click to reset its width.
+
+Up to nine entity tabs stay open in this browser session. Opening another replaces the oldest tab. Switching back repeats a non-consuming peek using that tab's subqueue, state, starting sequence and selection. Tabs remember the broker's entity instance, so a deleted and recreated queue needs a fresh selection. Reloading drops the other tabs. Leaving an entity stops receiver renewal; settle any locks first.
+
+Select a sequence to inspect its body and properties. Drag the divider above the inspector or use Up/Down to resize the split. Open **Columns and saved views** to adjust the width of a built-in column. The browser remembers dimensions. Hover over a relative timestamp for its exact UTC value, or open **Lifecycle**.
+
+Right-click an entity or message, or press **Shift+F10** on its link or sequence button, for actions such as **Peek dead letters** and **Copy message ID**. **Copy view** copies the current inspector tab. **Connection** has separate copy buttons for HTTP administration and AMQP messaging.
+
+| Shortcut | Action |
+| --- | --- |
+| Ctrl+K | Find commands, entities, preferences and keyboard shortcuts |
+| Ctrl+B or / | Toggle the sidebar or focus its entity filter |
+| Alt+1 through Alt+9 / Alt+W | Switch to a numbered tab / close the active tab |
+| Alt+R | Refresh the current peek |
+| Ctrl+Enter | Open the composer; in a normal draft, send it |
+| Alt+Shift+F | Format the JSON or XML body in the composer |
+
+In the composer, use Left/Right on the tab strip. **Body** holds the editor, **Properties** contains headers and typed application properties, and **Advanced** contains scheduling, TTL, ID policy and batch settings. **Templates** imports and exports drafts. **Preview** checks the first generated message or simulates routing without publishing. Review the destination and count before sending.
+
 ### Edit and inspect JSON
 
 In **Send message**, choose **Body format → JSON**. The offline editor highlights JSON, indents new lines and marks syntax errors. Use the gutter to fold objects and arrays. **Ctrl+F** (**⌘F** on macOS) opens find and replace; **Esc** closes search and **Tab** moves out of the editor. **Plain editor** switches to a standard text area without changing the draft. The broker validates the final message after any batch substitutions.
@@ -42,7 +63,7 @@ For topic routing, stop the first process and run this from Bash:
 SERVICEBUSLITE_CONFIG_PATH=samples/Config.json dotnet run --project src/ServiceBusLite
 ```
 
-Open **Entities → events → Send message**. Add a string application property named `region` with value `west`. **Preview routing** predicts one copy for `all` and one for `west`; expand `west` to see `routed` become `yes`. Send, then inspect both subscriptions. Only `west` has that property. Scheduling defers routing until activation, when the rules may have changed.
+Open **Entities → events → Send message → Properties**. Add a string application property named `region` with value `west`. **Preview → Preview routing** predicts one copy for `all` and one for `west`; expand `west` to see `routed` become `yes`. Send, then inspect both subscriptions. Only `west` has that property. Scheduling defers routing until activation, when the rules may have changed.
 
 The [sample configuration](../samples/Config.json) owns `events` and its children. To edit rules, create your own topic and subscription. Settings changes apply to future deliveries; existing deadlines stay in force. Set `SERVICEBUSLITE_METADATA_PATH` to a writable SQLite file to persist data. Restart invalidates links containing instance IDs, edit versions, reviews and delivery handles. Without SQLite, restart also discards messages and runtime definitions.
 

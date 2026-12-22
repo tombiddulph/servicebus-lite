@@ -148,14 +148,20 @@ async Task Verify(string name, string admin, string amqp, Process? broker = null
         if (i == 0) await page.GotoAsync(root + entity);
         else await page.ReloadAsync();
         await Expect(page.GetByRole(AriaRole.Button, new() { Name = "Skip to content" })).ToBeEnabledAsync();
+        await Expect(page.GetByRole(AriaRole.Button, new() { Name = "Commands and entities" })).ToBeEnabledAsync();
+        await Expect(page.GetByLabel("Switch to Queue: orders")).ToBeVisibleAsync();
         await Expect(page.GetByRole(AriaRole.Heading, new() { Name = "orders", Exact = true })).ToBeVisibleAsync();
         await page.GetByRole(AriaRole.Button, new() { Name = "Inspect 1", Exact = true }).ClickAsync();
         await Expect(page.GetByLabel("Message body")).ToHaveValueAsync("offline");
+        var split = page.GetByRole(AriaRole.Separator, new() { Name = "Inspector height" });
+        await Expect(split).ToBeVisibleAsync();
         if (i == 1)
         {
             await page.GetByRole(AriaRole.Button, new() { Name = "Send message", Exact = true }).ClickAsync();
             await page.GetByLabel("Body format").SelectOptionAsync("JSON");
             await Expect(page.GetByRole(AriaRole.Textbox, new() { Name = "JSON body" })).ToBeVisibleAsync();
+            await page.GetByRole(AriaRole.Tab, new() { Name = "Properties", Exact = true }).ClickAsync();
+            await Expect(page.GetByLabel("Subject", new() { Exact = true })).ToBeVisibleAsync();
         }
         Check(await page.EvaluateAsync<bool>("""
             () => [...document.styleSheets].some(s => s.href?.includes('/explorer.') && s.cssRules.length)

@@ -1,45 +1,74 @@
 @inject IServiceProvider Services
+@using Microsoft.AspNetCore.Components.Sections
 
 <button class="skip" type="button" disabled="@(!RendererInfo.IsInteractive)"
         @onclick="() => main.FocusAsync().AsTask()">Skip to content</button>
 <header>
-    <strong>Service Bus Lite <span>Explorer</span></strong>
-    <nav aria-label="Workspace">
-        <NavLink href="" Match="NavLinkMatch.All">Overview</NavLink>
-        <NavLink href="entities">Entities</NavLink>
-        <NavLink href="dead-letters">Dead letters</NavLink>
-        @if (Services.GetService(typeof(IActivityReader)) is not null)
-        {
-            <NavLink href="activity">Activity</NavLink>
-        }
-        @if (Services.GetService(typeof(IMetricReader)) is not null)
-        {
-            <NavLink href="metrics">Metrics</NavLink>
-        }
-        @if (Services.GetService(typeof(IConfigurationPreview)) is not null)
-        {
-            <NavLink href="configuration">Configuration</NavLink>
-        }
-        <NavLink href="connection">Connection</NavLink>
-        <CommandPalette />
-    </nav>
+    <div class="brand">
+        <button id="toggle-directory" disabled aria-controls="sidebar" aria-label="Toggle sidebar" title="Toggle sidebar (Ctrl+B)" aria-keyshortcuts="Control+b Meta+b">
+            <Glyph Name="panel" />
+        </button>
+        <strong><Glyph Name="logo" /> Service Bus Lite <span>Explorer</span></strong>
+    </div>
+    <CommandPalette />
+    <button id="toggle-theme" disabled aria-label="Switch theme" title="Switch light and dark themes"><Glyph Name="theme" /></button>
 </header>
-<aside>Local development only. Credentials are not verified. Use synthetic data.</aside>
-<main @ref="main" tabindex="-1" inert="@(!RendererInfo.IsInteractive)">
+<div class="workbench" inert="@(!RendererInfo.IsInteractive)">
     <Router AppAssembly="typeof(App).Assembly">
         <Found Context="route">
-            <ErrorBoundary @key="route.PageType">
-                <ChildContent>
-                    <RouteView RouteData="route" />
-                    <FocusOnNavigate RouteData="route" Selector="h1" />
-                </ChildContent>
-                <ErrorContent>
-                    <p role="alert">This view could not load. <a href="" data-enhance-nav="false">Return to overview</a></p>
-                </ErrorContent>
-            </ErrorBoundary>
+            <div id="sidebar">
+                <div class="connection-label"><Glyph Name="database" />Local broker</div>
+                <nav aria-label="Workspace">
+                    <NavLink href="" Match="NavLinkMatch.All"><Glyph Name="overview" />Overview</NavLink>
+                    <NavLink href="entities"><Glyph Name="queue" />Entities</NavLink>
+                    <NavLink href="dead-letters"><Glyph Name="inbox" />Dead letters</NavLink>
+                    @if (Services.GetService(typeof(IActivityReader)) is not null)
+                    {
+                        <NavLink href="activity"><Glyph Name="activity" />Activity</NavLink>
+                    }
+                    @if (Services.GetService(typeof(IMetricReader)) is not null)
+                    {
+                        <NavLink href="metrics"><Glyph Name="metrics" />Metrics</NavLink>
+                    }
+                </nav>
+                @if (route.PageType == typeof(Entities))
+                {
+                    <SectionOutlet SectionName="entity-directory" />
+                }
+                else
+                {
+                    <EntityDirectory Quick="true" />
+                }
+                <nav aria-label="Settings">
+                    @if (Services.GetService(typeof(IConfigurationPreview)) is not null)
+                    {
+                        <NavLink href="configuration"><Glyph Name="code" />Configuration</NavLink>
+                    }
+                    <NavLink href="connection"><Glyph Name="plug" />Connection</NavLink>
+                </nav>
+            </div>
+            <div role="separator" tabindex="0" id="sidebar-divider" aria-label="Sidebar width" aria-orientation="vertical"
+                 aria-valuemin="13" aria-valuemax="25" aria-valuenow="15"></div>
+            <div class="workspace-editor">
+                <WorkspaceTabs />
+                <main @ref="main" tabindex="-1">
+                    <ErrorBoundary @key="route.PageType">
+                        <ChildContent>
+                            <RouteView RouteData="route" />
+                            <FocusOnNavigate RouteData="route" Selector="main h1" />
+                        </ChildContent>
+                        <ErrorContent>
+                            <p role="alert">This view could not load. <a href="" data-enhance-nav="false">Return to overview</a></p>
+                        </ErrorContent>
+                    </ErrorBoundary>
+                </main>
+            </div>
         </Found>
     </Router>
-</main>
+</div>
+<aside>Local development only. Credentials are not verified. Use synthetic data.</aside>
+<dialog class="context-actions" aria-label="Context actions"></dialog>
+<div id="workspace-feedback" role="status"></div>
 
 @code {
     private ElementReference main;

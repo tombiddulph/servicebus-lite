@@ -1,0 +1,39 @@
+<div class="directory">
+    @if (!Quick)
+    {
+        <div class="directory-tools">
+            <label><input type="checkbox" id="entity-auto-refresh" aria-label="Refresh lists and counts every 15 seconds" /> Auto-refresh · 15s</label>
+            <button id="refresh-entities" aria-label="Refresh entities" title="Refresh entities" @onclick="Refresh"><Glyph Name="refresh" /></button>
+        </div>
+    }
+    <label class="directory-search">
+        <Glyph Name="search" />
+        <input type="search" aria-label="Find an entity" placeholder="Find an entity…" @bind="search" @bind:event="oninput" maxlength="260" />
+    </label>
+    <div class="tree">
+        <EntityList Query="new(EntityKind.Queue, Search: search, Limit: 20)" Selected="Selected" Revision="Revision" Quick="Quick" />
+        <EntityList Query="new(EntityKind.Topic, Search: search, Limit: 20)" Selected="Selected" Revision="Revision" Quick="Quick" />
+        @if (Topic is not null)
+        {
+            <EntityList Query="new(EntityKind.Subscription, Topic, search, Limit: 20)" Selected="Selected" Revision="Revision" />
+        }
+    </div>
+</div>
+
+@code {
+    [Parameter] public bool Quick { get; set; }
+    [Parameter] public EntityId? Selected { get; set; }
+    [Parameter] public EntityId? Topic { get; set; }
+    [Parameter] public int Revision { get; set; }
+    [Parameter] public EventCallback Refresh { get; set; }
+
+    private string search = "";
+    private string? previousTopic;
+
+    protected override void OnParametersSet()
+    {
+        if (Topic is not null && previousTopic != Topic.Name)
+            search = "";
+        previousTopic = Topic?.Name;
+    }
+}

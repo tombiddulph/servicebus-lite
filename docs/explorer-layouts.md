@@ -14,7 +14,19 @@ the receiver closed and nine synthetic messages for the row check. At 320px
 the page and send dialog fit horizontally, but the directory still pushes
 Messages below the fold. Collapsible navigation is tracked in #157.
 
-## A · Stacked workspace (recommended)
+## Selected layout
+
+The interactive comparison for [#153](https://github.com/tombiddulph/servicebus-lite/issues/153)
+selected a VS Code-inspired version of A: a resizable directory, entity tabs,
+the inspector below the grid and a tabbed send drawer. The local development
+warning stays visible below the workspace. At 320px the sidebar toggles over
+the workspace and the message table scrolls horizontally within its pane.
+In Chromium with the default directory width and density, the Messages
+section starts at y=181px on a 1440×950 screen. With twelve synthetic
+messages at 1366×768, the table starts at y=331px.
+See [workspace controls and shortcuts](management-ui.md#navigate-the-workspace).
+
+## A · Stacked workspace
 
 Slim header, entity sidebar, stacked resizable grid/inspector, grouped secondary controls, right send drawer.
 
@@ -80,7 +92,7 @@ At 320px B uses A's single column; inspector tabs become an accordion and send f
 
 ## Keyboard order (A)
 
-**Skip to content** bypasses the header. Continue through the directory, queue
+**Skip to content** bypasses the header and directory. Continue through queue
 actions, filters, rows and inspector tabs. **Send message** moves focus to
 the body. Escape closes search first, then requests confirmation for unsent
 changes. Closing the drawer restores focus to the initiating button.

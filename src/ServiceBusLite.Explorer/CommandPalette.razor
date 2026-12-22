@@ -5,8 +5,10 @@
 @inject IManagementReader Reader
 @inject IJSRuntime JS
 
-<button type="button" @ref="trigger" disabled="@(module is null)" aria-haspopup="dialog"
-        aria-keyshortcuts="Control+k Meta+k">Commands <kbd>Ctrl+K</kbd></button>
+<button type="button" class="command-box" @ref="trigger" disabled="@(module is null)" aria-haspopup="dialog"
+        aria-label="Commands and entities" aria-keyshortcuts="Control+k Meta+k">
+    <Glyph Name="search" /><span>Commands and entities</span><kbd>Ctrl+K</kbd>
+</button>
 <dialog class="palette" @ref="dialog" aria-label="Command palette">
     <div class="heading">
         <input autofocus type="search" aria-label="Find commands or entities" maxlength="260"
@@ -55,6 +57,15 @@
             </label>
         </form>
     </details>
+    <details>
+        <summary>Keyboard shortcuts</summary>
+        <ul>
+            <li>Ctrl+K: Commands · Ctrl+B: Sidebar · /: Find an entity</li>
+            <li>Alt+1–9: Switch tabs · Alt+W: Close tab · Alt+R: Refresh messages</li>
+            <li>Shift+F10: Entity or message actions · Alt+Shift+F: Format body</li>
+            <li>Ctrl+Enter: Open composer or send a draft</li>
+        </ul>
+    </details>
     <p role="status" hidden>Browser storage unavailable. Changes apply to this tab only.</p>
 </dialog>
 
@@ -88,22 +99,9 @@
         var link = new Uri(uri);
         var query = QueryHelpers.ParseQuery(link.Query);
         EntityId? entity = null, parentTopic = null;
-        if (Navigation.ToBaseRelativePath(link.GetLeftPart(UriPartial.Path)).TrimEnd('/') == "entities" &&
-            Guid.TryParse(query.GetValueOrDefault("instance"), out var id))
-        {
-            string? queue = query.GetValueOrDefault("queue"), name = query.GetValueOrDefault("topic"),
-                subscription = query.GetValueOrDefault("subscription");
-            if (queue is not null && name is null && subscription is null)
-                entity = new(EntityKind.Queue, queue, id);
-            else if (name is not null && queue is null && subscription is null)
-                entity = parentTopic = new(EntityKind.Topic, name, id);
-            else if (name is not null && queue is null && subscription is not null &&
-                     Guid.TryParse(query.GetValueOrDefault("parent"), out var parent))
-            {
-                parentTopic = new(EntityKind.Topic, name, parent);
-                entity = new(EntityKind.Subscription, subscription, id, name);
-            }
-        }
+        if (Navigation.ToBaseRelativePath(link.GetLeftPart(UriPartial.Path)).TrimEnd('/') == "entities")
+            (entity, parentTopic) = EntityList.ParseLink(query.GetValueOrDefault("queue"), query.GetValueOrDefault("topic"),
+                query.GetValueOrDefault("subscription"), query.GetValueOrDefault("instance"), query.GetValueOrDefault("parent"));
 
         if (current == entity && topic == parentTopic) return;
         current = entity;

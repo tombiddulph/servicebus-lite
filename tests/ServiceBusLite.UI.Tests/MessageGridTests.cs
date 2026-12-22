@@ -116,6 +116,7 @@ public sealed class MessageGridTests(ITestOutputHelper output)
             var page = broker.Page;
             await page.SetViewportSizeAsync(480, 600);
             await page.GotoAsync("/$explorer/entities");
+            await page.Locator("#toggle-directory").ClickAsync();
             await page.GetByRole(AriaRole.Link, new() { Name = "orders" }).ClickAsync();
             var grid = page.GetByRole(AriaRole.Region, new() { Name = "Peek messages" });
             ILocator Button(string name) => grid.GetByRole(AriaRole.Button, new() { Name = name, Exact = true });
@@ -146,6 +147,58 @@ public sealed class MessageGridTests(ITestOutputHelper output)
             await Expect(Button("Inspect 31")).ToHaveCountAsync(1);
             await Expect(Button("Inspect 25")).ToHaveAttributeAsync("aria-pressed", "true");
             Assert.Equal(top, await rows.EvaluateAsync<double>("el => el.scrollTop"));
+        });
+
+    [Fact]
+    public Task SplitResizesAndRestoresBoundedLayoutAndDenseCells() =>
+        BrowserBroker.RunAsync(output, sqlite: false, async broker =>
+        {
+            await using var sender = broker.Client.CreateSender("orders");
+            await sender.SendMessageAsync(new("first"));
+            var page = broker.Page;
+            await page.GotoAsync("/$explorer/entities");
+            await page.GetByRole(AriaRole.Link, new() { Name = "orders" }).ClickAsync();
+            await page.GetByRole(AriaRole.Button, new() { Name = "Inspect 1", Exact = true }).ClickAsync();
+            var splitter = page.GetByRole(AriaRole.Separator, new() { Name = "Inspector height" });
+            await Expect(splitter).ToBeVisibleAsync();
+            await Expect(splitter).ToHaveAttributeAsync("aria-valuenow", "16");
+            await splitter.PressAsync("ArrowUp");
+            await Expect(splitter).ToHaveAttributeAsync("aria-valuenow", "17");
+            await Expect(page.Locator(".state-badge").First).ToHaveAttributeAsync("data-state", "Active");
+            Assert.Matches(@"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC$",
+                await page.Locator(".message-rows time").First.GetAttributeAsync("title"));
+            await page.ReloadAsync();
+            await Expect(splitter).ToHaveAttributeAsync("aria-valuenow", "17");
+            await page.EvaluateAsync(
+                "() => localStorage.setItem('sbl.explorer.message-layout', JSON.stringify({ inspector: 999, grid: 'wide' }))");
+            await page.ReloadAsync();
+            await Expect(splitter).ToHaveAttributeAsync("aria-valuenow", "16");
+        });
+
+    [Fact]
+    public Task ColumnWidthsAreBoundedPersistedAndInvalidSettingsFallBack() =>
+        BrowserBroker.RunAsync(output, sqlite: false, async broker =>
+        {
+            await using var sender = broker.Client.CreateSender("orders");
+            await sender.SendMessageAsync(new("first"));
+            var page = broker.Page;
+            await page.GotoAsync("/$explorer/entities");
+            await page.GetByRole(AriaRole.Link, new() { Name = "orders" }).ClickAsync();
+            await page.GetByText("Columns and saved views").ClickAsync();
+            var width = page.GetByLabel("Width", new() { Exact = true });
+            var messageId = page.Locator(".message-rows th[data-column='Message ID']");
+            var before = (await messageId.BoundingBoxAsync())!.Width;
+            await width.PressAsync("End");
+            await Expect(width).ToHaveValueAsync("24");
+            await Expect(messageId).ToHaveAttributeAsync("data-width", "24");
+            Assert.True((await messageId.BoundingBoxAsync())!.Width > before + 20, "Column did not grow");
+            await page.ReloadAsync();
+            await Expect(messageId).ToHaveAttributeAsync("data-width", "24");
+            await page.EvaluateAsync(
+                "() => localStorage.setItem('servicebus-lite.column-widths', JSON.stringify({ 'Message ID': 999, Unknown: 10 }))");
+            await page.ReloadAsync();
+            await Expect(messageId).ToBeVisibleAsync();
+            Assert.Null(await messageId.GetAttributeAsync("data-width"));
         });
 
     [Fact]

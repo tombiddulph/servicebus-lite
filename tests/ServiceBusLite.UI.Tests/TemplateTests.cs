@@ -25,11 +25,14 @@ public sealed class TemplateTests(ITestOutputHelper output)
             bytes[^1] = 42;
             await dialog.GetByLabel("Body format").SelectOptionAsync("Base64");
             await body.FillAsync(Convert.ToBase64String(bytes));
+            await dialog.GetByRole(AriaRole.Tab, new() { Name = "Properties" }).ClickAsync();
             await Button(dialog, "Add property").ClickAsync();
             await dialog.GetByLabel("Property name").FillAsync("large");
             await dialog.GetByLabel("Property type").SelectOptionAsync("long");
             await dialog.GetByLabel("Property value").FillAsync("9007199254740993");
+            await dialog.GetByRole(AriaRole.Tab, new() { Name = "Advanced" }).ClickAsync();
             await dialog.GetByLabel("Repeat count").FillAsync("5");
+            await dialog.GetByRole(AriaRole.Tab, new() { Name = "Templates" }).ClickAsync();
             var download = await page.RunAndWaitForDownloadAsync(() => Button(dialog, "Export template").ClickAsync());
             var json = await File.ReadAllTextAsync(await download.PathAsync());
             using var parsed = JsonDocument.Parse(json);
@@ -44,6 +47,7 @@ public sealed class TemplateTests(ITestOutputHelper output)
             await Button(page.Locator("main"), "Send message").ClickAsync();
             await Expect(body).ToHaveValueAsync("");
             await body.FillAsync("retain on failure");
+            await dialog.GetByRole(AriaRole.Tab, new() { Name = "Templates" }).ClickAsync();
             var import = dialog.GetByLabel("Import template");
             await import.SetInputFilesAsync(new FilePayload
             {
@@ -74,9 +78,11 @@ public sealed class TemplateTests(ITestOutputHelper output)
             var dialog = await OpenAsync(broker.Page);
             var body = dialog.GetByLabel("Message body");
             await body.FillAsync("item-{{counter}}:{{guid}}:{{utc}}:{{2+2}}");
+            await dialog.GetByRole(AriaRole.Tab, new() { Name = "Advanced" }).ClickAsync();
             await dialog.GetByLabel("Expand placeholders").CheckAsync();
             await dialog.GetByLabel("Repeat count").FillAsync("10");
             await dialog.GetByLabel("Messages per second").FillAsync("1");
+            await dialog.GetByRole(AriaRole.Tab, new() { Name = "Preview" }).ClickAsync();
             await Button(dialog, "Preview batch").ClickAsync();
             var preview = dialog.GetByRole(AriaRole.Region, new() { Name = "Batch preview" });
             await Expect(preview).ToContainTextAsync("item-1:");
@@ -98,6 +104,7 @@ public sealed class TemplateTests(ITestOutputHelper output)
         BrowserBroker.RunAsync(output, sqlite: false, async broker =>
         {
             var dialog = await OpenAsync(broker.Page, "events");
+            await dialog.GetByRole(AriaRole.Tab, new() { Name = "Preview" }).ClickAsync();
             await Button(dialog, "Preview routing").ClickAsync();
             await Expect(dialog.GetByRole(AriaRole.Region, new() { Name = "Routing preview" })).ToBeVisibleAsync();
             await Expect(dialog.GetByLabel("Import template")).ToBeDisabledAsync();

@@ -83,6 +83,10 @@ else if (status is not null)
                 {
                     <p>@(preview.Format == "Base64" ? "Binary body shown as Base64." : "Decoded body. Review it before replaying.")</p>
                     <textarea class="captured-body" aria-label="Captured message body" readonly rows="7">@preview.Body</textarea>
+                    @if (preview.Format == "JSON")
+                    {
+                        <sbl-json @key="preview"></sbl-json>
+                    }
                 }
             }
             @if (page.Events.Count == 0)
@@ -318,6 +322,16 @@ else if (status is not null)
         if (ReadBody(selected) is not { } bytes) return;
         preview = new MessageDraft(null);
         preview.Load(bytes, null);
+        if (bytes.Length <= 16 * 1024 && preview.Format == "Text" &&
+            preview.Body.AsSpan().TrimStart() is ['{' or '[', ..])
+        {
+            try
+            {
+                using var json = JsonDocument.Parse(bytes, new() { MaxDepth = 32 });
+                preview.Format = "JSON";
+            }
+            catch (JsonException) { /* Keep the captured text as-is. */ }
+        }
         bodyExport = "data:application/json;base64," + Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(
             new { status!.BrokerInstanceId, Event = selected, BodyBase64 = bytes },
             JsonSerializerOptions.Web));

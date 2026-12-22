@@ -36,6 +36,7 @@ public sealed class EntitySettingsTests(ITestOutputHelper output)
             await panel.GetByLabel("Sort this page").SelectOptionAsync("Most active");
             await Expect(links.First).ToHaveTextAsync("test-12");
             await Link(page, "events").ClickAsync();
+            await ManageAsync(page);
             await Button(panel, "Show entity table").ClickAsync();
             await Link(page, "Open west").ClickAsync();
             await Expect(page.GetByRole(AriaRole.Heading, new() { Name = "events / west" })).ToBeVisibleAsync();
@@ -72,6 +73,7 @@ public sealed class EntitySettingsTests(ITestOutputHelper output)
             var panel = await OpenAsync(page);
             var admin = Admin(page);
             await Link(page, "orders").PressAsync("Enter");
+            await ManageAsync(page);
             await Expect(panel).ToContainTextAsync("empty on restart");
             await Button(panel, "Edit settings").PressAsync("Enter");
             var ttl = panel.GetByLabel("Default TTL");
@@ -109,6 +111,7 @@ public sealed class EntitySettingsTests(ITestOutputHelper output)
             await using var sender = broker.Client.CreateSender("orders");
             await sender.SendMessageAsync(new ServiceBusMessage("original"));
             await Link(page, "orders").ClickAsync();
+            await ManageAsync(page);
             await Button(panel, "Duplicate definition").ClickAsync();
             var name = panel.GetByLabel("Queue name");
             await name.FillAsync("orders");
@@ -119,6 +122,7 @@ public sealed class EntitySettingsTests(ITestOutputHelper output)
             await Button(panel, "Create queue").ClickAsync();
             await Link(page, "copy").ClickAsync();
             await Expect(page.GetByRole(AriaRole.Heading, new() { Name = "copy", Exact = true })).ToBeVisibleAsync();
+            await ManageAsync(page);
             Assert.Equal(3, (await admin.GetQueueAsync("copy")).Value.MaxDeliveryCount);
             await using var receiver = broker.Client.CreateReceiver("copy");
             Assert.Null(await receiver.PeekMessageAsync());
@@ -148,10 +152,12 @@ public sealed class EntitySettingsTests(ITestOutputHelper output)
             var page = broker.Page;
             var panel = await OpenAsync(page);
             await Link(page, "events").ClickAsync();
+            await ManageAsync(page);
             await Expect(panel).ToContainTextAsync("read-only");
             await Expect(Button(panel, "Create subscription")).ToHaveCountAsync(0);
             await Link(page, "west").ClickAsync();
             await Expect(page.GetByRole(AriaRole.Heading, new() { Name = "events / west" })).ToBeVisibleAsync();
+            await ManageAsync(page);
             await Expect(panel).ToContainTextAsync("Messaging is still available");
             await Expect(Button(panel, "Delete subscription")).ToHaveCountAsync(0);
             await Button(panel, "View settings").ClickAsync();
@@ -162,11 +168,13 @@ public sealed class EntitySettingsTests(ITestOutputHelper output)
             await panel.GetByLabel("Topic name").FillAsync("local");
             await Button(panel, "Create topic").ClickAsync();
             await Link(page, "local").ClickAsync();
+            await ManageAsync(page);
             await Button(panel, "Create subscription").ClickAsync();
             await panel.GetByLabel("Subscription name").FillAsync("inbox");
             await panel.GetByLabel("Maximum deliveries").FillAsync("5");
             await Button(panel, "Create subscription").ClickAsync();
             await Link(page, "inbox").ClickAsync();
+            await ManageAsync(page);
             await Expect(page.GetByRole(AriaRole.Heading, new() { Name = "local / inbox" })).ToBeVisibleAsync();
             var admin = Admin(page);
             Assert.Equal(5, (await admin.GetSubscriptionAsync("local", "inbox")).Value.MaxDeliveryCount);
@@ -176,6 +184,7 @@ public sealed class EntitySettingsTests(ITestOutputHelper output)
             await Expect(Link(page, "second")).ToBeVisibleAsync();
             Assert.Equal(5, (await admin.GetSubscriptionAsync("local", "second")).Value.MaxDeliveryCount);
             await Link(page, "local").ClickAsync();
+            await ManageAsync(page);
             await Button(panel, "Delete topic").ClickAsync();
             await Expect(panel.GetByRole(AriaRole.Listitem)).ToHaveTextAsync(["inbox", "second"]);
             await Expect(panel).ToContainTextAsync("dead-letter stores");
@@ -187,6 +196,9 @@ public sealed class EntitySettingsTests(ITestOutputHelper output)
             await Expect(Link(page, "local")).ToHaveCountAsync(0);
             Assert.False((await admin.TopicExistsAsync("local")).Value);
         });
+
+    private static Task ManageAsync(IPage page) =>
+        page.Locator("details.administration:not([open]) > summary").ClickAsync();
 
     private static async Task<ILocator> OpenAsync(IPage page)
     {

@@ -3,6 +3,32 @@ export function open(dialog, body) {
         event.preventDefault();
         dialog.querySelector(".close").click();
     });
+    // Arrow, Home and End belong to the tablist, not the page scroller.
+    dialog.querySelector(".tabs").addEventListener("keydown", event => {
+        if (["ArrowRight", "ArrowLeft", "Home", "End"].includes(event.key)) event.preventDefault();
+    });
+    // Capture so the shortcut wins over CodeMirror's own Enter handling, but never
+    // inside its search panel. The clicked buttons keep every server-side guard.
+    dialog.addEventListener("keydown", event => {
+        if (event.repeat || event.isComposing || event.keyCode === 229 || event.defaultPrevented) return;
+        if (dialog.querySelector("sbl-json")?.shadowRoot?.querySelector(".cm-search")) return;
+        if (event.ctrlKey && !event.shiftKey && !event.altKey && !event.metaKey && event.key === "Enter") {
+            const send = dialog.querySelector('button[aria-keyshortcuts="Control+Enter"]:enabled');
+            if (!send) return;
+            event.preventDefault();
+            event.stopPropagation();
+            // Focusing commits an @bind field's pending change before the click.
+            send.focus();
+            send.click();
+        } else if (event.altKey && event.shiftKey && !event.ctrlKey && !event.metaKey
+            && event.key.toLowerCase() === "f") {
+            const format = dialog.querySelector('button[aria-keyshortcuts="Alt+Shift+F"]:enabled');
+            if (!format?.getClientRects().length) return;
+            event.preventDefault();
+            event.stopPropagation();
+            format.click();
+        }
+    }, true);
     const editor = dialog.querySelector("textarea");
     function markDirty(event) {
         if (!event.target.closest("sbl-json")) dialog.dirty = true;
@@ -42,13 +68,14 @@ function text(dialog) {
 
 function measure(dialog, format = dialog.querySelector(".format").value) {
     const body = text(dialog);
-    const output = dialog.querySelector("output");
+    const output = dialog.querySelector(".body-size");
+    if (!output) return;
     try {
         const size = format === "Base64"
             ? atob(body).length : new Blob([body]).size;
-        output.value = `${size} body bytes`;
+        output.textContent = `${size} body bytes`;
     } catch {
-        output.value = "Invalid Base64";
+        output.textContent = "Invalid Base64";
     }
 }
 

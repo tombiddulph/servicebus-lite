@@ -18,15 +18,6 @@ export function attach(inspector) {
         next.click();
     });
 
-    inspector.addEventListener("input", event => {
-        const height = inspector.querySelector('input[type="range"]');
-        const expand = inspector.querySelector('input[type="checkbox"]');
-        if (event.target === expand) height.value = expand.checked ? height.max : 16;
-        else if (event.target === height) expand.checked = height.value === height.max;
-        else return;
-        inspector.querySelector('[role="tabpanel"]').style.height = `${height.value}rem`;
-    });
-
     inspector.addEventListener("click", async event => {
         if (!event.target.matches("[data-copy]")) return;
         const panel = inspector.querySelector('[role="tabpanel"]');

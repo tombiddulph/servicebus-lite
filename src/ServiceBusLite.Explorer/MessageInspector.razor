@@ -59,12 +59,12 @@
             @if (view == "Lifecycle")
             {
                 <dl>
-                    <div><dt>State</dt><dd>@summary.State</dd></div>
+                    <div><dt>State</dt><dd><span class="state-badge" data-state="@summary.State"><span class="dot" aria-hidden="true"></span>@summary.State</span></dd></div>
                     <div><dt>Delivery count</dt><dd>@summary.DeliveryCount</dd></div>
-                    <div><dt>Enqueued</dt><dd>@Utc(summary.EnqueuedAt)</dd></div>
-                    <div><dt>Expires</dt><dd>@Utc(summary.ExpiresAt)</dd></div>
-                    <div><dt>Locked until</dt><dd>@Utc(summary.LockedUntil)</dd></div>
-                    <div><dt>Scheduled for</dt><dd>@Utc(summary.ScheduledFor)</dd></div>
+                    <div><dt>Enqueued</dt><dd>@When(summary.EnqueuedAt)</dd></div>
+                    <div><dt>Expires</dt><dd>@When(summary.ExpiresAt)</dd></div>
+                    <div><dt>Locked until</dt><dd>@When(summary.LockedUntil)</dd></div>
+                    <div><dt>Scheduled for</dt><dd>@When(summary.ScheduledFor)</dd></div>
                     <div><dt>Dead-letter reason</dt><dd>@(summary.DeadLetterReason ?? "—")</dd></div>
                     <div><dt>Dead-letter description</dt><dd>@(detail.DeadLetterDescription ?? "—")</dd></div>
                 </dl>
@@ -288,8 +288,8 @@
         return document.ToString();
     }
 
-    private static string Utc(DateTimeOffset? value) =>
-        value?.UtcDateTime.ToString("O", CultureInfo.InvariantCulture) ?? "—";
+    private static string When(DateTimeOffset? value) => value is DateTimeOffset time
+        ? $"{MessageGrid.RelativeTime(time)} · {MessageGrid.ExactUtc(time)}" : "—";
 
     public void Dispose() => pending?.Cancel();
 }

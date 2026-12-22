@@ -144,12 +144,20 @@ public sealed class ActivityTests(ITestOutputHelper output)
             await receiver.CompleteMessageAsync(replay);
             await dialog.GetByRole(AriaRole.Button, new() { Name = "Close", Exact = true }).ClickAsync();
 
+            await Button("Back to results").ClickAsync();
+            await sender.SendMessageAsync(new ServiceBusMessage("""{"test":9007199254740993}""") { MessageId = "json-capture" });
+            await rows.Filter(new() { HasText = "json-capture" }).GetByRole(AriaRole.Button).ClickAsync();
+            await Button("Show captured body").ClickAsync();
+            var viewer = page.Locator(".captured-body + sbl-json .cm-content");
+            await Expect(viewer).ToHaveAttributeAsync("contenteditable", "false");
+            await Expect(viewer).ToContainTextAsync("9007199254740993");
             await Button("Stop capturing bodies").ClickAsync();
             await Button("Confirm stop capturing bodies").ClickAsync();
             await Expect(Button("Capture message bodies")).ToBeVisibleAsync();
             await Expect(page.GetByText("Not captured", new() { Exact = true })).ToBeVisibleAsync();
             await Expect(bodyLink).ToHaveCountAsync(0);
             await Expect(page.GetByLabel("Captured message body")).ToHaveCountAsync(0);
+            await Expect(viewer).ToHaveCountAsync(0);
 
             async Task<string> DownloadAsync(string link)
             {

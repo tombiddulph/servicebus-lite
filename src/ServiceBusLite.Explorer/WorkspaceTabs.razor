@@ -1,0 +1,137 @@
+@using System.Globalization
+@using Microsoft.AspNetCore.WebUtilities
+@using Microsoft.Extensions.Primitives
+@implements IDisposable
+@inject NavigationManager Navigation
+
+@if (tabs.Count > 0)
+{
+    <div class="workspace-tabs" aria-label="Open tabs" role="group">
+        @foreach (var tab in tabs)
+        {
+            var active = tab.Key == current;
+            var label = Label(tab);
+            <div class="workspace-tab" aria-current="@(active ? "page" : null)" @key="tab.Key" title="@label">
+                @if (active)
+                {
+                    <button type="button" aria-label="Switch to @label">@label</button>
+                }
+                else
+                {
+                    <a href="@tab.Href" aria-label="Switch to @label">@label</a>
+                }
+                <button type="button" aria-label="Close @label" @onclick="() => Close(tab)">&times;</button>
+            </div>
+        }
+    </div>
+}
+
+@code {
+    // shortcut: nine in-memory tabs because Alt+1..9 address them; add paging if more are needed.
+    private const int MaxTabs = 9;
+    private readonly List<Tab> tabs = [];
+    private string? current;
+
+    protected override void OnInitialized()
+    {
+        Navigation.LocationChanged += LocationChanged;
+        Remember(Navigation.Uri);
+    }
+
+    private void LocationChanged(object? sender, LocationChangedEventArgs args) =>
+        _ = InvokeAsync(() =>
+        {
+            Remember(args.Location);
+            StateHasChanged();
+        });
+
+    private void Remember(string uri)
+    {
+        var parsed = Parse(uri);
+        current = parsed?.Key;
+        if (parsed is null) return;
+        var index = tabs.FindIndex(t => t.Key == parsed.Key);
+        if (index >= 0)
+        {
+            tabs[index] = parsed;
+            return;
+        }
+        tabs.Add(parsed);
+        if (tabs.Count > MaxTabs) tabs.RemoveAt(0);
+    }
+
+    private void Close(Tab tab)
+    {
+        var index = tabs.IndexOf(tab);
+        if (index < 0) return;
+        var active = tab.Key == current;
+        tabs.RemoveAt(index);
+        if (!active) return;
+        // Closing the active tab replaces the current entry instead of growing history.
+        var next = tabs.Count == 0 ? null : tabs[Math.Min(index, tabs.Count - 1)];
+        Navigation.NavigateTo(next?.Href ?? "entities", replace: true);
+    }
+
+    private string Label(Tab tab)
+    {
+        var same = tabs.Where(t => t.BaseLabel == tab.BaseLabel).ToList();
+        return same.Count > 1 ? $"{tab.BaseLabel} ({same.IndexOf(tab) + 1})" : tab.BaseLabel;
+    }
+
+    private Tab? Parse(string uri)
+    {
+        if (!Uri.TryCreate(uri, UriKind.Absolute, out var link) ||
+            Navigation.ToBaseRelativePath(link.GetLeftPart(UriPartial.Path)).TrimEnd('/') != "entities")
+            return null;
+        var query = QueryHelpers.ParseQuery(link.Query);
+        if (new[] { "queue", "topic", "subscription", "instance", "parent" }.Any(key => !Unique(query, key)))
+            return null;
+
+        var queue = Value(query, "queue");
+        var topic = Value(query, "topic");
+        var subscription = Value(query, "subscription");
+        if (!ValidName(queue) || !ValidName(topic) || !ValidName(subscription)) return null;
+        var (entity, parent) = EntityList.ParseLink(queue, topic, subscription, Value(query, "instance"), Value(query, "parent"));
+        if (entity is null) return null;
+        var path = entity.Topic is null ? entity.Name : $"{entity.Topic} / {entity.Name}";
+        var key = EntityList.Link(entity, parent);
+        return new Tab(key, $"{entity.Kind}: {path}", key + Peek(query));
+    }
+
+    private static bool Unique(Dictionary<string, StringValues> query, string key) =>
+        !query.TryGetValue(key, out var value) || value.Count == 1;
+
+    private static string? Value(Dictionary<string, StringValues> query, string key) =>
+        query.TryGetValue(key, out var value) && value.Count == 1 ? value[0] : null;
+
+    private static bool ValidName(string? name) => name is null || name.Length is >= 1 and <= 260;
+
+    // Only the peek view state survives in a restored tab; tokens and payloads never do.
+    private static string Peek(Dictionary<string, StringValues> query)
+    {
+        var parts = new List<string>();
+        if (Choice<Subqueue>(query, "subqueue") is { } subqueue) parts.Add($"subqueue={subqueue}");
+        if (Choice<DeliveryState>(query, "state") is { } state) parts.Add($"state={state}");
+        if (Number(query, "from", 0) is { } from)
+            parts.Add("from=" + from.ToString(CultureInfo.InvariantCulture));
+        if (Number(query, "sequence", 1) is { } sequence)
+            parts.Add("sequence=" + sequence.ToString(CultureInfo.InvariantCulture));
+        return parts.Count == 0 ? "" : "&" + string.Join("&", parts);
+    }
+
+    private static string? Choice<T>(Dictionary<string, StringValues> query, string key) where T : struct, Enum
+    {
+        var value = Value(query, key);
+        return value is not null && Enum.GetNames<T>().Contains(value, StringComparer.OrdinalIgnoreCase)
+            ? Enum.Parse<T>(value, true).ToString()
+            : null;
+    }
+
+    private static long? Number(Dictionary<string, StringValues> query, string key, long minimum) =>
+        long.TryParse(Value(query, key), NumberStyles.None, CultureInfo.InvariantCulture, out var number) &&
+        number >= minimum ? number : null;
+
+    public void Dispose() => Navigation.LocationChanged -= LocationChanged;
+
+    private sealed record Tab(string Key, string BaseLabel, string Href);
+}

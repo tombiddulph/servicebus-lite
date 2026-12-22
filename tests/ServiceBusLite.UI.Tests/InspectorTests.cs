@@ -156,6 +156,19 @@ public sealed class InspectorTests(ITestOutputHelper output)
         });
 
     [Fact]
+    public Task SelectingAMessageRevealsTheInspectorAtALaptopViewport() =>
+        BrowserBroker.RunAsync(output, sqlite: false, async broker =>
+        {
+            await using var sender = broker.Client.CreateSender("orders");
+            await sender.SendMessagesAsync(Enumerable.Range(1, 12).Select(i => new ServiceBusMessage($"body-{i}")));
+            var page = broker.Page;
+            await page.SetViewportSizeAsync(1366, 768);
+            await page.GotoAsync("/$explorer/entities?queue=orders");
+            await page.GetByRole(AriaRole.Button, new() { Name = "Inspect 2", Exact = true }).ClickAsync();
+            await Expect(page.GetByRole(AriaRole.Region, new() { Name = "Message inspector" })).ToBeInViewportAsync();
+        });
+
+    [Fact]
     public Task DownloadsOriginalSubscriptionBytesFromFormattedView() =>
         BrowserBroker.RunAsync(output, sqlite: false, async broker =>
         {

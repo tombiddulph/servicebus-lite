@@ -183,7 +183,8 @@ public sealed class ManagementPerformance(ITestOutputHelper output)
                 start = Stopwatch.GetTimestamp();
                 if (cycle == 3)
                 {
-                    // Prevent both reconnection and the page unload beacon.
+                    // Chromium can still open loopback WebSockets while emulating offline mode.
+                    await viewer.RouteWebSocketAsync("**/_blazor**", socket => socket.CloseAsync());
                     await viewer.Context.SetOfflineAsync(true);
                     await viewer.EvaluateAsync("window.hub.close(4001)");
                     await modal.WaitForAsync();

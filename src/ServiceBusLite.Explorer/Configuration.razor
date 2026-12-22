@@ -1,5 +1,6 @@
 @page "/configuration"
 @using Microsoft.AspNetCore.Components.Forms
+@using System.Text
 @inject IConfigurationPreview Preview
 
 <h1>Configuration</h1>
@@ -36,6 +37,14 @@
             }
             <p><a download="Config.json" href="@download" data-enhance-nav="false">Download Config.json</a></p>
         </div>
+        @if (preview is not null)
+        {
+            <div class="config-preview">
+                <h3>Config.json preview</h3>
+                <textarea aria-label="Config.json preview" readonly spellcheck="false" rows="12">@preview</textarea>
+                <sbl-json @key="preview"></sbl-json>
+            </div>
+        }
     }
 </section>
 
@@ -73,7 +82,7 @@
     private IReadOnlyList<string> warnings = [];
     private IReadOnlyList<string>? differences;
     private int selection;
-    private string? download, exportError, error;
+    private string? download, preview, exportError, error;
     private bool reading;
 
     protected override void OnInitialized() => Refresh();
@@ -101,7 +110,7 @@
         }
     }
 
-    private void ClearDownload() => download = exportError = null;
+    private void ClearDownload() => download = preview = exportError = null;
 
     private void Export()
     {
@@ -111,6 +120,8 @@
             var result = Preview.Export(selection == -1 ? null : targets[selection]);
             warnings = result.Warnings;
             download = "data:application/json;base64," + Convert.ToBase64String(result.Json);
+            if (result.Json.Length <= 16 * 1024)
+                preview = Encoding.UTF8.GetString(result.Json);
         }
         catch (ManagementException ex)
         {

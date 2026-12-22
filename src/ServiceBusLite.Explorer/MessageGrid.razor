@@ -4,6 +4,7 @@
 @inject IManagementReader Reader
 @inject NavigationManager Navigation
 
+<div class="message-workspace" @ref="workspace">
 <section class="message-grid" aria-label="Peek messages" aria-busy="@(loading ? "true" : "false")">
     <h2>@(Entity.Kind == EntityKind.Topic ? "Scheduled publishes" : "Messages")</h2>
     <form @onsubmit="PeekAsync" @onsubmit:preventDefault>
@@ -65,6 +66,25 @@
                 <button type="button" aria-label="Delete view @view.Name" @onclick="() => DeleteAsync(view)">Delete</button>
             </div>
         }
+        <div class="grid-widths">
+            <label for="grid-width-column">Column</label>
+            <select id="grid-width-column" @bind="widthColumn" @bind:after="SyncWidth">
+                <option value="Sequence">Sequence</option>
+                @foreach (var column in AvailableColumns)
+                {
+                    <option value="@column.Name">@column.Name</option>
+                }
+            </select>
+            <label>Width
+                <input type="range" min="4" max="24" step="1" value="@widthValue" @oninput="WidthChangedAsync" />
+            </label>
+            <small>@widthValue rem</small>
+            <button type="button" @onclick="ResetWidthsAsync">Reset widths</button>
+        </div>
+        @if (widthStatus is not null)
+        {
+            <p role="alert">@widthStatus</p>
+        }
     </details>
     <p role="status">@status</p>
     @if (page is { Items.Count: > 0 })
@@ -79,33 +99,48 @@
             <table>
                 <thead>
                     <tr>
-                        <th>Sequence</th>
+                        <th data-column="Sequence" data-width="@ColumnWidth("Sequence")">Sequence</th>
                         @foreach (var column in visible)
                         {
-                            <th>@column.Name</th>
+                            <th data-column="@column.Name" data-width="@ColumnWidth(column.Name)">@column.Name</th>
                         }
                         @foreach (var name in properties)
                         {
-                            <th>Property: @name</th>
+                            <th data-column="Property: @name">Property: @name</th>
                         }
                     </tr>
                 </thead>
                 <tbody>
                     @foreach (var row in page.Items)
                     {
-                        <tr @key="row.Key">
-                            <td>
+                        <tr @key="row.Key" data-message-id="@row.MessageId">
+                            <td data-width="@ColumnWidth("Sequence")">
                                 <button type="button" aria-label="Inspect @row.Key.SequenceNumber"
                                         aria-pressed="@(selected?.Key == row.Key ? "true" : "false")"
                                         @onclick="() => Inspect(row)">@row.Key.SequenceNumber</button>
                             </td>
                             @foreach (var column in visible)
                             {
-                                <td>@column.Value(row)</td>
+                                var value = column.Value(row);
+                                <td data-column="@column.Name" data-width="@ColumnWidth(column.Name)">
+                                    @if (column.Name == "State")
+                                    {
+                                        <span class="state-badge" data-state="@row.State"><span class="dot" aria-hidden="true"></span>@row.State</span>
+                                    }
+                                    else if (value is DateTimeOffset timestamp)
+                                    {
+                                        <time datetime="@timestamp.UtcDateTime.ToString("O", CultureInfo.InvariantCulture)"
+                                              title="@ExactUtc(timestamp)">@RelativeTime(timestamp)</time>
+                                    }
+                                    else
+                                    {
+                                        @value
+                                    }
+                                </td>
                             }
                             @foreach (var name in properties)
                             {
-                                <td>@propertyValues.GetValueOrDefault((row.Key, name), "Unavailable")</td>
+                                <td data-column="Property: @name">@propertyValues.GetValueOrDefault((row.Key, name), "Unavailable")</td>
                             }
                         </tr>
                     }
@@ -126,11 +161,15 @@
 </section>
 @if (selected is not null)
 {
-    <div @ref="inspector" tabindex="-1" @key="selected.Key">
+    <div class="grid-splitter" role="separator" tabindex="0" aria-orientation="horizontal"
+         aria-label="Inspector height" aria-controls="message-inspector-pane"
+         aria-valuemin="8" aria-valuemax="40" aria-valuenow="16" aria-valuetext="16 rem"></div>
+    <div class="inspector-pane" id="message-inspector-pane" @ref="inspector" tabindex="-1" @key="selected.Key">
         @SelectionActions?.Invoke(selected)
         <MessageInspector Selection="selected.Key" Snapshot="selected" />
     </div>
 }
+</div>
 
 @code {
     [Parameter, EditorRequired] public required EntityId Entity { get; set; }

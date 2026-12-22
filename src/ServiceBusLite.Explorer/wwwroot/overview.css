@@ -6,12 +6,31 @@
 .count-meta { display: flex; flex-wrap: wrap; align-items: baseline; gap: .5rem 1rem; }
 .broker-details, .backlog-paging { margin-top: 1rem; }
 .broker-details summary { cursor: pointer; }
-.attention { border-left: .35rem solid #ad5300; }
+.attention { border-left: .35rem solid var(--warning-ink, #ad5300); }
 .attention a { display: inline-block; margin: .5rem 1rem 0 0; }
 .backlog { overflow-x: auto; }
 .backlog table { width: 100%; border-spacing: 0; font-variant-numeric: tabular-nums; }
-.backlog th, .backlog td { padding: .55rem; border-bottom: 1px solid #dae2ea; text-align: center; }
+.backlog th, .backlog td { padding: .5rem .55rem; border-bottom: 1px solid var(--border, #dae2ea); text-align: center; }
 .backlog th:first-child { min-width: 10rem; text-align: left; }
-.backlog thead, .backlog tfoot { background: #7c9cbb1c; font-weight: 600; }
+.backlog thead { background: var(--canvas, #f7f8fa); color: var(--ink-muted, #5a6672); font-size: .75rem; font-weight: 500; }
+.backlog thead th { position: sticky; top: 0; z-index: 1; background: var(--canvas, #f7f8fa); }
+.backlog tfoot { background: var(--canvas, #f7f8fa); font-weight: 600; }
+.backlog tbody tr:hover { background: var(--highlight, #e8effc); }
 .backlog small { display: block; margin: 0; font-weight: 400; }
 .backlog td a { display: inline-block; min-width: 2rem; padding-block: .25rem; }
+
+.config-preview { margin-top: var(--space-3, .75rem); }
+.config-preview h3 { margin: 0 0 var(--space-2, .5rem); font-size: .9375rem; }
+.config-preview textarea { box-sizing: border-box; width: 100%; font: .8125rem/1.5 var(--font-mono, monospace); resize: vertical; }
+.config-preview sbl-json[ready], .captured-body + sbl-json[ready] { height: clamp(10rem, 30vh, 24rem); }
+
+.sdk-examples pre {
+    margin: 0 0 var(--space-3, .75rem);
+    padding: var(--space-2, .5rem) var(--space-3, .75rem);
+    overflow-x: auto;
+    background: var(--canvas, #f7f8fa);
+    border: 1px solid var(--border, #dae2ea);
+    border-radius: var(--radius, .375rem);
+    font: .8125rem/1.5 var(--font-mono, monospace);
+}
+.sdk-examples pre:last-child { margin-bottom: 0; }

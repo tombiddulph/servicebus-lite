@@ -1,7 +1,6 @@
-.activity-actions { display: flex; align-items: end; flex-wrap: wrap; gap: .75rem; margin-block: 1rem; }
-.activity-actions > button[aria-pressed="false"] { color: #075da5; background: white; box-shadow: inset 0 0 0 1px; }
-.activity .message-rows { margin-block: 1rem; }
+.activity-actions { display: flex; align-items: end; flex-wrap: wrap; gap: .5rem; margin-block: var(--space-3); }
+.activity-actions > button[aria-pressed="true"] { background: var(--highlight); border-color: var(--link); }
+.activity .message-rows { margin-block: var(--space-3); }
 .activity .message-rows small { display: block; margin: 0; }
 .activity .message-rows td:first-child { min-width: 7rem; }
-.activity dl { font-size: .9rem; }
-.activity .captured-body { width: 100%; box-sizing: border-box; resize: vertical; padding: .75rem; font: .95rem/1.5 monospace; color: inherit; background: var(--canvas); }
+.activity .captured-body { width: 100%; resize: vertical; font: .8125rem/1.5 var(--font-mono); }

@@ -1,27 +1,128 @@
-.composer { margin: 0 0 0 auto; box-sizing: border-box; width: min(100%, 36rem); height: 100%; max-width: 100%; max-height: 100%; border-radius: 0; }
-.composer .heading { padding-bottom: .75rem; border-bottom: 1px solid #dae2ea; }
-.composer fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
-.composer .fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(13rem, 100%), 1fr)); gap: .75rem; margin-block: .75rem; align-items: end; }
-.composer label { display: grid; min-width: 0; font-size: .9rem; gap: .25rem; }
+.composer {
+    display: flex;
+    flex-direction: column;
+    margin: 0 0 0 auto;
+    box-sizing: border-box;
+    width: min(100%, 44rem);
+    height: 100%;
+    max-width: 100%;
+    max-height: 100%;
+    padding: 0;
+    border-radius: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+}
+.composer .heading {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3);
+    padding: var(--space-3) var(--space-4);
+    border-bottom: 1px solid var(--border);
+}
+.composer .heading h2 { margin: 0; }
+.composer .notice { margin: var(--space-3) var(--space-4) 0; color: var(--ink-muted); }
+.composer .tabs {
+    display: flex;
+    flex: none;
+    gap: 1px;
+    padding: 0 var(--space-4);
+    overflow-x: auto;
+    background: var(--panel-muted);
+    border-bottom: 1px solid var(--border);
+    scrollbar-width: thin;
+}
+.composer .tabs [role="tab"] {
+    flex: none;
+    min-height: var(--control-sm);
+    padding: var(--space-1) var(--space-3);
+    color: var(--ink-muted);
+    background: transparent;
+    border: 0;
+    border-bottom: 2px solid transparent;
+    border-radius: 0;
+    white-space: nowrap;
+}
+.composer .tabs [role="tab"]:hover { color: var(--ink); background: var(--button-hover); }
+.composer .tabs [role="tab"][aria-selected="true"] {
+    color: var(--ink);
+    background: var(--panel);
+    border-bottom-color: var(--primary);
+    box-shadow: inset 0 2px var(--primary);
+    font-weight: 600;
+}
+.composer .panels { flex: 1 0 auto; }
+.composer fieldset {
+    min-width: 0;
+    margin: 0;
+    padding: 0 var(--space-4);
+    border: 0;
+}
+.composer [role="tabpanel"] { padding-block: var(--space-3) var(--space-4); }
+.composer [role="tabpanel"]:focus-visible { outline-offset: -2px; }
+.composer .fields {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(13rem, 100%), 1fr));
+    gap: var(--space-3);
+    margin-block: var(--space-3);
+    align-items: end;
+}
+.composer label { display: grid; min-width: 0; font-size: .9rem; gap: var(--space-1); }
 .composer label[hidden] { display: none; }
 .composer input, .composer select, .composer textarea { min-width: 0; }
 .composer input[type=file] { padding: .375rem; border: 1px solid var(--border-strong); border-radius: var(--radius); }
-.composer .body-tools { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin-bottom: .5rem; }
+.composer .body-tools {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+    align-items: center;
+    margin-bottom: var(--space-2);
+}
 .composer .body-tools label { margin-right: auto; }
 .composer textarea { width: 100%; font: .875rem/1.5 var(--font-mono); resize: vertical; }
+.composer textarea, .composer sbl-json[ready] { height: max(12rem, 100dvh - 26rem); }
 textarea:has(+ sbl-json[ready]) { display: none; }
 sbl-json[ready] { display: block; height: 100%; min-width: 0; }
-.composer sbl-json[ready] { display: grid; grid-template-rows: minmax(0, 1fr) auto; gap: .25rem; height: clamp(12rem, 32vh, 32rem); min-height: 10rem; resize: vertical; overflow: hidden; }
-.composer output { margin-right: .75rem; }
-.composer .property { border-left: 3px solid #ced9e3; padding-left: .75rem; }
-.composer .actions { padding-block: .75rem; background: white; border-top: 1px solid #dae2ea; }
+.composer sbl-json[ready] {
+    display: grid;
+    grid-template-rows: minmax(0, 1fr) auto;
+    gap: var(--space-1);
+    min-height: 10rem;
+    resize: vertical;
+    overflow: hidden;
+}
+.composer .hint { margin-block: var(--space-2) 0; }
+.composer .property { border-left: 3px solid var(--border-strong); padding-left: var(--space-3); }
+.composer .actions {
+    z-index: 1;
+    padding: var(--space-3) var(--space-4);
+    background: var(--panel);
+    border-top: 1px solid var(--border);
+}
+.composer .action-info p { margin: 0 0 var(--space-2); }
+.composer .action-buttons {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+    align-items: center;
+}
+.composer .body-size {
+    margin-right: auto;
+    color: var(--ink-muted);
+    font-variant-numeric: tabular-nums;
+}
+.composer [role="alert"] { color: var(--danger-text); }
+.composer button:disabled { cursor: default; }
+.composer .substitute { display: flex; align-items: center; padding-block: var(--space-2); }
+.composer pre {
+    max-height: 12rem;
+    overflow: auto;
+    white-space: pre-wrap;
+    background: var(--canvas);
+    padding: var(--space-3);
+}
+.composer [role="tabpanel"] > h2 { margin: var(--space-4) 0 var(--space-2); }
 @media (min-height: 30rem) {
     .composer { scroll-padding-bottom: 10rem; }
-    .composer .actions { position: sticky; bottom: -1rem; }
+    .composer .actions { position: sticky; bottom: 0; }
 }
-.composer .actions p { margin: 0 0 .5rem; }
-.composer [role="alert"] { color: #95220e; }
-.composer button:disabled { cursor: default; }
-.composer .substitute { display: flex; align-items: center; padding-block: .5rem; }
-.composer pre { max-height: 12rem; overflow: auto; white-space: pre-wrap; background: var(--canvas); padding: .75rem; }
-.composer fieldset > h2 { margin: 1rem 0 .5rem; }

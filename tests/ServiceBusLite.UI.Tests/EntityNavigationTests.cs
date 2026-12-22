@@ -96,6 +96,7 @@ public sealed class EntityNavigationTests(ITestOutputHelper output)
             await page.GotoAsync("/$explorer/");
             await Expect(page.GetByRole(AriaRole.Button, new() { Name = "Skip to content" })).ToBeEnabledAsync();
             await page.GetByRole(AriaRole.Link, new() { Name = "Entities", Exact = true }).PressAsync("Enter");
+            await Expect(page.GetByRole(AriaRole.Heading, new() { Name = "Entities", Exact = true })).ToBeVisibleAsync();
             var search = page.GetByRole(AriaRole.Searchbox);
             await search.FillAsync("EVEN");
             await Expect(page.GetByRole(AriaRole.Link, new() { Name = "orders" })).ToHaveCountAsync(0);

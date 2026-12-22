@@ -1,29 +1,21 @@
 @page "/entities"
+@using Microsoft.AspNetCore.Components.Sections
 @inject IManagementReader Reader
 @inject NavigationManager Navigation
 @inject IServiceProvider Services
 
-<div class="heading">
-    <h1>Entities</h1>
-    <label><input type="checkbox" id="entity-auto-refresh" /> Refresh lists and counts every 15 seconds</label>
-    <button id="refresh-entities" @onclick="RefreshAsync">Refresh entities</button>
-</div>
+<SectionContent SectionName="entity-directory">
+    <EntityDirectory Selected="target" Topic="@(counts is not null ? topicId : null)" Revision="revision" Refresh="RefreshAsync" />
+</SectionContent>
+<h1 class="@(target is null ? null : "visually-hidden")">Entities</h1>
 @if (Services.GetService(typeof(IEntityManager)) is not null)
 {
-    <EntitySettingsPanel Selected="target" Changed="RefreshAsync" @key="target" />
+    <details class="administration" @key="target" open="@(target is null)">
+        <summary>Manage entities</summary>
+        <EntitySettingsPanel Selected="target" Changed="RefreshAsync" />
+    </details>
 }
 <div class="browser">
-    <div class="directory">
-        <label>Find an entity
-            <input type="search" @bind="search" @bind:event="oninput" maxlength="260" />
-        </label>
-        <EntityList Query="new(EntityKind.Queue, Search: search, Limit: 20)" Selected="target" Revision="revision" />
-        <EntityList Query="new(EntityKind.Topic, Search: search, Limit: 20)" Selected="target" Revision="revision" />
-        @if (topicId is not null && counts is not null)
-        {
-            <EntityList Query="new(EntityKind.Subscription, topicId, search, Limit: 20)" Selected="target" Revision="revision" />
-        }
-    </div>
     <div class="entity-view">
         @if (error is not null)
         {
@@ -46,7 +38,8 @@
                     <h2>@(target.Topic is null ? target.Name : $"{target.Topic} / {target.Name}")</h2>
                     @if (Reader is IMessageSender && target.Kind != EntityKind.Subscription)
                     {
-                        <button class="primary" data-workspace-command @onclick="() => OpenComposer(null)">Send message</button>
+                        <button class="primary" data-workspace-command aria-keyshortcuts="Control+Enter" title="Send message (Ctrl+Enter)"
+                                @onclick="() => OpenComposer(null)"><Glyph Name="plus" />Send message</button>
                     }
                     @if (target.Kind != EntityKind.Topic && Reader is IManagementReceiver)
                     {
@@ -80,7 +73,7 @@
                     @if (Reader is IMessageSender)
                     {
                         <div class="message-actions">
-                            <button @onclick="() => CopyAsync(row.Key)">Send a copy</button>
+                            <button data-send-copy @onclick="() => CopyAsync(row.Key)">Send a copy</button>
                             @if (Reader is IRedrive && row.State == DeliveryState.Active && row.Key.Subqueue == Subqueue.DeadLetter)
                             {
                                 <button @onclick="() => CopyAsync(row.Key, move: true)">Resubmit or move</button>
@@ -115,7 +108,6 @@
     [SupplyParameterFromQuery] private string? Parent { get; set; }
     [SupplyParameterFromQuery] private string? Compose { get; set; }
 
-    private string search = "";
     private int revision;
     private EntityId? topicId;
     private EntityId? target;
@@ -136,8 +128,6 @@
         current = route;
         CloseComposer();
         notice = null;
-        if (Topic is not null && Topic != topicId?.Name)
-            search = "";
         error = null;
         counts = null;
         target = topicId = null;
@@ -148,18 +138,7 @@
             await ResolveDashboardLinkAsync();
             return;
         }
-        if (Guid.TryParse(Instance, out var id))
-        {
-            if (Queue is not null && Topic is null && Subscription is null)
-                target = new(EntityKind.Queue, Queue, id);
-            else if (Topic is not null && Queue is null && Subscription is null)
-                target = topicId = new(EntityKind.Topic, Topic, id);
-            else if (Topic is not null && Queue is null && Subscription is not null && Guid.TryParse(Parent, out var parentId))
-            {
-                topicId = new(EntityKind.Topic, Topic, parentId);
-                target = new(EntityKind.Subscription, Subscription, id, Topic);
-            }
-        }
+        (target, topicId) = EntityList.ParseLink(Queue, Topic, Subscription, Instance, Parent);
         if (target is null)
         {
             error = "Invalid entity link.";

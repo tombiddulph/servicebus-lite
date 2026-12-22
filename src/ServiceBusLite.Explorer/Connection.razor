@@ -7,19 +7,21 @@
 }
 <h1>Connection</h1>
 <p>These SDK examples use development placeholders. Keep real credentials out of the local broker.</p>
-<section>
+<section class="sdk-examples">
     <h2>HTTP administration</h2>
     <p>Explorer connects to <code>@(admin.Scheme)://@admin.Authority</code>. For the administration SDK, use:</p>
-    <code>Endpoint=sb://@(admin.Host):@admin.Port;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;</code>
+    <pre><code>Endpoint=sb://@(admin.Host):@admin.Port;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;</code></pre>
+    <button type="button" data-copy-connection>Copy HTTP connection string</button>
     <p><a href="/health" data-enhance-nav="false">Check broker readiness (JSON)</a></p>
 </section>
-<section>
+<section class="sdk-examples">
     <h2>Messaging over AMQP</h2>
     @if (port is null)
     {
         <p>Replace the default port below with the AMQP host port shown in Docker or Aspire.</p>
     }
-    <code>Endpoint=sb://127.0.0.1:@(port ?? 5672);SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;</code>
+    <pre><code>Endpoint=sb://127.0.0.1:@(port ?? 5672);SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;</code></pre>
+    <button type="button" data-copy-connection>Copy AMQP connection string</button>
 </section>
 
 @code {

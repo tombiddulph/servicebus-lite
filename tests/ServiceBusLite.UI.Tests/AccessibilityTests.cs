@@ -36,6 +36,9 @@ public sealed class AccessibilityTests(ITestOutputHelper output)
             var composer = page.GetByRole(AriaRole.Dialog, new() { Name = "Message composer" });
             await Expect(composer.GetByLabel("Message body")).ToBeFocusedAsync();
             await keys.TypeAsync("keyboard order");
+            await TabToAsync(composer.GetByRole(AriaRole.Tab, new() { Name = "Body" }), backwards: true);
+            await keys.PressAsync("ArrowRight");
+            await Expect(composer.GetByRole(AriaRole.Tab, new() { Name = "Properties" })).ToBeFocusedAsync();
             await TabToAsync(composer.GetByLabel("Subject"));
             await keys.TypeAsync("order-143");
             await EnterAsync(Button(page, "Send"));
@@ -213,7 +216,7 @@ public sealed class AccessibilityTests(ITestOutputHelper output)
             await using var sender = broker.Client.CreateSender("orders");
             await sender.SendMessageAsync(new("update"));
             await page.Keyboard.PressAsync("Control+k");
-            await Expect(page.GetByRole(AriaRole.Searchbox)).ToBeFocusedAsync();
+            await Expect(page.GetByRole(AriaRole.Searchbox, new() { Name = "Find commands or entities" })).ToBeFocusedAsync();
             await page.Keyboard.TypeAsync("Refresh overview");
             await page.Keyboard.PressAsync("Enter");
             var count = page.GetByRole(AriaRole.Link, new() { Name = "1 active in orders" });

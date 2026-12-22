@@ -49,13 +49,17 @@ public sealed class MessageWorkflowTests(ITestOutputHelper output)
             await InteractiveAsync(page);
             await Button(page, "Send message").ClickAsync();
             var dialog = page.GetByRole(AriaRole.Dialog, new() { Name = "Message composer" });
+            await dialog.GetByRole(AriaRole.Tab, new() { Name = "Properties" }).ClickAsync();
             await Button(page, "Add property").ClickAsync();
             await dialog.GetByLabel("Property name").FillAsync("region");
             await dialog.GetByLabel("Property value").FillAsync("east");
+            await dialog.GetByRole(AriaRole.Tab, new() { Name = "Preview" }).ClickAsync();
             await Button(page, "Preview routing").ClickAsync();
             await Expect(dialog.GetByText("west · Copies: 0")).ToBeVisibleAsync();
             await Button(page, "Edit draft").ClickAsync();
+            await dialog.GetByRole(AriaRole.Tab, new() { Name = "Properties" }).ClickAsync();
             await dialog.GetByLabel("Property value").FillAsync("west");
+            await dialog.GetByRole(AriaRole.Tab, new() { Name = "Preview" }).ClickAsync();
             await Button(page, "Preview routing").ClickAsync();
             await dialog.GetByText("west · Copies: 1").ClickAsync();
             await Expect(dialog.GetByText("routed: absent → string yes")).ToBeVisibleAsync();
@@ -190,6 +194,7 @@ public sealed class MessageWorkflowTests(ITestOutputHelper output)
         await Expect(editor).ToHaveTextAsync("""{"Id":102,"Quantity":0}""");
         await editor.PressAsync("Control+a");
         await page.Keyboard.InsertTextAsync("""{"Id":102,"Quantity":2}""");
+        await dialog.GetByRole(AriaRole.Tab, new() { Name = "Advanced" }).ClickAsync();
         await dialog.GetByLabel("ID policy").SelectOptionAsync(new SelectOptionValue { Label = "Use the same ID for all sends" });
         await dialog.GetByLabel("Message ID", new() { Exact = true }).FillAsync("order-102-fixed");
         await Button(page, "Send").ClickAsync();

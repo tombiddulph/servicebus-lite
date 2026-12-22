@@ -36,20 +36,24 @@ public sealed class ComposerTests(ITestOutputHelper output)
             await editor.PressAsync("Control+a");
             await page.Keyboard.InsertTextAsync("""{"order":1}""");
             await dialog.GetByRole(AriaRole.Button, new() { Name = "Format JSON" }).ClickAsync();
+            await Expect(dialog.GetByRole(AriaRole.Button, new() { Name = "Format JSON" }))
+                .ToHaveAttributeAsync("aria-keyshortcuts", "Alt+Shift+F");
             await Expect(body).ToHaveValueAsync("{\n  \"order\": 1\n}");
             var gutter = dialog.Locator(".cm-lineNumbers");
             await Expect(gutter).ToBeVisibleAsync();
             var numbers = (await gutter.BoundingBoxAsync())!;
             var code = (await editor.BoundingBoxAsync())!;
             Assert.True(numbers.X + numbers.Width <= code.X && numbers.Y + numbers.Height > code.Y);
-            await editor.PressAsync("Tab");
-            await Expect(dialog.GetByLabel("Content type")).ToBeFocusedAsync();
+            await SelectTabAsync(dialog, "Properties");
             await dialog.GetByLabel("Reply to").FillAsync("replies");
+            await SelectTabAsync(dialog, "Advanced");
             await dialog.GetByLabel("TTL").FillAsync("60");
+            await SelectTabAsync(dialog, "Properties");
             await dialog.GetByRole(AriaRole.Button, new() { Name = "Add property" }).ClickAsync();
             await dialog.GetByLabel("Property name").FillAsync("order");
             await dialog.GetByLabel("Property type").SelectOptionAsync("long");
             await dialog.GetByLabel("Property value").FillAsync("9007199254740993");
+            await SelectTabAsync(dialog, "Advanced");
             await dialog.GetByLabel("Repeat count").FillAsync("2");
             await Expect(dialog.GetByText("Count: 2")).ToBeVisibleAsync();
             await Send(dialog).EvaluateAsync("button => { button.click(); button.click(); }");
@@ -96,7 +100,9 @@ public sealed class ComposerTests(ITestOutputHelper output)
             await Expect(editor).ToHaveTextAsync(compact);
             await upload.SetInputFilesAsync(file);
             await Expect(editor.Locator(".cm-line")).ToHaveCountAsync(4);
+            await SelectTabAsync(dialog, "Preview");
             await dialog.GetByText("Preview batch", new() { Exact = true }).ClickAsync();
+            await Expect(dialog.GetByRole(AriaRole.Region, new() { Name = "Batch preview" })).ToBeVisibleAsync();
             await Expect(dialog.Locator("sbl-json[inert]")).ToHaveCountAsync(1);
             await Send(dialog).ClickAsync();
             await Expect(dialog.GetByText("Sent 1 of 1.")).ToBeVisibleAsync();
@@ -137,6 +143,7 @@ public sealed class ComposerTests(ITestOutputHelper output)
                 Buffer = bytes
             });
             await Expect(dialog.GetByText($"{bytes.Length} body bytes")).ToBeVisibleAsync();
+            await SelectTabAsync(dialog, "Properties");
             await dialog.GetByLabel("Subject").FillAsync(new string('s', 1024));
             await Send(dialog).ClickAsync();
             await Expect(dialog.GetByRole(AriaRole.Alert)).ToContainTextAsync("256 KiB");
@@ -175,6 +182,7 @@ public sealed class ComposerTests(ITestOutputHelper output)
             await Expect(dialog.GetByLabel("Message body")).ToHaveValueAsync("original");
             await Expect(dialog.GetByLabel("Property name")).ToHaveCountAsync(0);
             await dialog.GetByLabel("Message body").FillAsync("edited");
+            await SelectTabAsync(dialog, "Properties");
             await dialog.GetByRole(AriaRole.Button, new() { Name = "Add property" }).ClickAsync();
             await dialog.GetByLabel("Property name").FillAsync("region");
             await dialog.GetByLabel("Property value").FillAsync("west");
@@ -201,6 +209,7 @@ public sealed class ComposerTests(ITestOutputHelper output)
             await using var admin = await QueueAdministrationServer.StartAsync(reader: sender);
             await OpenAsync(broker.Page, admin.Endpoint.AbsoluteUri.TrimEnd('/'));
             var dialog = Composer(broker.Page);
+            await SelectTabAsync(dialog, "Advanced");
             await dialog.GetByLabel("ID policy").SelectOptionAsync("true");
             await dialog.GetByLabel("Message ID").FillAsync("same");
             await dialog.GetByLabel("Repeat count").FillAsync("3");
@@ -210,6 +219,7 @@ public sealed class ComposerTests(ITestOutputHelper output)
             await Expect(dialog.GetByText("Scheduled 1 of 3")).ToBeVisibleAsync();
             await Expect(Send(dialog)).ToHaveCountAsync(0);
             await dialog.GetByRole(AriaRole.Button, new() { Name = "Edit draft" }).ClickAsync();
+            await SelectTabAsync(dialog, "Advanced");
             await Expect(dialog.GetByLabel("Message ID")).ToHaveValueAsync("same");
             Assert.Equal(2, sender.Requests.Count);
             Assert.All(sender.Requests, request =>
@@ -219,6 +229,113 @@ public sealed class ComposerTests(ITestOutputHelper output)
                 Assert.True(request.Body.IsEmpty);
             });
         });
+
+    [Fact]
+    public Task ValidationSelectsTheTabThatOwnsTheField() =>
+        BrowserBroker.RunAsync(output, sqlite: false, async broker =>
+        {
+            await OpenAsync(broker.Page);
+            var dialog = Composer(broker.Page);
+            var advanced = dialog.GetByRole(AriaRole.Tab, new() { Name = "Advanced", Exact = true });
+            var properties = dialog.GetByRole(AriaRole.Tab, new() { Name = "Properties", Exact = true });
+            await advanced.ClickAsync();
+            await dialog.GetByLabel("TTL").FillAsync("0");
+            await Send(dialog).ClickAsync();
+            await Expect(dialog.GetByRole(AriaRole.Alert)).ToContainTextAsync("TTL must be positive");
+            await Expect(advanced).ToHaveAttributeAsync("aria-selected", "true");
+            await Expect(advanced).ToBeFocusedAsync();
+            await dialog.GetByLabel("TTL").FillAsync("1");
+            await properties.ClickAsync();
+            await dialog.GetByRole(AriaRole.Button, new() { Name = "Add property" }).ClickAsync();
+            await Send(dialog).ClickAsync();
+            await Expect(dialog.GetByRole(AriaRole.Alert)).ToContainTextAsync("unique, non-blank name");
+            await Expect(properties).ToHaveAttributeAsync("aria-selected", "true");
+            await Expect(properties).ToBeFocusedAsync();
+        });
+
+    [Fact]
+    public Task ShortcutsDriveOnlyTheVisibleSendAndFormatActions() =>
+        BrowserBroker.RunAsync(output, sqlite: false, async broker =>
+        {
+            var page = broker.Page;
+            await OpenAsync(page);
+            var dialog = Composer(page);
+            var body = dialog.GetByLabel("Message body");
+            await body.FillAsync("shortcut");
+            await body.PressAsync("Control+Enter");
+            await Expect(dialog.GetByText("Sent 1 of 1.")).ToBeVisibleAsync();
+            await using var receiver = broker.Client.CreateReceiver("orders");
+            Assert.Equal("shortcut", Assert.Single(await receiver.PeekMessagesAsync(10)).Body.ToString());
+            await dialog.GetByRole(AriaRole.Button, new() { Name = "Edit draft" }).ClickAsync();
+
+            await dialog.GetByLabel("Body format").SelectOptionAsync("JSON");
+            var editor = dialog.GetByRole(AriaRole.Textbox, new() { Name = "JSON body" });
+            await editor.PressAsync("Control+a");
+            await page.Keyboard.InsertTextAsync("""{"a":1}""");
+            await editor.PressAsync("Alt+Shift+F");
+            await Expect(body).ToHaveValueAsync("{\n  \"a\": 1\n}");
+
+            await editor.PressAsync("Control+f");
+            await Expect(dialog.GetByLabel("Replace", new() { Exact = true })).ToBeVisibleAsync();
+            await page.Keyboard.PressAsync("Control+Enter");
+            await Expect(dialog.GetByText("Sent 1 of 1.")).ToHaveCountAsync(0);
+            await page.Keyboard.PressAsync("Escape");
+
+            await SelectTabAsync(dialog, "Preview");
+            await dialog.GetByRole(AriaRole.Button, new() { Name = "Preview batch", Exact = true }).ClickAsync();
+            await Expect(dialog.GetByRole(AriaRole.Region, new() { Name = "Batch preview" })).ToBeVisibleAsync();
+            await page.Keyboard.PressAsync("Control+Enter");
+            Assert.Single(await receiver.PeekMessagesAsync(10, fromSequenceNumber: 0));
+        });
+
+    [Fact]
+    public Task TabsStartOnBodySupportArrowKeysAndKeepDraftAcrossSwitches() =>
+        BrowserBroker.RunAsync(output, sqlite: false, async broker =>
+        {
+            await OpenAsync(broker.Page);
+            var dialog = Composer(broker.Page);
+            var tabs = dialog.GetByRole(AriaRole.Tablist, new() { Name = "Composer sections" });
+            await Expect(tabs).ToBeVisibleAsync();
+            var bodyTab = dialog.GetByRole(AriaRole.Tab, new() { Name = "Body", Exact = true });
+            var propertiesTab = dialog.GetByRole(AriaRole.Tab, new() { Name = "Properties", Exact = true });
+            var advancedTab = dialog.GetByRole(AriaRole.Tab, new() { Name = "Advanced", Exact = true });
+            var previewTab = dialog.GetByRole(AriaRole.Tab, new() { Name = "Preview", Exact = true });
+            await Expect(bodyTab).ToHaveAttributeAsync("aria-selected", "true");
+            await Expect(Panel(dialog, "Body")).ToBeVisibleAsync();
+            await Expect(Panel(dialog, "Properties")).ToBeHiddenAsync();
+            await Expect(Send(dialog)).ToHaveAttributeAsync("aria-keyshortcuts", "Control+Enter");
+
+            await bodyTab.FocusAsync();
+            await bodyTab.PressAsync("ArrowRight");
+            await Expect(propertiesTab).ToBeFocusedAsync();
+            await Expect(propertiesTab).ToHaveAttributeAsync("aria-selected", "true");
+            await Expect(Panel(dialog, "Properties")).ToBeVisibleAsync();
+            await Expect(Panel(dialog, "Body")).ToBeHiddenAsync();
+            await propertiesTab.PressAsync("ArrowRight");
+            await Expect(advancedTab).ToBeFocusedAsync();
+            await advancedTab.PressAsync("End");
+            await Expect(previewTab).ToBeFocusedAsync();
+            await previewTab.PressAsync("Home");
+            await Expect(bodyTab).ToBeFocusedAsync();
+
+            var body = dialog.GetByLabel("Message body");
+            await body.FillAsync("hello");
+            await Expect(dialog.GetByText("5 body bytes")).ToBeVisibleAsync();
+            await propertiesTab.ClickAsync();
+            await bodyTab.ClickAsync();
+            await Expect(body).ToHaveValueAsync("hello");
+
+            await previewTab.ClickAsync();
+            await dialog.GetByRole(AriaRole.Button, new() { Name = "Preview batch", Exact = true }).ClickAsync();
+            await Expect(dialog.GetByRole(AriaRole.Region, new() { Name = "Batch preview" })).ToBeVisibleAsync();
+            await Expect(previewTab).ToHaveAttributeAsync("aria-selected", "true");
+        });
+
+    private static async Task SelectTabAsync(ILocator dialog, string name) =>
+        await dialog.GetByRole(AriaRole.Tab, new() { Name = name, Exact = true }).ClickAsync();
+
+    private static ILocator Panel(ILocator dialog, string name) =>
+        dialog.GetByRole(AriaRole.Tabpanel, new() { Name = name, IncludeHidden = true });
 
     private static async Task OpenAsync(IPage page, string origin = "")
     {

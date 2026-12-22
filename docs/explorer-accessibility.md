@@ -72,9 +72,12 @@ headers. Record the focused element and words spoken for each failure.
   send a message from another client. Wait through two 30-second updates.
   The link keeps focus. Read the active count with its queue name. Listen for
   repeated timestamps, counts or interruptions while reading another section.
-- [ ] Open **Entities**, tab to **Find an entity**, then use Down/Up to move
+- [ ] Open **Entities**, use **/** to focus **Find an entity**, then use Down/Up to move
   between directory links. Enter opens `orders`; check the current link and
   heading. Use browser Back and Forward and verify the same queue returns.
+- [ ] Open a second entity and use **Alt+1**, **Alt+2** and **Alt+W**. Check the
+  active tab, restored selection and focus. Press **Shift+F10** on a sequence
+  and dismiss the actions with Escape. Try both splitters with arrow keys.
 - [ ] Enable list refresh. Select **Inspect 1** on a fresh queue with one
   message. Check the pressed state, sequence, delivery state and table headers.
   Change counts externally. The next refresh must preserve focus and selection.
@@ -82,6 +85,8 @@ headers. Record the focused element and words spoken for each failure.
   Verify the selected tab and named panel agree. Adjust **Pane height** with
   arrows and check the value and visible panel size.
 - [ ] Open **Send message**. Confirm the dialog name and initial body focus.
+  Check the tab names, use Left/Right, Home and End, and return to the body
+  after editing a property. Verify the draft and the byte count.
   Tab in both directions; focus stays inside. Try invalid JSON, hear the error
   and correct it without losing input. Send once, hear the result and press
   Escape. Focus returns to the opener. Check that leaving with unsaved edits

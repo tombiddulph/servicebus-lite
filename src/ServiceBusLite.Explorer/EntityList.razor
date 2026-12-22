@@ -1,7 +1,7 @@
 @inject IManagementReader Reader
 
-<section aria-label="@Title">
-    <h2>@Title</h2>
+<details open>
+    <summary>@Title</summary>
     @if (error)
     {
         <p role="alert">Could not load @Title.ToLowerInvariant(). Refresh the list to try again.</p>
@@ -15,7 +15,8 @@
         @foreach (var item in page.Items)
         {
             <a class="entity-link" @key="item.Id" href="@Link(item.Id, Query.Parent)"
-               aria-current="@(item.Id == Selected ? "page" : null)">@item.Id.Name</a>
+               aria-label="@(Quick ? $"Browse {item.Id.Kind}: {item.Id.Name}" : null)"
+               aria-current="@(item.Id == Selected ? "page" : null)"><Glyph Name="@item.Id.Kind.ToString().ToLowerInvariant()" />@item.Id.Name</a>
         }
         @if (history.Count > 0 || page.Continuation is not null)
         {
@@ -25,11 +26,12 @@
             </div>
         }
     }
-</section>
+</details>
 
 @code {
     [Parameter, EditorRequired] public EntityQuery Query { get; set; } = default!;
     [Parameter] public EntityId? Selected { get; set; }
+    [Parameter] public bool Quick { get; set; }
     [Parameter] public int Revision { get; set; }
     private int loadedRevision;
     private string Title => Query.Kind switch
@@ -77,6 +79,22 @@
             if (ReferenceEquals(query, current))
                 error = true;
         }
+    }
+
+    internal static (EntityId? Entity, EntityId? Topic) ParseLink(string? queue, string? topic,
+        string? subscription, string? instance, string? parent)
+    {
+        if (!Guid.TryParse(instance, out var id)) return default;
+        if (queue is not null && topic is null && subscription is null)
+            return (new(EntityKind.Queue, queue, id), null);
+        if (topic is null || queue is not null) return default;
+        if (subscription is null)
+        {
+            var entity = new EntityId(EntityKind.Topic, topic, id);
+            return (entity, entity);
+        }
+        if (!Guid.TryParse(parent, out var parentId)) return default;
+        return (new(EntityKind.Subscription, subscription, id, topic), new(EntityKind.Topic, topic, parentId));
     }
 
     internal static string Link(EntityId id, EntityId? parent)

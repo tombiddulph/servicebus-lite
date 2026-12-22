@@ -13,251 +13,296 @@
     @if (Move)
     {
         var key = Source!.Summary.Key;
-        <p>Moving removes @key.Entity.Topic @key.Entity.Name / DLQ #@key.SequenceNumber when the replacement commits.
+        <p class="notice">Moving removes @key.Entity.Topic @key.Entity.Name / DLQ #@key.SequenceNumber when the replacement commits.
             Close and choose Send a copy to keep the original.</p>
     }
     else if (Replay)
     {
-        <p>A replay creates a new message from the captured body. The history entry is unchanged. Review the draft before sending.</p>
+        <p class="notice">A replay creates a new message from the captured body. The history entry is unchanged. Review the draft before sending.</p>
     }
     else if (Source is not null)
     {
-        <p>The original delivery stays in place. The copy has a new delivery lifecycle.</p>
+        <p class="notice">The original delivery stays in place. The copy has a new delivery lifecycle.</p>
     }
-    <fieldset disabled="@(busy || review || sample is not null)">
-        @if (Move)
+    <div class="tabs" role="tablist" aria-label="Composer sections" @onkeydown="TabKeyDownAsync">
+        @foreach (var tab in Tabs)
         {
-            <div class="fields">
-                <label>Destination type
-                    <select @bind="moveKind">
-                        <option>Queue</option>
-                        <option>Topic</option>
-                    </select>
-                </label>
-                <label>Destination name<input maxlength="260" @bind="moveName" /></label>
-            </div>
+            <button @key="tab" type="button" role="tab" id="@TabId(tab)" aria-controls="@PanelId(tab)"
+                    aria-selected="@(tab == activeTab ? "true" : "false")"
+                    tabindex="@(tab == activeTab ? 0 : -1)"
+                    @ref="tabRefs[tab]"
+                    @onclick="() => SelectTab(tab)">@tab</button>
         }
-        <div class="fields">
-            <label>Body format
-                <select class="format" @bind:get="draft.Format" @bind:set="draft.ChangeFormat">
-                    <option>Text</option>
-                    <option>JSON</option>
-                    <option>XML</option>
-                    <option value="Base64">Binary (Base64)</option>
-                </select>
-            </label>
-            <label>Load body from file
-                <InputFile OnChange="args => RunAsync(Operation.LoadBody, args.File)" />
-            </label>
-        </div>
-        <div class="body-tools">
-            <label for="composer-body">Message body</label>
-            @if (draft.Format is "JSON" or "XML")
-            {
-                <button @onclick="() => RunAsync(Operation.Format)">Format @draft.Format</button>
-            }
-            @if (draft.Format == "JSON")
-            {
-                <button @onclick="() => RunAsync(Operation.Minify)">Minify JSON</button>
-                <button @onclick="() => plain = !plain">@(plain ? "Code editor" : "Plain editor")</button>
-            }
-        </div>
-        <textarea id="composer-body" rows="7" spellcheck="false" autofocus></textarea>
-        @if (draft.Format == "JSON" && !plain)
-        {
-            <sbl-json inert="@(busy || review || sample is not null)"></sbl-json>
-        }
-        <output></output>
-        <p><small>Files stream up to 256 KiB. The encoded AMQP message must fit 256 KiB including headers
-            and properties. The HTTP API’s separate 256 KiB limit includes JSON and Base64 overhead.</small></p>
-        <div class="fields">
-            <label>Content type<input maxlength="256" @bind="draft.ContentType" /></label>
-            <label>Subject<input maxlength="4096" @bind="draft.Subject" /></label>
-            <label>Correlation ID<input maxlength="4096" @bind="draft.CorrelationId" /></label>
-            <label>Reply to<input maxlength="4096" @bind="draft.ReplyTo" /></label>
-            <label>TTL (seconds)
-                <input type="number" min="0.001" step="0.001" placeholder="Entity default" @bind="draft.TtlSeconds" />
-            </label>
-            <label hidden="@Move">Schedule (UTC)
-                <input type="datetime-local" step="1" @bind="draft.ScheduleUtc" />
-            </label>
-        </div>
-        <h2>Application properties</h2>
-        @if (draft.Properties.Count > 0)
-        {
-            <small>Use UTC timestamps, Base64 for binary and AMQP decimals, and a dot for fractional numbers.</small>
-        }
-        @foreach (var property in draft.Properties)
-        {
-            <div @key="property" class="fields property">
-                <label>Property name<input maxlength="4096" @bind="property.Name" /></label>
-                <label>Property type
-                    <select @bind="property.Type">
-                        @foreach (var type in MessageDraft.PropertyTypes)
-                        {
-                            <option>@type</option>
-                        }
-                        @if (!MessageDraft.PropertyTypes.Contains(property.Type))
-                        {
-                            <option>@property.Type</option>
-                        }
-                    </select>
-                </label>
-                <label>Property value
-                    <input maxlength="4096" disabled="@(property.Type == "null")" @bind="property.Value" />
-                </label>
-                <button @onclick="() => draft.Properties.Remove(property)">Remove property</button>
-            </div>
-        }
-        <button @onclick="() => draft.Properties.Add(new())">Add property</button>
-        <div class="fields">
-            <label hidden="@Move">Repeat count (1–@MessageDraft.MaxCount)
-                <input type="number" min="1" max="@MessageDraft.MaxCount" @bind="draft.Count" @bind:event="oninput" />
-            </label>
-            <label>ID policy
-                <select value="@(draft.UseMessageId ? "true" : "false")" @onchange='e => draft.UseMessageId = e.Value is "true"'>
-                    <option value="false">Generate a new ID per send</option>
-                    <option value="true">Use the same ID for all sends</option>
-                </select>
-            </label>
-            @if (draft.UseMessageId)
-            {
-                <label>Message ID<input maxlength="128" @bind="draft.MessageId" /></label>
-            }
-        </div>
-        @if (!Move)
-        {
-            <h2>Templates</h2>
-            <small>Export saves the body and properties in a local JSON file. Import replaces this draft for the
-                selected destination and resets the count to one. Nothing sends automatically.</small>
-            <div class="fields">
-                <button @onclick="() => RunAsync(Operation.Export)">Export template</button>
-                <label>Import template (up to 512 KiB)
-                    <InputFile accept=".json,application/json" OnChange="args => RunAsync(Operation.Import, args.File)" />
-                </label>
-            </div>
-            <h2>Batch generator</h2>
-            <div class="fields">
-                <label>Messages per second (1–@MessageDraft.MaxRate)
-                    <input type="number" min="1" max="@MessageDraft.MaxRate" @bind="draft.Rate" />
-                </label>
-                <label class="substitute"><input type="checkbox" @bind="draft.Substitute" /> Expand placeholders</label>
-            </div>
-            <p><small>Use <code>{{counter}}</code> (starts at 1), <code>{{guid}}</code> or <code>{{utc}}</code>
-                in text, JSON, XML, subject, correlation ID, reply to and property values. The ID policy above
-                controls message IDs. One send runs at a time.</small></p>
-            <button @onclick="() => RunAsync(Operation.PreviewBatch)">Preview batch</button>
-        }
-        @if (!Move && Destination.Kind == EntityKind.Topic && Sender is IRoutingPreview)
-        {
-            <button @onclick="() => RunAsync(Operation.Simulate)">Preview routing</button>
-        }
-    </fieldset>
-    @if (!Move && preview is null && sample is not null && !busy && !review)
-    {
-        var text = draft.Format == "Base64" ? draft.Body : System.Text.Encoding.UTF8.GetString(sample.Body.Span);
-        <section aria-label="Batch preview">
-            <h2>First of @draft.Count · @draft.Rate per second</h2>
-            <p>Nothing sent. Send uses this first message. Later values are generated at send time.</p>
-            <p>ID: @sample.MessageId · @(draft.UseMessageId ? "Same ID for all sends" : "New ID per send")</p>
-            <pre>@(text.Length > 4096 ? text[..4096] + "…" : text)</pre>
-            @if (sample.Subject is not null) { <p>Subject: @sample.Subject</p> }
-            @if (sample.CorrelationId is not null) { <p>Correlation ID: @sample.CorrelationId</p> }
-            @if (sample.ReplyTo is not null) { <p>Reply to: @sample.ReplyTo</p> }
-            @foreach (var (name, value) in sample.ApplicationProperties!)
-            {
-                <p>@name: @Describe(value)</p>
-            }
-        </section>
-    }
-    @if (preview is not null && !busy && !review)
-    {
-        <section aria-label="Routing preview">
-            <h2>@Target.Name · @preview.ObservedAt.UtcDateTime.ToString("HH:mm:ss") UTC</h2>
-            <p>Prediction for one publish. Nothing sent. Rules can change before delivery.</p>
-            @if (preview.Subscriptions.Count == 0)
-            {
-                <p>No subscriptions. No copies would be delivered.</p>
-            }
-            @foreach (var subscription in preview.Subscriptions)
-            {
-                <details>
-                    <summary>@subscription.Name · Copies: @subscription.Copies</summary>
-                    @foreach (var rule in subscription.Rules)
+    </div>
+    <div class="panels">
+        <fieldset disabled="@(busy || review || sample is not null)">
+            <section id="@PanelId(BodyTab)" role="tabpanel" aria-labelledby="@TabId(BodyTab)" hidden="@(activeTab != BodyTab)">
+                @if (Move)
+                {
+                    <div class="fields">
+                        <label>Destination type
+                            <select @bind="moveKind">
+                                <option>Queue</option>
+                                <option>Topic</option>
+                            </select>
+                        </label>
+                        <label>Destination name<input maxlength="260" @bind="moveName" /></label>
+                    </div>
+                }
+                <div class="fields">
+                    <label>Body format
+                        <select class="format" @bind:get="draft.Format" @bind:set="draft.ChangeFormat">
+                            <option>Text</option>
+                            <option>JSON</option>
+                            <option>XML</option>
+                            <option value="Base64">Binary (Base64)</option>
+                        </select>
+                    </label>
+                    <label>Load body from file
+                        <InputFile OnChange="args => RunAsync(Operation.LoadBody, args.File)" />
+                    </label>
+                </div>
+                <div class="body-tools">
+                    <label for="composer-body">Message body</label>
+                    @if (draft.Format is "JSON" or "XML")
                     {
-                        <p>@rule.Name @(rule.ImplicitDefault ? "(implicit)" : ""):
-                            @(rule.CopyIndex is int index ? $"copy {index + 1}" : "no match")</p>
-                        @foreach (var change in rule.Changes)
-                        {
-                            <p>@change.Name: @Describe(change.Before) → @Describe(change.After)</p>
-                        }
+                        <button aria-keyshortcuts="Alt+Shift+F" title="Format @draft.Format (Alt+Shift+F)"
+                                @onclick="() => RunAsync(Operation.Format)">Format @draft.Format</button>
                     }
-                </details>
+                    @if (draft.Format == "JSON")
+                    {
+                        <button @onclick="() => RunAsync(Operation.Minify)">Minify JSON</button>
+                        <button @onclick="() => plain = !plain">@(plain ? "Code editor" : "Plain editor")</button>
+                    }
+                </div>
+                <textarea id="composer-body" rows="10" spellcheck="false" autofocus></textarea>
+                @if (draft.Format == "JSON" && !plain)
+                {
+                    <sbl-json inert="@(busy || review || sample is not null)"></sbl-json>
+                }
+                <p class="hint"><small>Files stream up to 256 KiB. The encoded AMQP message must fit 256 KiB including headers
+                    and properties. The HTTP API’s separate 256 KiB limit includes JSON and Base64 overhead.</small></p>
+            </section>
+            <section id="@PanelId(PropertiesTab)" role="tabpanel" aria-labelledby="@TabId(PropertiesTab)" hidden="@(activeTab != PropertiesTab)">
+                <div class="fields">
+                    <label>Content type<input maxlength="256" @bind="draft.ContentType" /></label>
+                    <label>Subject<input maxlength="4096" @bind="draft.Subject" /></label>
+                    <label>Correlation ID<input maxlength="4096" @bind="draft.CorrelationId" /></label>
+                    <label>Reply to<input maxlength="4096" @bind="draft.ReplyTo" /></label>
+                </div>
+                <h2>Application properties</h2>
+                @if (draft.Properties.Count > 0)
+                {
+                    <small>Use UTC timestamps, Base64 for binary and AMQP decimals, and a dot for fractional numbers.</small>
+                }
+                @foreach (var property in draft.Properties)
+                {
+                    <div @key="property" class="fields property">
+                        <label>Property name<input maxlength="4096" @bind="property.Name" /></label>
+                        <label>Property type
+                            <select @bind="property.Type">
+                                @foreach (var type in MessageDraft.PropertyTypes)
+                                {
+                                    <option>@type</option>
+                                }
+                                @if (!MessageDraft.PropertyTypes.Contains(property.Type))
+                                {
+                                    <option>@property.Type</option>
+                                }
+                            </select>
+                        </label>
+                        <label>Property value
+                            <input maxlength="4096" disabled="@(property.Type == "null")" @bind="property.Value" />
+                        </label>
+                        <button @onclick="() => draft.Properties.Remove(property)">Remove property</button>
+                    </div>
+                }
+                <button @onclick="() => draft.Properties.Add(new())">Add property</button>
+            </section>
+            <section id="@PanelId(AdvancedTab)" role="tabpanel" aria-labelledby="@TabId(AdvancedTab)" hidden="@(activeTab != AdvancedTab)">
+                <div class="fields">
+                    <label>TTL (seconds)
+                        <input type="number" min="0.001" step="0.001" placeholder="Entity default" @bind="draft.TtlSeconds" />
+                    </label>
+                    <label hidden="@Move">Schedule (UTC)
+                        <input type="datetime-local" step="1" @bind="draft.ScheduleUtc" />
+                    </label>
+                </div>
+                <div class="fields">
+                    <label hidden="@Move">Repeat count (1–@MessageDraft.MaxCount)
+                        <input type="number" min="1" max="@MessageDraft.MaxCount" @bind="draft.Count" @bind:event="oninput" />
+                    </label>
+                    <label>ID policy
+                        <select value="@(draft.UseMessageId ? "true" : "false")" @onchange='e => draft.UseMessageId = e.Value is "true"'>
+                            <option value="false">Generate a new ID per send</option>
+                            <option value="true">Use the same ID for all sends</option>
+                        </select>
+                    </label>
+                    @if (draft.UseMessageId)
+                    {
+                        <label>Message ID<input maxlength="128" @bind="draft.MessageId" /></label>
+                    }
+                </div>
+                <div class="fields">
+                    <label>Messages per second (1–@MessageDraft.MaxRate)
+                        <input type="number" min="1" max="@MessageDraft.MaxRate" @bind="draft.Rate" />
+                    </label>
+                    <label class="substitute"><input type="checkbox" @bind="draft.Substitute" /> Expand placeholders</label>
+                </div>
+                <p><small>Use <code>{{counter}}</code> (starts at 1), <code>{{guid}}</code> or <code>{{utc}}</code>
+                    in text, JSON, XML, subject, correlation ID, reply to and property values. The ID policy above
+                    controls message IDs. One send runs at a time.</small></p>
+            </section>
+            @if (!Move)
+            {
+                <section id="@PanelId(TemplatesTab)" role="tabpanel" aria-labelledby="@TabId(TemplatesTab)" hidden="@(activeTab != TemplatesTab)">
+                    <small>Export saves the body and properties in a local JSON file. Import replaces this draft for the
+                        selected destination and resets the count to one. Nothing sends automatically.</small>
+                    <div class="fields">
+                        <button @onclick="() => RunAsync(Operation.Export)">Export template</button>
+                        <label>Import template (up to 512 KiB)
+                            <InputFile accept=".json,application/json" OnChange="args => RunAsync(Operation.Import, args.File)" />
+                        </label>
+                    </div>
+                </section>
             }
-        </section>
-    }
+            @if (ShowPreviewTab)
+            {
+                <section id="@PanelId(PreviewTab)" role="tabpanel" aria-labelledby="@TabId(PreviewTab)" tabindex="0"
+                         hidden="@(activeTab != PreviewTab)">
+                    @if (!Move)
+                    {
+                        <div class="fields preview-actions">
+                            <button @onclick="() => RunAsync(Operation.PreviewBatch)">Preview batch</button>
+                            @if (Destination.Kind == EntityKind.Topic && Sender is IRoutingPreview)
+                            {
+                                <button @onclick="() => RunAsync(Operation.Simulate)">Preview routing</button>
+                            }
+                        </div>
+                    }
+                    @if (preview is null && sample is not null && !busy && !review && !Move)
+                    {
+                        var batchText = draft.Format == "Base64" ? draft.Body : System.Text.Encoding.UTF8.GetString(sample.Body.Span);
+                        <section aria-label="Batch preview">
+                            <h2>First of @draft.Count · @draft.Rate per second</h2>
+                            <p>Nothing sent. Send uses this first message. Later values are generated at send time.</p>
+                            <p>ID: @sample.MessageId · @(draft.UseMessageId ? "Same ID for all sends" : "New ID per send")</p>
+                            <pre>@(batchText.Length > 4096 ? batchText[..4096] + "…" : batchText)</pre>
+                            @if (sample.Subject is not null) { <p>Subject: @sample.Subject</p> }
+                            @if (sample.CorrelationId is not null) { <p>Correlation ID: @sample.CorrelationId</p> }
+                            @if (sample.ReplyTo is not null) { <p>Reply to: @sample.ReplyTo</p> }
+                            @foreach (var (name, value) in sample.ApplicationProperties!)
+                            {
+                                <p>@name: @Describe(value)</p>
+                            }
+                        </section>
+                    }
+                    @if (preview is not null && !busy && !review)
+                    {
+                        <section aria-label="Routing preview">
+                            <h2>@Target.Name · @preview.ObservedAt.UtcDateTime.ToString("HH:mm:ss") UTC</h2>
+                            <p>Prediction for one publish. Nothing sent. Rules can change before delivery.</p>
+                            @if (preview.Subscriptions.Count == 0)
+                            {
+                                <p>No subscriptions. No copies would be delivered.</p>
+                            }
+                            @foreach (var subscription in preview.Subscriptions)
+                            {
+                                <details>
+                                    <summary>@subscription.Name · Copies: @subscription.Copies</summary>
+                                    @foreach (var rule in subscription.Rules)
+                                    {
+                                        <p>@rule.Name @(rule.ImplicitDefault ? "(implicit)" : ""):
+                                            @(rule.CopyIndex is int index ? $"copy {index + 1}" : "no match")</p>
+                                        @foreach (var change in rule.Changes)
+                                        {
+                                            <p>@change.Name: @Describe(change.Before) → @Describe(change.After)</p>
+                                        }
+                                    }
+                                </details>
+                            }
+                        </section>
+                    }
+                    @if (sample is null && preview is null)
+                    {
+                        <p><small>Nothing previewed. Preview batch checks the first generated message; routing
+                            preview lists the subscriptions one publish would reach.</small></p>
+                    }
+                </section>
+            }
+        </fieldset>
+    </div>
     <div class="actions">
         @if (discard)
         {
             <p role="alert">Closing discards your unsent changes.</p>
-            <button @ref="keep" @onclick="() => discard = false">Keep editing</button>
-            <button @onclick="CloseAsync">Discard draft</button>
+            <div class="action-buttons">
+                <button @ref="keep" @onclick="() => discard = false">Keep editing</button>
+                <button @onclick="CloseAsync">Discard draft</button>
+            </div>
         }
         else
         {
-        @if (!Move || sample is not null)
-        {
-            <p><strong>@Target.Kind: @Target.Name</strong> · Count: @draft.Count</p>
-        }
-        @if (Target.Kind == EntityKind.Topic)
-        {
-            <p>Publishing to this topic can reach every matching subscription. Scheduled messages route at activation.</p>
-        }
-        @if (error is not null)
-        {
-            <p role="alert">@error</p>
-        }
-        <p role="status">@status</p>
-        @if (Move)
-        {
-            @if (!review && sample is null)
-            {
-                <button disabled="@busy" @onclick="() => RunAsync(Operation.ReviewMove)">Review move</button>
-            }
-            else if (!review)
-            {
-                <button disabled="@busy" @onclick="Edit">Edit draft</button>
-                @if (preview is not null && preview.Subscriptions.All(sub => sub.Copies == 0))
+            <div class="action-info">
+                @if (!Move || sample is not null)
                 {
-                    <p>No subscriptions match. The original will stay in the DLQ.</p>
+                    <p><strong>@Target.Kind: @Target.Name</strong> · Count: @draft.Count</p>
+                }
+                @if (Target.Kind == EntityKind.Topic)
+                {
+                    <p>Publishing to this topic can reach every matching subscription. Scheduled messages route at activation.</p>
+                }
+                @if (error is not null)
+                {
+                    <p role="alert">@error</p>
+                }
+                <p role="status">@status</p>
+            </div>
+            <div class="action-buttons">
+                <span class="body-size" aria-live="polite"></span>
+                @if (Move)
+                {
+                    @if (!review && sample is null)
+                    {
+                        <button disabled="@busy" @onclick="() => RunAsync(Operation.ReviewMove)">Review move</button>
+                    }
+                    else if (!review)
+                    {
+                        <button disabled="@busy" @onclick="Edit">Edit draft</button>
+                        @if (preview is not null && preview.Subscriptions.All(sub => sub.Copies == 0))
+                        {
+                            <p>No subscriptions match. The original will stay in the DLQ.</p>
+                        }
+                        else
+                        {
+                            <label>Type @(Source!.Summary.Key.Entity.Name) to confirm the move
+                                <input autocomplete="off" @bind="confirmation" @bind:event="oninput" disabled="@busy" />
+                            </label>
+                            <button disabled="@(busy || confirmation != Source.Summary.Key.Entity.Name)" @onclick="MoveAsync">Confirm move</button>
+                        }
+                    }
+                }
+                else if (batch is not null && draft.Count > 1)
+                {
+                    <button disabled="@batch.IsCancellationRequested" @onclick="Stop">Cancel batch</button>
+                }
+                else if (review)
+                {
+                    <button disabled="@busy" @onclick="Edit">Edit draft</button>
+                    <a href="@DestinationLink" @onclick="CloseAsync">View @Destination.Name</a>
                 }
                 else
                 {
-                    <label>Type @(Source!.Summary.Key.Entity.Name) to confirm the move
-                        <input autocomplete="off" @bind="confirmation" @bind:event="oninput" disabled="@busy" />
-                    </label>
-                    <button disabled="@(busy || confirmation != Source.Summary.Key.Entity.Name)" @onclick="MoveAsync">Confirm move</button>
+                    @if (preview is not null || sample is not null)
+                    {
+                        <button disabled="@busy" @onclick="Edit">Edit draft</button>
+                    }
+                    <button class="primary" aria-keyshortcuts="@(CanSendByKey ? "Control+Enter" : null)"
+                            title="@(CanSendByKey ? "Send (Ctrl+Enter)" : null)"
+                            disabled="@(busy || Destination.Kind is not (EntityKind.Queue or EntityKind.Topic))"
+                            @onclick="() => RunAsync(Operation.Send)">Send</button>
                 }
-            }
-        }
-        else if (batch is not null && draft.Count > 1)
-        {
-            <button disabled="@batch.IsCancellationRequested" @onclick="Stop">Cancel batch</button>
-        }
-        else if (review)
-        {
-            <button disabled="@busy" @onclick="Edit">Edit draft</button>
-            <a href="@DestinationLink" @onclick="CloseAsync">View @Destination.Name</a>
-        }
-        else
-        {
-            @if (preview is not null || sample is not null)
-            {
-                <button disabled="@busy" @onclick="Edit">Edit draft</button>
-            }
-            <button class="primary" disabled="@(busy || Destination.Kind is not (EntityKind.Queue or EntityKind.Topic))"
-                    @onclick="() => RunAsync(Operation.Send)">Send</button>
-        }
+            </div>
         }
     </div>
 </dialog>
@@ -279,12 +324,23 @@
         property is null ? "absent" : $"{property.Type} {property.Value}";
 
     private enum Operation { LoadBody, Format, Minify, Import, Export, PreviewBatch, Simulate, ReviewMove, Send }
+    private const string BodyTab = "Body", PropertiesTab = "Properties", AdvancedTab = "Advanced",
+        TemplatesTab = "Templates", PreviewTab = "Preview";
     private readonly CancellationTokenSource lifetime = new();
+    private readonly Dictionary<string, ElementReference> tabRefs = [];
     private ElementReference dialog, keep;
     private IJSObjectReference module = default!;
     private MessageDraft draft = default!;
-    private bool busy, review, discard, plain;
+    private bool busy, review, discard, plain, focusErrorTab;
+    private bool CanSendByKey => !Replay && !Move && sample is null && preview is null;
+    private string activeTab = BodyTab;
     private string? status, error;
+    private bool ShowPreviewTab => !Move || sample is not null || preview is not null;
+    private IEnumerable<string> Tabs => Move
+        ? ShowPreviewTab ? [BodyTab, PropertiesTab, AdvancedTab, PreviewTab] : [BodyTab, PropertiesTab, AdvancedTab]
+        : [BodyTab, PropertiesTab, AdvancedTab, TemplatesTab, PreviewTab];
+    private static string TabId(string tab) => $"composer-tab-{tab.ToLowerInvariant()}";
+    private static string PanelId(string tab) => $"composer-panel-{tab.ToLowerInvariant()}";
     private string DestinationLink => $"entities?{Destination.Kind.ToString().ToLowerInvariant()}={Uri.EscapeDataString(Destination.Name)}&instance={Destination.InstanceId}";
 
     protected override void OnInitialized()
@@ -299,11 +355,53 @@
         try
         {
             if (discard) await keep.FocusAsync();
+            if (focusErrorTab)
+            {
+                focusErrorTab = false;
+                await tabRefs[activeTab].FocusAsync();
+            }
             if (!firstRender) return;
             module = await JS.InvokeAsync<IJSObjectReference>("import", "./" + Assets["_content/ServiceBusLite.Explorer/composer.js"]);
             await module.InvokeVoidAsync("open", dialog, draft.Body);
         }
         catch (JSDisconnectedException) { }
+    }
+
+    private void SelectTab(string tab)
+    {
+        if (Tabs.Contains(tab)) activeTab = tab;
+    }
+
+    private void ShowError(string message)
+    {
+        error = message;
+        var tab = message.Contains("property", StringComparison.OrdinalIgnoreCase) ? PropertiesTab
+            : message.Contains("template", StringComparison.OrdinalIgnoreCase) ? TemplatesTab
+            : message.Contains("TTL", StringComparison.OrdinalIgnoreCase)
+                || message.Contains("Repeat count", StringComparison.OrdinalIgnoreCase)
+                || message.Contains("Messages per second", StringComparison.OrdinalIgnoreCase)
+                || message.Contains("message ID", StringComparison.OrdinalIgnoreCase)
+                || message.Contains("schedule", StringComparison.OrdinalIgnoreCase) ? AdvancedTab
+            : BodyTab;
+        SelectTab(tab);
+        focusErrorTab = true;
+    }
+
+    private async Task TabKeyDownAsync(KeyboardEventArgs args)
+    {
+        var tabs = Tabs.ToList();
+        var index = tabs.IndexOf(activeTab);
+        var next = args.Key switch
+        {
+            "ArrowRight" => (index + 1) % tabs.Count,
+            "ArrowLeft" => (index - 1 + tabs.Count) % tabs.Count,
+            "Home" => 0,
+            "End" => tabs.Count - 1,
+            _ => -1
+        };
+        if (next < 0 || next == index) return;
+        activeTab = tabs[next];
+        if (tabRefs.TryGetValue(activeTab, out var tab)) await tab.FocusAsync();
     }
 
     private async Task RequestCloseAsync()
@@ -333,6 +431,7 @@
         sample = null;
         confirmation = "";
         review = false;
+        activeTab = BodyTab;
         status = error = null;
     }
 
@@ -394,6 +493,7 @@
                     if (destination.Kind == EntityKind.Topic)
                         preview = ((IRoutingPreview)Sender).Preview(request, lifetime.Token);
                     sample = request;
+                    if (operation == Operation.ReviewMove && preview is not null) activeTab = PreviewTab;
                     break;
                 case Operation.Export:
                     using (var download = new DotNetStreamReference(new MemoryStream(MessageTemplate.Export(draft, request))))
@@ -408,7 +508,7 @@
             }
         }
         catch (ManagementException) { error = "Cannot preview this draft. Check the destination and refresh it if it changed."; }
-        catch (FormatException ex) { error = ex.Message; }
+        catch (FormatException ex) { ShowError(ex.Message); }
         catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
         catch (Exception ex) when (ex is IOException or JSException or OperationCanceledException)
         {

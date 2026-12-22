@@ -1,10 +1,8 @@
 .entity-settings fieldset, .settings-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; }
 .entity-settings fieldset { padding: 0; margin: 0; border: 0; min-width: 0; }
 .entity-settings form fieldset { align-items: end; }
-.entity-settings label { min-width: 0; font-size: .9rem; }
-.entity-settings input:not([type="checkbox"]), .entity-settings select { display: block; box-sizing: border-box; max-width: 100%; padding: .5rem; margin-top: .2rem; font: inherit; border: 1px solid #8195a5; border-radius: .35rem; }
+.entity-settings label { min-width: 0; }
+.entity-settings input:not([type="checkbox"]), .entity-settings select { display: block; max-width: 100%; margin-top: .25rem; }
 .entity-table h2 { margin-block: 1rem .5rem; }
 .settings-actions { margin-top: 1rem; }
 .entity-settings button:disabled { cursor: default; }
-.entity-settings .danger { background: #95220e; }
-.entity-settings [role="alert"] { color: light-dark(#95220e, #ffac99); }

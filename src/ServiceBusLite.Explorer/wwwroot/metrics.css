@@ -1,8 +1,8 @@
-.metric-controls, metric-refresh { display: flex; align-items: center; gap: 1rem; flex-wrap: wrap; }
+.metric-controls, metric-refresh { display: flex; align-items: center; gap: var(--space-3); flex-wrap: wrap; }
 .metric-controls label { min-width: 0; }
-.metric-controls select { font: inherit; padding: .45rem; max-width: min(100%, 20rem); }
-.metric-chart .backlog, .metric-key { margin-top: 1rem; }
-.metric-chart svg { display: block; min-width: 12rem; height: 2.5rem; width: 100%; background: #7c9cbb1c; }
+.metric-controls select { max-width: min(100%, 20rem); }
+.metric-chart .backlog, .metric-key { margin-top: var(--space-3); }
+.metric-chart svg { display: block; min-width: 12rem; height: 2.5rem; width: 100%; background: var(--panel-muted); color: var(--link); }
 .metric-chart path { stroke: currentColor; }
 .metric-chart td:last-child:has(svg) { width: 55%; }
 .metric-chart td { white-space: nowrap; }

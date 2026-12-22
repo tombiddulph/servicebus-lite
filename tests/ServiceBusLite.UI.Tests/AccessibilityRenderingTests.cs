@@ -12,7 +12,7 @@ public sealed class AccessibilityRenderingTests(ITestOutputHelper output)
         BrowserBroker.RunAsync(output, sqlite: false, async broker =>
         {
             await using var sender = broker.Client.CreateSender("orders");
-            await sender.SendMessageAsync(new("visible"));
+            await sender.SendMessagesAsync(Enumerable.Range(1, 20).Select(i => new Azure.Messaging.ServiceBus.ServiceBusMessage($"visible-{i}")));
             var page = broker.Page;
             await page.SetViewportSizeAsync(1366, 768);
             await page.GotoAsync("/$explorer/entities?queue=orders");
@@ -23,6 +23,18 @@ public sealed class AccessibilityRenderingTests(ITestOutputHelper output)
             var grid = page.GetByRole(AriaRole.Region, new() { Name = "Peek messages" });
             var top = await grid.EvaluateAsync<double>("el => el.getBoundingClientRect().top + scrollY");
             Assert.InRange(top, 0, 450);
+            await page.SetViewportSizeAsync(1366, 768);
+            var selected = page.GetByRole(AriaRole.Button, new() { Name = "Inspect 8", Exact = true });
+            await selected.ClickAsync();
+            await Expect(page.GetByLabel("Message body")).ToBeInViewportAsync();
+            await Expect(selected).ToBeInViewportAsync(new() { Ratio = 1 });
+            var split = page.GetByRole(AriaRole.Separator, new() { Name = "Inspector height" });
+            var start = (await split.BoundingBoxAsync())!;
+            await split.HoverAsync();
+            await page.Mouse.DownAsync();
+            await page.Mouse.MoveAsync(start.X + start.Width / 2, start.Y + start.Height / 2 + 32);
+            await page.Mouse.UpAsync();
+            Assert.InRange((await split.BoundingBoxAsync())!.Y - start.Y, 30, 34);
         });
 
     [Theory]
@@ -55,6 +67,7 @@ public sealed class AccessibilityRenderingTests(ITestOutputHelper output)
             await page.GetByRole(AriaRole.Button, new() { Name = "Send message" }).ClickAsync();
             var composer = page.GetByRole(AriaRole.Dialog, new() { Name = "Message composer" });
             await composer.GetByLabel("Message body").FillAsync("preview body");
+            await composer.GetByRole(AriaRole.Tab, new() { Name = "Preview" }).ClickAsync();
             await composer.GetByRole(AriaRole.Button, new() { Name = "Preview batch" }).ClickAsync();
             var preview = await ContrastAsync(composer.GetByText("preview body", new() { Exact = true }));
             output.WriteLine($"Filter hint {hint:F2}:1, rule error {error:F2}:1, preview {preview:F2}:1");
@@ -106,8 +119,11 @@ public sealed class AccessibilityRenderingTests(ITestOutputHelper output)
             await Expect(body).ToBeFocusedAsync();
             await CheckWidthAsync(dialog);
             await Expect(root).ToHaveCSSAsync("font-size", textPercent == 200 ? "32px" : "16px");
+            await SelectTabAsync("Properties");
             foreach (var label in new[] { "Content type", "Subject", "Correlation ID", "Reply to", "TTL (seconds)" })
             {
+                if (label == "TTL (seconds)")
+                    await SelectTabAsync("Advanced");
                 await page.Keyboard.PressAsync("Tab");
                 var field = dialog.GetByLabel(label);
                 await Expect(field).ToBeFocusedAsync();
@@ -116,7 +132,14 @@ public sealed class AccessibilityRenderingTests(ITestOutputHelper output)
                         const r = el.getBoundingClientRect();
                         return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) === el;
                     }
-                    """), $"Composer actions cover {label}");
+                """), $"Composer actions cover {label}");
+            }
+
+            async Task SelectTabAsync(string name)
+            {
+                var tab = dialog.GetByRole(AriaRole.Tab, new() { Name = name });
+                await tab.ClickAsync();
+                await Expect(tab).ToHaveAttributeAsync("aria-selected", "true");
             }
         });
 
