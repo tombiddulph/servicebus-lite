@@ -3,7 +3,9 @@ set -Eeuo pipefail
 
 maven_version=3.9.11
 maven_sha512=bcfe4fe305c962ace56ac7b5fc7a08b87d5abd8b7e89027ab251069faebee516b0ded8961445d6d91ec1985dfe30f8153268843c89aa392733d1a3ec956c9978
-maven_url="https://repo1.maven.org/maven2/org/apache/maven/apache-maven/${maven_version}/apache-maven-${maven_version}-bin.tar.gz"
+archive="apache-maven-${maven_version}-bin.tar.gz"
+maven_url="https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/${maven_version}/${archive}"
+backup_url="https://archive.apache.org/dist/maven/maven-3/${maven_version}/binaries/${archive}"
 
 if [[ -n "${SERVICEBUSLITE_MVN:-}" ]]; then
   exec "$SERVICEBUSLITE_MVN" "$@"
@@ -16,11 +18,17 @@ cache_root="${SERVICEBUSLITE_MAVEN_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/servic
 maven_home="${cache_root}/apache-maven-${maven_version}"
 if [[ ! -x "${maven_home}/bin/mvn" ]]; then
   mkdir -p "$cache_root"
-  archive="${cache_root}/apache-maven-${maven_version}-bin.tar.gz"
   tmp="$(mktemp "${cache_root}/maven.XXXXXX")"
   trap 'rm -f "$tmp"' EXIT
   echo "Downloading pinned Maven ${maven_version}..."
-  curl --fail --location --silent --show-error --output "$tmp" "$maven_url"
+  download() {
+    curl --fail --location --proto '=https' --silent --show-error \
+      --connect-timeout 10 --max-time 60 --output "$tmp" "$1"
+  }
+  if ! download "$maven_url"; then
+    echo "Maven Central download failed; trying the Apache archive." >&2
+    download "$backup_url"
+  fi
   printf '%s  %s\n' "$maven_sha512" "$tmp" | sha512sum --check --status
   tar -xzf "$tmp" -C "$cache_root"
   rm -f "$tmp"

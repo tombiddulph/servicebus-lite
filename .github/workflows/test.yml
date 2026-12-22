@@ -104,6 +104,7 @@ jobs:
         id: Java
         env:
           SERVICEBUSLITE_BROKER: ${{ runner.temp }}/servicebus-lite-tool/servicebus-lite
+          MAVEN_ARGS: -ntp -C -s tests/java/ci-settings.xml
         run: bash tests/java/run-live.sh
       - name: Summarize Java SDK checks
         if: ${{ !cancelled() }}

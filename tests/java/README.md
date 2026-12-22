@@ -108,6 +108,15 @@ To run against a broker you already started on those ports:
 tests/java/mvnw -f tests/java/pom.xml test
 ```
 
+The wrapper downloads Maven from Maven Central and tries the Apache archive if
+the download fails. Both sources use the same pinned SHA-512 digest. A checksum
+mismatch stops the run before extraction.
+
+The CI job uses Google's public Maven Central mirror for plugin and dependency
+downloads, with strict checksum verification. Local runs use normal Maven
+settings. To reproduce CI from the repository root, set
+`MAVEN_ARGS="-ntp -C -s tests/java/ci-settings.xml"` before running the suite.
+
 Set `SERVICEBUSLITE_MVN` to use an already installed Maven 3.9.11 instead of the wrapper's verified
 download, or `MAVEN_HOME` to an existing Maven 3.9.11 installation.
 
