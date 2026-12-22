@@ -224,8 +224,10 @@ public sealed class ServiceBusRoundTripTests
         using var host = new AmqpHost(port);
         host.Start();
 
-        var idleTimeout = TimeSpan.FromSeconds(1);
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        // Allow scheduler headroom for AMQP heartbeats on busy CI runners.
+        // Stay quiet beyond the negotiated timeout to exercise the heartbeat.
+        var idleTimeout = TimeSpan.FromSeconds(5);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(35));
         var ct = timeout.Token;
         await using var client = new ServiceBusClient(ConnectionString(port), new ServiceBusClientOptions
         {
@@ -236,15 +238,30 @@ public sealed class ServiceBusRoundTripTests
         await using var sender = client.CreateSender("orders");
         await using var receiver = client.CreateReceiver("orders");
         await RoundTripAsync(sender, receiver, "before idle");
+        var beforeIdle = host.GetAmqpSnapshot();
+        var connectionId = Assert.Single(beforeIdle.Connections).Id;
+        var originalLinks = beforeIdle.Links.Select(link => link.Id).Order().ToArray();
+        Assert.Equal(2, originalLinks.Length);
 
         await Task.Delay(idleTimeout * 2, ct);
         await RoundTripAsync(sender, receiver, "after idle");
+        var afterIdle = host.GetAmqpSnapshot();
+        Assert.Equal(connectionId, Assert.Single(afterIdle.Connections).Id);
+        Assert.Equal(originalLinks, afterIdle.Links.Select(link => link.Id).Order().ToArray());
         await receiver.CloseAsync(ct);
         await sender.CloseAsync(ct);
 
         await using var replacementSender = client.CreateSender("orders");
         await using var replacementReceiver = client.CreateReceiver("orders");
         await RoundTripAsync(replacementSender, replacementReceiver, "after detach");
+        // The detach notifications can arrive after the replacement links open.
+        var replaced = host.GetAmqpSnapshot();
+        while (replaced.Links.Any(link => originalLinks.Contains(link.Id)))
+        {
+            await Task.Delay(10, ct);
+            replaced = host.GetAmqpSnapshot();
+        }
+        Assert.Equal(2, replaced.Links.Count);
 
         async Task RoundTripAsync(ServiceBusSender activeSender, ServiceBusReceiver activeReceiver, string body)
         {
