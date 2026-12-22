@@ -1,0 +1,43 @@
+{
+  "UserConfig": {
+    "Namespaces": [{
+      "Name": "functionsns",
+      "Queues": [{
+        "Name": "Orders",
+        "Properties": {
+          "DeadLetteringOnMessageExpiration": false,
+          "DefaultMessageTimeToLive": "PT1H",
+          "DuplicateDetectionHistoryTimeWindow": "PT20S",
+          "LockDuration": "PT30S",
+          "MaxDeliveryCount": 3,
+          "RequiresDuplicateDetection": false,
+          "RequiresSession": false
+        }
+      }, {
+        "Name": "Receipts",
+        "Properties": {
+          "DeadLetteringOnMessageExpiration": false,
+          "DefaultMessageTimeToLive": "PT1H",
+          "DuplicateDetectionHistoryTimeWindow": "PT20S",
+          "LockDuration": "PT30S",
+          "MaxDeliveryCount": 3,
+          "RequiresDuplicateDetection": false,
+          "RequiresSession": false
+        }
+      }],
+      "Topics": [{
+        "Name": "Events",
+        "Subscriptions": [{
+          "Name": "MixedCaseSub",
+          "Properties": {
+            "DeadLetteringOnMessageExpiration": false,
+            "DefaultMessageTimeToLive": "PT1H",
+            "LockDuration": "PT30S",
+            "MaxDeliveryCount": 3,
+            "RequiresSession": false
+          }
+        }]
+      }]
+    }]
+  }
+}

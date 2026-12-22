@@ -1,0 +1,9 @@
+**
+!FunctionApp/
+!FunctionApp/**
+!Probe/
+!Probe/**
+**/bin
+**/obj
+**/*.db
+**/*.db-*

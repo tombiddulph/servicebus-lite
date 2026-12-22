@@ -57,6 +57,7 @@ See [docs/scope.md](docs/scope.md) for the detailed feature matrix.
 - [Aspire hosting](src/ServiceBusLite.Aspire.Hosting/README.md) — start a local broker from a .NET 11 AppHost using Aspire 17
 - [Aspire orders sample](samples/Aspire/README.md) — trace a failed order and send a corrected copy from Explorer
 - [docs/docker.md](docs/docker.md) — build and run the non-root container
+- [docs/functions.md](docs/functions.md) — isolated Azure Functions Service Bus trigger Docker probe
 
 ## How we work
 
