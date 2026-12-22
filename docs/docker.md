@@ -1,6 +1,8 @@
 # Docker
 
-To run without Docker, [build and install the .NET tool](dotnet-tool.md).
+To run without Docker, [build and install the .NET tool](dotnet-tool.md). To
+migrate from Microsoft's SQL-backed emulator, see the
+[migration and troubleshooting guide](migration.md).
 
 ## Build and run
 

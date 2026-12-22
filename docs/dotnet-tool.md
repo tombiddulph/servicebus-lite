@@ -1,5 +1,8 @@
 # Run as a .NET tool
 
+Migrating from Microsoft's emulator? See the
+[migration and troubleshooting guide](migration.md).
+
 Build the existing `ServiceBusLite` tool package with the .NET 11 SDK. From the repository root:
 
 ```sh

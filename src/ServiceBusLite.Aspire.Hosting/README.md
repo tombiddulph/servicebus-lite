@@ -1,6 +1,8 @@
 # ServiceBus Lite for Aspire
 
-Run a local Service Bus emulator from an Aspire 17.0.2 AppHost. The
+Run a local Service Bus emulator from an Aspire 17.0.2 AppHost. For a
+[Docker, tool and Aspire migration walkthrough](../../docs/migration.md), start
+there. The
 [orders walkthrough](https://github.com/tombiddulph/servicebus-lite/blob/main/samples/Aspire/README.md)
 uses the packed integration and a .NET 11 API and worker. Open Explorer from
 the dashboard, correct a failed order and verify that the worker completes

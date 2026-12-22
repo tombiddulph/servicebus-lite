@@ -1,5 +1,8 @@
 # SDK compatibility
 
+To move an existing Microsoft emulator setup to this broker, see the
+[migration and troubleshooting guide](migration.md).
+
 ## Target contract
 
 Clients connect with a connection string in the documented local emulator form, for example:

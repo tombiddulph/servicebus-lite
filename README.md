@@ -58,6 +58,7 @@ See [docs/scope.md](docs/scope.md) for the detailed feature matrix.
 - [Aspire orders sample](samples/Aspire/README.md) — trace a failed order and send a corrected copy from Explorer
 - [docs/docker.md](docs/docker.md) — build and run the non-root container
 - [docs/functions.md](docs/functions.md) — isolated Azure Functions Service Bus trigger Docker probe
+- [docs/migration.md](docs/migration.md) — migrate from Microsoft's emulator, choose a runtime and troubleshoot setup failures
 
 ## How we work
 
