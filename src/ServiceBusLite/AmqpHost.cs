@@ -99,7 +99,7 @@ public sealed partial class AmqpHost : IDisposable
             listener.BufferManager = new BoundedBufferManager();
             listener.SASL.EnableMechanism("ANONYMOUS", new AnonymousListenerProfile());
             listener.SASL.EnableMechanism("MSSBCBS", new AnonymousListenerProfile("MSSBCBS"));
-            listener.HandlerFactory = _ => _clients.Observe(new DeliveryTagHandler());
+            listener.HandlerFactory = _ => new SessionEndBarrier(_clients.Observe(new DeliveryTagHandler()));
             if (security?.TlsCertificate is { } certificate)
             {
                 listener.SSL.Certificate = certificate;

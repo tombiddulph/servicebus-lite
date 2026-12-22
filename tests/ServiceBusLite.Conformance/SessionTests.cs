@@ -15,6 +15,72 @@ public sealed class SessionTests
     private static readonly TimeSpan CallTimeout = TimeSpan.FromSeconds(10);
 
     [Fact]
+    public async Task Reopening_receiver_waits_for_previous_session_end_behind_transfer()
+    {
+        var port = GetFreeLoopbackPort();
+        using var host = new AmqpHost(port);
+        host.Start();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+        var ct = timeout.Token;
+        await using var client = CreateClient(port);
+        await using var sender = client.CreateSender("orders");
+        await sender.SendMessageAsync(new ServiceBusMessage("held"), ct);
+        await using var first = client.CreateReceiver("orders");
+        await using var next = client.CreateReceiver("orders");
+
+        // The sessions collection runs without parallel tests. Pause the writer
+        // after sending the transfer, while it still owns the session command queue.
+        var level = Amqp.Trace.TraceLevel;
+        var listener = Amqp.Trace.TraceListener;
+        using var resume = new ManualResetEventSlim();
+        int heldChannel = -1;
+        var paused = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var ending = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var overtookEnd = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        try
+        {
+            Amqp.Trace.TraceLevel = Amqp.TraceLevel.Frame;
+            Amqp.Trace.TraceListener = (_, format, args) =>
+            {
+                if (args is not [ushort channel, var command, ..])
+                    return;
+                if (format.StartsWith("SEND", StringComparison.Ordinal) && command is Amqp.Framing.Transfer &&
+                    channel != 0 && Interlocked.CompareExchange(ref heldChannel, channel, -1) == -1)
+                {
+                    paused.SetResult();
+                    resume.Wait(CallTimeout);
+                }
+                if (channel != Volatile.Read(ref heldChannel))
+                    return;
+                if (format.StartsWith("RECV", StringComparison.Ordinal) && command is Amqp.Framing.End)
+                    ending.TrySetResult();
+                if (!resume.IsSet && format.StartsWith("SEND", StringComparison.Ordinal) && command is Amqp.Framing.Begin)
+                    overtookEnd.TrySetResult();
+            };
+            Assert.NotNull(await first.ReceiveMessageAsync(CallTimeout, ct));
+            await paused.Task.WaitAsync(ct);
+            await first.CloseAsync(ct);
+            await ending.Task.WaitAsync(ct);
+            var receive = next.ReceiveMessageAsync(CallTimeout, ct);
+            // Give a pipelined BEGIN the opportunity to overtake the blocked END.
+            await Task.WhenAny(overtookEnd.Task, Task.Delay(250, ct));
+            resume.Set();
+            Assert.False(overtookEnd.Task.IsCompleted, "Channel reused before END was written.");
+            var message = await receive;
+            Assert.NotNull(message);
+            Assert.Equal("held", message.Body.ToString());
+            Assert.Equal(2, message.DeliveryCount);
+            await next.CompleteMessageAsync(message, ct);
+        }
+        finally
+        {
+            resume.Set();
+            Amqp.Trace.TraceListener = listener;
+            Amqp.Trace.TraceLevel = level;
+        }
+    }
+
+    [Fact]
     public async Task Session_queue_orders_delivery_and_supports_state_renewal_and_exclusivity()
     {
         var port = GetFreeLoopbackPort();

@@ -23,12 +23,21 @@ internal sealed class AnonymousListenerProfile(string mechanism = "ANONYMOUS") :
     {
         private readonly TaskCompletionSource _started = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        public void SetConnection(Connection connection) => inner.SetConnection(connection);
+        private SessionEndBarrier? _ends;
+
+        public void SetConnection(Connection connection)
+        {
+            _ends = connection.Handler as SessionEndBarrier;
+            inner.SetConnection(connection);
+        }
         public void Send(ByteBuffer buffer) => inner.Send(buffer);
         public int Receive(byte[] buffer, int offset, int count) => inner.Receive(buffer, offset, count);
 
-        public Task SendAsync(IList<ByteBuffer> buffers, int size) =>
-            _started.Task.IsCompletedSuccessfully ? inner.SendAsync(buffers, size) : SendFirstAsync(buffers, size);
+        public Task SendAsync(IList<ByteBuffer> buffers, int size)
+        {
+            _ends?.Writing(buffers);
+            return _started.Task.IsCompletedSuccessfully ? inner.SendAsync(buffers, size) : SendFirstAsync(buffers, size);
+        }
 
         private async Task SendFirstAsync(IList<ByteBuffer> buffers, int size)
         {
@@ -38,6 +47,8 @@ internal sealed class AnonymousListenerProfile(string mechanism = "ANONYMOUS") :
 
         public async Task<int> ReceiveAsync(byte[] buffer, int offset, int count)
         {
+            if (_ends?.Pending is { } pending)
+                await pending.WaitAsync(TimeSpan.FromSeconds(10)).ConfigureAwait(false);
             var read = await inner.ReceiveAsync(buffer, offset, count).ConfigureAwait(false);
             if (!_started.Task.IsCompleted)
             {
@@ -56,6 +67,7 @@ internal sealed class AnonymousListenerProfile(string mechanism = "ANONYMOUS") :
         public void Close()
         {
             _started.TrySetCanceled();
+            _ends?.Cancel();
             inner.Close();
         }
     }
