@@ -1,47 +1,42 @@
-name: Registry promotion and NuGet login
-run-name: ${{ inputs.destination }} / ${{ inputs.artifact }} / ${{ inputs.sha256 || 'no upload' }}
+name: Preview release
+run-name: ${{ inputs.mode }} / ${{ inputs.version || 'no publication' }}
 
 on:
   workflow_dispatch:
     inputs:
-      destination:
+      mode:
         type: choice
         required: true
-        options: [login, check-ci, nuget, github-packages, ghcr, dockerhub]
-        default: login
-      artifact:
-        type: choice
-        required: true
-        options: [none, tool, aspire, image]
-        default: none
-      sha256:
-        description: Approved file SHA-256 (required for uploads)
+        options: [rehearse, login, publish]
+        default: rehearse
+      version:
+        description: Exact prerelease version without v (required to publish)
         type: string
-      index:
-        description: Approved sha256-prefixed index digest (images only)
-        type: string
+      confirmed:
+        description: I confirmed redistribution rights, manual checks and immutable releases
+        type: boolean
+        default: false
 
 permissions: {}
 concurrency:
-  group: promotion-${{ inputs.destination }}
+  group: servicebus-lite-preview-${{ inputs.mode }}
   cancel-in-progress: false
 
 jobs:
   login:
-    if: inputs.destination == 'login' && github.repository_id == '1507281708' && github.ref == 'refs/heads/main' && github.actor_id == '16706554'
+    if: inputs.mode == 'login' && github.repository_id == '1507281708' && github.ref == 'refs/heads/main' && github.actor_id == '16706554'
     environment: nuget
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       id-token: write
     steps:
-      - name: Verify the token exchange without publishing
-        uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1.2.0
+      - uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1.2.0
         with:
           user: ${{ secrets.NUGET_USER }}
 
-  candidate:
-    if: inputs.destination != 'login' && github.repository_id == '1507281708' && github.ref == 'refs/heads/main' && github.actor_id == '16706554' && github.run_attempt == '1'
+  preflight:
+    if: inputs.mode != 'login' && github.repository_id == '1507281708' && github.ref == 'refs/heads/main' && github.actor_id == '16706554' && github.run_attempt == '1'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -51,13 +46,76 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: python3 tools/release/promotion.py check-ci
+      - run: python3 tools/release/promotion.py preflight
         env:
           GH_TOKEN: ${{ github.token }}
 
+  authorize:
+    needs: preflight
+    if: inputs.mode == 'publish' && inputs.confirmed
+    name: Approve public candidate and registry pipeline
+    environment: release-candidate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - run: echo "Approved staging for $GITHUB_SHA"
+
+  build:
+    needs: [preflight, authorize]
+    if: >-
+      !cancelled() && needs.preflight.result == 'success' &&
+      (inputs.mode == 'rehearse' || (inputs.mode == 'publish' && needs.authorize.result == 'success'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      artifact: ${{ steps.stage.outputs.artifact-id }}
+      checksum: ${{ steps.bundle.outputs.checksum }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/dotnet
+        with:
+          dotnet-version: 11.0.101
+      - name: Restore release dependencies and warm the Docker cache
+        run: |
+          dotnet restore src/ServiceBusLite
+          dotnet restore src/ServiceBusLite.Aspire.Hosting
+          docker build --quiet .
+      - name: Verify packages, image, notices and negative cases
+        run: |
+          for command in prepare verify self-test; do
+            python3 tools/release/private_rehearsal.py "$command" --staging "$RUNNER_TEMP/rehearsal"
+          done
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          cache-binary: false
+      - name: Build both Linux platforms and stage allowlisted assets
+        id: bundle
+        run: |
+          python3 tools/release/multiarch.py build "$RUNNER_TEMP/multi"
+          python3 tools/release/promotion.py bundle
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: inputs.mode == 'publish' && needs.authorize.result == 'success'
+        id: stage
+        with:
+          name: preview-${{ github.sha }}
+          path: ${{ runner.temp }}/assets/
+          retention-days: 7
+          if-no-files-found: error
+          compression-level: 0
+
   nuget:
-    needs: candidate
-    if: inputs.destination == 'nuget' && (inputs.artifact == 'tool' || inputs.artifact == 'aspire') && inputs.sha256 != ''
+    needs: build
+    if: inputs.mode == 'publish' && needs.build.outputs.artifact != ''
+    strategy:
+      fail-fast: false
+      matrix:
+        package: [ServiceBusLite, ServiceBusLite.Aspire.Hosting]
     environment: nuget
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -69,29 +127,39 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - id: approved
-        run: |
-          python3 tools/release/promotion.py receive
-          python3 tools/release/promotion.py check-ci
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/assets
+      - run: python3 tools/release/promotion.py verify
         env:
           GH_TOKEN: ${{ github.token }}
-          PROMOTION_SIGNATURE: ${{ secrets.PROMOTION_SIGNATURE }}
-          CANDIDATE_URL: ${{ secrets.CANDIDATE_URL }}
+          EXPECTED_CHECKSUM: ${{ needs.build.outputs.checksum }}
       - uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1.2.0
         id: auth
         with:
           user: ${{ secrets.NUGET_USER }}
-      - name: Publish one approved NuGet package
-        working-directory: ${{ runner.temp }}
+      - working-directory: ${{ runner.temp }}
         env:
-          FILE: ${{ steps.approved.outputs.path }}
+          FILE: ${{ matrix.package }}.${{ inputs.version }}.nupkg
           KEY: ${{ steps.auth.outputs.NUGET_API_KEY }}
-        run: dotnet nuget push "$FILE" --source https://api.nuget.org/v3/index.json --api-key "$KEY" --no-symbols
+        run: dotnet nuget push "assets/$FILE" --source https://api.nuget.org/v3/index.json --api-key "$KEY" --no-symbols
 
   github:
-    needs: candidate
-    if: inputs.sha256 != '' && ((inputs.destination == 'github-packages' && (inputs.artifact == 'tool' || inputs.artifact == 'aspire')) || (inputs.destination == 'ghcr' && inputs.artifact == 'image'))
-    environment: ${{ inputs.destination }}
+    needs: build
+    if: inputs.mode == 'publish' && needs.build.outputs.artifact != ''
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - registry: github-packages
+            package: ServiceBusLite
+          - registry: github-packages
+            package: ServiceBusLite.Aspire.Hosting
+          - registry: ghcr
+            package: servicebus-lite
+    environment: ${{ matrix.registry }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -102,43 +170,42 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - id: approved
-        run: |
-          python3 tools/release/promotion.py receive
-          python3 tools/release/promotion.py check-ci
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/assets
+      - run: python3 tools/release/promotion.py verify
+        id: approved
         env:
           GH_TOKEN: ${{ github.token }}
-          PROMOTION_SIGNATURE: ${{ secrets.PROMOTION_SIGNATURE }}
-          CANDIDATE_URL: ${{ secrets.CANDIDATE_URL }}
-      - name: Publish one approved GitHub package
-        if: inputs.destination == 'github-packages'
+          EXPECTED_CHECKSUM: ${{ needs.build.outputs.checksum }}
+      - if: matrix.registry == 'github-packages'
         working-directory: ${{ runner.temp }}
         env:
-          FILE: ${{ steps.approved.outputs.path }}
+          FILE: ${{ matrix.package }}.${{ inputs.version }}.nupkg
           KEY: ${{ github.token }}
         run: |
           export NuGetPackageSourceCredentials_github="Username=${GITHUB_ACTOR};Password=${KEY}"
           echo '<configuration><packageSources><clear/><add key="github" value="https://nuget.pkg.github.com/tombiddulph/index.json"/></packageSources></configuration>' > NuGet.Config
-          dotnet nuget push "$FILE" --source github --api-key "$KEY" --no-symbols
-      - if: inputs.destination == 'ghcr'
+          dotnet nuget push "assets/$FILE" --source github --api-key "$KEY" --no-symbols
+      - if: matrix.registry == 'ghcr'
         run: command -v skopeo || sudo apt-get install -y --no-install-recommends skopeo
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        if: inputs.destination == 'ghcr'
+        if: matrix.registry == 'ghcr'
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
-      - name: Copy approved index to GHCR
-        if: inputs.destination == 'ghcr'
+      - if: matrix.registry == 'ghcr'
         env:
-          FILE: ${{ steps.approved.outputs.path }}
-          VERSION: ${{ steps.approved.outputs.version }}
+          VERSION: ${{ inputs.version }}
           INDEX: ${{ steps.approved.outputs.index }}
-        run: bash tools/release/copy_image.sh "$FILE" ghcr "$VERSION" "$INDEX"
+        run: bash tools/release/copy_image.sh "$RUNNER_TEMP/assets/servicebus-lite-$VERSION.multi.oci.tar" ghcr "$VERSION" "$INDEX"
 
   dockerhub:
-    needs: candidate
-    if: inputs.destination == 'dockerhub' && inputs.artifact == 'image' && inputs.sha256 != ''
+    needs: build
+    if: inputs.mode == 'publish' && needs.build.outputs.artifact != ''
     environment: dockerhub
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -149,22 +216,50 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - id: approved
-        run: |
-          python3 tools/release/promotion.py receive
-          python3 tools/release/promotion.py check-ci
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/assets
+      - run: python3 tools/release/promotion.py verify
+        id: approved
         env:
           GH_TOKEN: ${{ github.token }}
-          PROMOTION_SIGNATURE: ${{ secrets.PROMOTION_SIGNATURE }}
-          CANDIDATE_URL: ${{ secrets.CANDIDATE_URL }}
+          EXPECTED_CHECKSUM: ${{ needs.build.outputs.checksum }}
       - run: command -v skopeo || sudo apt-get install -y --no-install-recommends skopeo
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           username: ${{ vars.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
-      - name: Copy approved index to Docker Hub
-        env:
-          FILE: ${{ steps.approved.outputs.path }}
-          VERSION: ${{ steps.approved.outputs.version }}
+      - env:
+          VERSION: ${{ inputs.version }}
           INDEX: ${{ steps.approved.outputs.index }}
-        run: bash tools/release/copy_image.sh "$FILE" dockerhub "$VERSION" "$INDEX"
+        run: bash tools/release/copy_image.sh "$RUNNER_TEMP/assets/servicebus-lite-$VERSION.multi.oci.tar" dockerhub "$VERSION" "$INDEX"
+
+  release:
+    needs: [build, nuget, github, dockerhub]
+    if: inputs.mode == 'publish' && inputs.confirmed && needs.build.outputs.artifact != ''
+    environment: github-release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/assets
+      - name: Verify, attach all draft assets and publish immutable prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_CHECKSUM: ${{ needs.build.outputs.checksum }}
+          VERSION: ${{ inputs.version }}
+          IMMUTABILITY_CONFIRMED: ${{ inputs.confirmed }}
+        run: |
+          python3 tools/release/promotion.py verify
+          python3 tools/release/github_release.py "$RUNNER_TEMP/assets" "$VERSION" "$GITHUB_SHA"
