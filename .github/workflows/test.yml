@@ -204,3 +204,60 @@ jobs:
           | Prepare dependencies | ${{ steps[format('{0}-deps', matrix.sdk)].outcome || 'skipped' }} |
           | Run smoke test | ${{ steps[matrix.sdk].outcome || 'skipped' }} |
           EOF
+
+  go-sdk:
+    name: Go SDK smoke
+    runs-on: servicebus-lite-runners
+    timeout-minutes: 10
+    steps:
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Check pre-installed .NET 11 SDK
+        id: dotnet-check
+        shell: bash
+        run: |
+          if command -v dotnet >/dev/null 2>&1 && dotnet --list-sdks | grep -q '^11\.0\.'; then
+            echo "installed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "installed=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Install .NET 11 if needed
+        uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        if: steps.dotnet-check.outputs.installed != 'true'
+        with:
+          dotnet-version: 11.0.x
+      - name: Set up pinned Go toolchain
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: tests/go/go.mod
+          cache-dependency-path: tests/go/go.sum
+      - name: Restore broker .NET dependencies
+        run: bash .github/scripts/restore-dotnet.sh src/ServiceBusLite/ServiceBusLite.csproj
+      - name: Pack the servicebus-lite .NET tool
+        id: pack-tool
+        run: dotnet pack src/ServiceBusLite/ServiceBusLite.csproj --no-restore -c Release -warnaserror -o "$RUNNER_TEMP/servicebus-lite-feed"
+      - name: Install the tool from the local package
+        id: install-tool
+        run: |
+          version=$(dotnet msbuild src/ServiceBusLite/ServiceBusLite.csproj -getProperty:PackageVersion)
+          NUGET_PACKAGES="$RUNNER_TEMP/tool-packages" dotnet tool install ServiceBusLite --version "$version" \
+            --source "$RUNNER_TEMP/servicebus-lite-feed" --tool-path "$RUNNER_TEMP/servicebus-lite-tool"
+      - name: Run Go SDK smoke test
+        id: Go
+        env:
+          SERVICEBUSLITE_BROKER: ${{ runner.temp }}/servicebus-lite-tool/servicebus-lite
+        run: bash tests/go/ci-smoke.sh "$SERVICEBUSLITE_BROKER"
+      - name: Summarize Go SDK smoke checks
+        if: ${{ !cancelled() }}
+        run: |
+          cat >> "$GITHUB_STEP_SUMMARY" <<'EOF'
+          ### Go SDK smoke checks
+
+          | Check | Result |
+          | --- | --- |
+          | Pack .NET tool | ${{ steps.pack-tool.outcome || 'skipped' }} |
+          | Install .NET tool | ${{ steps.install-tool.outcome || 'skipped' }} |
+          | Run smoke test | ${{ steps.Go.outcome || 'skipped' }} |
+          EOF

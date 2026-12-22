@@ -1,0 +1,39 @@
+{
+  "UserConfig": {
+    "Namespaces": [{
+      "Name": "sbemulatorns",
+      "Queues": [{
+        "Name": "orders",
+        "Properties": {
+          "DeadLetteringOnMessageExpiration": false,
+          "DefaultMessageTimeToLive": "PT1H",
+          "DuplicateDetectionHistoryTimeWindow": "PT20S",
+          "LockDuration": "PT1M",
+          "MaxDeliveryCount": 3,
+          "RequiresDuplicateDetection": false,
+          "RequiresSession": false
+        }
+      }],
+      "Topics": [{
+        "Name": "events",
+        "Subscriptions": [{
+          "Name": "all"
+        }, {
+          "Name": "west",
+          "Rules": [{
+            "Name": "western",
+            "Properties": {
+              "FilterType": "Sql",
+              "SqlFilter": {
+                "SqlExpression": "region = 'west'"
+              },
+              "Action": {
+                "SqlExpression": "SET routed = 'yes'"
+              }
+            }
+          }]
+        }]
+      }]
+    }]
+  }
+}

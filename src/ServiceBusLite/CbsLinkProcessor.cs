@@ -113,7 +113,10 @@ internal sealed class CbsLinkProcessor : ILinkProcessor
                 }
             }
 
-            context.Complete(error);
+            if (error is null)
+                context.Complete();
+            else
+                context.Complete(error);
         }
 
         public void OnFlow(FlowContext flowContext)
