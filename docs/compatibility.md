@@ -50,6 +50,7 @@ Java 7.19.2 also requires the default HTTPS port. The table above covers HTTP.
 
 | Integration | Evidence and limits |
 |---|---|
+| .NET 11 embedded testing | [Isolated hosts and SQLite restart](../tests/ServiceBusLite.Conformance/EmbeddedHostTests.cs). Run `bash tests/embedded/run.sh` to exercise the [quick start](testing.md) against a locally packed library. |
 | Aspire 17.0.2, .NET 11 AppHost | Tested: [orders sample](../samples/Aspire/README.md), dynamic ports, health, isolated local resources. The [Azure adapter](design/proposals/aspire-azure.md) is a prototype. |
 | MassTransit.Azure.ServiceBus.Core 8.5.13 | Partial: [topology probe](../tests/masstransit/README.md) covers provisioning, forwarding, fault routing, SQL routing, request/response, retry, and SQLite restart. Requires local-only overrides (separate AMQP/HTTP clients, non-`/` separator, stable queue name, `AutoDeleteOnIdle = TimeSpan.MaxValue`). |
 | Azure Functions 4.1055.300.4, isolated Worker 2.52.0, SB ext 5.24.0 | Tested locally: [Docker bridge probe](functions.md) over AMQP/TCP, mixed-case paths, retry, DLQ, and restart with Azurite 3.38.0. |

@@ -112,6 +112,7 @@ Entity settings (default TTL, lock duration, max delivery count, dead-lettering 
 
 ## Other ways to run locally
 
+- **Embedded integration tests:** [ServiceBusLite.Testing](docs/testing.md) starts isolated brokers with dynamic loopback ports, real Azure SDK clients and optional SQLite persistence.
 - **Local container:** build and run locally with [Docker](docs/docker.md) (no public image yet).
 - **Local .NET tool:** pack and install from a local feed using the [.NET tool guide](docs/dotnet-tool.md).
 - **Aspire:** use the [Aspire hosting resource](src/ServiceBusLite.Aspire.Hosting/README.md) or try the [Aspire orders sample](samples/Aspire/README.md).
