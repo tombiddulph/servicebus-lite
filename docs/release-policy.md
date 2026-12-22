@@ -1,0 +1,175 @@
+# Release policy
+
+This policy applies to the private rehearsal and any future publication tracked by
+[the roadmap](roadmap.md) and #170. It does not authorize publishing. The first
+preview gate is #193; release evidence and license decisions remain under #147.
+
+## Version policy
+
+ServiceBus Lite uses Semantic Versioning 2.0.0 for all three distribution
+artifacts:
+
+- .NET tool package `ServiceBusLite`
+- Aspire NuGet package `ServiceBusLite.Aspire.Hosting`
+- OCI image `servicebus-lite`
+
+The tool and Aspire packages share their `PackageVersion` in their project files;
+the Dockerfile `org.opencontainers.image.version` label must match them. The .NET
+tool `PackageVersion` is the candidate version. All three artifacts are built
+from one clean commit and must carry that exact version. Do not version the
+image, tool and Aspire package independently.
+
+While the project is pre-1.0, releases use `0.MINOR.PATCH` and previews use
+`0.MINOR.PATCH-preview.N` (the first candidate is `0.1.0-preview.1`). A breaking
+change may bump the minor version with an explicit **Upgrade notes** entry. A
+patch release contains compatible fixes. Preview increments are for a new
+candidate that changes artifacts or release notes. Build metadata is not used
+to distinguish published artifacts. A stable or public release requires a
+separate, recorded release-owner decision.
+
+Run the private rehearsal after the version bump and before requesting approval:
+
+```sh
+staging="${TMPDIR:-/tmp}/sbl-dry-private-$(date +%Y%m%d-%H%M%S)-$$"
+python3 tools/release/private_rehearsal.py rehearse --staging "$staging"
+```
+
+Staging must be a new directory path whose parent already exists. Preparation
+creates it with mode `0700` and rejects existing paths, symlinks (including a
+symlinked parent component), paths inside the repository and repository
+ancestors. It never deletes or overwrites existing user paths; use a fresh
+unique path for each run. NuGet package signature verification remains enabled.
+The rehearsal writes only to the new private staging directory. It never creates
+a GitHub release, uploads a package or image, pushes a registry tag, or edits
+workflows, secrets or visibility.
+
+## Changelog and release notes
+
+`CHANGELOG.md` is the running record. Use an `## [Unreleased]` section and, for
+each release candidate, a version heading. Categories are `Added`, `Changed`,
+`Fixed`, `Security`, `Compatibility`, `Upgrade notes` and `Documentation`.
+Describe user-visible behaviour and link issues; do not include payloads,
+credentials, lock tokens, local paths or private data. Release notes are
+drafted in `docs/release-notes/<version>.md` with summary, artifacts, checksums
+and provenance references, upgrade notes, known compatibility differences,
+rollback and outstanding approvals. The staging rehearsal adds the exact
+candidate SHA and artifact SHA-256 values; the committed draft does not claim a
+release date or approval.
+
+## Release cadence and decision criteria
+
+There is no calendar cadence or promised date. Releases are event-driven. A
+preview candidate is considered only when all of these are true:
+
+1. The candidate commit is clean, tested and recorded with exact SHA, versions,
+   platforms and evidence under #147 and #193.
+2. Required Test workflow checks pass: Release build with warnings as errors,
+   .NET unit/conformance tests and Python/JavaScript installed-tool SDK smokes.
+3. Required Integration lanes pass for the changed scope: browser safety and
+   manual accessibility (#143), OCI persistence/negative version checks, and
+   Aspire isolated AppHosts. Record skips and outstanding follow-ups explicitly.
+4. `python3 tools/release/private_rehearsal.py verify` passes and `gate` passes
+   only with real separate approvals, passing test evidence and complete
+   distribution notices. Negative cases must reject mismatched versions,
+   missing approvals, failing tests, missing notices and checksum tampering.
+5. License expressions, required notices, base image/runtime terms and package
+   contents have a recorded release-owner decision under #147. Standalone and
+   Aspire decisions stay separate.
+6. Review the preview prerequisites in #193. No publication is authorized until
+   the corresponding release owner records approval.
+
+## Artifacts, checksums, inventories, notices and provenance
+
+The private rehearsal verifies all three artifacts from one commit:
+
+- **Checksums**: `checksums.sha256` covers every staged artifact, inventory,
+  notice file, provenance file and release note; unexpected or missing files
+  fail verification.
+- **Inventories**: package file inventory, nuspec metadata, dependency/license
+  inventory and OCI archive/layer/label inventory must match the artifact bytes.
+  Forbidden runtime data, build files and prerelease dependencies fail.
+- **Notices**: generated `notices/*.NOTICE.txt` files must cover every
+  dependency and resolved license. Distribution notice readiness still requires
+  a declared package license/notice file and OCI image notice/license file;
+  missing declarations block the gate and require #147 review.
+- **Provenance**: records the clean candidate commit/tree, version, build SDK,
+  input file hashes, artifact hashes and `publicationAuthorized: false`. It is
+  local evidence, not a hosted attestation or signature.
+- **Workflow safety**: PR and ordinary push workflows must remain read-only with
+  no publication commands, registry login, secrets or write permissions. The
+  verifier rejects publication patterns if a workflow changes.
+
+The OCI archive is built from the repository root Dockerfile with
+`docker build --pull=false` using a unique local tag, saved with `docker save`,
+and removed with scoped cleanup of only that tag. If the pinned base images are
+not available in the local Docker/BuildKit cache the build fails closed; no
+substitute image is built. Dependency restore is allowed during the Dockerfile
+build, but no registry pull, upload, release creation or publication occurs.
+The rehearsal inspects the saved archive but does not run the container smoke
+suite, so the full Test/Integration lanes, manual accessibility checks and
+owner approvals remain required.
+
+## Separate approvals and manual promotion
+
+Each destination has its own approval file supplied by the release owner outside
+version control (normally in the private staging `approvals/` directory, ignored
+by verification unless explicitly supplied). The rehearsal never creates these
+files and no approval exists by default. Each file is JSON with format
+`servicebus-lite-release-approval/v1` and must include:
+
+- `destination`: one of `nuget-tool`, `nuget-aspire`, `oci-image`
+- `artifact`: exact artifact filename
+- `version`, `commit`, `artifact_sha256`: must match the staged candidate
+- `owner`: the approving release owner
+- `decision`: `approved`
+- `record_url`: the recorded decision under #147
+- `approved_at`: ISO date/time
+
+The gate requires one distinct approval for each destination; extra, duplicate,
+malformed or mismatched records fail. Test evidence is a separate
+`evidence/tests.json` file with format `servicebus-lite-test-evidence/v1`,
+candidate commit, `status: passed`, `exit_code: 0`, positive `passed`, zero
+`failed`, command and timestamp.
+
+After the gate reports ready, the release owner performs a **manual promotion
+step for each destination**: verify the approved checksum and destination,
+promote that artifact using the organization's approved release procedure, and
+record the outcome under #193. There is no repository script or workflow that
+performs promotion. PRs and ordinary pushes cannot publish. Creating this
+rehearsal or a candidate commit authorizes nothing.
+
+## Upgrade notes and known compatibility differences
+
+Include these in every release note and update them for each candidate:
+
+- **Upgrade notes**: preview versions have no published predecessor. Stop the
+  broker before moving or backing up SQLite files and their WAL sidecars; use
+  fresh storage or restore a backup when changing storage schema or build.
+  Pin the exact tool version, Aspire package version and image digest together.
+- **Known compatibility differences**: plaintext AMQP/TCP on loopback by default
+  (no WebSockets or TLS/SAS validation), Explorer opt-in in containers with host
+  and origin checks, documented SQL filter/action limits, no fixed quota
+  ceilings, SQLite persistence versus in-memory mode, no sessions or duplicate
+  detection, and best-effort Java/Go coverage. See
+  [compatibility.md](compatibility.md) for the verified matrix and deviations.
+
+## Rollback procedure
+
+This repository has no published release yet; rollback applies to local
+candidates now and future published versions later.
+
+1. Stop the affected broker instance and any AppHost or container clients.
+2. Record the failed version, candidate commit, artifact SHA-256 values and
+   observed failure; preserve the staging evidence and logs (redacted) for #147
+   and #193.
+3. Restore the previous known-good local artifact: install the previous pinned
+   tool/Aspire version from its trusted local feed, or run the previous image by
+   its recorded digest. Do not retag or overwrite an approved version.
+4. Restore SQLite storage from the backup taken before upgrade if the old build
+   cannot read it; keep database and WAL sidecars together. For future published
+   artifacts, the release owner marks the bad version deprecated/unlisted where
+   the destination supports it without deleting evidence, documents the
+   replacement version and checksum, and records the rollback under #193.
+5. If a destination was not affected, leave its separate approval/artifact
+   untouched. Decisions for the .NET tool, Aspire package and OCI image remain
+   separate.
