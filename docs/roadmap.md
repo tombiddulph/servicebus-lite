@@ -1,6 +1,43 @@
 # Roadmap
 
-The [MVP epic](https://github.com/tombiddulph/servicebus-lite/issues/21) tracks delivery. Each stage adds passing tests to the previous stage.
+The [overall epic #170](https://github.com/tombiddulph/servicebus-lite/issues/170)
+tracks the broker, Explorer, SDK compatibility and releases. Follow its sub-issues
+for current status and dependencies. The priorities below describe the proposed
+order of work. See [SDK compatibility](compatibility.md) for verified support.
+
+## Next priorities
+
+| Priority | Workstream | Outcome |
+|---|---|---|
+| P0 | [Administration and reliability #173](https://github.com/tombiddulph/servicebus-lite/issues/173) | Fix [JavaScript administration responses](https://github.com/tombiddulph/servicebus-lite/issues/175), [.NET pagination at exactly 100 queues](https://github.com/tombiddulph/servicebus-lite/issues/176) and [entity status changes](https://github.com/tombiddulph/servicebus-lite/issues/177). Test large topologies, concurrent connections and dead-letter settlement. Measure startup and memory and bound in-flight AMQP deliveries. |
+| P1 | [Frameworks and isolated tests #172](https://github.com/tombiddulph/servicebus-lite/issues/172) | Exercise MassTransit, Azure Functions, Java and Go against real local brokers. Provide Testcontainers fixtures, safe reset for test-owned brokers and native ARM64 verification. |
+| P1 | [Azure behaviour #174](https://github.com/tombiddulph/servicebus-lite/issues/174) | Compare lifecycle behaviour using opt-in reference runs. Prioritise [sessions](https://github.com/tombiddulph/servicebus-lite/issues/15) and [duplicate detection](https://github.com/tombiddulph/servicebus-lite/issues/17). |
+| P2 | [Diagnostics, migration and releases #171](https://github.com/tombiddulph/servicebus-lite/issues/171) | Add redacted operation logs, expand the compatibility matrix and write migration guidance. Rehearse release automation and publish approved artifacts with versioned release notes. |
+
+Framework probes, performance measurements, documentation and manual checks can
+proceed in parallel. Transactions, forwarding, TLS and SAS validation, and a
+Prometheus scrape endpoint remain separate stretch goals.
+
+## Explorer and release readiness
+
+[Tracker #73](https://github.com/tombiddulph/servicebus-lite/issues/73) covers
+the [local Explorer](management-ui.md), [diagnostics](telemetry.md) and
+[Aspire hosting](../src/ServiceBusLite.Aspire.Hosting/README.md). The
+[Explorer redesign #153](https://github.com/tombiddulph/servicebus-lite/issues/153)
+is complete. Two checks remain under the original tracker:
+
+- [#87](https://github.com/tombiddulph/servicebus-lite/issues/87) → [#143](https://github.com/tombiddulph/servicebus-lite/issues/143): [manual accessibility checks](explorer-accessibility.md) with screen readers, native contrast themes and browser zoom.
+- [#88](https://github.com/tombiddulph/servicebus-lite/issues/88) → [#147](https://github.com/tombiddulph/servicebus-lite/issues/147): [release evidence](release.md), licensing and third-party notice review.
+
+The [first public preview #193](https://github.com/tombiddulph/servicebus-lite/issues/193)
+lists the proposed prerequisites. Publishing the tool, container image or Aspire
+package requires explicit release-owner approval for each artifact.
+
+## Original broker milestones
+
+The [MVP epic #21](https://github.com/tombiddulph/servicebus-lite/issues/21)
+retains the original delivery checklist. These milestones describe the initial
+scope, including the local packaging checks.
 
 | Stage | Exit criterion |
 |---|---|
@@ -12,13 +49,4 @@ The [MVP epic](https://github.com/tombiddulph/servicebus-lite/issues/21) tracks 
 | M5 — Advanced messaging (#4, #7) | Scheduled delivery, cancellation, TTL, expiry dead-lettering and the documented SQL filter/action subset pass. |
 | M6 — Release (#13, #14) | Pinned .NET, Python and JavaScript suites pass for their target features. Docker image and quick-start work from a clean machine. |
 
-Conformance (#1), error mapping (#12) and safe resource handling (#25) apply throughout. Use diagnostic tooling (#22) where needed. Sessions, transactions, duplicate detection, forwarding, production-style authentication and metrics remain post-MVP.
-
-## Local developer tools
-
-[Tracker #73](https://github.com/tombiddulph/servicebus-lite/issues/73) tracks the
-[management specification](management-ui.md) independently of the SDK MVP.
-The first browser milestone is safe inspection alongside a competing SDK client. Entity
-management, send/receive, diagnostics and reproducible test workflows build on that.
-The Aspire resource and packaging can ship independently once a packed AppHost sample
-verifies dynamic endpoints, readiness, isolation and local-only behaviour.
+Conformance (#1), error mapping (#12) and safe resource handling (#25) apply throughout. Use diagnostic tooling (#22) where needed.

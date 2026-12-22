@@ -52,7 +52,7 @@ See [docs/scope.md](docs/scope.md) for the detailed feature matrix.
 - [docs/architecture.md](docs/architecture.md) — proposed components, tech choices, clean-room policy
 - [docs/message-lifecycle.md](docs/message-lifecycle.md) — delivery, settlement and recovery contract
 - [docs/compatibility.md](docs/compatibility.md) — SDK compatibility targets and how we verify them
-- [docs/roadmap.md](docs/roadmap.md) — milestones and exit criteria
+- [Roadmap](docs/roadmap.md) — priorities, milestones and release criteria · [GitHub tracker #170](https://github.com/tombiddulph/servicebus-lite/issues/170)
 - [docs/management-ui.md](docs/management-ui.md) — local Explorer, diagnostics and Aspire hosting: scope and implementation status
 - [Aspire hosting](src/ServiceBusLite.Aspire.Hosting/README.md) — start a local broker from a .NET 11 AppHost using Aspire 17
 - [Aspire orders sample](samples/Aspire/README.md) — trace a failed order and send a corrected copy from Explorer
