@@ -40,7 +40,7 @@ It returns `{"ready":true}` (HTTP 200) when AMQP is listening. Open [Explorer](h
 
 ### Send and receive with the .NET SDK
 
-This example was tested with .NET 11 and `Azure.Messaging.ServiceBus` 7.21.0 against a fresh broker. Keep the broker running in its terminal and run the client from another terminal:
+This example was tested with .NET 11 and `Azure.Messaging.ServiceBus` 7.21.0 against a fresh broker. Keep the broker running. In another terminal, start in a scratch directory outside the repository:
 
 ```sh
 dotnet new console -n ServiceBusLiteDemo
@@ -108,7 +108,7 @@ Explorer and the local JSON API use privileged broker operations and can change 
 The [sample configuration](samples/Config.json) declares the `orders` queue and an `events` topic with `all` and `west` subscriptions. Stop the first broker and start it with the sample configuration:
 
 ```sh
-SERVICEBUSLITE_CONFIG_PATH=samples/Config.json dotnet run --project src/ServiceBusLite
+SERVICEBUSLITE_CONFIG_PATH="$PWD/samples/Config.json" dotnet run --project src/ServiceBusLite
 ```
 
 Open **Entities → events → Send message → Properties**, add a string application property named `region` with value `west`, and choose **Preview → Preview routing**. The preview predicts one copy for `all` and one for `west`; `west` also gets `routed = yes` from its SQL action. Send the message and inspect both subscriptions to compare. Topics, subscriptions, and rules loaded from `Config.json` are read-only for administration; messaging still works. See the [routing walkthrough](docs/management-ui.md#try-topic-routing) for details.
@@ -123,7 +123,7 @@ Open **Entities → events → Send message → Properties**, add a string appli
 - **Telemetry and logs:** [OpenTelemetry](docs/telemetry.md) is off by default. Set `SERVICEBUSLITE_OTEL_ENABLED=true` to export traces and metrics to an OTLP collector, and set `OTEL_EXPORTER_OTLP_ENDPOINT` to choose the endpoint. For redacted JSON operation lines on stdout without a collector, set `SERVICEBUSLITE_OPERATION_LOGS=true`. See [operation logs](docs/telemetry.md#operation-logs).
 - **Prometheus:** Set `SERVICEBUSLITE_PROMETHEUS_ENABLED=true` to enable scraping at `/metrics` independently of OTLP export.
 
-## Run without the repository
+## Other ways to run locally
 
 - **Local container:** Follow the [local Docker build and run instructions](docs/docker.md). No public image is published yet; publish ports on loopback only.
 - **Local .NET tool:** Follow the [.NET tool instructions](docs/dotnet-tool.md) to build, install, and run the package from a local feed.

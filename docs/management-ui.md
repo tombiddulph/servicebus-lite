@@ -60,7 +60,7 @@ Each `Committed` move delivered all its copies and removed its source atomically
 For topic routing, stop the first process and run this from Bash:
 
 ```bash
-SERVICEBUSLITE_CONFIG_PATH=samples/Config.json dotnet run --project src/ServiceBusLite
+SERVICEBUSLITE_CONFIG_PATH="$PWD/samples/Config.json" dotnet run --project src/ServiceBusLite
 ```
 
 Open **Entities → events → Send message → Properties**. Add a string application property named `region` with value `west`. **Preview → Preview routing** predicts one copy for `all` and one for `west`; expand `west` to see `routed` become `yes`. Send, then inspect both subscriptions. Only `west` has that property. Scheduling defers routing until activation, when the rules may have changed.
