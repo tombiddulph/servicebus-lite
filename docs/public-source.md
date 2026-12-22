@@ -6,7 +6,7 @@ does not authorise a package, container, tag or GitHub release.
 
 ## Before transfer
 
-- [ ] Add the project licence and link it from the README.
+- [x] The README links to the [Apache-2.0 licence](../LICENSE).
 - [ ] Review [third-party notices](../THIRD-PARTY-NOTICES.md) and historical
   content for the final candidate.
 - [ ] Freeze the candidate SHA. Verify all reachable signatures locally and

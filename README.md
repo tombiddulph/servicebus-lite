@@ -87,5 +87,6 @@ private vulnerability reporting and local safety limits.
 
 ## License
 
-Project licensing is pending owner approval. See [third-party notices](THIRD-PARTY-NOTICES.md)
+Service Bus Lite is licensed under the [Apache License, Version 2.0](LICENSE).
+See [third-party notices](THIRD-PARTY-NOTICES.md)
 for bundled components and dependency inventories.

@@ -5,6 +5,10 @@ For other changes, search existing issues first. Discuss substantial changes
 before implementation and check the [project scope](docs/scope.md) and
 [tested SDK scenarios](docs/compatibility.md).
 
+Only submit work you have the right to contribute. Contributions are covered
+by Section 5 of the [Apache License, Version 2.0](LICENSE). Preserve existing
+copyright and licence notices and identify any third-party material.
+
 ## Reproduce safely
 
 Use a disposable local instance with synthetic messages, entity names and
