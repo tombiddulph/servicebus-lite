@@ -130,6 +130,9 @@ public sealed class ErrorMappingTests
         await stream.WriteAsync(saslInit.Buffer.AsMemory(saslInit.Offset, saslInit.Length), ct);
         await ReadNegotiationFrameAsync(stream, ct);
 
+        // A JavaScript peer must be able to finish reading SASL without also
+        // receiving the entire AMQP handshake in the same TCP read.
+        Assert.False(peer.Client.Poll(TimeSpan.FromMilliseconds(150), SelectMode.SelectRead));
         protocolHeader[4] = 0;
         await stream.WriteAsync(protocolHeader, ct);
         await stream.ReadExactlyAsync(serverHeader, ct);
