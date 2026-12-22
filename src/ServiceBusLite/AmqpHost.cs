@@ -5,7 +5,6 @@ using Amqp.Framing;
 using Amqp.Handler;
 using Amqp.Listener;
 using System.Security.Authentication;
-using Amqp.Sasl;
 using ServiceBusLite.Administration;
 using ServiceBusLite.Broker.Filters;
 using ServiceBusLite.Diagnostics;
@@ -93,7 +92,7 @@ public sealed partial class AmqpHost : IDisposable
         {
             listener.BufferManager = new BoundedBufferManager();
             listener.SASL.EnableMechanism("ANONYMOUS", new AnonymousListenerProfile());
-            listener.SASL.EnableMechanism("MSSBCBS", SaslProfile.Anonymous);
+            listener.SASL.EnableMechanism("MSSBCBS", new AnonymousListenerProfile("MSSBCBS"));
             listener.HandlerFactory = _ => _clients.Observe(new DeliveryTagHandler());
             if (security?.TlsCertificate is { } certificate)
             {

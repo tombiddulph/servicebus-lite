@@ -276,6 +276,11 @@ The SQL filter/action parser defaults to 1024 characters and 64 expressions. Dev
 
 ## Listener and storage limits
 
+The listener treats an AMQP `flow` incoming window of `4294967295` as
+`2147483647`. This avoids a session counter wrap when a loopback peer returns
+credit before AMQPNetLite 2.5.5 finishes accounting for the previous transfer.
+Link credit and smaller incoming windows are unchanged.
+
 AMQP frames and encoded queue or topic deliveries are limited to 256 KiB each. The listener checks the frame limit before reading the frame body and the delivery limit before storing a complete message.
 
 For in-flight assembly, the listener assigns AMQPNetLite's supported `ConnectionListener.BufferManager` to a bounded `IBufferManager`. AMQPNetLite reads each frame through that manager and grows a fragmented delivery through `RefCountedByteBuffer.DuplicateBuffer`, which also requests buffers from the same manager. Any single buffer request over 1 MiB is rejected before allocation with an `amqp:link:message-size-exceeded` error. That conservative cap covers a first-frame prefix up to the 256 KiB frame limit plus a 256 KiB payload, doubled for buffer growth. It is not an exact 256 KiB cutoff for incomplete deliveries: an oversized incomplete transfer can grow to roughly 1 MiB before rejection, and a growth copy can briefly hold the old and new buffers together. The cap applies to each AMQPNetLite buffer request, not to the aggregate memory of concurrent deliveries, links or connections. Completed deliveries still have their separate 256 KiB encoded-message check before storage. Assembly errors use a fixed description and never include payload or credentials. Use the development listener with trusted clients.

@@ -14,6 +14,44 @@ public sealed class InflightDeliveryLimitTests
 {
     private static readonly TimeSpan CallTimeout = TimeSpan.FromSeconds(10);
 
+    [Theory]
+    [InlineData(0u, uint.MaxValue)]
+    [InlineData(1u, uint.MaxValue)]
+    [InlineData(256u, uint.MaxValue)]
+    [InlineData(1u, 0u)]
+    [InlineData(1u, 2048u)]
+    public void Only_the_unbounded_flow_window_is_reduced(uint nextIncoming, uint window)
+    {
+        using var encoded = AzureAmqp.Framing.Frame.EncodeCommand(AzureAmqp.Framing.FrameType.Amqp, 2,
+            new AzureAmqp.Framing.Flow
+            {
+                NextIncomingId = nextIncoming, IncomingWindow = window, NextOutgoingId = 1,
+                OutgoingWindow = 2048, Handle = 0, DeliveryCount = nextIncoming, LinkCredit = 1
+            }, 0);
+        var bytes = encoded.Buffer.AsSpan(encoded.Offset, encoded.Length).ToArray();
+        AnonymousListenerProfile.LimitIncomingWindow(bytes);
+        var frame = new AzureAmqp.Framing.Frame();
+        using var buffer = new AzureAmqp.ByteBuffer(new ArraySegment<byte>(bytes));
+        frame.Decode(buffer);
+        var flow = Assert.IsType<AzureAmqp.Framing.Flow>(frame.Command);
+        Assert.Equal(nextIncoming, flow.NextIncomingId);
+        Assert.Equal(window == uint.MaxValue ? (uint)int.MaxValue : window, flow.IncomingWindow);
+        Assert.Equal(1u, flow.LinkCredit);
+        Assert.Equal(nextIncoming, flow.DeliveryCount);
+    }
+
+    [Fact]
+    public void Transfer_payload_with_flow_bytes_is_untouched()
+    {
+        using var encoded = AzureAmqp.Framing.Frame.EncodeCommand(AzureAmqp.Framing.FrameType.Amqp, 0,
+            new AzureAmqp.Framing.Transfer { Handle = 0, DeliveryId = 1 }, 12);
+        byte[] payload = [0, 0x53, 0x13, 0xc0, 7, 4, 0x43, 0x70, 255, 255, 255, 255];
+        var bytes = encoded.Buffer.AsSpan(encoded.Offset, encoded.Length).ToArray().Concat(payload).ToArray();
+        var original = bytes.ToArray();
+        AnonymousListenerProfile.LimitIncomingWindow(bytes);
+        Assert.Equal(original, bytes);
+    }
+
     [Fact]
     public async Task Receiver_drain_with_zero_credit_gets_a_flow_response()
     {
