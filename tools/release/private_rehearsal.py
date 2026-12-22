@@ -1563,7 +1563,7 @@ def verify_staging(staging: Path, repo: Path, expected_commit: str | None = None
 # Only these reviewed, manually dispatched workflows may use registry credentials.
 # Review action updates and other changes before refreshing these UTF-8 hashes.
 PROTECTED_WORKFLOW_SHA256 = {
-    "nuget.yml": "e08fe479d24083d0135341dada724afc9b9c755a4711646a58ecdfaef48cfead",
+    "nuget.yml": "feeb43d99a7d3511cf11a8821dbe4e2576ac5fe4634fe89ded4061d986794ef6",
     "registries.yml": "fc3c94ca63d920c5010aaa6a7fddca5f36e024ca8505e4ece55be19c36035e28",
 }
 

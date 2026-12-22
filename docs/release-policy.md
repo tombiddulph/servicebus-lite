@@ -1,8 +1,9 @@
 # Release policy
 
 The [source visibility checklist](public-source.md) is separate from artifact
-release approval. Approval records belong in the private release record outside
-this repository. The rehearsal gate requires an explicit trusted approval-record
+release approval. Use the [protected Actions workflow](#protected-promotion)
+for prereleases. GitHub records the owner dispatch and environment approvals.
+Keep sensitive evidence outside this repository. The optional local rehearsal gate requires an explicit trusted approval-record
 configuration mapping each destination to its exact record URL. If that
 configuration is missing or invalid, or an approval's `record_url` does not
 exactly match it, the gate fails closed. After any repository migration, update
@@ -78,9 +79,10 @@ preview candidate is considered only when all of these are true:
 3. Required Integration lanes pass for the changed scope: browser safety and
    manual accessibility, OCI persistence/negative version checks, and Aspire
    isolated AppHosts. Record skips and outstanding follow-ups explicitly.
-4. `python3 tools/release/private_rehearsal.py verify` passes and `gate` passes
-   only with real separate approvals, passing test evidence and complete
-   distribution notices. Negative cases must reject mismatched versions,
+4. `python3 tools/release/private_rehearsal.py verify` passes along with
+   the negative cases, distribution notice checks and multi-platform verification.
+   Actions requires separate environment approvals. The offline `gate` command
+   tests the private record format. Negative cases must reject mismatched versions,
    missing approvals, missing or invalid approval-record configuration,
    inexact approval record URLs, failing tests, missing notices and checksum
    tampering.
@@ -139,8 +141,8 @@ secret `NUGET_USER`. Never store a password or API key. Allow only the `main`
 branch, require the repository owner's review and disable administrator bypass.
 Self-review is enabled for the sole maintainer.
 
-The owner can dispatch **Registry promotion and NuGet login** on `main`
-with the default `login` destination. Only the login job runs. It requests
+The owner can dispatch **Preview release** on `main`
+with `login` mode. Only the login job runs. It requests
 `id-token: write` and runs the pinned NuGet login action without checkout,
 build or upload. The temporary key expires after one hour. Authentication
 does not establish package ownership or authorize a release.
@@ -169,7 +171,7 @@ The three artifact approvals below do not grant permission for additional
 registries. Record the exact namespace, package ID or image digest, visibility
 and approval for each destination in the private release record.
 
-## Separate approvals and manual promotion
+## Optional offline approval rehearsal
 
 Each destination has its own approval file supplied by the release owner outside
 version control (normally in the private staging `approvals/` directory, ignored
@@ -217,60 +219,41 @@ candidate commit, `status: passed`, `exit_code: 0`, positive `passed`, zero
 
 ## Protected promotion
 
-PRs and ordinary pushes cannot publish. The owner dispatches
-[Registry promotion and NuGet login](../.github/workflows/nuget.yml) on `main`
-once per approved artifact and registry. Run **Test** on the merged SHA and
-dispatch **Integration** with `all` and `arm64` on that same SHA.
-Select `check-ci` to verify all 13 jobs without accessing release credentials.
-Every promotion checks these results before environment review and again
-after receiving the artifact. A changed `main` requires a fresh candidate.
+The owner runs [Preview release](../.github/workflows/nuget.yml) from `main`.
+PRs and ordinary pushes cannot publish. This workflow uses GitHub environment
+reviews instead of offline approval files, SSH signatures or temporary URLs.
 
-1. Complete the private rehearsal, evidence, owner approvals and rights review
-   above. For images, also [build and verify the multi-platform archive](../tools/release/README.md#multi-platform-container-rehearsal).
-   Review the two native manifests and distribution index separately. Approval
-   for the single-platform rehearsal archive alone cannot authorize the index.
-2. From a clean checkout, prepare one statement in a private directory outside
-   the repository. The command calls the full private gate. For example:
-
-   ```sh
-   umask 077
-   python3 tools/release/promotion.py prepare nuget tool \
-     --staging "$STAGE" --approval-record-config "$TRUSTED_CONFIG" \
-     > "$PRIVATE/approval.json"
-   ```
-
-   Choose `nuget` or `github-packages` with `tool` or `aspire`. For `ghcr`
-   or `dockerhub`, select `image` and add `--multiarch "$MULTI"`. Use fresh
-   filenames for each decision. Stop on a nonzero exit or empty file.
-3. Review the exact destination, filename, SHA-256, index, version and commit.
-   Only after authorization for that specific upload, the owner signs the
-   statement with the project SSH key on the trusted local machine:
-
-   ```sh
-   ssh-keygen -Y sign -f "$SIGNING_KEY" -n servicebus-lite-promotion-v1 "$PRIVATE/approval.json"
-   ```
-
-   The workflow verifies the public key pinned in `tools/release/promotion.py`.
-   Never transfer the private key. A signature authorizes this exact artifact
-   until the candidate changes; retain the signature privately.
-4. Arrange a temporary private HTTPS download of **only** the approved file.
-   Use an expiring, read-only URL without redirects. Hosting is external to
-   this repository. In the selected GitHub environment, set `CANDIDATE_URL`
-   and `PROMOTION_SIGNATURE` (the entire `.sig` file) as secrets. Never put
-   URLs, credentials or private approval records in dispatch inputs. Actions
-   artifacts on this public repository are unsuitable for private staging.
-5. Dispatch with the destination, artifact, plain file `sha256` and, for images,
-   `index` including `sha256:`. Review the pending job and approve only the
-   matching SHA and destination. The runner rejects reruns, altered bytes,
-   missing signatures and incorrect registry choices. It never rebuilds.
-   Packages are pushed individually. Image copies preserve all digests and
-   verify the remote index. Only an explicit missing manifest permits copying.
-   Serialize external writes too: a tag lookup cannot prevent another writer
-   racing the copy. Use immutable tags where available.
-6. Record the outcome, verify consumer access and registry visibility, revoke
-   the URL and remove both temporary secrets even after failure. Check remote
-   state before retrying a partial upload. No workflow creates Git tags or a
-   GitHub release. These require separate approval.
+1. Wait for **Test** on the merged SHA. Run **Integration** with `all` and
+   `arm64` on the same SHA. The release workflow checks all 13 jobs, the
+   current `main` commit and the absence of an existing version tag.
+2. Run the default `rehearse` mode. It builds and checks the NuGet packages,
+   notices, OCI image, two-platform index, checksums and release notes.
+   It ends without uploading artifacts, creating a tag or using registry credentials.
+3. Review the [release checklist](release.md), rights, manual accessibility
+   evidence and `docs/release-notes/<version>.github.md`. Check that immutable
+   releases are still enabled in repository settings. The Actions token cannot
+   read this admin setting. Select `publish`, enter the exact prerelease
+   version without `v` and confirm the checks. Approving `release-candidate`
+   authorizes a **publicly downloadable** Actions artifact retained for seven
+   days. Only the eight release files are included.
+4. Review the new build's SHA and checksums. Approve each intended environment:
+   `nuget`, `github-packages`, `dockerhub` and `ghcr`. Both NuGet feeds get
+   the tool and Aspire library. Both image registries get the same OCI index.
+   Every job downloads the same artifact ID, verifies the checksum file against
+   the build job output and checks the exact file set. It never rebuilds.
+   Avoid external writers during the release: checking for an existing image
+   tag cannot prevent another writer racing the copy.
+5. After all six uploads succeed, verify registry visibility and consumer
+   access. Approve `github-release` only if immutable releases remain enabled.
+   This final job creates `v<version>` at the tested SHA, opens a draft,
+   attaches the packages, multi-platform archive, index report, licence,
+   notices, release notes and `SHA256SUMS`, and verifies GitHub's asset digests.
+   It publishes a prerelease without marking it latest, then checks the tag,
+   assets and `immutable` flag. This final check cannot undo publication.
+6. If any step fails, inspect the destination, tag and draft before recovery.
+   A failed workflow can leave published packages, a tag or a partial draft.
+   Do not retry automatically or overwrite existing versions. Preserve the
+   evidence and use a new version for corrections to published assets.
 
 ## Upgrade notes and known compatibility differences
 
