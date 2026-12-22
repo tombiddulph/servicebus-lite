@@ -10,7 +10,7 @@ workflows:
         - 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
         - 'actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73'
         - 'actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16'
-        - 'actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961'
+        - 'actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880'
 dependencies:
     'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1':
         ref: 'v7.0.1'
@@ -27,8 +27,8 @@ dependencies:
         commit: 'sha1-924ae3a1cded613372ab5595356fb5720e22ba16'
         owner_id: 44036562
         repo_id: 192624594
-    'actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961':
-        ref: 'v5.7.0'
-        commit: 'sha1-b6effb05e454b25005698d916606bdc6ffcbf961'
+    'actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880':
+        ref: 'v6.3.0'
+        commit: 'sha1-d1374f8ac74474200d16ef8ecee22c7ae7a51880'
         owner_id: 44036562
         repo_id: 196057608
