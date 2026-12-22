@@ -1,26 +1,19 @@
 # ServiceBus Lite .NET Testcontainers fixture
 
-This directory contains a reusable local xUnit fixture and its integration tests.
-It is not a published package.
+Reusable local xUnit fixture and integration tests (not a published package). It runs the repository's OCI image on dynamic loopback ports, waits for `GET /health` (`{"ready":true}`), and exposes separate messaging and administration connection strings.
 
-The fixture runs the repository's OCI image on dynamic loopback-only ports, waits
-for `GET /health` to return `{"ready":true}`, and exposes separate messaging and
-administration connection strings. Storage is private in memory by default.
-An optional `Config.json` is bind mounted read-only at `/app/Config.json`; an
-optional SQLite mode uses a fixture-owned named volume. Every container, network
-and volume name is unique to the fixture instance and is removed on disposal.
-Only resources owned by that instance are removed.
+Storage is in-memory by default, with optional read-only `Config.json` (`/app/Config.json`) or a fixture-owned SQLite volume. Each fixture instance owns a unique container, network and optional volume; disposal is idempotent and removes only that instance's resources, including on startup failure or cancellation.
 
-## Build the local image and run the tests
+## Build and run tests
 
-From the repository root with Docker and the .NET 11 SDK available:
+From the repository root with Docker and the .NET 11 SDK:
 
 ```sh
 docker build -t servicebus-lite:local .
 dotnet test tests/testcontainers/ServiceBusLite.Testcontainers.csproj -c Release -warnaserror
 ```
 
-Override the image with `SERVICEBUSLITE_TEST_IMAGE` or `ServiceBusLiteFixtureOptions.Image`:
+Override the image via `SERVICEBUSLITE_TEST_IMAGE` or `ServiceBusLiteFixtureOptions.Image`:
 
 ```sh
 docker build -t sbl-fixture:local .
@@ -28,22 +21,11 @@ SERVICEBUSLITE_TEST_IMAGE=sbl-fixture:local \
   dotnet test tests/testcontainers/ServiceBusLite.Testcontainers.csproj -c Release -warnaserror
 ```
 
-The suite disables Testcontainers Resource Reaper because the fixture explicitly
-disposes its own resources; the fixture itself works with Testcontainers' default
-cleanup settings. Run the command twice to confirm a clean second run:
+The test suite disables Testcontainers Resource Reaper because the fixture cleans up its own resources; the fixture also works with default Reaper settings.
 
-```sh
-for run in 1 2; do
-  SERVICEBUSLITE_TEST_IMAGE=sbl-fixture:local \
-    dotnet test tests/testcontainers/ServiceBusLite.Testcontainers.csproj -c Release -warnaserror || exit 1
-done
-```
+## xUnit examples
 
-## xUnit example
-
-Use the fixture as an xUnit collection fixture to share one private broker across a
-test class. The default constructor uses `SERVICEBUSLITE_TEST_IMAGE` (falling back
-to `servicebus-lite:local`) and the built-in `orders` queue.
+Share a private broker across a test class with an xUnit collection fixture (defaults to `SERVICEBUSLITE_TEST_IMAGE` or `servicebus-lite:local` and the built-in `orders` queue):
 
 ```csharp
 using Azure.Messaging.ServiceBus;
@@ -78,9 +60,7 @@ public sealed class OrdersTests
 }
 ```
 
-For a custom image, read-only configuration or SQLite storage, create the fixture
-directly. Each fixture owns its resources, so use one instance per isolated test or
-class.
+For a custom image, read-only configuration or SQLite storage, construct the fixture directly:
 
 ```csharp
 var options = new ServiceBusLiteFixtureOptions
@@ -95,10 +75,3 @@ await broker.StartAsync();
 Console.WriteLine(broker.MessagingConnectionString);
 Console.WriteLine(broker.AdministrationConnectionString);
 ```
-
-The fixture exposes `MessagingConnectionString`, `AdministrationConnectionString`,
-`AmqpPort`, `AdministrationPort`, `MessagingEndpoint`, `AdministrationEndpoint`,
-`CreateMessagingClient()`, `CreateAdministrationClient()` and `CreateHttpClient()`.
-Startup failure and cancellation clean up any resources created by that instance
-before rethrowing. Disposal is idempotent and removes only the instance's
-container, network and optional SQLite volume.

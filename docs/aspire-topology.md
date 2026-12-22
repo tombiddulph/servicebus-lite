@@ -1,8 +1,9 @@
 # ServiceBus Lite topology in Aspire
 
-Use the [local container integration](../src/ServiceBusLite.Aspire.Hosting/README.md)
-in a .NET 11 AppHost with Aspire 17.0.2. Build the `servicebus-lite:local`
-image first. The following declarations create a queue and three subscriptions:
+Declare queues, topics, subscriptions, rules and SQLite persistence from a .NET
+11 Aspire 17.0.2 AppHost (see the
+[Aspire hosting hub](../src/ServiceBusLite.Aspire.Hosting/README.md)). Build
+`servicebus-lite:local` first.
 
 ```csharp
 using Aspire.Hosting;
@@ -31,58 +32,45 @@ builder.AddDotnetProject("worker", "../Worker/Worker.csproj")
 builder.Build().Run();
 ```
 
-In the worker, use `configuration.GetConnectionString("messaging")` with
-`ServiceBusClient` and `configuration["MESSAGING_ADMIN_CONNECTION_STRING"]`
-with `ServiceBusAdministrationClient`. For `CreateReceiver(topic, subscription)`
-use `EventsTopic` and `WestSubscription`. `west.Resource.EntityPath` is
-`events/Subscriptions/west`. Each child's Aspire `Name` is generated from
-the broker and path, so the same subscription name can occur on other topics
-and brokers. You can also use `.WithReference(west)` to inject the namespace
-connection string under the child resource name and the resource-prefixed
-`ENTITY_NAME`, `ENTITY_PATH`, `CONNECTION_STRING` and `ADMIN_CONNECTION_STRING`
-properties. Wait for the **broker** in either case.
+- `west.Resource.EntityName` is `west`; `west.Resource.EntityPath` is
+  `events/Subscriptions/west`. Child Aspire names include the broker and path,
+  so subscription names can repeat across topics and brokers.
+- `.WithReference(west)` injects the namespace connection string under the child
+  name plus resource-prefixed `ENTITY_NAME`, `ENTITY_PATH`, `CONNECTION_STRING`
+  and `ADMIN_CONNECTION_STRING`. Always `WaitFor` the **broker**.
 
-## Startup and validation
+## Validation and rules
 
-Queues and subscriptions accept the delivery settings above. Topics accept
-`defaultMessageTimeToLive`. Durations and delivery counts must be positive.
-Names are unique ignoring case within a broker (queues and topics together),
-topic (subscriptions) or subscription (rules). Omit rules for a match-all
-subscription. Chain rule calls to declare several rules. Correlation filters
-match the supplied system fields and scalar application properties.
+- Queues and subscriptions accept `maxDeliveryCount`, `lockDuration`,
+  `defaultMessageTimeToLive` and `deadLetteringOnMessageExpiration`; topics
+  accept `defaultMessageTimeToLive`. Durations and counts must be positive.
+- Names must be unique (case-insensitive) across queues and topics on a broker,
+  subscriptions on a topic, and rules on a subscription.
+- Omit rules for a match-all subscription, or chain `WithSqlRule` /
+  `WithCorrelationRule` calls. Correlation filters match supplied system fields
+  and scalar application properties.
+- Aspire writes the generated `Config.json` at container startup; the broker
+  validates all declarations (including SQL rules) before `/health` reports
+  healthy.
 
-Aspire writes the final declarations into the container when it starts.
-The broker validates the generated `Config.json`, including SQL filters and
-actions, before it reports healthy. An invalid expression prevents the waiting
-worker above from starting. Configured topics, subscriptions and rules remain
-configuration-owned. Queues are seeded and can be edited through administration.
+## Existing `Config.json`
 
-To use an existing [Config.json](../samples/Config.json), replace the broker
-and child declarations with:
+To load an existing [Config.json](../samples/Config.json) instead of fluent
+declarations:
 
 ```csharp
 var bus = builder.AddServiceBusLite("messaging").WithConfigFile("Config.json");
 ```
 
-The file must exist. Relative paths resolve from the AppHost directory. Aspire
-mounts the file read-only. Supply the entity names from that file to the worker
-directly. Combining a file with fluent declarations or supplying multiple files
-fails during AppHost composition.
+- Relative paths resolve from the AppHost directory; the file must exist and is
+  mounted read-only. Supply entity names to consumers directly.
+- Mixing `WithConfigFile` with fluent declarations, or calling it twice, fails
+  during AppHost composition.
 
 ## Persistence
 
-Each broker starts with independent in-memory state by default. Add
-`.WithDataVolume()` to the broker to keep SQLite data under `/data` in an
-Aspire-named Docker volume. Use `.WithDataVolume("orders-data")` to choose
-a stable name explicitly. Restart with the same volume and configuration to
-recover messages. Stored queue settings take precedence over new seed values.
-
-The AppHost rejects duplicate volume names among its brokers. Across AppHosts,
-the Linux image uses `flock` on `/data` and exits if another `WithDataVolume`
-broker holds the lock. Use the repository image or a compatible image with
-`flock`, `dotnet` and `/app/ServiceBusLite.dll`. Keep the entrypoint intact
-and never share this volume with a process that bypasses the lock.
-
-Run the [hosting tests](../tests/ServiceBusLite.Aspire.Hosting.Tests/README.md)
-with `SERVICEBUSLITE_TEST_IMAGE_TAG` set to exercise the real broker parser,
-SDK routing, isolated instances, concurrent startup and recovery.
+Brokers default to independent in-memory storage. Add `.WithDataVolume()` for
+SQLite persistence under `/data` in an Aspire-named volume, or
+`.WithDataVolume("orders-data")` for a fixed name. Restart with the same volume
+and configuration to recover messages (stored queue settings override new seed
+values). Use one volume per broker; duplicate volume names are rejected.

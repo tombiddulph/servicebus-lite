@@ -1,35 +1,18 @@
 # CI entry points
 
-**Test** runs the Release build with warnings as errors, solution tests, and
-independent Python, JavaScript, Java and Go SDK checks on PRs and pushes to `main`.
-Each job uses a fresh GitHub-hosted `ubuntu-24.04` VM. The SDK clients use
-loopback ports 5672 and 5300, and each SDK job installs its own tool under
-`RUNNER_TEMP`. Dependencies are restored on the VM from the configured sources.
+**Test** runs automatically on PRs and pushes to `main` across fresh `ubuntu-24.04` VMs: Release build (`-warnaserror`), solution tests, and installed-tool Python, JavaScript, Java, and Go SDK checks (ports `5672`/`5300`).
 
-**Integration** runs manually from Actions. Choose one lane or `all` for
-parallel Ubuntu VMs. Each VM has private NuGet caches and .NET 11. The
-[file-based app](../../tests/integration.cs) runs the same checks locally
-from the repository root. It installs the pinned Chromium shell for browser
-and OCI tests. Install Chromium's OS dependencies separately outside Actions.
+**Integration** runs manually from Actions (pick a single lane, `all`, or `arm64`). Run the same lanes locally from the repository root via [`tests/integration.cs`](../../tests/integration.cs) (install Chromium's OS dependencies separately outside Actions):
 
-| Lane | Owner entry point | Required evidence |
+| Lane | Command | Scope |
 | --- | --- | --- |
-| `browser` | `dotnet run --file tests/integration.cs -c Release -- browser` | Run the [Playwright project](../../tests/ServiceBusLite.UI.Tests/README.md) with test discovery required. |
-| `oci` | `dotnet run --file tests/integration.cs -c Release -- oci` | Docker daemon, persistence, packaging, version and offline Explorer checks. |
-| `aspire` | `dotnet run --file tests/integration.cs -c Release -- aspire` | Docker daemon, packed hosting library, isolated AppHosts, readiness, tool and SDK checks without skips. |
-| `masstransit` | `dotnet run --file tests/integration.cs -c Release -- masstransit` | Private broker on 15671/15301, `MassTransit.Azure.ServiceBus.Core` 8.5.13 live probe with required local-only overrides, reproduced blockers and restart topology checks. |
+| `browser` | `dotnet run --file tests/integration.cs -c Release -- browser` | [Playwright Explorer suite](../../tests/ServiceBusLite.UI.Tests/README.md) with test discovery required. |
+| `oci` | `dotnet run --file tests/integration.cs -c Release -- oci` | Docker persistence, packaging, version coherence, and offline Explorer on/off checks. |
+| `aspire` | `dotnet run --file tests/integration.cs -c Release -- aspire` | Packed Aspire library, isolated AppHosts, readiness, tool, and SDK checks (no skips). |
+| `masstransit` | `dotnet run --file tests/integration.cs -c Release -- masstransit` | `MassTransit.Azure.ServiceBus.Core` 8.5.13 probe on ports `15671`/`15301` with local overrides and restart checks. |
 
-Use synthetic fixtures, ephemeral loopback ports and per-run storage. Close
-processes and remove owned containers and volumes on failure too. Keep real
-credentials and message contents out of fixtures, diagnostics and artifacts.
-Use no external service credentials. CI filters test output, disables hang
-dumps and uploads no traces, screenshots or logs. Reproduce failures locally
-for details. No lane publishes packages or images.
+All lanes use synthetic fixtures, ephemeral loopback ports, and per-run storage, clean up containers/volumes on failure, use no external credentials, upload no logs/traces/screenshots, and never publish artefacts.
 
 ## Architecture guard
 
-Run `bash .github/scripts/test-architecture-guard.sh` to verify that the
-[architecture guard](../../tests/architecture/guard.cs) accepts native evidence
-and refuses required-architecture, image, daemon and process mismatches with
-stubbed `uname` and `docker`. See [native ARM64 verification](../../docs/arm64.md)
-for the manual native-ARM64 checklist.
+Run `bash .github/scripts/test-architecture-guard.sh` to verify [`tests/architecture/guard.cs`](../../tests/architecture/guard.cs) accepts native runs and rejects architecture mismatches using stubbed `uname` and `docker`. See [native ARM64 verification](../../docs/maintainers/arm64.md).

@@ -1,53 +1,62 @@
 # Changelog
 
-Keep an `Unreleased` section followed by
-released versions. Each version heading is `## [<version>] - <date>` (or `Unreleased`)
-and uses the categories `Added`, `Changed`, `Fixed`, `Security`, `Compatibility`,
-`Upgrade notes` and `Documentation`. See [release policy](docs/release-policy.md).
-Unreleased entries describe work merged on `main`; a published release is created
-only after the approvals described in the policy.
+Unreleased entries describe work merged on `main`; published releases follow
+[docs/maintainers/release-policy.md](docs/maintainers/release-policy.md).
 
 ## [Unreleased]
 
 ### Added
 
-- Exclusive sessions, local transactions, duplicate detection and ordered forwarding. See [scope](docs/scope.md#available-post-mvp-features) for supported combinations.
-- Optional AMQP TLS and SAS policy validation, Prometheus scraping and redacted operation logs.
-- Java and Go SDK checks, MassTransit and Functions probes, Testcontainers fixtures and private reset.
-
-- Private offline release rehearsal and artifact verification in `tools/release/private_rehearsal.py`, covering version consistency, checksums, inventories, generated notice coverage, provenance, release notes, workflow publication safety, new-only `0700` staging path guards (existing/symlink/repository paths rejected without deletion), NuGet signature verification and negative verification cases.
-- Version policy, release decision criteria, rollback procedure, upgrade notes and draft preview release notes.
+- Exclusive sessions, local transactions, duplicate detection, and ordered
+  auto-forwarding. See [docs/scope.md](docs/scope.md#supported-features) for
+  supported combinations.
+- Optional AMQP TLS and SAS policy validation, Prometheus scraping, and redacted
+  operation logs.
+- Java and Go SDK suites, MassTransit and Azure Functions probes, Testcontainers
+  fixtures, and private reset support.
+- Automated offline release rehearsal and artefact verification in
+  `tools/release/private_rehearsal.py`.
 
 ### Fixed
 
-- Administration pagination and entity suspension, receiver drain and session window handling, and JavaScript SASL handoff.
+- Administration pagination and entity suspension, receiver drain and session
+  window handling, and JavaScript SASL handoff.
 
 ### Documentation
 
-- Document separate release-owner approvals and manual promotion for the .NET tool, Aspire NuGet package and OCI image.
+- Documented separate release-owner approvals and manual promotion for the .NET
+  tool, Aspire NuGet package, and OCI image.
 
 ## [0.1.0-preview.1] - Unreleased
 
 ### Added
 
-- Local Azure Service Bus emulator with queues, topics, subscriptions, rules, batches, scheduling, deferred messages, dead-lettering and SQLite persistence.
-- Offline Explorer, OTLP diagnostics, .NET tool packaging, Aspire 17 integration and Docker image build.
-- Local release checks for the .NET tool, Aspire NuGet package and OCI image from one commit.
-- Private release rehearsal, version policy, changelog and draft release notes.
-- NuGet package READMEs, Apache-2.0 metadata and bundled third-party notices
-  for the .NET tool, Aspire library and container image.
+- Local Azure Service Bus emulator with queues, topics, subscriptions, rules,
+  batches, scheduling, deferred messages, dead-lettering, and SQLite persistence.
+- Offline Explorer, OTLP diagnostics, .NET tool packaging, Aspire 17 integration,
+  and Docker image build.
+- NuGet package READMEs, Apache-2.0 metadata, and bundled third-party notices
+  for the .NET tool, Aspire library, and container image.
 
 ### Compatibility
 
-- .NET 11 SDK/runtime, `Aspire.Hosting` 17.0.2, and verified SDK smokes with `Azure.Messaging.ServiceBus` 7.21.0, Python `azure-servicebus` 7.15.0 and JavaScript `@azure/service-bus` 7.10.0.
-- Known compatibility differences are listed in [docs/compatibility.md](docs/compatibility.md) and summarized in the [preview release notes](docs/release-notes/0.1.0-preview.1.md).
+- .NET 11 SDK/runtime, `Aspire.Hosting` 17.0.2, and verified SDK smokes with
+  `Azure.Messaging.ServiceBus` 7.21.0, Python `azure-servicebus` 7.15.0, and
+  JavaScript `@azure/service-bus` 7.10.0.
+- Known differences are listed in [docs/compatibility.md](docs/compatibility.md)
+  and summarised in the
+  [preview release notes](docs/release-notes/0.1.0-preview.1.md).
 
 ### Upgrade notes
 
-- This preview has no published predecessor. Use fresh local directories and synthetic data.
-- Stop the broker before moving a SQLite database and its WAL sidecars; back up the files before trying another build.
-- Do not use this preview for production or publicly exposed listeners.
+- This preview has no published predecessor; use fresh local directories and
+  synthetic data.
+- Stop the broker before moving a SQLite database and its WAL sidecars, and back
+  up files before testing another build.
+- See [SECURITY.md](SECURITY.md) for local safety limits.
 
 ### Documentation
 
-- See [docs/roadmap.md](docs/roadmap.md) for priorities and [docs/release.md](docs/release.md) for local evidence.
+- See [docs/roadmap.md](docs/roadmap.md) for next steps and
+  [docs/maintainers/release-runbook.md](docs/maintainers/release-runbook.md) for
+  release verification.

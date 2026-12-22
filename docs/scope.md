@@ -1,57 +1,47 @@
 # Scope and feature matrix
 
-Target: match the **documented feature surface of the official Azure Service Bus emulator**, with no arbitrary quota ceilings, and add durable local persistence. Anything beyond that is explicitly post-MVP.
+`servicebus-lite` implements the documented local feature surface of the Azure
+Service Bus emulator without fixed entity-count quotas, adding durable SQLite
+persistence and local developer tooling.
 
-## In scope — MVP
+## Supported features
 
 | Area | Feature | Notes |
 |---|---|---|
-| Transport | AMQP 1.0 over plain TCP on port 5672 | No TLS required for local dev; optional TLS listener can be configured with a PEM certificate |
-| Auth | Accept `UseDevelopmentEmulator=true` connection strings with the documented shared-access placeholder key | No SAS validation by default; optional local SAS policies require TLS and synthetic credentials |
-| Entities | Queues | Single and batch send, receive (peek-lock and receive-and-delete), basic prefetch, peek, complete, abandon, dead-letter, defer, retrieve deferred, renew lock |
-| Entities | Topics and subscriptions | Fan-out to all subscriptions; per-subscription rules |
-| Rules | Correlation filters | Match system and application properties |
-| Rules | SQL filter and action expressions | Supported subset documented in code; unsupported syntax returns a clear error |
-| Message features | TTL, dead-letter on expiration, max delivery count, scheduled messages + cancel | |
-| Admin | Config file (`Config.json` compatible shape) | Entities declared at startup; no practical entity-count cap |
-| Admin | Official administration client over HTTP (default port 5300) | Create/get/update/delete queues, topics, subscriptions and rules; list entities |
-| Packaging | Docker image | Publish local ports on loopback |
-| Ops | HTTP health endpoint | Reports readiness |
-| Ops | OpenTelemetry traces and metrics | Explicit opt-in; OTLP export; no payload or credential tags |
-| Persistence | SQLite store + in-memory mode | Messages, entities and subscriptions survive restarts in SQLite mode |
+| Transport & auth | AMQP 1.0 over TCP (`5672`) with `UseDevelopmentEmulator=true` | Plaintext and unvalidated by default; [optional TLS and local SAS policies](tls-and-sas.md) for AMQP only |
+| Entities | Queues, topics, and subscriptions | Single/batch send, peek-lock and receive-and-delete, basic prefetch, peek, settle, defer/retrieve, lock renewal, entity suspension |
+| Rules | Correlation and SQL filters and actions | See [filters](filters.md) for the supported syntax and parser limits |
+| Messaging | TTL, dead-letter on expiry, max delivery count, scheduled delivery + cancel | Applied at runtime |
+| Sessions | Exclusive ordered receivers on queues and subscriptions | Session locks, renewal, state, listing, and deferred retrieval; transactional settlement on session receivers is unsupported ([details](compatibility.md#sessions)) |
+| Duplicate detection | Per-queue and per-topic `MessageId` window | Shared across sessions ([details](duplicate-detection.md)) |
+| Transactions | Local AMQP `TransactionScope` | Bounded atomic sends and settlements on one connection, including cross-entity and topic fan-out ([details](compatibility.md#transactions)) |
+| Auto-forwarding | Local `ForwardTo` and `ForwardDeadLetteredMessagesTo` | Ordered chains from queues and subscriptions to local queues and topics ([details](compatibility.md#local-auto-forwarding)) |
+| Administration | `Config.json` + HTTP administration (`5300`) | Create/get/update/delete/list queues, topics, subscriptions, and rules |
+| Persistence | In-memory (default) and SQLite | Messages, locks, schedules, dead letters, sessions, duplicate history, and dynamic topology survive restarts in SQLite mode |
+| Packaging & tools | Local Docker image, .NET tool, [Explorer](management-ui.md), [Aspire hosting](../src/ServiceBusLite.Aspire.Hosting/README.md) | Offline Explorer and `/$explorer/api/v1` JSON API |
+| Diagnostics | `/health`, [operation logs, OTLP, and Prometheus](telemetry.md) | All telemetry exports are opt-in and independent |
 
-## Available local developer tools
+See the [compatibility matrix](compatibility.md#sdks) for tested SDK versions
+and [roadmap](roadmap.md) for open verification items. Advanced prefetch tuning
+is not yet implemented.
 
-- [Explorer and diagnostics](management-ui.md) — offline inspection, send and settlement, entity editing, routing previews and opt-in history for one namespace.
-- [Aspire hosting](../src/ServiceBusLite.Aspire.Hosting/README.md) — local AppHost integration with separate AMQP and HTTP endpoints.
+## Out of scope
 
-See the [compatibility matrix](compatibility.md#sdks) for tested versions and the [roadmap](roadmap.md) for remaining verification.
-
-## Available post-MVP features
-
-- [Sessions](compatibility.md#sessions) — exclusive, ordered receivers on queues and subscriptions, session state, lock renewal and deferred retrieval. Transactional settlement on session receivers is unsupported.
-- [Duplicate detection](duplicate-detection.md) — optional per-queue and per-topic `MessageId` windows shared across sessions.
-- [Local transactions](compatibility.md#transactions) — bounded atomic sends and settlements on one connection, including cross-entity operations and topic fan-out in memory and SQLite.
-- [Auto-forwarding](compatibility.md#local-auto-forwarding) — ordered `ForwardTo` and `ForwardDeadLetteredMessagesTo` chains from queues and subscriptions to local queues and topics.
-- [Optional TLS and local SAS policies](compatibility.md#local-tls-and-sas-validation) — synthetic credentials for AMQP only. HTTP administration remains unauthenticated.
-- [Prometheus metrics endpoint](telemetry.md) — available as a separate opt-in from OTLP.
-
-Advanced prefetch tuning remains a future goal.
-
-## Explicit non-goals
-
-- JMS
+- Production use, SLAs, high availability, autoscale, multi-tenancy, and geo-disaster recovery
 - Partitioned entities
+- JMS
 - AMQP over WebSockets
-- Microsoft Entra ID / RBAC, ARM management plane, Azure Activity Logs
 - Encoded AMQP messages larger than 256 KiB
-- Geo-disaster recovery, autoscale, multi-tenancy, production SLAs
-- Managing remote namespaces, long-term message archives and production monitoring
+- Microsoft Entra ID / RBAC, Azure Resource Manager (ARM), and Azure Activity Logs
+- Managing remote Azure namespaces or long-term message archives
 
 ## Quota policy
 
-`servicebus-lite` serves one namespace per process. It does not impose fixed counts on queues, topics, subscriptions, rules, connections, or concurrent receives. Queue and topic capacity depend on available disk space in SQLite mode and on available memory in in-memory mode.
+Each process serves one namespace with no fixed caps on queues, topics,
+subscriptions, rules, connections, or concurrent receives. Capacity depends on
+available memory (in-memory mode) or disk space (SQLite mode).
 
-The regression suite currently exercises a seeded topology of 55 queues, 5 topics, 15 subscriptions and 20 rules, plus 20 simultaneous independent SDK AMQP connections over loopback. These are tested scale points, not hard limits; capacity remains resource-dependent.
-
-Protocol safety limits (frame and message size, link credit) and [SQL parser limits](compatibility.md#sql-parser-limits) still apply.
+The conformance suite exercises 55 queues, 5 topics, 15 subscriptions, 20 rules,
+and 20 concurrent SDK AMQP connections as tested scale points, not hard limits.
+[Protocol and storage limits](compatibility.md#listener-and-storage-limits) and
+[SQL parser limits](filters.md#sql-parser-limits) still apply.
