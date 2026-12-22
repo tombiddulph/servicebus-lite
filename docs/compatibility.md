@@ -39,6 +39,13 @@ entities surface as `GENERAL_ERROR` (timed send) or a terminated-receiver
 `RuntimeException` (timed receive) wrapping `NOT_FOUND` rather than
 `MESSAGING_ENTITY_NOT_FOUND`. See [tests/java/README.md](../tests/java/README.md).
 
+### HTTPS administration
+
+With [HTTPS enabled](https.md), .NET 7.21.0 passed [queue CRUD and listing](../tests/ServiceBusLite.Conformance/HttpsAdministrationTests.cs)
+and the MassTransit 8.5.13 topology scenario passed with a trusted temporary
+certificate. Python, Go and Java administration over HTTPS remain unverified;
+Java 7.19.2 also requires the default HTTPS port. The table above covers HTTP.
+
 ## Frameworks and packaging
 
 | Integration | Evidence and limits |

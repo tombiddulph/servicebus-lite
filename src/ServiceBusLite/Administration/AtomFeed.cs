@@ -10,7 +10,7 @@ internal static class AtomFeed
     public static XElement Create<T>(HttpContext context, string collection, IReadOnlyList<T> items,
         int skip, int top, Func<T, XElement> entry)
     {
-        var endpoint = $"http://127.0.0.1:{context.Connection.LocalPort}/$Resources/{collection}";
+        var endpoint = $"{context.Request.Scheme}://127.0.0.1:{context.Connection.LocalPort}/$Resources/{collection}";
         XElement Link(string relation, int offset) => new(Atom + "link",
             new XAttribute("rel", relation),
             new XAttribute("href", FormattableString.Invariant($"{endpoint}?$skip={offset}&$top={top}")));
