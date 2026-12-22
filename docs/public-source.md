@@ -20,8 +20,10 @@ does not authorise a package, container, tag or GitHub release.
 - [ ] Rehearse the README from a fresh checkout, verify local links and
   confirm all five Test jobs pass on the candidate. Recheck after changes.
 - [ ] Agree the final repository name and verify package, image and documentation
-  URLs. Keep approval records in the private tracker; review hard-coded issue
-  URLs in the [release tool](../tools/release/private_rehearsal.py) before reuse.
+  URLs. Keep approval records in the private release record outside version
+  control and supply their exact trusted URLs through the explicit
+  approval-record configuration in the
+  [release tool](../tools/release/private_rehearsal.py) after any migration.
 
 ## Destination controls
 

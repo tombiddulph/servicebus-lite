@@ -1,13 +1,17 @@
 # Release policy
 
 The [source visibility checklist](public-source.md) is separate from artifact
-release approval. Numbered records in this policy refer to the original private
-tracker. If the repository moves, update and verify the approval record location
-in the rehearsal tool before accepting any evidence from the new location.
+release approval. Approval records belong in the private release record outside
+this repository. The rehearsal gate requires an explicit trusted approval-record
+configuration mapping each destination to its exact record URL. If that
+configuration is missing or invalid, or an approval's `record_url` does not
+exactly match it, the gate fails closed. After any repository migration, update
+and verify the configuration before accepting evidence from the new location.
 
 This policy applies to the private rehearsal and any future publication tracked by
-[the roadmap](roadmap.md) and #170. It does not authorize publishing. The first
-preview gate is #193; release evidence and license decisions remain under #147.
+[the roadmap](roadmap.md). It does not authorize publishing. Preview gates,
+release evidence and license decisions use private release records configured
+explicitly for the rehearsal.
 
 ## Version policy
 
@@ -36,7 +40,8 @@ Run the private rehearsal after the version bump and before requesting approval:
 
 ```sh
 staging="${TMPDIR:-/tmp}/sbl-dry-private-$(date +%Y%m%d-%H%M%S)-$$"
-python3 tools/release/private_rehearsal.py rehearse --staging "$staging"
+python3 tools/release/private_rehearsal.py rehearse --staging "$staging" \
+  --approval-record-config /path/to/private/approval-records.json
 ```
 
 Staging must be a new directory path whose parent already exists. Preparation
@@ -53,11 +58,11 @@ workflows, secrets or visibility.
 `CHANGELOG.md` is the running record. Use an `## [Unreleased]` section and, for
 each release candidate, a version heading. Categories are `Added`, `Changed`,
 `Fixed`, `Security`, `Compatibility`, `Upgrade notes` and `Documentation`.
-Describe user-visible behaviour and link issues; do not include payloads,
-credentials, lock tokens, local paths or private data. Release notes are
-drafted in `docs/release-notes/<version>.md` with summary, artifacts, checksums
-and provenance references, upgrade notes, known compatibility differences,
-rollback and outstanding approvals. The staging rehearsal adds the exact
+Describe user-visible behaviour and link relevant public issues when available;
+do not include payloads, credentials, lock tokens, local paths or private data.
+Release notes are drafted in `docs/release-notes/<version>.md` with summary,
+artifacts, checksums and provenance references, upgrade notes, known
+compatibility differences, rollback and outstanding approvals. The staging rehearsal adds the exact
 candidate SHA and artifact SHA-256 values; the committed draft does not claim a
 release date or approval.
 
@@ -67,21 +72,24 @@ There is no calendar cadence or promised date. Releases are event-driven. A
 preview candidate is considered only when all of these are true:
 
 1. The candidate commit is clean, tested and recorded with exact SHA, versions,
-   platforms and evidence under #147 and #193.
+   platforms and evidence in the private release record.
 2. Required Test workflow checks pass: Release build with warnings as errors,
    .NET unit/conformance tests and Python, JavaScript, Java and Go SDK checks.
 3. Required Integration lanes pass for the changed scope: browser safety and
-   manual accessibility (#143), OCI persistence/negative version checks, and
-   Aspire isolated AppHosts. Record skips and outstanding follow-ups explicitly.
+   manual accessibility, OCI persistence/negative version checks, and Aspire
+   isolated AppHosts. Record skips and outstanding follow-ups explicitly.
 4. `python3 tools/release/private_rehearsal.py verify` passes and `gate` passes
    only with real separate approvals, passing test evidence and complete
    distribution notices. Negative cases must reject mismatched versions,
-   missing approvals, failing tests, missing notices and checksum tampering.
+   missing approvals, missing or invalid approval-record configuration,
+   inexact approval record URLs, failing tests, missing notices and checksum
+   tampering.
 5. License expressions, required notices, base image/runtime terms and package
-   contents have a recorded release-owner decision under #147. Standalone and
-   Aspire decisions stay separate.
-6. Review the preview prerequisites in #193. No publication is authorized until
-   the corresponding release owner records approval.
+   contents have a recorded release-owner decision in the private release
+   record. Standalone and Aspire decisions stay separate.
+6. Review the preview prerequisites and record any outstanding items in the
+   private release record. No publication is authorized until the corresponding
+   release owner records approval.
 
 ## Artifacts, checksums, inventories, notices and provenance
 
@@ -96,7 +104,7 @@ The private rehearsal verifies all three artifacts from one commit:
 - **Notices**: generated `notices/*.NOTICE.txt` files must cover every
   dependency and resolved license. Distribution notice readiness still requires
   a declared package license/notice file and OCI image notice/license file;
-  missing declarations block the gate and require #147 review.
+  missing declarations block the gate and require release-owner review.
 - **Provenance**: records the clean candidate commit/tree, version, build SDK,
   input file hashes, artifact hashes and `publicationAuthorized: false`. It is
   local evidence, not a hosted attestation or signature.
@@ -127,8 +135,32 @@ files and no approval exists by default. Each file is JSON with format
 - `version`, `commit`, `artifact_sha256`: must match the staged candidate
 - `owner`: the approving release owner
 - `decision`: `approved`
-- `record_url`: the recorded decision under #147
+- `record_url`: exact trusted URL configured for that destination
 - `approved_at`: ISO date/time
+
+Supply the trusted URL configuration explicitly for `gate` and `rehearse` with
+`--approval-record-config PATH` or `SBL_APPROVAL_RECORD_CONFIG`. The configuration
+file lives outside version control and has format
+`servicebus-lite-approval-record-config/v1`:
+
+```json
+{
+  "format": "servicebus-lite-approval-record-config/v1",
+  "records": {
+    "nuget-tool": "https://tracker.example/private-records/123",
+    "nuget-aspire": "https://tracker.example/private-records/123",
+    "oci-image": "https://tracker.example/private-records/123"
+  }
+}
+```
+
+All three destinations are required, each value must be an exact HTTPS URL
+without credentials or whitespace, and unknown or missing destinations fail
+closed. Each approval's `record_url` must equal the configured URL for its
+destination exactly; substring matches, wrapped query URLs and obsolete URLs
+are rejected. Missing or malformed configuration blocks the gate before any
+approval can be accepted. No real approval records or private URLs belong in this
+repository.
 
 The gate requires one distinct approval for each destination; extra, duplicate,
 malformed or mismatched records fail. Test evidence is a separate
@@ -139,8 +171,9 @@ candidate commit, `status: passed`, `exit_code: 0`, positive `passed`, zero
 After the gate reports ready, the release owner performs a **manual promotion
 step for each destination**: verify the approved checksum and destination,
 promote that artifact using the organization's approved release procedure, and
-record the outcome under #193. There is no repository script or workflow that
-performs promotion. PRs and ordinary pushes cannot publish. Creating this
+record the outcome in the private release record. There is no repository script
+or workflow that performs promotion. PRs and ordinary pushes cannot publish.
+Creating this
 rehearsal or a candidate commit authorizes nothing.
 
 ## Upgrade notes and known compatibility differences
@@ -165,8 +198,8 @@ candidates now and future published versions later.
 
 1. Stop the affected broker instance and any AppHost or container clients.
 2. Record the failed version, candidate commit, artifact SHA-256 values and
-   observed failure; preserve the staging evidence and logs (redacted) for #147
-   and #193.
+   observed failure; preserve the staging evidence and logs (redacted) in the
+   private release record.
 3. Restore the previous known-good local artifact: install the previous pinned
    tool/Aspire version from its trusted local feed, or run the previous image by
    its recorded digest. Do not retag or overwrite an approved version.
@@ -174,7 +207,8 @@ candidates now and future published versions later.
    cannot read it; keep database and WAL sidecars together. For future published
    artifacts, the release owner marks the bad version deprecated/unlisted where
    the destination supports it without deleting evidence, documents the
-   replacement version and checksum, and records the rollback under #193.
+   replacement version and checksum, and records the rollback in the private
+   release record.
 5. If a destination was not affected, leave its separate approval/artifact
    untouched. Decisions for the .NET tool, Aspire package and OCI image remain
    separate.

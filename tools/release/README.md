@@ -1,7 +1,7 @@
 # Private release rehearsal
 
-Local private verification for issue #192. This directory contains no publish,
-promotion, release-creation or registry-upload command and never edits
+Local private verification for release candidates. This directory contains no
+publish, promotion, release-creation or registry-upload command and never edits
 workflows, secrets or repository visibility. Nothing here authorizes public
 release.
 
@@ -21,8 +21,12 @@ every rehearsal; do not reuse or point at a sentinel directory.
 
 ```sh
 staging="${TMPDIR:-/tmp}/sbl-dry-private-$(date +%Y%m%d-%H%M%S)-$$"
-python3 tools/release/private_rehearsal.py rehearse --staging "$staging"
+python3 tools/release/private_rehearsal.py rehearse --staging "$staging" \
+  --approval-record-config /path/to/private/approval-records.json
 ```
+
+Supply the configuration only from a private path outside this repository; it
+is optional only in the sense that omitting it still fails the gate closed.
 
 `rehearse` prepares private staging, verifies the candidate, runs negative
 verification cases, then evaluates the promotion gate. It exits non-zero while
@@ -35,13 +39,37 @@ Individual stages:
 python3 tools/release/private_rehearsal.py prepare --staging "$staging"
 python3 tools/release/private_rehearsal.py verify --staging "$staging"
 python3 tools/release/private_rehearsal.py self-test --staging "$staging"
-python3 tools/release/private_rehearsal.py gate --staging "$staging"
+python3 tools/release/private_rehearsal.py gate --staging "$staging" \
+  --approval-record-config /path/to/private/approval-records.json
 ```
 
+The promotion gate requires an explicit trusted approval record configuration
+outside version control, supplied with `--approval-record-config` or the
+`SBL_APPROVAL_RECORD_CONFIG` environment variable. The configuration is absent
+by default, and missing or invalid configuration makes the gate fail closed. The
+JSON file has this shape:
+
+```json
+{
+  "format": "servicebus-lite-approval-record-config/v1",
+  "records": {
+    "nuget-tool": "https://tracker.example/private-records/123",
+    "nuget-aspire": "https://tracker.example/private-records/123",
+    "oci-image": "https://tracker.example/private-records/123"
+  }
+}
+```
+
+Each destination requires an exact HTTPS URL without credentials or whitespace.
+Every approval's `record_url` must exactly equal the configured URL for its
+destination; substrings, query-string wrappers and obsolete URLs are rejected.
+Do not commit private record URLs or real approvals.
+
 `self-test` checks rejection of mismatched versions, checksum tampering,
-mismatched commit, missing notices, missing approvals, missing/failing tests and
-workflow publication attempts, and confirms the repository workflows remain
-read-only.
+mismatched commit, missing notices, missing approvals, missing or invalid
+approval record configuration, approval URL substring/mismatch attempts,
+missing/failing tests and workflow publication attempts, and confirms the
+repository workflows remain read-only.
 
 ## Private staging layout
 
@@ -70,4 +98,4 @@ restore is allowed during the Dockerfile build; no registry pull, upload,
 release creation or publication occurs. The rehearsal inspects the saved archive
 but does not run the container smoke suite, and does not replace the full
 Test/Integration lanes, manual accessibility checks, license decisions or owner
-approvals (#143, #147, #193).
+approvals.

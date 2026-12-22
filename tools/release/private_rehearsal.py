@@ -26,16 +26,19 @@ import tempfile
 import uuid
 import zipfile
 from pathlib import Path
+from urllib.parse import urlsplit
 import xml.etree.ElementTree as ET
 from xml.sax.saxutils import escape as xml_escape
 
 ROOT = Path(__file__).resolve().parents[2]
 TOOL_ID = "ServiceBusLite"
 ASPIRE_ID = "ServiceBusLite.Aspire.Hosting"
+# Source label expected in the Dockerfile, packages and OCI image for this candidate.
+# Approval record locations are deliberately not hard-coded; see load_approval_record_config.
 REPO_URL = "https://github.com/tombiddulph/servicebus-lite"
-ISSUE_147 = f"{REPO_URL}/issues/147"
-ISSUE_193 = f"{REPO_URL}/issues/193"
-ROADMAP_URL = f"{REPO_URL}/blob/main/docs/roadmap.md"
+ROADMAP_LINK = "../roadmap.md"
+APPROVAL_RECORD_CONFIG_FORMAT = "servicebus-lite-approval-record-config/v1"
+APPROVAL_RECORD_CONFIG_ENV = "SBL_APPROVAL_RECORD_CONFIG"
 
 VERSION_RE = re.compile(
     r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)"
@@ -573,7 +576,7 @@ def write_notice_files(staging: Path, inventories: dict[str, dict]) -> None:
             f"{artifact['id']} {artifact['version']} ({artifact['kind']})",
             f"Artifact SHA-256: {artifact['sha256']}",
             "PRIVATE REHEARSAL NOTICE INVENTORY — NOT A DISTRIBUTION LICENSE DECISION",
-            "Distribution rights and required notices require release-owner review under #147.",
+            "Distribution rights and required notices require release-owner review.",
             "This file is generated in private staging and is not a published notice.",
             "",
         ]
@@ -603,7 +606,7 @@ def write_notice_files(staging: Path, inventories: dict[str, dict]) -> None:
                     f"OS/architecture: {image.get('os')}/{image.get('architecture')}",
                     f"Labels: {json.dumps(image.get('labels', {}), sort_keys=True)}",
                     f"Notice paths in image layers: {', '.join(image.get('appNoticePaths', [])) or 'none'}",
-                    "Base image terms and runtime notices require release-owner review (#147).",
+                    "Base image terms and runtime notices require release-owner review.",
                     "The OCI archive is built from the repository root Dockerfile with --pull=false using cached base images; it fails closed if those images are unavailable.",
                     "",
                 ]
@@ -682,7 +685,7 @@ def write_release_notes(
         "",
         "> **PRIVATE REHEARSAL DRAFT — NOT APPROVED — NOT PUBLISHED.**",
         "> No GitHub release, registry upload or public distribution is authorized by this file.",
-        "> Each destination requires its own release-owner approval recorded under #147.",
+        "> Each destination requires its own release-owner approval recorded in the configured trusted private approval record.",
         "",
         body,
         "",
@@ -731,7 +734,7 @@ def write_release_notes(
             "build fails closed rather than substituting a different image. The rehearsal saves and "
             "inspects the image archive but does not run the container smoke suite.",
             "- This rehearsal does not run the full Test or Integration workflows, manual accessibility "
-            "checks, license/notice decisions or owner approvals (#143, #147, #193).",
+            "checks, license/notice decisions or owner approvals.",
             "- Dependency restore is permitted during the Dockerfile build; no registry pull, upload, "
             "release creation or publication occurs. The artifact checks and negative cases establish "
             "local candidate coherence, checksums, inventories, generated notice coverage and provenance.",
@@ -1260,7 +1263,7 @@ def verify_staging(staging: Path, repo: Path, expected_commit: str | None = None
             "Rollback",
             "Upgrade",
             "Known compatibility differences",
-            ROADMAP_URL,
+            ROADMAP_LINK,
             "checksums.sha256",
             "provenance.json",
         ]
@@ -1334,15 +1337,117 @@ def check_workflows(repo: Path) -> list[str]:
     return diagnostics
 
 
+def validate_approval_record_url(value: object) -> bool:
+    if not isinstance(value, str) or not value or value != value.strip():
+        return False
+    if any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value):
+        return False
+    if "\\" in value:
+        return False
+    try:
+        parts = urlsplit(value)
+        hostname = parts.hostname
+        parts.port
+    except ValueError:
+        return False
+    if parts.scheme != "https" or not parts.netloc or not hostname:
+        return False
+    if parts.username is not None or parts.password is not None:
+        return False
+    return True
+
+
+def approval_record_url_problem(record_url: object, expected_url: str | None) -> str | None:
+    if not validate_approval_record_url(record_url):
+        return "record_url must be an exact HTTPS URL"
+    if expected_url is None:
+        return "record_url cannot be validated without trusted approval record configuration"
+    if record_url != expected_url:
+        return "record_url must exactly match the configured trusted approval record URL"
+    return None
+
+
+def resolve_approval_record_config_path(path: str | Path | None) -> Path | None:
+    raw = path if path is not None else os.environ.get(APPROVAL_RECORD_CONFIG_ENV)
+    if raw is None or not str(raw).strip():
+        return None
+    return Path(raw)
+
+
+def load_approval_record_config(path: Path | None) -> tuple[dict[str, str], list[str]]:
+    """Load exact trusted approval record URLs; missing or invalid config fails closed."""
+    if path is None:
+        return {}, [
+            diagnostic(
+                "missing-approval-record-config",
+                f"no trusted approval record configuration supplied; pass --approval-record-config or set {APPROVAL_RECORD_CONFIG_ENV}",
+            )
+        ]
+    path = Path(path)
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return {}, [
+            diagnostic(
+                "missing-approval-record-config",
+                f"trusted approval record configuration not found: {path}",
+            )
+        ]
+    except OSError as error:
+        return {}, [diagnostic("invalid-approval-record-config", f"cannot read {path}: {error}")]
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError as error:
+        return {}, [diagnostic("invalid-approval-record-config", f"{path} is not valid JSON: {error}")]
+    diagnostics: list[str] = []
+    if not isinstance(data, dict):
+        return {}, [diagnostic("invalid-approval-record-config", f"{path} must contain a JSON object")]
+    extra_keys = sorted(set(data) - {"format", "records"})
+    if extra_keys:
+        diagnostics.append(diagnostic("invalid-approval-record-config", f"{path} has unexpected keys: {', '.join(extra_keys)}"))
+    if data.get("format") != APPROVAL_RECORD_CONFIG_FORMAT:
+        diagnostics.append(diagnostic("invalid-approval-record-config", f"{path} has wrong format"))
+    records = data.get("records")
+    if not isinstance(records, dict):
+        diagnostics.append(diagnostic("invalid-approval-record-config", f"{path} records must be an object"))
+        return {}, diagnostics
+    missing = sorted(set(DESTINATIONS) - set(records))
+    unknown = sorted(set(records) - set(DESTINATIONS))
+    if missing:
+        diagnostics.append(diagnostic("invalid-approval-record-config", f"{path} missing destinations: {', '.join(missing)}"))
+    if unknown:
+        diagnostics.append(diagnostic("invalid-approval-record-config", f"{path} has unknown destinations: {', '.join(unknown)}"))
+    trusted: dict[str, str] = {}
+    for destination in DESTINATIONS:
+        if destination not in records:
+            continue
+        value = records[destination]
+        if not validate_approval_record_url(value):
+            diagnostics.append(
+                diagnostic(
+                    "invalid-approval-record-config",
+                    f"{path} has invalid trusted URL for {destination}; expected an exact HTTPS URL without credentials or whitespace",
+                )
+            )
+            continue
+        trusted[destination] = value
+    if diagnostics:
+        return {}, diagnostics
+    return trusted, []
+
+
 def gate_staging(
     staging: Path,
     repo: Path,
     approvals_dir: Path | None = None,
     test_evidence_path: Path | None = None,
+    approval_record_config_path: Path | None = None,
 ) -> list[str]:
     diagnostics = verify_staging(staging, repo)
     staging = staging.resolve()
     repo = repo.resolve()
+    trusted_records, config_diagnostics = load_approval_record_config(approval_record_config_path)
+    diagnostics.extend(config_diagnostics)
     provenance = json.loads((staging / "provenance.json").read_text(encoding="utf-8"))
     candidate_commit = provenance["candidate"]["commit"]
     version = provenance["candidate"]["version"]
@@ -1379,8 +1484,12 @@ def gate_staging(
                 diagnostics.append(diagnostic("invalid-approval", f"{source} has wrong format"))
             if data.get("decision") != "approved":
                 diagnostics.append(diagnostic("invalid-approval", f"{source} decision is not approved"))
-            if ISSUE_147 not in str(data.get("record_url", "")):
-                diagnostics.append(diagnostic("invalid-approval", f"{source} record_url must point to #147"))
+            record_problem = approval_record_url_problem(
+                data.get("record_url"),
+                trusted_records.get(destination),
+            )
+            if record_problem:
+                diagnostics.append(diagnostic("invalid-approval", f"{source} {record_problem}"))
             if data.get("destination") != destination:
                 diagnostics.append(diagnostic("approval-mismatch", f"{source} destination mismatch"))
             if data.get("version") != version:
@@ -1596,6 +1705,50 @@ def run_negative_cases(staging: Path, repo: Path) -> list[dict]:
             extra_ok=not os.path.lexists(inside_path),
         )
 
+        trusted_urls = {
+            destination: f"https://tracker.example.invalid/private-records/{destination}"
+            for destination in DESTINATIONS
+        }
+        trusted_config_path = root / "trusted-approval-records.json"
+        overwrite_file(
+            trusted_config_path,
+            json.dumps(
+                {
+                    "format": APPROVAL_RECORD_CONFIG_FORMAT,
+                    "records": trusted_urls,
+                },
+                indent=2,
+                sort_keys=True,
+            )
+            + "\n",
+        )
+
+        def write_synthetic_approvals(mutant: Path, record_urls: dict[str, object]) -> None:
+            approvals_dir = mutant / "approvals"
+            approvals_dir.mkdir(exist_ok=True)
+            for destination, key in DESTINATIONS.items():
+                art = provenance["artifacts"][key]
+                overwrite_file(
+                    approvals_dir / f"{destination}.json",
+                    json.dumps(
+                        {
+                            "format": "servicebus-lite-release-approval/v1",
+                            "destination": destination,
+                            "artifact": art["filename"],
+                            "version": version,
+                            "commit": commit,
+                            "artifact_sha256": art["sha256"],
+                            "owner": "synthetic-test-fixture-not-a-real-approval",
+                            "decision": "approved",
+                            "record_url": record_urls[destination],
+                            "approved_at": "2026-01-01T00:00:00Z",
+                        },
+                        indent=2,
+                        sort_keys=True,
+                    )
+                    + "\n",
+                )
+
         mutant = root / "mismatched-version"
         copy_staging_for_mutation(staging, mutant)
         provenance_path = mutant / "provenance.json"
@@ -1627,11 +1780,72 @@ def run_negative_cases(staging: Path, repo: Path) -> list[dict]:
 
         mutant = root / "missing-approval"
         copy_staging_for_mutation(staging, mutant)
-        record("missing-approval", "missing-approval", gate_staging(mutant, repo))
+        record(
+            "missing-approval",
+            "missing-approval",
+            gate_staging(mutant, repo, approval_record_config_path=trusted_config_path),
+        )
+
+        mutant = root / "missing-approval-record-config"
+        copy_staging_for_mutation(staging, mutant)
+        write_synthetic_approvals(mutant, trusted_urls)
+        record(
+            "missing-approval-record-config",
+            "missing-approval-record-config",
+            gate_staging(mutant, repo),
+        )
+
+        mutant = root / "invalid-approval-record-config"
+        copy_staging_for_mutation(staging, mutant)
+        write_synthetic_approvals(mutant, trusted_urls)
+        invalid_config_path = root / "invalid-approval-records.json"
+        overwrite_file(
+            invalid_config_path,
+            json.dumps(
+                {
+                    "format": APPROVAL_RECORD_CONFIG_FORMAT,
+                    "records": {**trusted_urls, "nuget-tool": "http://tracker.example.invalid/insecure"},
+                },
+                indent=2,
+                sort_keys=True,
+            )
+            + "\n",
+        )
+        record(
+            "invalid-approval-record-config",
+            "invalid-approval-record-config",
+            gate_staging(mutant, repo, approval_record_config_path=invalid_config_path),
+        )
+
+        mutant = root / "approval-record-url-substring"
+        copy_staging_for_mutation(staging, mutant)
+        embedded = f"https://attacker.example.invalid/?next={trusted_urls['nuget-tool']}"
+        write_synthetic_approvals(mutant, {**trusted_urls, "nuget-tool": embedded})
+        record(
+            "approval-record-url-substring",
+            "invalid-approval",
+            gate_staging(mutant, repo, approval_record_config_path=trusted_config_path),
+        )
+
+        mutant = root / "approval-record-url-mismatch"
+        copy_staging_for_mutation(staging, mutant)
+        write_synthetic_approvals(
+            mutant,
+            {**trusted_urls, "oci-image": "https://old.example.invalid/records/previous"},
+        )
+        record(
+            "approval-record-url-mismatch",
+            "invalid-approval",
+            gate_staging(mutant, repo, approval_record_config_path=trusted_config_path),
+        )
 
         mutant = root / "missing-tests"
         copy_staging_for_mutation(staging, mutant)
-        record("missing-tests", "missing-tests", gate_staging(mutant, repo))
+        record(
+            "missing-tests",
+            "missing-tests",
+            gate_staging(mutant, repo, approval_record_config_path=trusted_config_path),
+        )
 
         mutant = root / "failing-tests"
         copy_staging_for_mutation(staging, mutant)
@@ -1652,7 +1866,11 @@ def run_negative_cases(staging: Path, repo: Path) -> list[dict]:
                 }
             ),
         )
-        record("failing-tests", "failing-tests", gate_staging(mutant, repo))
+        record(
+            "failing-tests",
+            "failing-tests",
+            gate_staging(mutant, repo, approval_record_config_path=trusted_config_path),
+        )
 
         fake_repo = root / "workflow-repo"
         workflow_dir = fake_repo / ".github" / "workflows"
@@ -1718,6 +1936,7 @@ def cmd_gate(args: argparse.Namespace) -> int:
         Path(args.repo),
         Path(args.approvals) if args.approvals else None,
         Path(args.test_evidence) if args.test_evidence else None,
+        resolve_approval_record_config_path(args.approval_record_config),
     )
     if diagnostics:
         for item in diagnostics:
@@ -1768,7 +1987,11 @@ def cmd_rehearse(args: argparse.Namespace) -> int:
             for line in item["diagnostics"]:
                 print(f"  {line}", file=sys.stderr)
         return 1
-    gate_diags = gate_staging(Path(args.staging), Path(args.repo))
+    gate_diags = gate_staging(
+        Path(args.staging),
+        Path(args.repo),
+        approval_record_config_path=resolve_approval_record_config_path(args.approval_record_config),
+    )
     for item in gate_diags:
         print(item, file=sys.stderr)
     if gate_diags:
@@ -1797,6 +2020,7 @@ def main(argv: list[str] | None = None) -> int:
     gate_p.add_argument("--staging", required=True)
     gate_p.add_argument("--approvals")
     gate_p.add_argument("--test-evidence")
+    gate_p.add_argument("--approval-record-config", help=f"JSON mapping of exact trusted approval record URLs (or {APPROVAL_RECORD_CONFIG_ENV})")
     gate_p.set_defaults(func=cmd_gate)
 
     self_p = sub.add_parser("self-test", help="Run negative verification cases against prepared staging")
@@ -1806,6 +2030,7 @@ def main(argv: list[str] | None = None) -> int:
     rehearse_p = sub.add_parser("rehearse", help="Prepare, verify, run negative cases and evaluate the promotion gate")
     rehearse_p.add_argument("--staging", required=True)
     rehearse_p.add_argument("--commit")
+    rehearse_p.add_argument("--approval-record-config", help=f"JSON mapping of exact trusted approval record URLs (or {APPROVAL_RECORD_CONFIG_ENV})")
     rehearse_p.set_defaults(func=cmd_rehearse)
     args = parser.parse_args(argv)
     return args.func(args)
