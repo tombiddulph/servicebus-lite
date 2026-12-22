@@ -9,12 +9,14 @@ The .NET and ASP.NET Core 11 runtimes are required.
 using Azure.Messaging.ServiceBus;
 using ServiceBusLite.Testing;
 
-await using var host = await ServiceBusLiteHost.StartAsync();
+await using var host = await ServiceBusLiteHost.StartAsync(o =>
+    o.InitialTime = DateTimeOffset.UtcNow);
 await host.Administration.CreateQueueAsync("orders");
 await using var client = host.CreateClient();
 await using var sender = client.CreateSender("orders");
 await using var receiver = client.CreateReceiver("orders");
-await sender.SendMessageAsync(new ServiceBusMessage("hello"));
+await sender.ScheduleMessageAsync(new ServiceBusMessage("hello"), host.UtcNow.AddHours(2));
+host.AdvanceTime(TimeSpan.FromHours(2));
 var message = await receiver.ReceiveMessageAsync(TimeSpan.FromSeconds(5))
     ?? throw new TimeoutException();
 Console.WriteLine(message.Body);
@@ -25,10 +27,18 @@ Use `host.ConnectionString` and `host.AdministrationConnectionString` for
 application configuration. Clients belong to the caller: dispose them before
 the host. Each host accepts placeholder credentials; use synthetic data only.
 
+- Omit `InitialTime` for the system clock. With a starting instant, broker UTC
+  stays frozen between calls to `AdvanceTime`. Use `host.UtcNow` for schedules.
+  Advances are nonnegative and process due messages, TTLs, and lock deadlines.
+  Duplicate detection uses the same clock. SDK timeouts, automatic client
+  renewals, transport timers and application code still run on wall time.
+  Advance between awaited operations. A jump evaluates deadlines at its end;
+  it does not replay intermediate client or processor activity.
 - Set `ConfigurationPath` to seed from a local Config.json. Conflicting seed
   warnings fail startup. Set `DatabasePath` to a private SQLite file to retain
   messages across host disposal. The caller owns the file and any sidecars.
-  Reopen it with one host at a time.
+  Reopen it with one host at a time and supply the next starting instant
+  explicitly if using manual time.
 
 To build a local package from the repository, run
 `dotnet pack src/ServiceBusLite.Testing -o ./artifacts` and add the resulting

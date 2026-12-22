@@ -239,8 +239,9 @@ public sealed partial class MessageQueue : IDisposable
     {
     }
 
-    internal MessageQueue(string name, QueueOptions? options, SqliteQueueStore? store, object sync, bool loadFromStore = true)
-        : this(name, options, null, sync, null, store, loadFromStore: loadFromStore)
+    internal MessageQueue(string name, QueueOptions? options, SqliteQueueStore? store, object sync, bool loadFromStore = true,
+        TimeProvider? timeProvider = null)
+        : this(name, options, timeProvider, sync, null, store, loadFromStore: loadFromStore)
     {
     }
 
@@ -1241,6 +1242,12 @@ public sealed partial class MessageQueue : IDisposable
     }
 
     /// <summary>Advances time-dependent state: activates schedules and processes expiry.</summary>
+    internal void ProcessTimeChange()
+    {
+        lock (_sync)
+            ProcessDue();
+    }
+
     private void ProcessDue()
     {
         ThrowIfDisposed();

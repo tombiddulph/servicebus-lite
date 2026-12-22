@@ -9,5 +9,5 @@ public sealed partial class AmqpHost
     /// not by wall clock. Check Gap for disabled, cleared or evicted events and BrokerChanged
     /// for restarts. Recovered messages get new identities without a synthetic publish.
     /// </summary>
-    public DiagnosticHistory History { get; } = new();
+    public DiagnosticHistory History { get; }
 }

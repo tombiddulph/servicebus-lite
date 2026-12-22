@@ -21,10 +21,11 @@ public sealed partial class AmqpHost : IDisposable
     private readonly Broker.SqliteQueueStore? _messageStore;
     private readonly LocalSecurityOptions? _security;
     private readonly LocalAuthorizer? _authorizer;
+    private readonly TimeProvider _timeProvider;
     private readonly object _queueSync;
     private readonly Dictionary<string, QueueEndpoint> _queues = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, TopicRuntime> _topics = new(StringComparer.OrdinalIgnoreCase);
-    private Timer? _topicScheduler;
+    private ITimer? _topicScheduler;
     private volatile bool _started;
     private bool _disposed;
 
@@ -35,7 +36,7 @@ public sealed partial class AmqpHost : IDisposable
     public AmqpSnapshot GetAmqpSnapshot() => _clients.Snapshot();
 
     public AmqpHost(int port, QueueMetadataStore? store = null, bool listenOnAllInterfaces = false, SqlOptions? sqlOptions = null,
-        LocalSecurityOptions? security = null)
+        LocalSecurityOptions? security = null, TimeProvider? timeProvider = null)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(port);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(port, 65535);
@@ -44,6 +45,8 @@ public sealed partial class AmqpHost : IDisposable
             throw new ArgumentException("SAS policy validation requires a TLS certificate and expected namespace hostname.", nameof(security));
 
         _security = security;
+        _timeProvider = timeProvider ?? TimeProvider.System;
+        History = new Broker.Diagnostics.DiagnosticHistory(timeProvider: _timeProvider);
         ConnectionAuthorizations? authorizations = null;
         SasTokenValidator? validator = null;
         if (security?.Policies is { } policies)
@@ -266,7 +269,7 @@ public sealed partial class AmqpHost : IDisposable
 
     private Broker.MessageQueue CreateQueue(string name, Broker.QueueOptions? options, bool loadFromStore = true, string? topicName = null)
     {
-        var queue = new Broker.MessageQueue(name, options, _messageStore, _queueSync, loadFromStore)
+        var queue = new Broker.MessageQueue(name, options, _messageStore, _queueSync, loadFromStore, _timeProvider)
         {
             History = History,
             TopicName = topicName,
@@ -449,7 +452,18 @@ public sealed partial class AmqpHost : IDisposable
         DrainPendingForwarding();
         _host.Open();
         _started = true;
-        _topicScheduler = new Timer(PublishScheduled, null, TimeSpan.Zero, TimeSpan.FromMilliseconds(50));
+        _topicScheduler = _timeProvider.CreateTimer(PublishScheduled, null, TimeSpan.Zero, TimeSpan.FromMilliseconds(50));
+    }
+
+    internal void AdvanceTime()
+    {
+        lock (_queueSync)
+        {
+            foreach (var topic in _topics.Values)
+                topic.Publisher.PublishDue();
+            foreach (var queue in _queues.Values)
+                queue.Queue.ProcessTimeChange();
+        }
     }
 
     private void PublishScheduled(object? state)

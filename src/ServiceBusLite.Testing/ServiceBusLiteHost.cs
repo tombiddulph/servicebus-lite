@@ -11,6 +11,7 @@ public sealed class ServiceBusLiteOptions
 {
     public string? DatabasePath { get; set; }
     public string? ConfigurationPath { get; set; }
+    public DateTimeOffset? InitialTime { get; set; }
 }
 
 /// <summary>Owns an isolated broker and two loopback listeners for one test fixture.</summary>
@@ -18,12 +19,14 @@ public sealed class ServiceBusLiteHost : IAsyncDisposable
 {
     private readonly AmqpHost _broker;
     private readonly QueueAdministrationServer _server;
+    private readonly TimeProvider _clock;
     private int _disposed;
 
-    private ServiceBusLiteHost(AmqpHost broker, int port, QueueAdministrationServer server)
+    private ServiceBusLiteHost(AmqpHost broker, int port, QueueAdministrationServer server, TimeProvider clock)
     {
         _broker = broker;
         _server = server;
+        _clock = clock;
         ConnectionString = Connection(port);
         AdministrationConnectionString = Connection(server.Port);
         Administration = new ServiceBusAdministrationClient(AdministrationConnectionString);
@@ -32,6 +35,7 @@ public sealed class ServiceBusLiteHost : IAsyncDisposable
     public string ConnectionString { get; }
     public string AdministrationConnectionString { get; }
     public ServiceBusAdministrationClient Administration { get; }
+    public DateTimeOffset UtcNow => _clock.GetUtcNow();
 
     public static async Task<ServiceBusLiteHost> StartAsync(
         Action<ServiceBusLiteOptions>? configure = null, CancellationToken cancellationToken = default)
@@ -39,6 +43,7 @@ public sealed class ServiceBusLiteHost : IAsyncDisposable
         cancellationToken.ThrowIfCancellationRequested();
         var options = new ServiceBusLiteOptions();
         configure?.Invoke(options);
+        TimeProvider clock = options.InitialTime is { } start ? new ManualClock(start) : TimeProvider.System;
         var store = new QueueMetadataStore(options.DatabasePath);
         try
         {
@@ -53,7 +58,7 @@ public sealed class ServiceBusLiteHost : IAsyncDisposable
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var port = GetAvailablePort();
-                var broker = new AmqpHost(port, store);
+                var broker = new AmqpHost(port, store, timeProvider: clock);
                 try
                 {
                     broker.Start();
@@ -74,7 +79,7 @@ public sealed class ServiceBusLiteHost : IAsyncDisposable
                 {
                     var server = await QueueAdministrationServer.StartAsync(store, cancellationToken,
                         isReady: () => broker.IsReady, prometheusEnabled: false);
-                    return new ServiceBusLiteHost(broker, port, server);
+                    return new ServiceBusLiteHost(broker, port, server, clock);
                 }
                 catch
                 {
@@ -96,6 +101,17 @@ public sealed class ServiceBusLiteHost : IAsyncDisposable
         return new ServiceBusClient(ConnectionString, options ?? new ServiceBusClientOptions());
     }
 
+    /// <summary>Advances broker UTC deadlines. Network and SDK timeouts still use real time.</summary>
+    public void AdvanceTime(TimeSpan elapsed)
+    {
+        ObjectDisposedException.ThrowIf(_disposed != 0, this);
+        if (_clock is not ManualClock clock)
+            throw new InvalidOperationException("Set InitialTime when starting the host to enable manual time.");
+        ArgumentOutOfRangeException.ThrowIfLessThan(elapsed, TimeSpan.Zero);
+        clock.Advance(elapsed);
+        _broker.AdvanceTime();
+    }
+
     public async ValueTask DisposeAsync()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
@@ -114,4 +130,12 @@ public sealed class ServiceBusLiteHost : IAsyncDisposable
 
     private static string Connection(int port) =>
         $"Endpoint=sb://127.0.0.1:{port};SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;";
+
+    private sealed class ManualClock(DateTimeOffset start) : TimeProvider
+    {
+        private readonly Lock _gate = new();
+        private DateTimeOffset _now = start.ToUniversalTime();
+        public override DateTimeOffset GetUtcNow() { lock (_gate) return _now; }
+        public void Advance(TimeSpan elapsed) { lock (_gate) _now = _now.Add(elapsed); }
+    }
 }
