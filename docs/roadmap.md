@@ -22,7 +22,7 @@ administration results by client.
 | Priority | Workstream | Outcome |
 |---|---|---|
 | P0 | [Administration and reliability #173](https://github.com/tombiddulph/servicebus-lite/issues/173) | Repeat the [local startup and memory measurements](https://github.com/tombiddulph/servicebus-lite/issues/180#issuecomment-7949067502) when changing storage or packaging. The vendor comparison requires acceptance of the applicable terms. |
-| P1 | [Frameworks and isolated tests #172](https://github.com/tombiddulph/servicebus-lite/issues/172) | Run the [native ARM64 checklist](arm64.md). See [framework results](compatibility.md#frameworks-and-packaging) for local SDK probes, Testcontainers and private reset. |
+| P1 | [Frameworks and isolated tests #172](https://github.com/tombiddulph/servicebus-lite/issues/172) | [Native Linux ARM64 verified](arm64.md). See [framework results](compatibility.md#frameworks-and-packaging) for local SDK probes, Testcontainers and private reset. |
 | P1 | [Azure behaviour #174](https://github.com/tombiddulph/servicebus-lite/issues/174) | [Differential tests](differential-conformance.md) cover memory and SQLite. Azure and Microsoft emulator comparisons require separately authorized dedicated targets, with additional consent for long session handlers. |
 | P2 | [Diagnostics, migration and releases #171](https://github.com/tombiddulph/servicebus-lite/issues/171) | Maintain [operation logs and Prometheus](telemetry.md), the compatibility matrix and [migration guidance](migration.md). Repeat the [private rehearsal](../tools/release/README.md) for release candidates. Publication requires separate approvals. |
 

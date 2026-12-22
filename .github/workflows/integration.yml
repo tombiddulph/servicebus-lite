@@ -4,22 +4,22 @@ on:
   workflow_dispatch:
     inputs:
       lane:
-        description: Integration checks to run
+        description: Integration checks (all runs on x64; arm64 runs the native verification suite)
         required: true
         type: choice
-        options: [browser, oci, aspire, masstransit, all]
+        options: [browser, oci, aspire, masstransit, all, arm64]
 
 permissions:
   contents: read
 
 jobs:
   integration:
-    name: ${{ matrix.lane }} integration
+    name: ${{ matrix.lane }} integration (${{ inputs.lane == 'arm64' && 'arm64' || 'x64' }})
     strategy:
       fail-fast: false
       matrix:
-        lane: ${{ fromJSON(inputs.lane == 'all' && '["browser","oci","aspire","masstransit"]' || format('[{0}]', toJSON(inputs.lane))) }}
-    runs-on: ubuntu-24.04
+        lane: ${{ fromJSON(inputs.lane == 'arm64' && '["conformance","browser","oci","aspire"]' || inputs.lane == 'all' && '["browser","oci","aspire","masstransit"]' || format('[{0}]', toJSON(inputs.lane))) }}
+    runs-on: ${{ inputs.lane == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 30
     steps:
       - name: Check out source
@@ -32,7 +32,41 @@ jobs:
           DOTNET_INSTALL_DIR: ${{ runner.temp }}/dotnet
         with:
           dotnet-version: 11.0.101
+      - name: Require native Linux ARM64 and Docker
+        if: inputs.lane == 'arm64'
+        run: |
+          uname -srm
+          test "$RUNNER_ARCH" = ARM64
+          test "$(dotnet --version)" = 11.0.101
+          dotnet run --file tests/architecture/guard.cs -c Release -- --require-arch arm64
+      - name: Build and run Release conformance
+        if: matrix.lane == 'conformance'
+        run: |
+          bash .github/scripts/restore-dotnet.sh
+          dotnet build --no-restore -c Release -warnaserror
+          bash .github/scripts/test-architecture-guard.sh
+          bash .github/scripts/test-dotnet.sh
+      - name: Require a passing five-minute SDK session handler
+        if: matrix.lane == 'conformance'
+        timeout-minutes: 9
+        env:
+          SERVICEBUSLITE_SESSION_LONG_RUNNING: 'YES'
+        run: |
+          set -o pipefail
+          dotnet test tests/ServiceBusLite.Conformance -c Release --no-build \
+            --filter FullyQualifiedName~Official_sdk_session_processor_completes_after_handler_longer_than_five_minutes \
+            --results-directory "$RUNNER_TEMP" --logger 'trx;LogFileName=handler.trx' \
+            -- RunConfiguration.TreatNoTestsAsError=true 2>&1 |
+            sed -nE '/^(Passed!|Failed!|Skipped!) +-/p'
+          python3 - <<'PY'
+          import os, xml.etree.ElementTree as ET
+          results = ET.parse(os.path.join(os.environ["RUNNER_TEMP"], "handler.trx"))
+          outcomes = [r.get("outcome") for r in results.findall(".//{*}UnitTestResult")]
+          if outcomes != ["Passed"]:
+              raise SystemExit("Expected one passing long-running session test")
+          PY
       - name: Run integration checks
+        if: matrix.lane != 'conformance'
         env:
           LANE: ${{ matrix.lane }}
           NUGET_PACKAGES: ${{ runner.temp }}/packages

@@ -89,8 +89,8 @@ The smoke test builds a disposable local image, maps dynamic host loopback ports
 and checks health, SDK administration, AMQP, file permissions, SQLite recovery,
 memory isolation and read-only storage failure. It also checks scheduled and dead-lettered
 messages across SQLite container replacement. It removes its containers, volume and image
-without pushing anything. Tested on `linux/amd64`; native `linux/arm64` still needs a
-runtime check on Arm hardware. The architecture guard in the smoke test refuses emulated
+without pushing anything. Tested on native `linux/amd64` and `linux/arm64`.
+The architecture guard in the smoke test refuses emulated
 or cross-architecture results. See [native ARM64 verification](arm64.md) for the guard
 and manual checklist.
 

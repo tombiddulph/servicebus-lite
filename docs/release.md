@@ -16,7 +16,7 @@ For each candidate, record the SHA, package versions, OS/architecture, SDK and r
 - [ ] Run **Integration → aspire** with the matching tool and image. Verify the packed hosting library, isolated AppHosts, dynamic endpoints and container client. Check the [generated APIs](aspire-exports.md) for every advertised language. Record optional container-free coverage separately ([#137](https://github.com/tombiddulph/servicebus-lite/issues/137)).
 - [ ] Follow the [orders sample](../samples/Aspire/README.md) from a fresh directory. Confirm the worker accepts the correction and the original remains in the DLQ.
 
-For native ARM64 verification, follow the architecture guard and checklist in [arm64.md](arm64.md); [#187](https://github.com/tombiddulph/servicebus-lite/issues/187) remains open and emulated runs are not native evidence.
+For each ARM64 candidate, repeat the [native Linux ARM64 workflow](arm64.md) and retain the results for that revision. Emulated runs are not native evidence.
 
 ## Reproduce and review
 

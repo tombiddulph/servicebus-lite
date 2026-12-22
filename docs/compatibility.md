@@ -50,7 +50,7 @@ operation. The two columns use the separate plaintext endpoints above.
 | [Diagnostics](telemetry.md) | Tested: [redacted JSON operation logs](../tests/ServiceBusLite.Conformance/OperationLogTests.cs) and [Prometheus scraping](../tests/ServiceBusLite.Conformance/PrometheusMetricsTests.cs). Both are disabled by default and work independently of OTLP. |
 | Linux amd64 | Tested: [executable, installed tool, non-root image, offline Chromium and packed Aspire checks](https://github.com/tombiddulph/servicebus-lite/actions/runs/50997777204). Reproduce with the [integration commands](release.md#reproduce-and-review). |
 | Windows x64 | Partial: [local results](release.md). Native screen reader validation remains [open](explorer-accessibility.md). |
-| Linux ARM64 and Apple Silicon | Unverified until [native execution #187](https://github.com/tombiddulph/servicebus-lite/issues/187). A multi-architecture base image alone establishes no host support. |
+| Linux ARM64 and Apple Silicon | [Native Linux ARM64](arm64.md) passed standalone, tool, OCI, browser and packed Aspire checks. Apple Silicon remains unverified. |
 
 ### Differences from Azure
 
@@ -76,7 +76,7 @@ release notes. The [release checklist](release.md) tracks separate artifact deci
 
 ## Platforms
 
-Recorded local coverage includes Linux amd64 for standalone, installed-tool and container checks, plus prior Windows x64 local coverage (see [release.md](release.md)). The base images include `linux/arm64`, but native ARM64 remains unverified in [#187](https://github.com/tombiddulph/servicebus-lite/issues/187); see [native ARM64 verification](arm64.md) for the architecture guard, manual checklist and current limits. Emulated or cross-architecture runs are refused and do not establish support. Multi-architecture publishing remains subject to [#147](https://github.com/tombiddulph/servicebus-lite/issues/147).
+Recorded coverage includes Linux amd64 and ARM64 for standalone, installed-tool and container checks, plus prior Windows x64 local coverage (see [release.md](release.md)). See [native ARM64 verification](arm64.md) for the architecture guard, workflow and current limits. Multi-architecture publishing remains subject to [#147](https://github.com/tombiddulph/servicebus-lite/issues/147).
 
 ## Public reference
 
