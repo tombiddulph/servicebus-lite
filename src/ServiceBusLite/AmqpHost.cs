@@ -71,6 +71,7 @@ public sealed partial class AmqpHost : IDisposable
 
         foreach (var listener in _host.Listeners)
         {
+            listener.BufferManager = new BoundedBufferManager();
             listener.SASL.EnableAnonymousMechanism = true;
             listener.SASL.EnableMechanism("MSSBCBS", SaslProfile.Anonymous);
             listener.HandlerFactory = _ => _clients.Observe(new DeliveryTagHandler());
