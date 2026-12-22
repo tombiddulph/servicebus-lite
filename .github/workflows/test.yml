@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   dotnet:
-    runs-on: servicebus-lite-runners
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - name: Check out source
@@ -63,7 +63,7 @@ jobs:
 
   java-sdk:
     name: Java SDK live suite
-    runs-on: servicebus-lite-runners
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - name: Check out source
@@ -128,7 +128,7 @@ jobs:
       fail-fast: false
       matrix:
         sdk: [Python, JavaScript]
-    runs-on: servicebus-lite-runners
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - name: Check out source
@@ -166,26 +166,13 @@ jobs:
         shell: bash
         run: |
           set -Eeuo pipefail
-          req_hash="$(tr -d '\r' < tests/python/requirements.txt | sha256sum | awk '{print $1}')"
-          if [[ -x /opt/ci-cache/python-venv/bin/python && -f /opt/ci-cache/requirements.sha256 ]] && [[ "$(cat /opt/ci-cache/requirements.sha256)" == "$req_hash" ]]; then
-            echo "python=/opt/ci-cache/python-venv/bin/python" >> "$GITHUB_OUTPUT"
-          else
-            python3 -m venv "$RUNNER_TEMP/python-venv"
-            "$RUNNER_TEMP/python-venv/bin/pip" install -r tests/python/requirements.txt
-            echo "python=$RUNNER_TEMP/python-venv/bin/python" >> "$GITHUB_OUTPUT"
-          fi
+          python3 -m venv "$RUNNER_TEMP/python-venv"
+          "$RUNNER_TEMP/python-venv/bin/pip" install -r tests/python/requirements.txt
+          echo "python=$RUNNER_TEMP/python-venv/bin/python" >> "$GITHUB_OUTPUT"
       - name: Prepare JavaScript dependencies
         if: matrix.sdk == 'JavaScript'
         id: JavaScript-deps
-        shell: bash
-        run: |
-          set -Eeuo pipefail
-          lock_hash="$(tr -d '\r' < tests/javascript/package-lock.json | sha256sum | awk '{print $1}')"
-          if [[ -d /opt/ci-cache/javascript/node_modules && -f /opt/ci-cache/package-lock.sha256 ]] && [[ "$(cat /opt/ci-cache/package-lock.sha256)" == "$lock_hash" ]]; then
-            ln -sfn /opt/ci-cache/javascript/node_modules tests/javascript/node_modules
-          else
-            npm ci --prefix tests/javascript
-          fi
+        run: npm ci --prefix tests/javascript --ignore-scripts --no-audit --no-fund
       - name: Run Python SDK smoke test
         if: matrix.sdk == 'Python'
         id: Python
@@ -212,7 +199,7 @@ jobs:
 
   go-sdk:
     name: Go SDK smoke
-    runs-on: servicebus-lite-runners
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - name: Check out source

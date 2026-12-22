@@ -1,9 +1,10 @@
 # CI entry points
 
 **Test** runs the Release build with warnings as errors, solution tests, and
-independent Python and JavaScript tool smokes on PRs and pushes to `main`.
-Each job needs its own ARC pod: the SDK clients use loopback ports 5672 and
-5300, and each job installs its own tool under `RUNNER_TEMP`.
+independent Python, JavaScript, Java and Go SDK checks on PRs and pushes to `main`.
+Each job uses a fresh GitHub-hosted `ubuntu-24.04` VM. The SDK clients use
+loopback ports 5672 and 5300, and each SDK job installs its own tool under
+`RUNNER_TEMP`. Dependencies are restored on the VM from the configured sources.
 
 **Integration** runs manually from Actions. Choose one lane or `all` for
 parallel Ubuntu VMs. Each VM has private NuGet caches and .NET 11. The
@@ -25,18 +26,7 @@ Use no external service credentials. CI filters test output, disables hang
 dumps and uploads no traces, screenshots or logs. Reproduce failures locally
 for details. No lane publishes packages or images.
 
-## Runner cache
-
-From the repository root, `bash .github/scripts/dotnet-deps.sh` fingerprints
-restore inputs by relative path and content, ignoring CRLF differences and
-generated directories. The runner image must copy these same inputs with
-their relative paths and run the script from its warmup root. Write its output
-to `/opt/ci-cache/dotnet-deps.sha256` after verifying an offline solution restore.
-The cache must contain all packages needed by the solution and the tool.
-Older or missing fingerprints select the configured NuGet sources.
-
-Run `bash .github/scripts/test-dotnet-deps.sh` to check cache selection in a
-temporary fixture with a stub `dotnet`. This requires no network or runner.
+## Architecture guard
 
 Run `bash .github/scripts/test-architecture-guard.sh` to verify that the
 [architecture guard](../../tests/architecture/guard.cs) accepts native evidence
