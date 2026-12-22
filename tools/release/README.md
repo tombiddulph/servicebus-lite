@@ -1,9 +1,9 @@
 # Private release rehearsal
 
-Local private verification for release candidates. This directory contains no
-publish, promotion, release-creation or registry-upload command and never edits
-workflows, secrets or repository visibility. Nothing here authorizes public
-release.
+`private_rehearsal.py` verifies release candidates locally and never publishes.
+The separate [manual promotion workflow](../../docs/release-policy.md#protected-promotion)
+can upload approved artifacts. Its `copy_image.sh` helper writes to live
+registries; use `test_copy_image.sh` for offline tests.
 
 Run from the repository root on a clean commit with a local .NET 11 SDK, Docker
 and the local NuGet cache (`~/.nuget/packages`, or
@@ -72,10 +72,10 @@ mismatched commit, missing notices, missing approvals, missing or invalid
 approval record configuration, approval URL substring/mismatch attempts,
 missing/failing tests and workflow publication attempts, and confirms the
 PR and push workflows remain read-only. Credential access is limited to the
-reviewed [NuGet login](../../.github/workflows/nuget.yml) and
+reviewed [promotion workflow](../../.github/workflows/nuget.yml) and
 [registry checks](../../.github/workflows/registries.yml).
 After reviewing changes to its triggers, permissions, environment, action
-pin and steps, refresh the corresponding `LOGIN_WORKFLOW_SHA256` entry in `private_rehearsal.py` using
+pin and steps, refresh the corresponding `PROTECTED_WORKFLOW_SHA256` entry in `private_rehearsal.py` using
 the SHA-256 of the UTF-8 file with LF line endings.
 
 ## Multi-platform container rehearsal

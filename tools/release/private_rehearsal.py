@@ -1560,10 +1560,10 @@ def verify_staging(staging: Path, repo: Path, expected_commit: str | None = None
     return diagnostics
 
 
-# Only reviewed, manual authentication checks may access registry credentials.
+# Only these reviewed, manually dispatched workflows may use registry credentials.
 # Review action updates and other changes before refreshing these UTF-8 hashes.
-LOGIN_WORKFLOW_SHA256 = {
-    "nuget.yml": "d68a5ca474882e0f693a0d6725b5c7c1bcdd77c9ac6578e7c73f33696798fecf",
+PROTECTED_WORKFLOW_SHA256 = {
+    "nuget.yml": "e08fe479d24083d0135341dada724afc9b9c755a4711646a58ecdfaef48cfead",
     "registries.yml": "fc3c94ca63d920c5010aaa6a7fddca5f36e024ca8505e4ece55be19c36035e28",
 }
 
@@ -1578,8 +1578,8 @@ def check_workflows(repo: Path) -> list[str]:
         return [diagnostic("workflow-missing", "no workflow files found")]
     for path in files:
         raw = path.read_text(encoding="utf-8")
-        if path.name in LOGIN_WORKFLOW_SHA256:
-            if hashlib.sha256(raw.encode("utf-8")).hexdigest() == LOGIN_WORKFLOW_SHA256[path.name]:
+        if path.name in PROTECTED_WORKFLOW_SHA256:
+            if hashlib.sha256(raw.encode("utf-8")).hexdigest() == PROTECTED_WORKFLOW_SHA256[path.name]:
                 continue
             diagnostics.append(diagnostic("workflow-unreviewed", f"Review changes to {path.name}"))
         lines = [line for line in raw.splitlines() if not line.lstrip().startswith("#")]
@@ -2201,7 +2201,7 @@ def run_negative_cases(staging: Path, repo: Path) -> list[dict]:
         actual_workflow_diags = check_workflows(repo)
         results.append(
             {
-                "case": "actual-workflows-no-publish",
+                "case": "actual-workflows-protected",
                 "expected": "no-diagnostics",
                 "passed": len(actual_workflow_diags) == 0,
                 "diagnostics": actual_workflow_diags[:8],
@@ -2254,7 +2254,7 @@ def cmd_gate(args: argparse.Namespace) -> int:
         return 1
     print(
         "PROMOTION GATE: READY FOR MANUAL PROMOTION — separate recorded approvals match these artifacts. "
-        "No workflow or script publishes; release owner must promote each destination manually."
+        "This gate never publishes. The release owner must approve each manual promotion separately."
     )
     return 0
 

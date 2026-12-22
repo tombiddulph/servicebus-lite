@@ -1,13 +1,34 @@
-name: Verify NuGet trusted publishing
+name: Registry promotion and NuGet login
+run-name: ${{ inputs.destination }} / ${{ inputs.artifact }} / ${{ inputs.sha256 || 'no upload' }}
 
 on:
   workflow_dispatch:
+    inputs:
+      destination:
+        type: choice
+        required: true
+        options: [login, check-ci, nuget, github-packages, ghcr, dockerhub]
+        default: login
+      artifact:
+        type: choice
+        required: true
+        options: [none, tool, aspire, image]
+        default: none
+      sha256:
+        description: Approved file SHA-256 (required for uploads)
+        type: string
+      index:
+        description: Approved sha256-prefixed index digest (images only)
+        type: string
 
 permissions: {}
+concurrency:
+  group: promotion-${{ inputs.destination }}
+  cancel-in-progress: false
 
 jobs:
   login:
-    if: github.repository_id == '1507281708' && github.ref == 'refs/heads/main' && github.actor_id == '16706554'
+    if: inputs.destination == 'login' && github.repository_id == '1507281708' && github.ref == 'refs/heads/main' && github.actor_id == '16706554'
     environment: nuget
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -18,3 +39,132 @@ jobs:
         uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1.2.0
         with:
           user: ${{ secrets.NUGET_USER }}
+
+  candidate:
+    if: inputs.destination != 'login' && github.repository_id == '1507281708' && github.ref == 'refs/heads/main' && github.actor_id == '16706554' && github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 tools/release/promotion.py check-ci
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  nuget:
+    needs: candidate
+    if: inputs.destination == 'nuget' && (inputs.artifact == 'tool' || inputs.artifact == 'aspire') && inputs.sha256 != ''
+    environment: nuget
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: approved
+        run: |
+          python3 tools/release/promotion.py receive
+          python3 tools/release/promotion.py check-ci
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PROMOTION_SIGNATURE: ${{ secrets.PROMOTION_SIGNATURE }}
+          CANDIDATE_URL: ${{ secrets.CANDIDATE_URL }}
+      - uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1.2.0
+        id: auth
+        with:
+          user: ${{ secrets.NUGET_USER }}
+      - name: Publish one approved NuGet package
+        working-directory: ${{ runner.temp }}
+        env:
+          FILE: ${{ steps.approved.outputs.path }}
+          KEY: ${{ steps.auth.outputs.NUGET_API_KEY }}
+        run: dotnet nuget push "$FILE" --source https://api.nuget.org/v3/index.json --api-key "$KEY" --no-symbols
+
+  github:
+    needs: candidate
+    if: inputs.sha256 != '' && ((inputs.destination == 'github-packages' && (inputs.artifact == 'tool' || inputs.artifact == 'aspire')) || (inputs.destination == 'ghcr' && inputs.artifact == 'image'))
+    environment: ${{ inputs.destination }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: approved
+        run: |
+          python3 tools/release/promotion.py receive
+          python3 tools/release/promotion.py check-ci
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PROMOTION_SIGNATURE: ${{ secrets.PROMOTION_SIGNATURE }}
+          CANDIDATE_URL: ${{ secrets.CANDIDATE_URL }}
+      - name: Publish one approved GitHub package
+        if: inputs.destination == 'github-packages'
+        working-directory: ${{ runner.temp }}
+        env:
+          FILE: ${{ steps.approved.outputs.path }}
+          KEY: ${{ github.token }}
+        run: |
+          export NuGetPackageSourceCredentials_github="Username=${GITHUB_ACTOR};Password=${KEY}"
+          echo '<configuration><packageSources><clear/><add key="github" value="https://nuget.pkg.github.com/tombiddulph/index.json"/></packageSources></configuration>' > NuGet.Config
+          dotnet nuget push "$FILE" --source github --api-key "$KEY" --no-symbols
+      - if: inputs.destination == 'ghcr'
+        run: command -v skopeo || sudo apt-get install -y --no-install-recommends skopeo
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        if: inputs.destination == 'ghcr'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Copy approved index to GHCR
+        if: inputs.destination == 'ghcr'
+        env:
+          FILE: ${{ steps.approved.outputs.path }}
+          VERSION: ${{ steps.approved.outputs.version }}
+          INDEX: ${{ steps.approved.outputs.index }}
+        run: bash tools/release/copy_image.sh "$FILE" ghcr "$VERSION" "$INDEX"
+
+  dockerhub:
+    needs: candidate
+    if: inputs.destination == 'dockerhub' && inputs.artifact == 'image' && inputs.sha256 != ''
+    environment: dockerhub
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: approved
+        run: |
+          python3 tools/release/promotion.py receive
+          python3 tools/release/promotion.py check-ci
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PROMOTION_SIGNATURE: ${{ secrets.PROMOTION_SIGNATURE }}
+          CANDIDATE_URL: ${{ secrets.CANDIDATE_URL }}
+      - run: command -v skopeo || sudo apt-get install -y --no-install-recommends skopeo
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Copy approved index to Docker Hub
+        env:
+          FILE: ${{ steps.approved.outputs.path }}
+          VERSION: ${{ steps.approved.outputs.version }}
+          INDEX: ${{ steps.approved.outputs.index }}
+        run: bash tools/release/copy_image.sh "$FILE" dockerhub "$VERSION" "$INDEX"

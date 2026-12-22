@@ -139,12 +139,11 @@ secret `NUGET_USER`. Never store a password or API key. Allow only the `main`
 branch, require the repository owner's review and disable administrator bypass.
 Self-review is enabled for the sole maintainer.
 
-The owner can dispatch **Verify NuGet trusted publishing** on `main` and
-approve the pending environment deployment after checking the commit. The
-single job has only `id-token: write` and runs the pinned NuGet login action.
-It performs no checkout, build or upload. The temporary key expires after
-one hour. Successful authentication does not prove package ownership or
-authorize a release. Adding a promotion step requires separate review.
+The owner can dispatch **Registry promotion and NuGet login** on `main`
+with the default `login` destination. Only the login job runs. It requests
+`id-token: write` and runs the pinned NuGet login action without checkout,
+build or upload. The temporary key expires after one hour. Authentication
+does not establish package ownership or authorize a release.
 
 ## Registry mirrors
 
@@ -155,10 +154,11 @@ Require owner review in each environment and disable administrator bypass.
 |---|---|---|
 | `github-packages` | Both NuGet packages at `https://nuget.pkg.github.com/tombiddulph/index.json` | Read the service index with the job token. |
 | `ghcr` | `ghcr.io/tombiddulph/servicebus-lite` | Sign in with the job token. |
-| `dockerhub` | `docker.io/<namespace>/servicebus-lite` | Use environment variable `DOCKERHUB_USERNAME` and environment secret `DOCKERHUB_TOKEN`. |
+| `dockerhub` | `docker.io/tombiddulph/servicebus-lite` | Use environment variable `DOCKERHUB_USERNAME` and environment secret `DOCKERHUB_TOKEN`. |
 
 GitHub registry checks request only `packages: read`. For a personal Docker Hub
-account, use a short-lived read-only token for verification. Enter it directly
+account, use a short-lived token with read and write access for publication.
+Delete access is unnecessary. Enter it directly
 in GitHub environment settings. Never commit credentials or send them in chat.
 For a Docker Team or Business organization, review an
 [OIDC connection](https://docs.docker.com/security/authentication/oidc-connections/)
@@ -215,13 +215,62 @@ malformed or mismatched records fail. Test evidence is a separate
 candidate commit, `status: passed`, `exit_code: 0`, positive `passed`, zero
 `failed`, command and timestamp.
 
-After the gate reports ready, the release owner performs a **manual promotion
-step for each destination**: verify the approved checksum and destination,
-promote that artifact using the organization's approved release procedure, and
-record the outcome in the private release record. There is no repository script
-or workflow that performs promotion. PRs and ordinary pushes cannot publish.
-Creating this
-rehearsal or a candidate commit authorizes nothing.
+## Protected promotion
+
+PRs and ordinary pushes cannot publish. The owner dispatches
+[Registry promotion and NuGet login](../.github/workflows/nuget.yml) on `main`
+once per approved artifact and registry. Run **Test** on the merged SHA and
+dispatch **Integration** with `all` and `arm64` on that same SHA.
+Select `check-ci` to verify all 13 jobs without accessing release credentials.
+Every promotion checks these results before environment review and again
+after receiving the artifact. A changed `main` requires a fresh candidate.
+
+1. Complete the private rehearsal, evidence, owner approvals and rights review
+   above. For images, also [build and verify the multi-platform archive](../tools/release/README.md#multi-platform-container-rehearsal).
+   Review the two native manifests and distribution index separately. Approval
+   for the single-platform rehearsal archive alone cannot authorize the index.
+2. From a clean checkout, prepare one statement in a private directory outside
+   the repository. The command calls the full private gate. For example:
+
+   ```sh
+   umask 077
+   python3 tools/release/promotion.py prepare nuget tool \
+     --staging "$STAGE" --approval-record-config "$TRUSTED_CONFIG" \
+     > "$PRIVATE/approval.json"
+   ```
+
+   Choose `nuget` or `github-packages` with `tool` or `aspire`. For `ghcr`
+   or `dockerhub`, select `image` and add `--multiarch "$MULTI"`. Use fresh
+   filenames for each decision. Stop on a nonzero exit or empty file.
+3. Review the exact destination, filename, SHA-256, index, version and commit.
+   Only after authorization for that specific upload, the owner signs the
+   statement with the project SSH key on the trusted local machine:
+
+   ```sh
+   ssh-keygen -Y sign -f "$SIGNING_KEY" -n servicebus-lite-promotion-v1 "$PRIVATE/approval.json"
+   ```
+
+   The workflow verifies the public key pinned in `tools/release/promotion.py`.
+   Never transfer the private key. A signature authorizes this exact artifact
+   until the candidate changes; retain the signature privately.
+4. Arrange a temporary private HTTPS download of **only** the approved file.
+   Use an expiring, read-only URL without redirects. Hosting is external to
+   this repository. In the selected GitHub environment, set `CANDIDATE_URL`
+   and `PROMOTION_SIGNATURE` (the entire `.sig` file) as secrets. Never put
+   URLs, credentials or private approval records in dispatch inputs. Actions
+   artifacts on this public repository are unsuitable for private staging.
+5. Dispatch with the destination, artifact, plain file `sha256` and, for images,
+   `index` including `sha256:`. Review the pending job and approve only the
+   matching SHA and destination. The runner rejects reruns, altered bytes,
+   missing signatures and incorrect registry choices. It never rebuilds.
+   Packages are pushed individually. Image copies preserve all digests and
+   verify the remote index. Only an explicit missing manifest permits copying.
+   Serialize external writes too: a tag lookup cannot prevent another writer
+   racing the copy. Use immutable tags where available.
+6. Record the outcome, verify consumer access and registry visibility, revoke
+   the URL and remove both temporary secrets even after failure. Check remote
+   state before retrying a partial upload. No workflow creates Git tags or a
+   GitHub release. These require separate approval.
 
 ## Upgrade notes and known compatibility differences
 
