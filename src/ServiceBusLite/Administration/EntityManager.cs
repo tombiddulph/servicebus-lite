@@ -102,7 +102,8 @@ internal sealed class EntityManager(QueueMetadataStore store) : IEntityManager
         {
             case EntityKind.Queue:
                 var xml = Patch("QueueDescription", create ? null : store.Get(name)!.DescriptionXml, settings, requestedStatus);
-                QueueMetadataOptionsMapper.Parse(xml);
+                var options = QueueMetadataOptionsMapper.Parse(xml);
+                QueueMetadataOptionsMapper.NormalizeForwarding(xml, options);
                 var queue = new QueueMetadata(name, xml.ToString(SaveOptions.DisableFormatting));
                 if (!(create ? store.TryAdd(queue) : store.TryUpdate(queue)))
                     throw create ? Duplicate() : Missing();
@@ -190,9 +191,11 @@ internal sealed class EntityManager(QueueMetadataStore store) : IEntityManager
             throw new ManagementException(AmqpStorageError.IsBusy(ex) ? ManagementError.Busy : ManagementError.Unavailable,
                 "Cannot access broker metadata.");
         }
-        catch (Exception ex) when (ex is XmlException or FormatException or OverflowException or ArgumentException or NotSupportedException)
+        catch (Exception ex) when (ex is XmlException or FormatException or OverflowException or ArgumentException or InvalidOperationException or NotSupportedException)
         {
-            throw Invalid("Invalid entity settings. Durations and maximum deliveries must be positive.");
+            throw Invalid(ex is ArgumentException && ex.Message.Contains("forwarding", StringComparison.OrdinalIgnoreCase)
+                ? ex.Message
+                : "Invalid entity settings. Durations and maximum deliveries must be positive.");
         }
     }
 

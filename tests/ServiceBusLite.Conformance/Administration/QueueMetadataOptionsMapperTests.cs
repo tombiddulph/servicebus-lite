@@ -58,6 +58,30 @@ public sealed class QueueMetadataOptionsMapperTests
     }
 
     [Fact]
+    public void Maps_forwarding_targets_including_loopback_sdk_uris()
+    {
+        var options = QueueMetadataOptionsMapper.Parse($"""
+            <QueueDescription xmlns="{ServiceBusNamespace}">
+              <ForwardTo>sb://127.0.0.1:5300/target</ForwardTo>
+              <ForwardDeadLetteredMessagesTo>dead-target</ForwardDeadLetteredMessagesTo>
+            </QueueDescription>
+            """);
+
+        Assert.Equal("target", options.ForwardTo);
+        Assert.Equal("dead-target", options.ForwardDeadLetteredMessagesTo);
+    }
+
+    [Fact]
+    public void Rejects_non_local_forwarding_targets()
+    {
+        Assert.Throws<FormatException>(() => QueueMetadataOptionsMapper.Parse($"""
+            <QueueDescription xmlns="{ServiceBusNamespace}">
+              <ForwardTo>sb://example.servicebus.windows.net/orders</ForwardTo>
+            </QueueDescription>
+            """));
+    }
+
+    [Fact]
     public void Maps_settings_from_existing_persisted_metadata_xml()
     {
         var directory = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));

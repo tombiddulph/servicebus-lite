@@ -123,8 +123,9 @@ public sealed partial class QueueMetadataStore : IDisposable
     {
         lock (_gate)
         {
-            if (_topics.ContainsKey(queue.Name))
+            if (_topics.ContainsKey(queue.Name) || Get(queue.Name) is not null)
                 return false;
+            ValidateForwardingWith(queue: queue);
             using var command = _connection.CreateCommand();
             command.CommandText = """
                 INSERT INTO queue_metadata (normalized_name, name, description_xml)
@@ -197,6 +198,17 @@ public sealed partial class QueueMetadataStore : IDisposable
             foreach (var queue in queues)
                 if (_topics.ContainsKey(queue.Name))
                     throw new InvalidOperationException($"Queue '{queue.Name}' conflicts with a topic.");
+
+            var effectiveQueues = GetAll().ToList();
+            foreach (var queue in queues)
+                if (!effectiveQueues.Any(existing => NameEquals(existing.Name, queue.Name)))
+                    effectiveQueues.Add(queue);
+            var effectiveTopics = _topics.Values
+                .Where(existing => !configuredTopics.Any(topic => NameEquals(topic.Name, existing.Name)))
+                .Concat(configuredTopics)
+                .ToList();
+            ValidateForwardingTopology(effectiveQueues, effectiveTopics);
+
             using var transaction = _connection.BeginTransaction();
             try
             {
@@ -379,6 +391,7 @@ public sealed partial class QueueMetadataStore : IDisposable
             {
                 if (_topics.ContainsKey(topic.Name) || Get(topic.Name) is not null)
                     return TopicMutationResult.AlreadyExists;
+                ValidateForwardingWith(topic: topic);
 
                 using var transaction = BeginMetadataTransaction();
                 if (transaction is not null)
@@ -412,6 +425,7 @@ public sealed partial class QueueMetadataStore : IDisposable
                     return TopicMutationResult.NotFound;
                 if (existing.IsConfigurationOwned)
                     return TopicMutationResult.ConfigurationOwned;
+                RejectInboundForwarding(GetAll(), _topics.Values, name, "Topic");
 
                 using var transaction = BeginMetadataTransaction();
                 if (transaction is not null)
@@ -430,6 +444,9 @@ public sealed partial class QueueMetadataStore : IDisposable
         lock (_gate)
         lock (QueueSync)
         {
+            if (Get(queue.Name) is null)
+                return false;
+            ValidateForwardingWith(queue: queue);
             using var command = _connection.CreateCommand();
             command.CommandText = """
                 UPDATE queue_metadata SET name = $name, description_xml = $description
@@ -449,6 +466,9 @@ public sealed partial class QueueMetadataStore : IDisposable
         lock (_gate)
             lock (QueueSync)
             {
+                if (Get(name) is null)
+                    return false;
+                RejectInboundForwarding(GetAll(), _topics.Values, name, "Queue");
                 var removed = RemoveLiveQueue is { } remove
                     ? remove(name, DeleteMetadataAndMessages)
                     : DeleteMetadataAndMessages();
@@ -766,6 +786,7 @@ public sealed partial class QueueMetadataStore : IDisposable
                     Configuration = configuration!,
                     DescriptionXml = descriptionXml ?? existing.DescriptionXml
                 };
+                ValidateForwardingWith(topic: updated);
                 using var transaction = BeginMetadataTransaction();
                 if (transaction is not null)
                 {

@@ -65,6 +65,7 @@ public static class ConfigJsonParser
             AddUnique(names, queue.Name, $"{path}.Queues");
         foreach (var topic in topics)
             AddUnique(names, topic.Name, $"{path}.Topics");
+        (queues, topics) = ValidateForwarding(queues, topics, path);
 
         return new BrokerConfiguration(name, queues, topics, logging);
     }
@@ -88,13 +89,11 @@ public static class ConfigJsonParser
             OptionalInteger(properties, "MaxDeliveryCount", $"{path}.Properties"),
             OptionalBoolean(properties, "RequiresDuplicateDetection", $"{path}.Properties"),
             OptionalBoolean(properties, "RequiresSession", $"{path}.Properties"),
-            OptionalString(properties, "ForwardDeadLetteredMessagesTo", $"{path}.Properties"),
-            OptionalString(properties, "ForwardTo", $"{path}.Properties"),
+            OptionalForwarding(properties, "ForwardDeadLetteredMessagesTo", $"{path}.Properties"),
+            OptionalForwarding(properties, "ForwardTo", $"{path}.Properties"),
             OptionalStatus(properties, "Status", $"{path}.Properties", MessagingStatusParser.ParseQueue));
 
         RejectEnabled(result.RequiresSession, $"{path}.Properties.RequiresSession");
-        RejectForwarding(result.ForwardDeadLetteredMessagesTo, $"{path}.Properties.ForwardDeadLetteredMessagesTo");
-        RejectForwarding(result.ForwardTo, $"{path}.Properties.ForwardTo");
         return new QueueConfiguration(name, result);
     }
 
@@ -139,12 +138,10 @@ public static class ConfigJsonParser
             OptionalDuration(properties, "LockDuration", $"{path}.Properties", mustBePositive: true),
             OptionalInteger(properties, "MaxDeliveryCount", $"{path}.Properties"),
             OptionalBoolean(properties, "RequiresSession", $"{path}.Properties"),
-            OptionalString(properties, "ForwardDeadLetteredMessagesTo", $"{path}.Properties"),
-            OptionalString(properties, "ForwardTo", $"{path}.Properties"),
+            OptionalForwarding(properties, "ForwardDeadLetteredMessagesTo", $"{path}.Properties"),
+            OptionalForwarding(properties, "ForwardTo", $"{path}.Properties"),
             OptionalStatus(properties, "Status", $"{path}.Properties", MessagingStatusParser.ParseSubscription));
         RejectEnabled(subscriptionProperties.RequiresSession, $"{path}.Properties.RequiresSession");
-        RejectForwarding(subscriptionProperties.ForwardDeadLetteredMessagesTo, $"{path}.Properties.ForwardDeadLetteredMessagesTo");
-        RejectForwarding(subscriptionProperties.ForwardTo, $"{path}.Properties.ForwardTo");
 
         var rules = ReadArray(obj, "Rules", path, (rule, rulePath) => ParseRule(rule, rulePath, sqlOptions));
         EnsureUnique(rules.Select(rule => rule.Name), $"{path}.Rules");
@@ -302,6 +299,17 @@ public static class ConfigJsonParser
         return element.GetString();
     }
 
+    private static string? OptionalForwarding(JsonElement obj, string name, string path)
+    {
+        var raw = OptionalString(obj, name, path);
+        if (raw is null)
+            return null;
+        var target = ForwardingTarget.Parse(raw, out var error);
+        if (error is not null)
+            throw Error($"{path}.{name}", error);
+        return target;
+    }
+
     private static bool? OptionalBoolean(JsonElement obj, string name, string path)
     {
         if (!TryGet(obj, name, out var element))
@@ -359,10 +367,95 @@ public static class ConfigJsonParser
             throw Error(path, "is not supported; set it to false or remove it");
     }
 
-    private static void RejectForwarding(string? value, string path)
+    private static (List<QueueConfiguration> Queues, List<TopicConfiguration> Topics) ValidateForwarding(
+        List<QueueConfiguration> queues, List<TopicConfiguration> topics, string path)
     {
-        if (!string.IsNullOrEmpty(value))
-            throw Error(path, "is not supported; remove the forwarding target");
+        var canonical = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var queue in queues)
+            canonical[queue.Name] = queue.Name;
+        foreach (var topic in topics)
+            canonical[topic.Name] = topic.Name;
+
+        var nodes = new List<ForwardingNode>();
+        var sourcePaths = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var updatedQueues = new List<QueueConfiguration>(queues.Count);
+        for (var index = 0; index < queues.Count; index++)
+        {
+            var queue = queues[index];
+            var basePath = $"{path}.Queues[{index}]";
+            sourcePaths[queue.Name] = basePath;
+            var properties = queue.Properties;
+            var forwardTo = CanonicalTarget(properties.ForwardTo, $"{basePath}.Properties.ForwardTo");
+            var deadLetterTo = CanonicalTarget(properties.ForwardDeadLetteredMessagesTo,
+                $"{basePath}.Properties.ForwardDeadLetteredMessagesTo");
+            var links = new List<ForwardingLink>();
+            if (forwardTo is not null)
+                links.Add(new(forwardTo, "Properties.ForwardTo"));
+            if (deadLetterTo is not null)
+                links.Add(new(deadLetterTo, "Properties.ForwardDeadLetteredMessagesTo"));
+            nodes.Add(new(queue.Name, links));
+            updatedQueues.Add(queue with
+            {
+                Properties = properties with
+                {
+                    ForwardTo = forwardTo,
+                    ForwardDeadLetteredMessagesTo = deadLetterTo
+                }
+            });
+        }
+
+        var updatedTopics = new List<TopicConfiguration>(topics.Count);
+        for (var topicIndex = 0; topicIndex < topics.Count; topicIndex++)
+        {
+            var topic = topics[topicIndex];
+            var basePath = $"{path}.Topics[{topicIndex}]";
+            sourcePaths[topic.Name] = basePath;
+            var links = new List<ForwardingLink>();
+            var updatedSubscriptions = new List<SubscriptionConfiguration>(topic.Subscriptions.Count);
+            for (var subscriptionIndex = 0; subscriptionIndex < topic.Subscriptions.Count; subscriptionIndex++)
+            {
+                var subscription = topic.Subscriptions[subscriptionIndex];
+                var subscriptionPath = $"{basePath}.Subscriptions[{subscriptionIndex}].Properties";
+                var properties = subscription.Properties;
+                var forwardTo = CanonicalTarget(properties.ForwardTo, $"{subscriptionPath}.ForwardTo");
+                var deadLetterTo = CanonicalTarget(properties.ForwardDeadLetteredMessagesTo,
+                    $"{subscriptionPath}.ForwardDeadLetteredMessagesTo");
+                if (forwardTo is not null)
+                    links.Add(new(forwardTo, $"Subscriptions[{subscriptionIndex}].Properties.ForwardTo"));
+                if (deadLetterTo is not null)
+                    links.Add(new(deadLetterTo, $"Subscriptions[{subscriptionIndex}].Properties.ForwardDeadLetteredMessagesTo"));
+                updatedSubscriptions.Add(subscription with
+                {
+                    Properties = properties with
+                    {
+                        ForwardTo = forwardTo,
+                        ForwardDeadLetteredMessagesTo = deadLetterTo
+                    }
+                });
+            }
+            nodes.Add(new(topic.Name, links));
+            updatedTopics.Add(topic with { Subscriptions = updatedSubscriptions });
+        }
+
+        if (ForwardingValidator.FindProblem(nodes) is { } problem)
+        {
+            var sourcePath = sourcePaths[problem.SourceName];
+            var propertyPath = $"{sourcePath}.{problem.Property}";
+            if (problem.IsCycle)
+                throw Error(propertyPath, $"forwarding cycle detected: {string.Join(" -> ", problem.Cycle)}");
+            throw Error(propertyPath, $"forwarding target '{problem.Target}' was not found in this namespace");
+        }
+
+        return (updatedQueues, updatedTopics);
+
+        string? CanonicalTarget(string? target, string targetPath)
+        {
+            if (target is null)
+                return null;
+            if (!canonical.TryGetValue(target, out var resolved))
+                throw Error(targetPath, $"forwarding target '{target}' was not found in this namespace");
+            return resolved;
+        }
     }
 
     private static void EnsureUnique(IEnumerable<string> values, string path)

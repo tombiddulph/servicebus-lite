@@ -48,6 +48,7 @@ public sealed partial class AmqpHost
 
     private sealed record StagedSend(
         IReadOnlyList<(MessageQueue Queue, Broker.Message Message, DateTimeOffset? ScheduledFor)> Batch,
+        IReadOnlyList<MessageQueue> SourceQueues,
         QueueEndpoint? QueueOwner,
         TopicEndpoint? TopicOwner);
 
@@ -160,12 +161,16 @@ public sealed partial class AmqpHost
             var pending = new List<(MessageQueue, Broker.Message, DateTimeOffset?)>(messages.Count);
             foreach (var message in messages)
                 PrepareQueueSend(message, queue, pending);
-            var bytes = StagedBytes(pending);
-            RequireWithinLimits(transaction, 1, pending.Count, bytes);
+            var pendingBytes = StagedBytes(pending);
+            RequireWithinLimits(transaction, 1, pending.Count, pendingBytes);
+            var expanded = MessageQueue.ExpandForwarding(pending);
+            var bytes = StagedBytes(expanded);
+            RequireWithinLimits(transaction, 1, expanded.Count, bytes);
             transaction.Operations++;
-            transaction.Deliveries += pending.Count;
+            transaction.Deliveries += expanded.Count;
             transaction.Bytes += bytes;
-            transaction.Sends.Add(new StagedSend(pending, endpoint, null));
+            transaction.Sends.Add(new StagedSend(expanded,
+                pending.Select(item => item.Item1).Distinct().ToArray(), endpoint, null));
         }
     }
 
@@ -178,12 +183,14 @@ public sealed partial class AmqpHost
             ThrowIfTransactionFailed(transaction);
             RequireWithinLimits(transaction, 1, 0, 0);
             var prepared = endpoint.PrepareTransactionalSend(messages);
-            var bytes = StagedBytes(prepared);
-            RequireWithinLimits(transaction, 1, prepared.Count, bytes);
+            var expanded = MessageQueue.ExpandForwarding(prepared);
+            var bytes = StagedBytes(expanded);
+            RequireWithinLimits(transaction, 1, expanded.Count, bytes);
             transaction.Operations++;
-            transaction.Deliveries += prepared.Count;
+            transaction.Deliveries += expanded.Count;
             transaction.Bytes += bytes;
-            transaction.Sends.Add(new StagedSend(prepared, null, endpoint));
+            transaction.Sends.Add(new StagedSend(expanded,
+                prepared.Select(item => item.Queue).Distinct().ToArray(), null, endpoint));
         }
     }
 
@@ -321,10 +328,15 @@ public sealed partial class AmqpHost
 
         var roots = new HashSet<MessageQueue>();
         foreach (var send in transaction.Sends)
+        {
+            foreach (var source in send.SourceQueues)
+                source.CollectTransactionTargets(roots);
             foreach (var item in send.Batch)
                 item.Queue.CollectTransactionTargets(roots);
+        }
         foreach (var settlement in transaction.Settlements)
             settlement.Queue.CollectTransactionTargets(roots);
+        ExpandTransactionForwardingTargets(roots);
 
         var targets = new HashSet<MessageQueue>();
         foreach (var queue in roots)

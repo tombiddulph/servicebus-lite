@@ -24,12 +24,16 @@ bash tests/masstransit/run.sh
 The script builds the broker and probe, refuses to reuse listeners already bound
 to the selected ports, and starts a fresh broker per check:
 
-1. `blockers` mode on a clean SQLite database reproduces the unsupported default
-   MassTransit behavior described below and fails if that behavior changes.
-2. `scenario` mode starts a consumer and publisher, verifies the provisioned
-   topology and framework health, exercises queue send/consume, retries,
-   filtered publish/consume and request/response, stops the bus, restarts it and
-   asserts the persisted topology is unchanged.
+1. `blockers` mode reproduces the remaining unsupported default MassTransit
+   behavior (administration port, slash namespace separator and finite
+   subscription `AutoDeleteOnIdle`) and fails if that behavior changes.
+2. `scenario` mode uses the official Azure SDK to verify standalone `ForwardTo`
+   forwarding for a topic subscription and a queue, then starts MassTransit with
+   its default queue consume topology using `AutoDeleteOnIdle = MaxValue`. It
+   verifies readiness and provisioned topology, queue send/consume, retries,
+   fault/error routing to the `_error` queue, SQL-filtered publish/consume,
+   request/response, bus stop/restart with unchanged topology and a post-restart
+   publish.
 3. The broker is stopped and restarted on the same SQLite database, and
    `scenario` mode runs again to verify restart idempotence.
 
@@ -58,7 +62,8 @@ var bus = Bus.Factory.CreateUsingAzureServiceBus(cfg =>
 
     cfg.ReceiveEndpoint("mt-queue", endpoint =>
     {
-        endpoint.ConfigureConsumeTopology = false;       // no topic-to-queue ForwardTo
+        // ForwardTo subscription topology works, but finite AutoDeleteOnIdle is rejected.
+        endpoint.AutoDeleteOnIdle = TimeSpan.MaxValue;
         endpoint.Consumer<QueueConsumer>();
         endpoint.UseMessageRetry(retry => retry.Immediate(2));
     });
@@ -85,12 +90,12 @@ are required because of observed `servicebus-lite` behavior.
 - **`SetNamespaceSeparatorTo("_")`.** MassTransit's default `/` namespace
   separator creates topic names containing `/`; `servicebus-lite` rejects them
   with HTTP 404.
-- **`ConfigureConsumeTopology = false` on queue receive endpoints.** MassTransit's
-  default queue consume topology creates a topic subscription with `ForwardTo` to
-  the queue and `AutoDeleteOnIdle=P427D`; `servicebus-lite` returns HTTP 400.
-- **Separate `SubscriptionEndpoint<T>` for publish/consume.** This creates the
-  topic, subscription and rule directly and consumes the subscription, avoiding
-  subscription auto-forwarding.
+- **Set `AutoDeleteOnIdle = TimeSpan.MaxValue` on receive endpoints.** MassTransit
+  copies the queue's `AutoDeleteOnIdle` (`P427D` by default) onto its queue
+  subscription, and `servicebus-lite` rejects finite subscription
+  `AutoDeleteOnIdle` with HTTP 400. Using `SubscriptionEndpoint` omits the value
+  and works without this override; `ConfigureConsumeTopology = false` also avoids
+  creating the queue subscription.
 - **`OverrideDefaultBusEndpointQueueName(...)`.** `servicebus-lite` accepts but
   does not enforce `AutoDeleteOnIdle` on queues, so MassTransit's auto-generated
   bus endpoint queue would otherwise remain as a new duplicate queue on every
@@ -99,19 +104,30 @@ are required because of observed `servicebus-lite` behavior.
   `ApplicationProperties["region"]`; MassTransit serializes the payload into the
   message body, so the probe sets `region` as a header/application property.
 
+`ForwardTo` no longer requires a local-only override: subscription and queue
+forwarding work through the real administration and messaging SDKs.
+
 ## Observed supported behavior
 
 Against the private broker on 15671/15301 with the overrides above:
 
-- Automatic queue, topic, subscription and named SQL rule provisioning through
-  the real Azure administration SDK over HTTP.
-- `bus.StartAsync()` completes only after endpoints are ready and
-  `bus.CheckHealth()` reports `Healthy`.
-- Queue send/consume (`GetSendEndpoint` + `Send`), publish/consume through a
-  topic subscription, request/response through MassTransit's request client, and
-  filtered SQL-rule routing (east filtered out, west delivered).
-- Retry policy (`UseMessageRetry(r => r.Immediate(2))`): the consumer fails twice
-  and succeeds on attempt 3.
+- Standalone official SDK `ForwardTo` forwarding: a topic subscription forwards a
+  published message to its target queue, and a source queue forwards a sent
+  message to its target queue. The message arrives at the target, its properties
+  are preserved and the source subscription/queue retains no copy.
+- MassTransit default queue consume topology with `AutoDeleteOnIdle = MaxValue`
+  provisions a topic subscription with `ForwardTo` to the consumer queue and
+  delivers a published message through that subscription. A named SQL rule on a
+  `SubscriptionEndpoint` filters publish/consume as expected.
+- Automatic queue, topic, subscription and rule provisioning through the real
+  Azure administration SDK over HTTP; `bus.StartAsync()` completes only after
+  endpoints are ready and `bus.CheckHealth()` reports `Healthy`.
+- Queue send/consume, request/response, and retry policy
+  (`UseMessageRetry(r => r.Immediate(2))`): the consumer fails twice and succeeds
+  on attempt 3.
+- Fault/error routing: after 3 failed attempts the fault topics/subscriptions are
+  provisioned and the original failed envelope is moved to the `mt-queue_error`
+  queue, with no further redelivery to the consumer.
 - Bus shutdown and restart (and broker restart with SQLite metadata) leave
   queue, topic, subscription and rule counts and names unchanged, with no
   duplicate topology.
@@ -125,7 +141,6 @@ SDK and stops if they stop failing:
 | --- | --- |
 | Administration endpoint | MassTransit `Host(connectionString)` sends HTTP administration to the AMQP endpoint; `StartAsync` fails with connection reset/HTTP request failure and never reports ready. |
 | Default namespace separator | Default `/` creates a slash topic path; `CreateTopicAsync` fails with HTTP 404 (`MessagingEntityNotFound`). |
-| Default queue subscription topology | Subscription creation with `ForwardTo` and `AutoDeleteOnIdle=P427D` fails with HTTP 400. |
-| Subscription `ForwardTo` | Direct official SDK `CreateSubscriptionAsync` with `ForwardTo` fails with HTTP 400; auto-forwarding is out of scope in `servicebus-lite`. MassTransit fault/error topic subscriptions also use `ForwardTo`, so exhausted messages were not moved to an `_error` queue and were redelivered until the queue delivery limit instead. |
+| Default receive endpoint `AutoDeleteOnIdle` | MassTransit's default queue subscription copies `AutoDeleteOnIdle=P427D`; subscription creation fails with HTTP 400 even though `ForwardTo` itself is accepted. |
 | Subscription `AutoDeleteOnIdle` | Direct official SDK `CreateSubscriptionAsync` with `AutoDeleteOnIdle = 427 days` fails with HTTP 400; only omitted or maximum values are accepted. |
 | Queue `AutoDeleteOnIdle` | Accepted but not enforced by `servicebus-lite`; temporary/auto-delete queues persist and must be kept stable with a fixed bus queue name to avoid duplicate topology across restarts. |

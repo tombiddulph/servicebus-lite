@@ -203,9 +203,16 @@ public sealed class QueueAdministrationServer : IAsyncDisposable
                 break;
 
             case "DELETE":
-                context.Response.StatusCode = store.TryRemove(path)
-                    ? StatusCodes.Status204NoContent
-                    : StatusCodes.Status404NotFound;
+                try
+                {
+                    context.Response.StatusCode = store.TryRemove(path)
+                        ? StatusCodes.Status204NoContent
+                        : StatusCodes.Status404NotFound;
+                }
+                catch (InvalidOperationException)
+                {
+                    context.Response.StatusCode = StatusCodes.Status409Conflict;
+                }
                 break;
         }
 
@@ -234,8 +241,10 @@ public sealed class QueueAdministrationServer : IAsyncDisposable
                 return;
             }
 
-            QueueMetadataOptionsMapper.Parse(descriptions[0]);
-            var queue = new QueueMetadata(name, descriptions[0].ToString(SaveOptions.DisableFormatting));
+            var root = descriptions[0];
+            var options = QueueMetadataOptionsMapper.Parse(root);
+            QueueMetadataOptionsMapper.NormalizeForwarding(root, options);
+            var queue = new QueueMetadata(name, root.ToString(SaveOptions.DisableFormatting));
             var updating = context.Request.Headers.ContainsKey("If-Match");
             var succeeded = updating ? store.TryUpdate(queue) : store.TryAdd(queue);
             if (!succeeded)
@@ -248,7 +257,7 @@ public sealed class QueueAdministrationServer : IAsyncDisposable
 
             await WriteEntryAsync(context, queue);
         }
-        catch (Exception ex) when (ex is XmlException or FormatException or OverflowException)
+        catch (Exception ex) when (ex is XmlException or FormatException or OverflowException or ArgumentException or InvalidOperationException)
         {
             context.Response.StatusCode = StatusCodes.Status400BadRequest;
         }

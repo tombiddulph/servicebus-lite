@@ -168,6 +168,8 @@ internal sealed class QueueManagement(MessageQueue queue, bool scheduleOnly = fa
 
     private Map Schedule(Map body)
     {
+        if (!string.IsNullOrEmpty(queue.Options.ForwardTo))
+            throw new ArgumentException("Scheduling messages on a forwarding queue is not supported.");
         var pending = new List<(MessageQueue Queue, BrokerMessage Message, DateTimeOffset? ScheduledFor)>();
         foreach (var item in ReadCollection(body, "messages"))
         {

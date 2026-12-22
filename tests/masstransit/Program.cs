@@ -82,6 +82,10 @@ static async Task RunScenarioAsync(int amqpPort, int adminPort)
     const string topicName = "MassTransitProbe_PublishMessage";
     const string ruleName = "west-only";
     const string busQueueName = "mt-bus";
+    const string sdkForwardTopic = "mt-sdk-forward-topic";
+    const string sdkForwardSubscription = "mt-sdk-forward-sub";
+    const string sdkForwardTarget = "mt-sdk-forward-target";
+    const string sdkForwardSource = "mt-sdk-forward-source";
 
     async Task<(IBusControl Bus, ServiceBusClient Client)> StartBusAsync()
     {
@@ -101,17 +105,18 @@ static async Task RunScenarioAsync(int amqpPort, int adminPort)
 
             cfg.ReceiveEndpoint(queueName, endpoint =>
             {
-                // Default consume topology binds a topic subscription with ForwardTo
-                // and AutoDeleteOnIdle, which servicebus-lite rejects with HTTP 400.
-                endpoint.ConfigureConsumeTopology = false;
+                // MassTransit's subscription uses ForwardTo (now supported) and copies
+                // this AutoDeleteOnIdle into the subscription; only MaxValue/omitted is accepted.
+                endpoint.AutoDeleteOnIdle = TimeSpan.MaxValue;
                 endpoint.Consumer<QueueConsumer>();
                 endpoint.Consumer<QueryConsumer>();
                 endpoint.Consumer<RetryConsumer>();
+                endpoint.Consumer<FailConsumer>();
                 endpoint.UseMessageRetry(retry => retry.Immediate(2));
             });
 
             // A subscription endpoint consumes directly from the topic subscription
-            // without relying on servicebus-lite auto-forwarding.
+            // and provisions a named SQL rule.
             cfg.SubscriptionEndpoint<PublishMessage>(subscriptionName, endpoint =>
             {
                 endpoint.Rule = new CreateRuleOptions(ruleName, new SqlRuleFilter("region = 'west'"));
@@ -122,6 +127,69 @@ static async Task RunScenarioAsync(int amqpPort, int adminPort)
         await bus.StartAsync(TimeSpan.FromSeconds(30));
         await WaitForHealthyAsync(bus, TimeSpan.FromSeconds(5));
         return (bus, client);
+    }
+
+    async Task EnsureSdkForwardingTopologyAsync()
+    {
+        if (!await admin.QueueExistsAsync(sdkForwardTarget))
+            await admin.CreateQueueAsync(sdkForwardTarget);
+
+        if (!await admin.TopicExistsAsync(sdkForwardTopic))
+            await admin.CreateTopicAsync(sdkForwardTopic);
+
+        if (!await admin.SubscriptionExistsAsync(sdkForwardTopic, sdkForwardSubscription))
+        {
+            await admin.CreateSubscriptionAsync(new CreateSubscriptionOptions(sdkForwardTopic, sdkForwardSubscription)
+            {
+                ForwardTo = sdkForwardTarget
+            });
+        }
+
+        if (!await admin.QueueExistsAsync(sdkForwardSource))
+        {
+            await admin.CreateQueueAsync(new CreateQueueOptions(sdkForwardSource)
+            {
+                ForwardTo = sdkForwardTarget
+            });
+        }
+    }
+
+    async Task ExerciseSdkForwardingAsync(ServiceBusClient client)
+    {
+        await using (var sender = client.CreateSender(sdkForwardTopic))
+            await sender.SendMessageAsync(new ServiceBusMessage("sdk-topic-forward")
+            {
+                ApplicationProperties = { ["region"] = "west" }
+            });
+
+        await using (var receiver = client.CreateReceiver(sdkForwardTarget))
+        {
+            var message = await receiver.ReceiveMessageAsync(TimeSpan.FromSeconds(15))
+                ?? throw new InvalidOperationException("Subscription ForwardTo did not deliver to the target queue.");
+            if (message.Body.ToString() != "sdk-topic-forward")
+                throw new InvalidOperationException("Forwarded subscription message body was unexpected.");
+            await receiver.CompleteMessageAsync(message);
+        }
+
+        await using (var sourceReceiver = client.CreateReceiver(sdkForwardTopic, sdkForwardSubscription))
+        {
+            if (await sourceReceiver.PeekMessageAsync() is not null)
+                throw new InvalidOperationException("Forwarded subscription message was retained in the source.");
+        }
+
+        await using (var sender = client.CreateSender(sdkForwardSource))
+            await sender.SendMessageAsync(new ServiceBusMessage("sdk-queue-forward"));
+
+        await using (var receiver = client.CreateReceiver(sdkForwardTarget))
+        {
+            var message = await receiver.ReceiveMessageAsync(TimeSpan.FromSeconds(15))
+                ?? throw new InvalidOperationException("Queue ForwardTo did not deliver to the target queue.");
+            if (message.Body.ToString() != "sdk-queue-forward")
+                throw new InvalidOperationException("Forwarded queue message body was unexpected.");
+            await receiver.CompleteMessageAsync(message);
+        }
+
+        Console.WriteLine("Standalone SDK ForwardTo forwarding (subscription and queue): OK");
     }
 
     async Task<TopologySnapshot> SnapshotAsync()
@@ -151,6 +219,10 @@ static async Task RunScenarioAsync(int amqpPort, int adminPort)
         return new TopologySnapshot(queues, topics, subscriptions, rules);
     }
 
+    await using var sdkClient = new ServiceBusClient(amqpConnectionString);
+    await EnsureSdkForwardingTopologyAsync();
+    await ExerciseSdkForwardingAsync(sdkClient);
+
     var (bus, client) = await StartBusAsync();
     Console.WriteLine("MassTransit bus readiness: Healthy");
 
@@ -162,7 +234,11 @@ static async Task RunScenarioAsync(int amqpPort, int adminPort)
     if (rule.Filter is not SqlRuleFilter sql || sql.SqlExpression != "region = 'west'")
         throw new InvalidOperationException("The provisioned rule does not contain the expected SQL filter.");
 
+    var queueSubscription = (await admin.GetSubscriptionAsync("MassTransitProbe_QueueMessage", queueName)).Value;
+    if (!queueSubscription.ForwardTo.Contains(queueName, StringComparison.OrdinalIgnoreCase))
+        throw new InvalidOperationException("MassTransit queue subscription was not bound with ForwardTo.");
     Console.WriteLine($"Topology provisioned: queue={queue.Name}, topic={topic.Name}, subscription={subscription.SubscriptionName}, rule={rule.Name}");
+    Console.WriteLine($"Default consume topology: topic subscription forwards to {queueSubscription.ForwardTo}");
 
     var sendEndpoint = await bus.GetSendEndpoint(new Uri($"queue:{queueName}"));
     await sendEndpoint.Send(new QueueMessage("queue-send"));
@@ -177,6 +253,33 @@ static async Task RunScenarioAsync(int amqpPort, int adminPort)
     if (RetryConsumer.Attempts != 3 || retried.Text != "retry-once")
         throw new InvalidOperationException($"Expected 3 retry attempts, observed {RetryConsumer.Attempts}.");
     Console.WriteLine("Retry policy: OK (3 attempts)");
+
+    FailConsumer.Reset();
+    await sendEndpoint.Send(new FailMessage("error-routing"));
+    var failureDeadline = DateTime.UtcNow + TimeSpan.FromSeconds(15);
+    while (FailConsumer.Attempts < 3 && DateTime.UtcNow < failureDeadline)
+        await Task.Delay(100);
+    if (FailConsumer.Attempts != 3)
+        throw new InvalidOperationException($"Expected 3 failed attempts, observed {FailConsumer.Attempts}.");
+
+    var errorQueueName = $"{queueName}_error";
+    while (!await admin.QueueExistsAsync(errorQueueName) && DateTime.UtcNow < failureDeadline)
+        await Task.Delay(100);
+    if (!await admin.QueueExistsAsync(errorQueueName))
+        throw new InvalidOperationException("MassTransit did not provision the error queue.");
+
+    await using (var errorReceiver = sdkClient.CreateReceiver(errorQueueName))
+    {
+        var errorMessage = await errorReceiver.ReceiveMessageAsync(TimeSpan.FromSeconds(15))
+            ?? throw new InvalidOperationException("Fault/error routing did not move the message to the error queue.");
+        if (!errorMessage.Body.ToString().Contains("error-routing", StringComparison.Ordinal))
+            throw new InvalidOperationException("Error queue message had an unexpected body.");
+        await errorReceiver.CompleteMessageAsync(errorMessage);
+    }
+    await Task.Delay(500);
+    if (FailConsumer.Attempts != 3)
+        throw new InvalidOperationException($"Failed message was redelivered after error routing: {FailConsumer.Attempts} attempts.");
+    Console.WriteLine($"Fault/error routing: OK (3 attempts, message in {errorQueueName})");
 
     await bus.Publish(new PublishMessage("east", 1), context => context.Headers.Set("region", "east"));
     using (var wait = new CancellationTokenSource(TimeSpan.FromMilliseconds(750)))
@@ -261,8 +364,8 @@ static async Task RunBlockersAsync(int amqpPort, int adminPort)
         await ExpectStartFailureAsync("default slash namespace separator", slashBus, expectedStatus: 404);
     }
 
-    // 3. Default receive endpoint consume topology creates a queue subscription with
-    //    ForwardTo and AutoDeleteOnIdle=P427D; servicebus-lite returns HTTP 400.
+    // 3. ForwardTo is now supported, but the default receive endpoint copies its
+    //    AutoDeleteOnIdle=P427D onto the subscription; servicebus-lite still returns HTTP 400.
     await using (var client = new ServiceBusClient(amqpConnectionString))
     {
         var forwardingBus = Bus.Factory.CreateUsingAzureServiceBus(cfg =>
@@ -271,23 +374,14 @@ static async Task RunBlockersAsync(int amqpPort, int adminPort)
             cfg.SetNamespaceSeparatorTo("_");
             cfg.ReceiveEndpoint("blocker-forward-queue", endpoint => endpoint.Consumer<BlockerEventConsumer>());
         });
-        await ExpectStartFailureAsync("default receive endpoint subscription options", forwardingBus, expectedStatus: 400);
+        await ExpectStartFailureAsync("default receive endpoint AutoDeleteOnIdle P427D", forwardingBus, expectedStatus: 400);
     }
 
-    // 4. Direct SDK evidence that servicebus-lite rejects unsupported subscription options.
+    // 4. Direct SDK evidence that servicebus-lite still rejects finite subscription AutoDeleteOnIdle.
     var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(15));
     try
     {
         await admin.CreateTopicAsync("blocker-options-topic", cancellation.Token);
-        await admin.CreateQueueAsync("blocker-options-target", cancellation.Token);
-        await ExpectAdminFailureAsync(
-            "subscription ForwardTo (auto-forwarding)",
-            () => admin.CreateSubscriptionAsync(
-                new CreateSubscriptionOptions("blocker-options-topic", "forward-subscription")
-                {
-                    ForwardTo = "blocker-options-target"
-                },
-                cancellation.Token));
         await ExpectAdminFailureAsync(
             "subscription AutoDeleteOnIdle P427D",
             () => admin.CreateSubscriptionAsync(

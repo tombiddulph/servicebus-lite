@@ -300,27 +300,30 @@ internal sealed class SqliteQueueStore : IDisposable
     }
 
     public StoreBatchResult InsertBatch(IReadOnlyList<DuplicateProbe> probes, IReadOnlyList<StoreBatchInsert> messages,
-        (string Queue, long Sequence)? consumed = null)
+        (string Queue, long Sequence)? consumed = null, bool keepConsumedWhenNoMessages = false)
     {
         lock (_gate)
         {
-            return WithTransaction(transaction =>
+            var active = _transaction;
+            using var owned = active is null ? _connection.BeginTransaction() : null;
+            var transaction = active ?? owned!;
+            var savepoint = active is not null && keepConsumedWhenNoMessages ? "forward_move" : null;
+            if (savepoint is not null)
+                ExecuteSql(transaction, $"SAVEPOINT {savepoint};");
+            try
             {
-                if (consumed is { } source)
-                {
-                    using var delete = _connection.CreateCommand();
-                    delete.Transaction = transaction;
-                    delete.CommandText = "DELETE FROM queue_messages WHERE queue_name = $queue AND sequence_number = $sequence;";
-                    delete.Parameters.AddWithValue("$queue", source.Queue);
-                    delete.Parameters.AddWithValue("$sequence", source.Sequence);
-                    if (delete.ExecuteNonQuery() != 1)
-                        throw new InvalidOperationException("The scheduled message is no longer stored.");
-                }
+                if (consumed is { } source && !keepConsumedWhenNoMessages)
+                    DeleteConsumed(transaction, source);
                 var accepted = new bool[probes.Count];
                 for (var index = 0; index < probes.Count; index++)
-                    accepted[index] = AcceptProbe(probes[index], transaction);
+                {
+                    accepted[index] = probes[index].DependsOn is { } dependency && !accepted[dependency]
+                        ? false
+                        : AcceptProbe(probes[index], transaction);
+                }
 
                 var sequences = new long[messages.Count];
+                var inserted = 0;
                 for (var index = 0; index < messages.Count; index++)
                 {
                     var item = messages[index];
@@ -328,10 +331,68 @@ internal sealed class SqliteQueueStore : IDisposable
                         continue;
                     sequences[index] = AllocateSequence(item.Queue, transaction);
                     InsertRow(transaction, item.Queue, sequences[index], item.Message);
+                    inserted++;
                 }
-                return new StoreBatchResult(sequences, accepted);
-            });
+
+                var consumedRemoved = consumed is null;
+                if (consumed is { } keptSource && keepConsumedWhenNoMessages)
+                {
+                    if (inserted == 0)
+                    {
+                        if (savepoint is not null)
+                        {
+                            ExecuteSql(transaction, $"ROLLBACK TO SAVEPOINT {savepoint};");
+                            ExecuteSql(transaction, $"RELEASE SAVEPOINT {savepoint};");
+                        }
+                        else
+                        {
+                            owned?.Rollback();
+                        }
+                        return new StoreBatchResult(new long[messages.Count], accepted, ConsumedRemoved: false);
+                    }
+                    DeleteConsumed(transaction, keptSource);
+                    consumedRemoved = true;
+                }
+                if (savepoint is not null)
+                    ExecuteSql(transaction, $"RELEASE SAVEPOINT {savepoint};");
+                owned?.Commit();
+                return new StoreBatchResult(sequences, accepted, consumedRemoved);
+            }
+            catch
+            {
+                if (savepoint is not null)
+                {
+                    try
+                    {
+                        ExecuteSql(transaction, $"ROLLBACK TO SAVEPOINT {savepoint};");
+                        ExecuteSql(transaction, $"RELEASE SAVEPOINT {savepoint};");
+                    }
+                    catch
+                    {
+                    }
+                }
+                throw;
+            }
         }
+    }
+
+    private void ExecuteSql(SqliteTransaction transaction, string sql)
+    {
+        using var command = _connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = sql;
+        command.ExecuteNonQuery();
+    }
+
+    private void DeleteConsumed(SqliteTransaction transaction, (string Queue, long Sequence) source)
+    {
+        using var delete = _connection.CreateCommand();
+        delete.Transaction = transaction;
+        delete.CommandText = "DELETE FROM queue_messages WHERE queue_name = $queue AND sequence_number = $sequence;";
+        delete.Parameters.AddWithValue("$queue", source.Queue);
+        delete.Parameters.AddWithValue("$sequence", source.Sequence);
+        if (delete.ExecuteNonQuery() != 1)
+            throw new InvalidOperationException("The scheduled message is no longer stored.");
     }
 
     private bool AcceptProbe(DuplicateProbe probe, SqliteTransaction transaction)

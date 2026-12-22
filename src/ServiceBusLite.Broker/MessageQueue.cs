@@ -57,7 +57,35 @@ public sealed class Message
     internal string? CopyRule { get; init; }
     internal bool TopicCopy { get; init; }
     internal byte[]? DiagnosticBody { get; init; }
-    internal DuplicateDetectionContext? DuplicateDetection { get; init; }
+    internal IReadOnlyList<DuplicateCheck> DuplicateChecks { get; init; } = Array.Empty<DuplicateCheck>();
+
+    internal Message WithDuplicateCheck(DuplicateCheck check)
+    {
+        if (DuplicateChecks.Any(existing => existing.Context.Key == check.Context.Key))
+            return this;
+        var checks = new DuplicateCheck[DuplicateChecks.Count + 1];
+        for (var index = 0; index < DuplicateChecks.Count; index++)
+            checks[index] = DuplicateChecks[index];
+        checks[^1] = check;
+        return new Message
+        {
+            Payload = Payload,
+            MessageId = MessageId,
+            ContentType = ContentType,
+            CorrelationId = CorrelationId,
+            Subject = Subject,
+            PartitionKey = PartitionKey,
+            TimeToLive = TimeToLive,
+            UserProperties = UserProperties,
+            PublishTopic = PublishTopic,
+            CopyRule = CopyRule,
+            TopicCopy = TopicCopy,
+            DiagnosticBody = DiagnosticBody,
+            DuplicateChecks = checks,
+            DeadLetterReason = DeadLetterReason,
+            DeadLetterDescription = DeadLetterDescription
+        };
+    }
 
     // Set by the dead-letter path so the DLQ can surface the reason.
     internal string? DeadLetterReason { get; set; }
@@ -127,7 +155,19 @@ public sealed class QueueOptions
 
     /// <summary>How long accepted MessageIds are remembered when duplicate detection is enabled.</summary>
     public TimeSpan DuplicateDetectionHistoryTimeWindow { get; init; } = TimeSpan.FromMinutes(10);
+
+    /// <summary>Local queue or topic that receives messages sent to this entity.</summary>
+    public string? ForwardTo { get; init; }
+
+    /// <summary>Local queue or topic that receives messages dead-lettered by this entity.</summary>
+    public string? ForwardDeadLetteredMessagesTo { get; init; }
 }
+
+internal delegate IReadOnlyList<(MessageQueue Queue, Message Message, DateTimeOffset? ScheduledFor)> ForwardingRouter(
+    MessageQueue source, Message message, DateTimeOffset? scheduledFor, HashSet<string> path);
+
+internal delegate IReadOnlyList<(MessageQueue Queue, Message Message, DateTimeOffset? ScheduledFor)> DeadLetterForwardingRouter(
+    MessageQueue source, Message message, string reason, string? description, HashSet<string> path);
 
 /// <summary>
 /// A single logical, thread-safe in-memory queue. Payloads are opaque bytes (encoded AMQP);
@@ -226,6 +266,12 @@ public sealed partial class MessageQueue : IDisposable
     internal string? TopicName { get; init; }
 
     public QueueOptions Options { get; private set; }
+
+    /// <summary>Broker routing for messages sent to an entity with <see cref="QueueOptions.ForwardTo"/>.</summary>
+    internal ForwardingRouter? Forwarder { get; set; }
+
+    /// <summary>Broker routing for messages dead-lettered by an entity with <see cref="QueueOptions.ForwardDeadLetteredMessagesTo"/>.</summary>
+    internal DeadLetterForwardingRouter? DeadLetterForwarder { get; set; }
 
     // Check permissions and perform the operation under the same lock as live settings
     // updates. Dead-letter receivers follow the parent without copying stale options.
@@ -330,6 +376,43 @@ public sealed partial class MessageQueue : IDisposable
     internal static long[] EnqueueBatch(IReadOnlyList<(MessageQueue Queue, Message Message, DateTimeOffset? ScheduledFor)> batch) =>
         EnqueueBatch(batch, null, null);
 
+    /// <summary>
+    /// Resolve forwarding chains for an already-routed batch. Callers hold the shared
+    /// broker lock. The returned list contains only terminal destinations or topic markers.
+    /// </summary>
+    internal static List<(MessageQueue Queue, Message Message, DateTimeOffset? ScheduledFor)> ExpandForwarding(
+        IReadOnlyList<(MessageQueue Queue, Message Message, DateTimeOffset? ScheduledFor)> batch)
+    {
+        var expanded = new List<(MessageQueue Queue, Message Message, DateTimeOffset? ScheduledFor)>(batch.Count);
+        foreach (var item in batch)
+        {
+            if (item.Message.PublishTopic is not null)
+            {
+                expanded.Add(item);
+                continue;
+            }
+
+            var message = item.Queue.AppendDuplicateCheck(item.Message);
+            if (string.IsNullOrEmpty(item.Queue.Options.ForwardTo))
+            {
+                expanded.Add((item.Queue, message, item.ScheduledFor));
+                continue;
+            }
+
+            if (item.Queue.Forwarder is not { } forwarder)
+                throw new InvalidOperationException($"Queue '{item.Queue.Name}' has forwarding enabled but no local router is available.");
+            var path = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "queue:" + item.Queue.Name };
+            var forwarded = forwarder(item.Queue, message, item.ScheduledFor, path);
+            foreach (var target in forwarded)
+            {
+                if (target.Queue._store != item.Queue._store || target.Queue._sync != item.Queue._sync)
+                    throw new InvalidOperationException("A forwarded batch must share one store.");
+                expanded.Add(target);
+            }
+        }
+        return expanded;
+    }
+
     private static long[] EnqueueBatch(IReadOnlyList<(MessageQueue Queue, Message Message, DateTimeOffset? ScheduledFor)> batch,
         MessageQueue? source, Entry? consumed)
     {
@@ -348,61 +431,49 @@ public sealed partial class MessageQueue : IDisposable
 
         lock (first._sync)
         {
-            var entries = new Entry?[batch.Count];
+            var expanded = ExpandForwarding(batch);
+            if (expanded.Count == 0 && consumed is null)
+                return [];
+            var entries = new Entry?[expanded.Count];
             var probes = new List<(DuplicateDetectionContext Context, DuplicateProbe Probe)>();
-            var markerProbes = new int?[batch.Count];
-            var itemProbes = new int?[batch.Count];
+            var probeByCheck = new Dictionary<DuplicateCheck, int>(ReferenceEqualityComparer.Instance);
+            var itemProbes = new int?[expanded.Count];
             var count = 0;
-            var inTopicGroup = false;
-            int? topicProbe = null;
-            for (var index = 0; index < batch.Count; index++)
+            // Redrive and queue activation are internal moves; topic scheduled activation
+            // still checks duplicate-enabled entities reached through forwarding.
+            var checkDuplicates = consumed is null || source?.TopicName is not null;
+            for (var index = 0; index < expanded.Count; index++)
             {
-                var (queue, message, scheduledFor) = batch[index];
+                var (queue, message, scheduledFor) = expanded[index];
                 if (queue._store != first._store || queue._sync != first._sync)
                     throw new InvalidOperationException("A durable batch must share one store.");
                 queue.ThrowIfDisposed();
-                if (message.PublishTopic is not null)
+                if (message.PublishTopic is null)
                 {
-                    inTopicGroup = true;
-                    topicProbe = null;
-                    if (consumed is null && message.DuplicateDetection is { } context &&
-                        message.MessageId is { } markerId)
+                    var now = queue._time.GetUtcNow();
+                    var entry = queue.NewEntry(message, scheduledFor ?? now, scheduledFor);
+                    entry.State = scheduledFor.HasValue ? MessageState.Scheduled : MessageState.Active;
+                    entries[index] = entry;
+                    count++;
+                }
+
+                if (!checkDuplicates || message.MessageId is not { } messageId || message.DuplicateChecks.Count == 0)
+                    continue;
+                int? previous = null;
+                foreach (var check in message.DuplicateChecks)
+                {
+                    if (!probeByCheck.TryGetValue(check, out var probeIndex))
                     {
-                        topicProbe = probes.Count;
-                        markerProbes[index] = topicProbe;
-                        var markerNow = queue._time.GetUtcNow();
-                        probes.Add((context, new DuplicateProbe(context.Key, markerId, markerNow,
-                            AddDuration(markerNow, context.Window))));
+                        var context = check.Context;
+                        var probeNow = queue._time.GetUtcNow();
+                        probeIndex = probes.Count;
+                        probeByCheck.Add(check, probeIndex);
+                        probes.Add((context, new DuplicateProbe(context.Key, messageId, probeNow,
+                            AddDuration(probeNow, context.Window), previous)));
                     }
-                    continue;
+                    previous = probeIndex;
                 }
-
-                var now = queue._time.GetUtcNow();
-                var entry = queue.NewEntry(message, scheduledFor ?? now, scheduledFor);
-                entry.State = scheduledFor.HasValue ? MessageState.Scheduled : MessageState.Active;
-                entries[index] = entry;
-                count++;
-                if (consumed is not null)
-                    continue;
-                if (inTopicGroup && message.TopicCopy)
-                {
-                    itemProbes[index] = topicProbe;
-                    continue;
-                }
-                inTopicGroup = false;
-                topicProbe = null;
-
-                var itemContext = message.DuplicateDetection ?? (queue.Options.RequiresDuplicateDetection && !queue.IsDeadLetterQueue
-                    ? new DuplicateDetectionContext(queue._duplicateHistory, queue._storageKey,
-                        queue.Options.DuplicateDetectionHistoryTimeWindow)
-                    : null);
-                if (itemContext is not null && message.MessageId is { } messageId)
-                {
-                    var probeIndex = probes.Count;
-                    itemProbes[index] = probeIndex;
-                    probes.Add((itemContext, new DuplicateProbe(itemContext.Key, messageId, now,
-                        AddDuration(now, itemContext.Window))));
-                }
+                itemProbes[index] = previous;
             }
 
             List<StoreBatchInsert>? persisted = null;
@@ -410,13 +481,13 @@ public sealed partial class MessageQueue : IDisposable
             if (first._store is not null)
             {
                 persisted = new List<StoreBatchInsert>(count);
-                insertRows = new int?[batch.Count];
-                for (var index = 0; index < batch.Count; index++)
+                insertRows = new int?[expanded.Count];
+                for (var index = 0; index < expanded.Count; index++)
                 {
                     if (entries[index] is not { } entry)
                         continue;
                     insertRows[index] = persisted.Count;
-                    persisted.Add(new StoreBatchInsert(batch[index].Queue._storageKey, ToPersisted(entry), itemProbes[index]));
+                    persisted.Add(new StoreBatchInsert(expanded[index].Queue._storageKey, ToPersisted(entry), itemProbes[index]));
                 }
             }
 
@@ -441,24 +512,24 @@ public sealed partial class MessageQueue : IDisposable
                     for (var index = 0; index < probes.Count; index++)
                     {
                         var (context, probe) = probes[index];
-                        accepted[index] = context.History.TryAccept(context.Key, probe.MessageId, probe.Now, probe.ExpiresAt);
+                        accepted[index] = probe.DependsOn is { } dependency && !accepted[dependency]
+                            ? false
+                            : context.History.TryAccept(context.Key, probe.MessageId, probe.Now, probe.ExpiresAt);
                     }
                 }
             }
 
-            var dropped = new bool[batch.Count];
-            for (var index = 0; index < batch.Count; index++)
+            var dropped = new bool[expanded.Count];
+            for (var index = 0; index < expanded.Count; index++)
             {
-                if (markerProbes[index] is { } markerProbe && !accepted[markerProbe])
-                    dropped[index] = true;
-                if (entries[index] is not { } entry)
-                    continue;
                 if (itemProbes[index] is { } probe && !accepted[probe])
                 {
                     dropped[index] = true;
                     continue;
                 }
-                var queue = batch[index].Queue;
+                if (entries[index] is not { } entry)
+                    continue;
+                var queue = expanded[index].Queue;
                 var sequence = first._store is null
                     ? ++queue._sequence
                     : write!.Sequences[insertRows![index]!.Value];
@@ -471,7 +542,7 @@ public sealed partial class MessageQueue : IDisposable
                 first.TrackRemove(consumed.SequenceNumber);
             var sequences = new long[count];
             var row = 0;
-            for (var index = 0; index < batch.Count; index++)
+            for (var index = 0; index < expanded.Count; index++)
                 if (entries[index] is not null)
                     sequences[row++] = dropped[index] ? 0 : entries[index]!.SequenceNumber;
 
@@ -486,11 +557,11 @@ public sealed partial class MessageQueue : IDisposable
                 else if (consumed is not null)
                     first.Record(consumed, Removed);
 
-                for (var index = 0; index < batch.Count; index++)
+                for (var index = 0; index < expanded.Count; index++)
                 {
                     if (dropped[index])
                         continue;
-                    var (queue, message, due) = batch[index];
+                    var (queue, message, due) = expanded[index];
                     if (message.PublishTopic is { } topic)
                     {
                         publication = new DiagnosticMessage(message.MessageId, message.CorrelationId);
@@ -1013,6 +1084,15 @@ public sealed partial class MessageQueue : IDisposable
     private void TransferToDeadLetter(Entry entry, string reason, string? description,
         DiagnosticEventKind? release = null, bool expired = false)
     {
+        if (DeadLetterForwarder is { } forwarder && !string.IsNullOrEmpty(Options.ForwardDeadLetteredMessagesTo))
+        {
+            var path = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "queue:" + Name };
+            var targets = forwarder(this, entry.Message, reason, description, path);
+            if (targets.Count > 0 &&
+                TransferToForwardedDeadLetter(entry, targets, reason, description, release, expired))
+                return;
+        }
+
         var dlq = DeadLetterQueue;
 
         // Persist the move (remove + re-sequence insert) atomically before touching the live entry.
@@ -1039,6 +1119,155 @@ public sealed partial class MessageQueue : IDisposable
         if (expired)
             Record(entry, Expired, sequence: sourceSequence);
         dlq.Record(entry, DeadLettered);
+    }
+
+    private bool TransferToForwardedDeadLetter(Entry sourceEntry,
+        IReadOnlyList<(MessageQueue Queue, Message Message, DateTimeOffset? ScheduledFor)> targets,
+        string reason, string? description, DiagnosticEventKind? release, bool expired) =>
+        MoveEntryToTargets(sourceEntry, targets, reason, description, release, expired, deadLetter: true);
+
+    /// <summary>
+    /// Moves messages already stored in this entity to its configured ForwardTo target.
+    /// Returns the number moved. Stops at the first unavailable target so later messages
+    /// cannot overtake earlier ones; remaining messages stay in the source.
+    /// </summary>
+    internal int DrainForwarding()
+    {
+        lock (_sync)
+        {
+            ThrowIfDisposed();
+            if (IsDeadLetterQueue || string.IsNullOrEmpty(Options.ForwardTo) || Forwarder is null)
+                return 0;
+            var moved = 0;
+            foreach (var entry in _messages.Values.ToArray())
+            {
+                if (!_messages.ContainsKey(entry.SequenceNumber))
+                    continue;
+                IReadOnlyList<(MessageQueue Queue, Message Message, DateTimeOffset? ScheduledFor)> targets;
+                try
+                {
+                    var path = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "queue:" + Name };
+                    targets = Forwarder(this, entry.Message,
+                        entry.State == MessageState.Scheduled ? entry.ScheduledFor : null, path);
+                }
+                catch (Exception ex) when (ex is not OutOfMemoryException)
+                {
+                    break;
+                }
+                if (targets.Count == 0 || !MoveEntryToTargets(entry, targets, null, null, null, false, deadLetter: false))
+                    break;
+                moved++;
+            }
+            return moved;
+        }
+    }
+
+    private bool MoveEntryToTargets(Entry sourceEntry,
+        IReadOnlyList<(MessageQueue Queue, Message Message, DateTimeOffset? ScheduledFor)> targets,
+        string? reason, string? description, DiagnosticEventKind? release, bool expired, bool deadLetter)
+    {
+        var now = _time.GetUtcNow();
+        var probes = new List<(DuplicateDetectionContext Context, DuplicateProbe Probe)>();
+        var probeByCheck = new Dictionary<DuplicateCheck, int>(ReferenceEqualityComparer.Instance);
+        var targetEntries = new List<(MessageQueue Queue, Entry Entry, int? Probe)>(targets.Count);
+        var persisted = _store is null ? null : new List<StoreBatchInsert>(targets.Count);
+        foreach (var (queue, message, scheduledFor) in targets)
+        {
+            if (message.PublishTopic is not null)
+                continue;
+            if (queue.IsDeadLetterQueue || queue._store != _store || queue._sync != _sync)
+                return false;
+            queue.ThrowIfDisposed();
+            var entry = queue.NewEntry(message, scheduledFor ?? now, scheduledFor);
+            entry.State = scheduledFor.HasValue ? MessageState.Scheduled : MessageState.Active;
+            if (deadLetter)
+            {
+                entry.Message.DeadLetterReason = reason;
+                entry.Message.DeadLetterDescription = description;
+            }
+
+            int? lastProbe = null;
+            if (message.MessageId is { } messageId && message.DuplicateChecks.Count > 0)
+            {
+                int? previous = null;
+                foreach (var check in message.DuplicateChecks)
+                {
+                    if (!probeByCheck.TryGetValue(check, out var probeIndex))
+                    {
+                        var context = check.Context;
+                        var probeNow = queue._time.GetUtcNow();
+                        probeIndex = probes.Count;
+                        probeByCheck.Add(check, probeIndex);
+                        probes.Add((context, new DuplicateProbe(context.Key, messageId, probeNow,
+                            AddDuration(probeNow, context.Window), previous)));
+                    }
+                    previous = probeIndex;
+                }
+                lastProbe = previous;
+            }
+
+            targetEntries.Add((queue, entry, lastProbe));
+            persisted?.Add(new StoreBatchInsert(queue._storageKey, ToPersisted(entry), lastProbe));
+        }
+        if (targetEntries.Count == 0)
+            return false;
+
+        var sourceSequence = sourceEntry.SequenceNumber;
+        bool[] accepted;
+        long[] sequences;
+        if (_store is null)
+        {
+            accepted = new bool[probes.Count];
+            for (var index = 0; index < probes.Count; index++)
+            {
+                var (context, probe) = probes[index];
+                accepted[index] = probe.DependsOn is { } dependency && !accepted[dependency]
+                    ? false
+                    : context.History.TryAccept(context.Key, probe.MessageId, probe.Now, probe.ExpiresAt);
+            }
+            if (!targetEntries.Any(item => item.Probe is not { } probe || accepted[probe]))
+                return false;
+            sequences = new long[targetEntries.Count];
+        }
+        else
+        {
+            var write = _store.InsertBatch(
+                probes.Select(item => item.Probe).ToArray(),
+                persisted!,
+                (_storageKey, sourceSequence),
+                keepConsumedWhenNoMessages: true);
+            if (!write.ConsumedRemoved)
+                return false;
+            accepted = write.Accepted;
+            sequences = write.Sequences;
+        }
+
+        TrackRemove(sourceSequence);
+        for (var index = 0; index < targetEntries.Count; index++)
+        {
+            var (queue, entry, probe) = targetEntries[index];
+            if (probe is { } probeIndex && !accepted[probeIndex])
+                continue;
+            if (_store is null)
+                sequences[index] = ++queue._sequence;
+            entry.SequenceNumber = sequences[index];
+            queue.TrackAdd(entry);
+            queue._sequence = Math.Max(queue._sequence, entry.SequenceNumber);
+            queue.Record(entry, entry.State == MessageState.Scheduled ? Scheduled : Published);
+        }
+        if (deadLetter)
+        {
+            Record(sourceEntry, DeadLettered, sequence: sourceSequence);
+            if (release.HasValue)
+                Record(sourceEntry, release.Value, sequence: sourceSequence);
+            if (expired)
+                Record(sourceEntry, Expired, sequence: sourceSequence);
+        }
+        else
+        {
+            Record(sourceEntry, Removed, sequence: sourceSequence);
+        }
+        return true;
     }
 
     private static DateTimeOffset AddDuration(DateTimeOffset start, TimeSpan duration) =>
@@ -1076,6 +1305,13 @@ public sealed partial class MessageQueue : IDisposable
             ? new DuplicateDetectionContext(_duplicateHistory, _storageKey,
                 Options.DuplicateDetectionHistoryTimeWindow)
             : null;
+
+    internal Message AppendDuplicateCheck(Message message)
+    {
+        if (message.PublishTopic is not null || DuplicateContext() is not { } context)
+            return message;
+        return message.WithDuplicateCheck(new DuplicateCheck(context));
+    }
 
     /// <summary>Persists an in-place change before mutating the live entry, so a failed write leaves memory untouched.</summary>
     private void CommitUpdate(Entry entry, MessageState state, int deliveryCount, string? lockToken, DateTimeOffset? lockedUntil)

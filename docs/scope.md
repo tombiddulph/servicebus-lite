@@ -14,7 +14,8 @@ Target: match the **documented feature surface of the official Azure Service Bus
 | Rules | SQL filter and action expressions | Supported subset documented in code; unsupported syntax returns a clear error |
 | Message features | TTL, dead-letter on expiration, max delivery count, scheduled messages + cancel | |
 | Message features | [Duplicate detection](duplicate-detection.md) | Optional per-queue and per-topic MessageId windows |
-| Transactions | Local AMQP transactions | Atomic send and settlement commit, including cross-entity and topic fan-out, with rollback in memory and SQLite and documented per-connection/transaction staging limits |
+| Message features | Local auto-forwarding | Queue and subscription `ForwardTo` and `ForwardDeadLetteredMessagesTo` to local queues/topics, ordered chains, duplicate checks, transactional staging bounds and rollback; cross-namespace and subscription targets unsupported |
+| Transactions | Local AMQP transactions | Atomic send and settlement commit, including cross-entity, topic fan-out and local forwarding, with rollback in memory and SQLite and documented per-connection/transaction staging limits |
 | Admin | Config file (`Config.json` compatible shape) | Entities declared at startup; no practical entity-count cap |
 | Admin | Official administration client over HTTP (default port 5300) | Create/get/update/delete queues, topics, subscriptions and rules; list entities |
 | Packaging | Docker image | Publish local ports on loopback |
@@ -32,7 +33,6 @@ See the [compatibility matrix](compatibility.md#sdks) for tested versions and th
 ## In scope — post-MVP (`stretch`)
 
 - Sessions (ordered, stateful message processing)
-- Auto-forwarding / forwarding rules
 - Advanced prefetch tuning
 - Optional TLS and local SAS policy validation (synthetic HMAC policies only; no Entra ID/RBAC or production auth)
 - [Prometheus metrics endpoint](telemetry.md) — available as a separate opt-in from OTLP.

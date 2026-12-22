@@ -42,7 +42,7 @@ public sealed partial class AmqpHost
                 return status switch
                 {
                     RedriveStatus.Committed => new SendResult(message.Properties.MessageId,
-                        destination.Kind == EntityKind.Queue ? sequences[0] : null),
+                        destination.Kind == EntityKind.Queue && sequences.Length > 0 ? sequences[0] : null),
                     RedriveStatus.Conflict => throw new ManagementException(ManagementError.StaleTarget,
                         "Source message is no longer available. Refresh before moving it."),
                     RedriveStatus.NoMatch => throw new ManagementException(ManagementError.InvalidRequest,

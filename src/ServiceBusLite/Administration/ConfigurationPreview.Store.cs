@@ -39,5 +39,8 @@ public sealed partial class QueueMetadataStore
                 SubscriptionRouter.FromConfiguration(subscription, SqlOptions);
             }
         }
+        ValidateForwardingTopology(
+            config.Queues.Select(queue => new QueueMetadata(queue.Name, CreateDescription(queue.Properties))),
+            config.Topics.Select(TopicMetadataOptionsMapper.FromConfiguration));
     }
 }

@@ -45,12 +45,19 @@ internal static class TopicAdministration
                 await WriteEntryAsync(context, existing);
                 return true;
             case "DELETE" when existing is not null:
-                context.Response.StatusCode = topics.TryRemoveTopic(path) switch
+                try
                 {
-                    TopicMutationResult.Success => StatusCodes.Status204NoContent,
-                    TopicMutationResult.ConfigurationOwned => StatusCodes.Status409Conflict,
-                    _ => StatusCodes.Status404NotFound
-                };
+                    context.Response.StatusCode = topics.TryRemoveTopic(path) switch
+                    {
+                        TopicMutationResult.Success => StatusCodes.Status204NoContent,
+                        TopicMutationResult.ConfigurationOwned => StatusCodes.Status409Conflict,
+                        _ => StatusCodes.Status404NotFound
+                    };
+                }
+                catch (InvalidOperationException)
+                {
+                    context.Response.StatusCode = StatusCodes.Status409Conflict;
+                }
                 return true;
             default:
                 return false;

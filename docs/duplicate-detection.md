@@ -50,6 +50,42 @@ deleted.
 - During administration send, a dropped queue send has a `null` sequence
   number; a dropped topic send has no sequence number.
 
+### Auto-forwarding
+
+- A publication sent to a queue or topic is checked at the source entity and
+  then, if forwarded, at every queue or topic along the local forwarding path,
+  including the final destination. Each entity keeps its own `MessageId`
+  history. A rejected source publication stops before forwarding and does not
+  consume destination probes or history.
+- A duplicate rejected at a later forwarding hop drops only that forwarded
+  copy. Sibling routes from the same topic publication continue independently.
+  Subscription forwarding appends the destination's check after the source
+  topic's check so the source decision is shared across all its copies.
+- Forwarding probes and destination inserts share one transaction with the
+  source write, so a failed write rolls back all copies and history entries.
+  Retrying the same ID after a rolled-back failure is accepted when storage
+  recovers.
+- Transactional sends expand forwarding while staging so forwarded copies and
+  encoded bytes count toward the transaction's staged delivery and byte limits,
+  and include the source entity, intermediate and terminal destinations, and
+  every duplicate history in the same checkpoint and SQLite transaction.
+  Rollback, over-limit rejection or a later settlement or storage failure
+  restores destination rows and does not consume source or destination IDs in
+  either store. Transactional dead-letter settlements with
+  `ForwardDeadLetteredMessagesTo` likewise include destination queues, topics
+  and duplicate histories in rollback and commit; the settlement itself counts
+  as one staged delivery while destination fan-out expands at commit.
+- Dead-letter forwarding and the backlog moved when `ForwardTo` is enabled on an
+  existing entity also check destination duplicate detection. A rejected
+  dead-letter stays in the source dead-letter queue; a rejected backlog message
+  stays in the source entity. Redrive remains an internal transfer with no
+  destination check. HTTP/Explorer sends, administration updates, scheduled
+  activation and backlog draining are not part of AMQP transactions.
+- Topic scheduled publications are checked at schedule acceptance. If a
+  subscription forwards the publication, destination forwarding checks run when
+  the publication is activated. Scheduling a message on a queue that forwards is
+  rejected.
+
 ## Storage and atomicity
 
 - **In-memory mode:** history is process-local and is lost on restart. It is

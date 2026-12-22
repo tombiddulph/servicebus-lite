@@ -13,6 +13,8 @@ public sealed record QueryResponse(string Value);
 
 public sealed record RetryMessage(string Text);
 
+public sealed record FailMessage(string Text);
+
 public sealed record BlockerEvent(string Value);
 
 public sealed class QueueConsumer : IConsumer<QueueMessage>
@@ -54,6 +56,21 @@ public sealed class RetryConsumer : IConsumer<RetryMessage>
             throw new InvalidOperationException($"transient failure {attempt}");
 
         return Received.Writer.WriteAsync(context.Message).AsTask();
+    }
+}
+
+public sealed class FailConsumer : IConsumer<FailMessage>
+{
+    private static int _attempts;
+
+    public static int Attempts => Volatile.Read(ref _attempts);
+
+    public static void Reset() => Interlocked.Exchange(ref _attempts, 0);
+
+    public Task Consume(ConsumeContext<FailMessage> context)
+    {
+        Interlocked.Increment(ref _attempts);
+        throw new InvalidOperationException("permanent failure");
     }
 }
 

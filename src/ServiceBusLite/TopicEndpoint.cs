@@ -262,6 +262,60 @@ public sealed class TopicEndpoint : IMessageProcessor
         }
     }
 
+    private static IReadOnlyList<DuplicateCheck> BuildChecks(IReadOnlyList<DuplicateCheck>? baseChecks, DuplicateCheck? check)
+    {
+        if ((baseChecks is null || baseChecks.Count == 0) && check is null)
+            return Array.Empty<DuplicateCheck>();
+        if (check is null)
+            return baseChecks!;
+        if (baseChecks is not null && baseChecks.Any(existing => existing.Context.Key == check.Context.Key))
+            return baseChecks;
+        var result = new DuplicateCheck[(baseChecks?.Count ?? 0) + 1];
+        for (var index = 0; index < (baseChecks?.Count ?? 0); index++)
+            result[index] = baseChecks![index];
+        result[^1] = check;
+        return result;
+    }
+
+    internal void PrepareForwarded(BrokerMessage message, DateTimeOffset? scheduledFor,
+        List<(MessageQueue Queue, BrokerMessage Message, DateTimeOffset? ScheduledFor)> prepared)
+    {
+        ArgumentNullException.ThrowIfNull(message);
+        if (_deleted)
+            throw new AmqpException(ErrorCode.NotFound, "Topic has been deleted.");
+        if (_scheduled is { CanSend: false })
+            throw new AmqpException(AmqpHost.DisabledError());
+
+        var duplicate = DuplicateContext();
+        var topicCheck = duplicate is null ? null : new DuplicateCheck(duplicate);
+        var encoded = message.Payload;
+        using var decoded = AmqpMessage.Decode(new ByteBuffer(encoded, 0, encoded.Length, encoded.Length));
+        var start = prepared.Count;
+        if (_scheduled?.TopicName is { } topic)
+        {
+            prepared.Add((_scheduled, new BrokerMessage
+            {
+                PublishTopic = topic,
+                DiagnosticBody = message.DiagnosticBody,
+                MessageId = message.MessageId,
+                CorrelationId = message.CorrelationId,
+                DuplicateChecks = BuildChecks(message.DuplicateChecks, topicCheck)
+            }, null));
+        }
+        PrepareRoutes(decoded, encoded, prepared, message.DiagnosticBody, scheduledFor, readScheduledTime: false,
+            baseChecks: message.DuplicateChecks, topicCheck: topicCheck);
+        if (message.DeadLetterReason is { } reason)
+        {
+            for (var index = start; index < prepared.Count; index++)
+            {
+                if (prepared[index].Message.PublishTopic is not null)
+                    continue;
+                prepared[index].Message.DeadLetterReason = reason;
+                prepared[index].Message.DeadLetterDescription = message.DeadLetterDescription;
+            }
+        }
+    }
+
     internal void PrepareSend(AmqpMessage message, List<(MessageQueue Queue, BrokerMessage Message, DateTimeOffset? ScheduledFor)> prepared)
     {
         ArgumentNullException.ThrowIfNull(message);
@@ -269,13 +323,16 @@ public sealed class TopicEndpoint : IMessageProcessor
             throw new AmqpException(AmqpHost.DisabledError());
         var encoded = AmqpHost.EncodeSend(message);
         var capture = _scheduled?.History is { CaptureBodies: true };
-        var duplicate = DuplicateContext();
+        var check = _scheduled is not null && DuplicateContext() is { } duplicate
+            ? new DuplicateCheck(duplicate)
+            : null;
+        var checks = BuildChecks(null, check);
         var messageId = StringIdentifier(message.Properties?.GetMessageId());
         if (_scheduled is not null && AmqpHost.ScheduledEnqueueTime(message) is { } due)
         {
             ReadProperties(message);
             prepared.Add((_scheduled, AmqpHost.StoredEnvelope(message, encoded, captureBody: capture,
-                duplicateDetection: duplicate), due));
+                duplicateChecks: checks), due));
             return;
         }
         var body = capture ? ManagementEnvelope.CapturedBody(message) : null;
@@ -287,15 +344,19 @@ public sealed class TopicEndpoint : IMessageProcessor
                 DiagnosticBody = body,
                 MessageId = messageId,
                 CorrelationId = StringIdentifier(message.Properties?.GetCorrelationId()),
-                DuplicateDetection = duplicate
+                DuplicateChecks = checks
             }, null));
-        PrepareRoutes(message, encoded, prepared, body);
+        PrepareRoutes(message, encoded, prepared, body, topicCheck: check);
     }
 
     private void PrepareRoutes(AmqpMessage message, byte[] encoded,
-        List<(MessageQueue Queue, BrokerMessage Message, DateTimeOffset? ScheduledFor)> prepared, byte[]? body)
+        List<(MessageQueue Queue, BrokerMessage Message, DateTimeOffset? ScheduledFor)> prepared, byte[]? body,
+        DateTimeOffset? scheduledFor = null, bool readScheduledTime = true,
+        IReadOnlyList<DuplicateCheck>? baseChecks = null, DuplicateCheck? topicCheck = null)
     {
-        var scheduledFor = AmqpHost.ScheduledEnqueueTime(message);
+        if (readScheduledTime)
+            scheduledFor = AmqpHost.ScheduledEnqueueTime(message);
+        var checks = BuildChecks(baseChecks, topicCheck);
         var (systemProperties, applicationProperties) = ReadProperties(message);
 
         foreach (var (queue, router) in _subscriptions)
@@ -325,6 +386,7 @@ public sealed class TopicEndpoint : IMessageProcessor
                     Subject = StringProperty(routed.SystemProperties, "Subject"),
                     PartitionKey = PartitionKey(message),
                     TimeToLive = AmqpHost.MessageTtl(message),
+                    DuplicateChecks = checks,
                     UserProperties = routed.ApplicationProperties.ToDictionary(
                         property => property.Key,
                         property => property.Value is byte[] bytes ? bytes.ToArray() : property.Value,

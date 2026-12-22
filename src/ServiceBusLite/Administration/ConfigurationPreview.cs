@@ -84,7 +84,8 @@ internal sealed partial class ConfigurationPreview(QueueMetadataStore store) : I
                 Field("DuplicateDetectionHistoryTimeWindow") is { } window ? XmlConvert.ToTimeSpan(window.Value) : null,
                 Field("LockDuration") is null ? null : options.LockDuration,
                 Field("MaxDeliveryCount") is null ? null : options.MaxDeliveryCount,
-                (bool?)Field("RequiresDuplicateDetection"), (bool?)Field("RequiresSession"), null, null, options.Status));
+                (bool?)Field("RequiresDuplicateDetection"), (bool?)Field("RequiresSession"),
+                options.ForwardDeadLetteredMessagesTo, options.ForwardTo, options.Status));
         }
         catch (Exception ex) when (ex is XmlException or FormatException or OverflowException)
         {

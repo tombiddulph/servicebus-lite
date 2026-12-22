@@ -285,9 +285,9 @@ reference.
 |---|---|
 | `UserConfig` | `Namespaces` (exactly one) and optional `Logging.Type` |
 | Namespace | `Name`, `Queues`, `Topics` |
-| Queue `Properties` | `Status`, `DeadLetteringOnMessageExpiration`, `DefaultMessageTimeToLive`, `DuplicateDetectionHistoryTimeWindow`, `LockDuration`, `MaxDeliveryCount`, `RequiresDuplicateDetection`, `RequiresSession: false`, empty/omitted `ForwardTo` and `ForwardDeadLetteredMessagesTo` |
+| Queue `Properties` | `Status`, `DeadLetteringOnMessageExpiration`, `DefaultMessageTimeToLive`, `DuplicateDetectionHistoryTimeWindow`, `LockDuration`, `MaxDeliveryCount`, `RequiresDuplicateDetection`, `RequiresSession: false`, local `ForwardTo` and `ForwardDeadLetteredMessagesTo` |
 | Topic `Properties` | `Status`, `DefaultMessageTimeToLive`, `DuplicateDetectionHistoryTimeWindow`, `RequiresDuplicateDetection` |
-| Subscription `Properties` | `Status`, `DeadLetteringOnMessageExpiration`, `DefaultMessageTimeToLive`, `LockDuration`, `MaxDeliveryCount`, `RequiresSession: false`, empty/omitted forwarding targets, and `Rules` |
+| Subscription `Properties` | `Status`, `DeadLetteringOnMessageExpiration`, `DefaultMessageTimeToLive`, `LockDuration`, `MaxDeliveryCount`, `RequiresSession: false`, local `ForwardTo` and `ForwardDeadLetteredMessagesTo`, and `Rules` |
 | Rule `Properties` | `FilterType: "Sql"` with `SqlFilter.SqlExpression` and optional `Action.SqlExpression`, or `FilterType: "Correlation"` with `CorrelationFilter` scalar properties |
 
 Names are unique case-insensitively within their scope. TTL and lock durations
@@ -302,15 +302,34 @@ history across restarts. Use a fresh ID to test a distinct delivery.
 Explicitly unsupported in configuration and at runtime:
 
 - sessions (`RequiresSession: true`)
-- auto-forwarding (`ForwardTo`, `ForwardDeadLetteredMessagesTo`)
+- remote/cross-namespace forwarding, forwarding to subscriptions, forwarding
+  cycles or missing targets, and scheduling messages on a forwarding queue;
+  `ForwardTo` and `ForwardDeadLetteredMessagesTo` accept local queue or topic
+  names (or loopback SDK URIs normalized to the local entity)
 - multiple namespaces, unknown properties, unsupported filter types, SQL
   actions on correlation rules, and SQL outside the documented
   [filter/action subset](filters.md)
 - partitions, global AMQP transaction identifiers, JMS, AMQP over WebSockets,
   Entra/RBAC, ARM management and geo-disaster recovery; see [scope](scope.md)
 
-For local atomic sends and settlements, use a single SDK client and follow
-the [transaction scope and staging limits](compatibility.md#transactions).
+Forwarded deliveries participate in duplicate checks and count toward
+[transaction staging limits](compatibility.md#transactions). Use one SDK
+client for sends and settlements in the same `TransactionScope`.
+
+### MassTransit integration results
+
+The reproducible MassTransit 8.5.13 probe (`tests/masstransit`) runs against a
+fresh loopback broker on AMQP `15671` and HTTP administration `15301`.
+Queue/topic/subscription provisioning, default queue consume topology with
+`ForwardTo`, fault/error routing to the `_error` queue, queue send/consume,
+SQL-filtered publish/consume, request/response, retries and restart idempotence
+pass. MassTransit still requires local-only overrides: separate
+`ServiceBusClient` and `ServiceBusAdministrationClient` endpoints, a namespace
+separator other than `/`, `AutoDeleteOnIdle = TimeSpan.MaxValue` on receive
+endpoints, and a stable bus endpoint queue name because finite queue
+`AutoDeleteOnIdle` is accepted but not enforced. See
+[tests/masstransit/README.md](../tests/masstransit/README.md) and
+[compatibility](compatibility.md#masstransit-local-only-overrides).
 
 ### Configured topology is read-only in places
 

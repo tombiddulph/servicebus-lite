@@ -222,7 +222,9 @@ public sealed partial class AmqpHost : IDisposable
             Status = subscription.Properties.Status,
             MaxDeliveryCount = subscription.Properties.MaxDeliveryCount ?? 10,
             LockDuration = subscription.Properties.LockDuration ?? TimeSpan.FromMinutes(1),
-            DeadLetterOnExpiration = subscription.Properties.DeadLetteringOnMessageExpiration ?? false
+            DeadLetterOnExpiration = subscription.Properties.DeadLetteringOnMessageExpiration ?? false,
+            ForwardTo = subscription.Properties.ForwardTo,
+            ForwardDeadLetteredMessagesTo = subscription.Properties.ForwardDeadLetteredMessagesTo
         };
     }
 
@@ -259,8 +261,17 @@ public sealed partial class AmqpHost : IDisposable
             RegisterQueue(CreateQueue(metadata.Name, GetQueueOptions(metadata)), allowSend: true);
     }
 
-    private Broker.MessageQueue CreateQueue(string name, Broker.QueueOptions? options, bool loadFromStore = true, string? topicName = null) =>
-        new(name, options, _messageStore, _queueSync, loadFromStore) { History = History, TopicName = topicName };
+    private Broker.MessageQueue CreateQueue(string name, Broker.QueueOptions? options, bool loadFromStore = true, string? topicName = null)
+    {
+        var queue = new Broker.MessageQueue(name, options, _messageStore, _queueSync, loadFromStore)
+        {
+            History = History,
+            TopicName = topicName,
+            Forwarder = ForwardQueueMessage,
+            DeadLetterForwarder = TryForwardDeadLetter
+        };
+        return queue;
+    }
 
     private bool RemoveLiveQueue(string name, Func<bool> commitDeletion) =>
         _queues.TryGetValue(name, out var endpoint) ? endpoint.DeleteEntity(commitDeletion) : commitDeletion();
@@ -410,6 +421,7 @@ public sealed partial class AmqpHost : IDisposable
             return;
         }
 
+        DrainPendingForwarding();
         _host.Open();
         _started = true;
         _topicScheduler = new Timer(PublishScheduled, null, TimeSpan.Zero, TimeSpan.FromMilliseconds(50));
@@ -535,7 +547,7 @@ public sealed partial class AmqpHost : IDisposable
         };
 
     internal static Broker.Message StoredEnvelope(Message message, byte[] payload, TimeSpan? ttl = null,
-        bool captureBody = false, Broker.DuplicateDetectionContext? duplicateDetection = null) => new()
+        bool captureBody = false, IReadOnlyList<Broker.DuplicateCheck>? duplicateChecks = null) => new()
         {
             Payload = payload,
             DiagnosticBody = captureBody ? ManagementEnvelope.CapturedBody(message) : null,
@@ -544,7 +556,7 @@ public sealed partial class AmqpHost : IDisposable
             CorrelationId = TopicEndpoint.StringIdentifier(message.Properties?.GetCorrelationId()),
             Subject = message.Properties?.Subject,
             ContentType = message.Properties?.ContentType?.ToString(),
-            DuplicateDetection = duplicateDetection
+            DuplicateChecks = duplicateChecks ?? Array.Empty<Broker.DuplicateCheck>()
         };
 
     internal const int MaxMessageSize = 256 * 1024;
@@ -609,7 +621,10 @@ public sealed partial class AmqpHost : IDisposable
 
         internal void UpdateOptions(Broker.QueueOptions options)
         {
+            var previousForwardTo = queue.Options.ForwardTo;
             queue.UpdateOptions(options);
+            if (!string.Equals(previousForwardTo, queue.Options.ForwardTo, StringComparison.OrdinalIgnoreCase))
+                DrainForwardingSafely(queue);
             if (!queue.CanReceive)
             {
                 DetachIdleReceivers();
@@ -673,12 +688,28 @@ public sealed partial class AmqpHost : IDisposable
                 {
                     if (!queue.CanSend)
                         throw new AmqpException(DisabledError());
+                    if (!string.IsNullOrEmpty(queue.Options.ForwardTo) &&
+                        pending.Any(item => item.Item3.HasValue))
+                    {
+                        throw new AmqpException(new Error(ErrorCode.NotAllowed)
+                        {
+                            Description = "Scheduling messages on a forwarding queue is not supported."
+                        });
+                    }
                     Broker.MessageQueue.EnqueueBatch(pending);
                 }
             }
             catch (AmqpException ex)
             {
                 messageContext.Complete(ex.Error);
+                return;
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or ArgumentException)
+            {
+                messageContext.Complete(new Error(ErrorCode.InvalidField)
+                {
+                    Description = "The message cannot be forwarded to its target."
+                });
                 return;
             }
             catch (InvalidDataException)

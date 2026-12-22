@@ -110,6 +110,107 @@ public sealed class ConfigJsonParserTests
     }
 
     [Fact]
+    public void Parses_local_forwarding_targets_and_canonicalizes_entity_names()
+    {
+        var result = ConfigJsonParser.Parse("""
+            {
+              "UserConfig": {
+                "Namespaces": [{
+                  "Name": "local",
+                  "Queues": [
+                    {
+                      "Name": "source",
+                      "Properties": {
+                        "ForwardTo": "TARGET",
+                        "ForwardDeadLetteredMessagesTo": "sb://localhost:5300/dead-target"
+                      }
+                    },
+                    { "Name": "target", "Properties": { "ForwardTo": "" } },
+                    { "Name": "dead-target" },
+                    { "Name": "sink" }
+                  ],
+                  "Topics": [{
+                    "Name": "events",
+                    "Subscriptions": [{
+                      "Name": "workers",
+                      "Properties": {
+                        "ForwardTo": "SINK",
+                        "ForwardDeadLetteredMessagesTo": "target"
+                      }
+                    }]
+                  }]
+                }]
+              }
+            }
+            """);
+
+        Assert.Equal("source", result.Queues[0].Name);
+        Assert.Equal("target", result.Queues[0].Properties.ForwardTo);
+        Assert.Equal("dead-target", result.Queues[0].Properties.ForwardDeadLetteredMessagesTo);
+        Assert.Null(result.Queues[1].Properties.ForwardTo);
+        Assert.Null(result.Queues[1].Properties.ForwardDeadLetteredMessagesTo);
+        var subscription = result.Topics[0].Subscriptions[0];
+        Assert.Equal("sink", subscription.Properties.ForwardTo);
+        Assert.Equal("target", subscription.Properties.ForwardDeadLetteredMessagesTo);
+    }
+
+    [Fact]
+    public void Parses_topic_subscription_forward_targets_when_topic_and_queue_names_are_valid()
+    {
+        var result = ConfigJsonParser.Parse("""
+            {
+              "UserConfig": {
+                "Namespaces": [{
+                  "Name": "local",
+                  "Queues": [{ "Name": "sink" }, { "Name": "dead" }],
+                  "Topics": [{
+                    "Name": "events",
+                    "Subscriptions": [{
+                      "Name": "workers",
+                      "Properties": {
+                        "ForwardTo": "SINK",
+                        "ForwardDeadLetteredMessagesTo": "sb://127.0.0.1:5300/dead"
+                      }
+                    }]
+                  }]
+                }]
+              }
+            }
+            """);
+
+        var subscription = result.Topics[0].Subscriptions[0];
+        Assert.Equal("sink", subscription.Properties.ForwardTo);
+        Assert.Equal("dead", subscription.Properties.ForwardDeadLetteredMessagesTo);
+    }
+
+    [Theory]
+    [InlineData(
+        """{"UserConfig":{"Namespaces":[{"Name":"ns","Queues":[{"Name":"source","Properties":{"ForwardTo":"missing"}}]}]}}""",
+        "ForwardTo", "not found")]
+    [InlineData(
+        """{"UserConfig":{"Namespaces":[{"Name":"ns","Queues":[{"Name":"source","Properties":{"ForwardDeadLetteredMessagesTo":"missing"}}]}]}}""",
+        "ForwardDeadLetteredMessagesTo", "not found")]
+    [InlineData(
+        """{"UserConfig":{"Namespaces":[{"Name":"ns","Queues":[{"Name":"source","Properties":{"ForwardTo":"sb://example.servicebus.windows.net/orders"}}]}]}}""",
+        "ForwardTo", "cross-namespace")]
+    [InlineData(
+        """{"UserConfig":{"Namespaces":[{"Name":"ns","Queues":[{"Name":"source","Properties":{"ForwardTo":"target/$deadletterqueue"}}]}]}}""",
+        "ForwardTo", "valid local")]
+    [InlineData(
+        """{"UserConfig":{"Namespaces":[{"Name":"ns","Queues":[{"Name":"source","Properties":{"ForwardTo":"source"}}]}]}}""",
+        "ForwardTo", "cycle")]
+    [InlineData(
+        """{"UserConfig":{"Namespaces":[{"Name":"ns","Queues":[{"Name":"source","Properties":{"ForwardTo":"events"}}],"Topics":[{"Name":"events","Subscriptions":[{"Name":"sub","Properties":{"ForwardTo":"source"}}]}]}]}}""",
+        "ForwardTo", "cycle")]
+    public void Rejects_invalid_forwarding_topology_with_its_configuration_path(string json, string property, string reason)
+    {
+        var exception = Assert.Throws<ConfigurationParseException>(() => ConfigJsonParser.Parse(json));
+
+        Assert.Contains(property, exception.Message);
+        Assert.Contains(reason, exception.Message);
+    }
+
+    [Fact]
     public void MissingOptionalPropertiesProduceEmptyEntityLists()
     {
         var result = ConfigJsonParser.Parse("""{"UserConfig":{"Namespaces":[{"Name":"local"}]}}""");
@@ -140,7 +241,6 @@ public sealed class ConfigJsonParserTests
 
     [Theory]
     [InlineData("\"RequiresSession\":true", "RequiresSession")]
-    [InlineData("\"ForwardTo\":\"other\"", "ForwardTo")]
     public void RejectsUnsupportedEnabledQueueFeatures(string property, string errorPath)
     {
         var exception = Assert.Throws<ConfigurationParseException>(() => ConfigJsonParser.Parse(

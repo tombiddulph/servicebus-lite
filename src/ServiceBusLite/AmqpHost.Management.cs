@@ -122,7 +122,7 @@ public sealed partial class AmqpHost
             var result = WithBroker(cancellationToken, () =>
             {
                 var destination = request.Destination;
-                var pending = Prepare(destination, message);
+                var pending = Prepare(destination, message, request.ScheduledFor is not null);
 
                 cancellationToken.ThrowIfCancellationRequested();
                 if (request.ScheduledFor is not null && ScheduledEnqueueTime(message) <= DateTimeOffset.UtcNow)
@@ -136,11 +136,18 @@ public sealed partial class AmqpHost
             return Task.FromResult(result);
         }
 
-        private List<(MessageQueue, Message, DateTimeOffset?)> Prepare(EntityId destination, Amqp.Message message)
+        private List<(MessageQueue, Message, DateTimeOffset?)> Prepare(EntityId destination, Amqp.Message message,
+            bool scheduled = false)
         {
             var queue = Resolve(destination);
             if (destination.Kind == EntityKind.Subscription || !queue.CanSend)
                 throw new ManagementException(ManagementError.InvalidRequest, "Sending is disabled for this entity.");
+            if (destination.Kind == EntityKind.Queue && scheduled &&
+                !string.IsNullOrEmpty(queue.Options.ForwardTo))
+            {
+                throw new ManagementException(ManagementError.InvalidRequest,
+                    "Scheduling messages on a forwarding queue is not supported.");
+            }
             var pending = new List<(MessageQueue, Message, DateTimeOffset?)>();
             try
             {
@@ -148,11 +155,15 @@ public sealed partial class AmqpHost
                     host._topics[destination.Name].Publisher.PrepareSend(message, pending);
                 else
                     PrepareQueueSend(message, queue, pending);
-                return pending;
+                return MessageQueue.ExpandForwarding(pending);
             }
             catch (Amqp.AmqpException ex) when (ex.Error.Condition == SizeExceeded)
             {
                 throw new ManagementException(ManagementError.InvalidRequest, "Encoded message exceeds 256 KiB.");
+            }
+            catch (Amqp.AmqpException ex) when (ex.Error.Condition == "com.microsoft:entity-disabled")
+            {
+                throw new ManagementException(ManagementError.InvalidRequest, "Sending is disabled for this entity.");
             }
             catch (Exception ex) when (ex is Amqp.AmqpException or InvalidDataException or ArgumentException or
                 InvalidOperationException or InvalidCastException or OverflowException or Broker.Filters.SqlParseException)

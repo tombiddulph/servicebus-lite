@@ -40,11 +40,18 @@ internal sealed class DuplicateHistory
 /// <summary>Settings and in-memory history shared by a batch of related sends.</summary>
 internal sealed record DuplicateDetectionContext(DuplicateHistory History, string Key, TimeSpan Window);
 
+/// <summary>One entity-level check shared by all copies of a publication; reference identity groups copies.</summary>
+internal sealed class DuplicateCheck(DuplicateDetectionContext context)
+{
+    public DuplicateDetectionContext Context { get; } = context;
+}
+
 /// <summary>One atomic duplicate-history probe evaluated inside a storage transaction.</summary>
-internal sealed record DuplicateProbe(string Key, string MessageId, DateTimeOffset Now, DateTimeOffset ExpiresAt);
+internal sealed record DuplicateProbe(string Key, string MessageId, DateTimeOffset Now, DateTimeOffset ExpiresAt,
+    int? DependsOn = null);
 
 /// <summary>A message row gated by an earlier probe in the same batch.</summary>
 internal sealed record StoreBatchInsert(string Queue, PersistedMessage Message, int? ProbeIndex);
 
 /// <summary>Per-insert sequence numbers (zero when a probe rejected the row) and probe outcomes.</summary>
-internal sealed record StoreBatchResult(long[] Sequences, bool[] Accepted);
+internal sealed record StoreBatchResult(long[] Sequences, bool[] Accepted, bool ConsumedRemoved = true);

@@ -38,12 +38,45 @@ internal static class QueueMetadataOptionsMapper
             RequiresDuplicateDetection = Boolean(root, "RequiresDuplicateDetection") ?? defaults.RequiresDuplicateDetection,
             DuplicateDetectionHistoryTimeWindow = Duration(root, "DuplicateDetectionHistoryTimeWindow") ??
                 defaults.DuplicateDetectionHistoryTimeWindow,
-            Status = Status(root)
+            Status = Status(root),
+            ForwardTo = Forwarding(root, "ForwardTo"),
+            ForwardDeadLetteredMessagesTo = Forwarding(root, "ForwardDeadLetteredMessagesTo")
         };
         if (options.LockDuration <= TimeSpan.Zero || options.DefaultTimeToLive <= TimeSpan.Zero ||
             options.MaxDeliveryCount <= 0 || options.DuplicateDetectionHistoryTimeWindow <= TimeSpan.Zero)
             throw new FormatException("Queue durations and maximum delivery count must be positive.");
         return options;
+    }
+
+    internal static void NormalizeForwarding(XElement root, QueueOptions options)
+    {
+        foreach (var (name, value) in new[]
+                 {
+                     ("ForwardTo", options.ForwardTo),
+                     ("ForwardDeadLetteredMessagesTo", options.ForwardDeadLetteredMessagesTo)
+                 })
+        {
+            var field = ServiceBusNamespace + name;
+            var element = root.Element(field);
+            if (value is null)
+            {
+                element?.Remove();
+                continue;
+            }
+            if (element is null)
+                root.Add(new XElement(field, value));
+            else
+                element.Value = value;
+        }
+    }
+
+    private static string? Forwarding(XElement root, string name)
+    {
+        var value = root.Element(ServiceBusNamespace + name)?.Value;
+        var target = ForwardingTarget.Parse(value, out var error);
+        if (error is not null)
+            throw new FormatException($"Invalid {name}: {error}");
+        return target;
     }
 
     private static TimeSpan? Duration(XElement root, string name) =>

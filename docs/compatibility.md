@@ -43,7 +43,7 @@ operation. The two columns use the separate plaintext endpoints above.
 | Integration | Evidence and limits |
 |---|---|
 | Aspire 17.0.2, .NET 11 AppHost | Tested: [orders sample](../samples/Aspire/README.md), dynamic ports, health and isolated local resources. The [Azure adapter](aspire-azure.md) is a prototype. |
-| MassTransit.Azure.ServiceBus.Core 8.5.13 | Partial: [topology probe #210](https://github.com/tombiddulph/servicebus-lite/pull/210) covers provisioning, SQL routing, request/response, retry and SQLite restart. Use separate AMQP and HTTP clients, `_` as namespace separator and explicit subscription endpoints. Default topology fails. |
+| MassTransit.Azure.ServiceBus.Core 8.5.13 | Partial: [topology probe](../tests/masstransit/README.md) covers provisioning, forwarding, fault routing, SQL routing, request/response, retry and SQLite restart. Use separate AMQP and HTTP clients, `_` as namespace separator, stable bus naming and `AutoDeleteOnIdle = TimeSpan.MaxValue`. |
 | Azure Functions 4.1055.300.4, isolated Worker 2.52.0, Service Bus extension 5.24.0 | Tested locally: [Docker bridge probe](functions.md), AMQP/TCP via `messaging`, mixed-case paths, retry, DLQ and host restart with Azurite 3.38.0. |
 | .NET Testcontainers 4.17.0 | Tested locally: [private fixtures](../tests/testcontainers/README.md), dynamic loopback ports, optional SQLite, parallel isolation and cleanup. |
 | .NET 11 private reset fixture | Tested locally: [generation replacement](private-reset.md) on fresh loopback endpoints with SQLite. Only available to the owning test fixture. |
@@ -105,11 +105,12 @@ Run `dotnet test -c Release` from the repository root with the .NET 11 SDK. Test
 | `Azure.Messaging.ServiceBus` 7.21.0 | Defer and retrieve queue messages by sequence number. Batch retrieval is atomic in peek-lock and receive-and-delete; a missing sequence leaves the other messages deferred. |
 | `Azure.Messaging.ServiceBus` 7.21.0 | Typed errors for missing entities and deferred messages, lost locks, oversized messages, busy storage, and invalid dead-letter settlement. A failed SQLite commit leaves no partial topic fan-out and can be retried. |
 | `Azure.Messaging.ServiceBus` 7.21.0 | Tagged differential scenarios against isolated in-memory and SQLite local brokers: lock expiry and renewal, deferred retrieval, DLQ settlement, TTL, schedule cancellation, routing, subscription updates and typed errors. Opt-in dedicated reference targets are separate and never run in normal CI; see [differential conformance](differential-conformance.md). |
+| `Azure.Messaging.ServiceBus` 7.21.0 | Queue and subscription auto-forwarding (`ForwardTo` and `ForwardDeadLetteredMessagesTo`) between local queues and topics, including ordered batches, action-modified copies, chains, SQLite restart, duplicate-enabled source/intermediate/destination checks, mixed topic routes, bounded transactional forwarding expansion, atomic rollback/success of copies and duplicate history, and validation of cycles, missing targets and cross-namespace addresses. |
 | `Azure.Messaging.ServiceBus` 7.21.0 | Opt-in reference smoke: send an SDK batch, abandon and redeliver one tagged message, then complete the tagged messages on an explicitly authorized empty dedicated queue. |
-| `Azure.Messaging.ServiceBus` 7.21.0 | Local `TransactionScope` transactions with `IsolationLevel.Serializable`: commit and rollback of send, complete, abandon, defer and dead-letter, topic fan-out, cross-entity send/complete, and rollback after a forced SQLite commit failure. |
+| `Azure.Messaging.ServiceBus` 7.21.0 | Local `TransactionScope` transactions with `IsolationLevel.Serializable`: commit and rollback of send, complete, abandon, defer and dead-letter, topic fan-out, cross-entity send/complete, forwarding chains and topic targets with duplicate checks, transactional dead-letter forwarding, and rollback after settlement or forced SQLite commit failure. |
 | `azure-servicebus` 7.15.0 | Live smoke: send, peek-lock receive, complete and empty receive on `orders`; create an HTTP-admin queue, use it over AMQP with different casing, delete it, and verify the SDK reports the missing entity. |
 | `@azure/service-bus` 7.10.0 | Live smoke: send, peek-lock receive, complete and empty receive on `orders`. Queue administration over HTTP: create, get, list across one-item pages, update, read back and delete. |
-| `MassTransit.Azure.ServiceBus.Core` 8.5.13 (Apache-2.0) | Live probe: automatic queue/topic/subscription/SQL-rule provisioning with separate AMQP and HTTP clients, queue send/consume, filtered publish/consume, request/response, retries, and unchanged topology across bus and SQLite broker restarts. The blockers probe reproduces default host administration port failure, slash topic 404, and subscription `ForwardTo`/`AutoDeleteOnIdle` 400. Requires local-only overrides; see [tests/masstransit/README.md](../tests/masstransit/README.md). |
+| `MassTransit.Azure.ServiceBus.Core` 8.5.13 (Apache-2.0) | Live probe: official SDK `ForwardTo` forwarding for a topic subscription and queue; MassTransit default queue consume topology with `ForwardTo` and `AutoDeleteOnIdle = MaxValue`, separate AMQP/HTTP clients, queue/topic/subscription/SQL-rule provisioning, queue send/consume, filtered publish/consume, request/response, retries, fault/error routing to `_error`, and unchanged topology across bus and SQLite broker restarts. The blockers probe reproduces default host administration port failure, slash topic 404, and finite subscription `AutoDeleteOnIdle` 400. Requires local-only overrides; see [tests/masstransit/README.md](../tests/masstransit/README.md). |
 | `azure-messaging-servicebus` 7.19.2 | Live suite over plain AMQP TCP with `UseDevelopmentEmulator=true`: send with properties, management peek without locking or consuming, peek-lock receive, complete and empty-receive timeout; abandon/redelivery and dead-letter move with matching disposition acknowledgements and preserved custom reason/description; routed topic default plus SQL-filtered subscription with SQL action isolation; WebSocket transport rejection; timed missing-entity failures; and loopback-only network guard. Official `ServiceBusAdministrationClient` is present but hardcodes `https://{host}` and drops the emulator HTTP port, so administration is recorded as unsupported. |
 
 ### Java SDK limitations (7.19.2)
@@ -141,8 +142,17 @@ defer and dead-letter settlements are supported across queues, topics and subscr
 cross-entity transactions work when `ServiceBusClientOptions.EnableCrossEntityTransactions` is
 enabled. Transaction IDs are scoped to the declaring AMQP connection; another connection cannot
 reuse or discharge them. Duplicate-detection probes are staged with transactional sends and are
-rolled back on rollback or commit failure in both stores. Global transaction identifiers are
-rejected.
+rolled back on rollback or commit failure in both stores. Transactional sends through `ForwardTo`
+queues, topics and subscription chains expand local forwarding while staging and include source,
+intermediate and destination queues, tables and duplicate histories in the same atomic commit or
+rollback. Transactional dead-letter settlements with `ForwardDeadLetteredMessagesTo` also restore
+destination state on rollback or failure. Global transaction identifiers are rejected.
+
+Transactions cover AMQP sends and settlements staged on the coordinator connection. HTTP/Explorer
+sends and redrive, administration changes, scheduled activation, and backlog moved when enabling
+forwarding are not transaction participants. Transactional dead-letter forwarding is applied at
+commit and counts as one staged settlement rather than pre-expanding destination fan-out. Internal
+forwarding and dead-letter moves outside transactions still check destination duplicate detection.
 
 The AMQPNetLite listener implements the coordinator and transactional states using its public
 listener APIs and public `Amqp.Transactions` wire types; it does not patch or rely on internal
@@ -158,16 +168,19 @@ Transaction staging is bounded per connection and per transaction:
 | Staged bytes per transaction | 4 MiB |
 
 Each transactional send transfer or settlement counts as one staged operation. Each prepared
-queue message, scheduled envelope, topic marker or copy, and each settlement counts as one staged
-delivery. Staged bytes include encoded payload and captured diagnostic bytes for every prepared
-delivery, plus staged settlement lock-token and reason/description metadata bytes.
+queue message, scheduled envelope, topic marker or copy, forwarded subscription copy, and each
+settlement counts as one staged delivery. Forwarding chains and topic fan-out are expanded during
+staging before the transfer is accepted, so every expanded destination copy counts toward the
+staged delivery and byte limits. Staged bytes include encoded payload and captured diagnostic
+bytes for every staged delivery, plus staged settlement lock-token and reason/description
+metadata bytes.
 
 Exceeding the pending-transaction bound rejects the declare with
 `amqp:resource-limit-exceeded` without creating a transaction. Exceeding a per-transaction bound
 rejects that transfer or settlement with `amqp:resource-limit-exceeded`, discards the
 transaction's staged work, and prevents commit; rolling back that transaction still succeeds.
-No part of the over-limit operation or earlier staged work is committed, and duplicate-detection
-history is not consumed. The SDK surfaces quota failures as
+No part of the over-limit operation or earlier staged work is committed, and source or destination
+duplicate-detection history is not consumed. The SDK surfaces quota failures as
 `ServiceBusFailureReason.QuotaExceeded`.
 
 ### Local TLS and SAS validation
@@ -251,18 +264,58 @@ the original message. Run `dotnet test tests/ServiceBusLite.UI.Tests -c Release
 ### MassTransit local-only overrides
 
 The `masstransit` integration lane starts a fresh broker on loopback ports 15671
-(AMQP) and 15301 (HTTP administration). MassTransit support is not default
-configuration support: `MassTransit.Azure.ServiceBus.Core` 8.5.13 requires
-separate `ServiceBusClient` and `ServiceBusAdministrationClient` instances
-because `Host(connectionString)` sends administration HTTP to the AMQP port; a
-namespace separator other than `/` because entity names containing `/` return
-HTTP 404; and a `SubscriptionEndpoint` or `ConfigureConsumeTopology = false`
-because default queue subscriptions and fault routing use `ForwardTo` and a
-finite `AutoDeleteOnIdle`, which return HTTP 400. Queue `AutoDeleteOnIdle` is
-accepted but not enforced, so a stable bus endpoint queue name avoids duplicate
-queues across restarts. MassTransit 9.3.1 requires a license and is not pinned.
-See [tests/masstransit/README.md](../tests/masstransit/README.md) for the
-minimal configuration and reproducible blocker output.
+(AMQP) and 15301 (HTTP administration). `MassTransit.Azure.ServiceBus.Core`
+8.5.13 remains best effort with local-only overrides: separate `ServiceBusClient`
+and `ServiceBusAdministrationClient` instances because `Host(connectionString)`
+sends administration HTTP to the AMQP port; a namespace separator other than `/`
+because entity names containing `/` return HTTP 404; and
+`AutoDeleteOnIdle = TimeSpan.MaxValue` on receive endpoints because MassTransit
+copies a finite queue `AutoDeleteOnIdle` (`P427D`) onto its subscription and
+finite subscription values return HTTP 400. `ForwardTo` subscription topology
+and fault/error routing to the `_error` queue are supported without disabling
+consume topology. Queue `AutoDeleteOnIdle` is accepted but not enforced, so a
+stable bus endpoint queue name avoids duplicate queues across restarts.
+MassTransit 9.3.1 requires a license and is not pinned. See
+[tests/masstransit/README.md](../tests/masstransit/README.md) for the minimal
+configuration, verified scenarios and reproducible blocker output.
+
+### Local auto-forwarding
+
+`ForwardTo` and `ForwardDeadLetteredMessagesTo` are supported on queues and
+subscriptions for local queue or topic targets. Use a bare entity name or a
+loopback URI; SDK-generated loopback addresses are normalized to the local
+entity name. An empty value clears the setting. Topic and subscription rules,
+including SQL actions, run before a forwarded copy reaches a target topic.
+
+- Messages sent to a queue or matching subscription with `ForwardTo` are routed
+  to the terminal local target in the same transaction. Batches and chains keep
+  their source order at each target. Forwarded messages are not retained in the
+  source queue or subscription.
+- Dead-lettered messages move atomically to `ForwardDeadLetteredMessagesTo` and
+  retain `DeadLetterReason` and `DeadLetterErrorDescription`. If the target is
+  missing, disabled or a topic matches no subscriptions, the message stays in
+  the source dead-letter queue instead of being dropped.
+- Enabling `ForwardTo` on an existing entity drains its stored messages in order
+  before later sends proceed. If a target rejects an item, that item and the
+  remaining backlog stay in the source entity.
+- Saving a topology rejects missing targets, self-references, forwarding cycles
+  (including dead-letter edges), non-loopback or cross-namespace URIs, and
+  targets that are neither a queue nor a topic. Deleting an entity that is the
+  target of another entity's forwarding setting is rejected until the reference
+  is cleared.
+- Duplicate detection is applied at the source entity and each queue or topic
+  traversed by a forwarded publication, including the destination. Destination
+  history and probes roll back with the forwarded writes when a commit fails.
+  Dead-letter forwarding and backlog draining also check destination duplicates;
+  a rejected item stays in the source dead-letter queue or source backlog.
+  Transactional sends expand forwarding when staging and include forwarded
+  destinations and their duplicate histories in the same commit or rollback and
+  in staging bounds. [Duplicate detection](duplicate-detection.md) details the
+  interaction.
+- Scheduling a message on a source queue with `ForwardTo` is rejected.
+  Forwarding to a subscription is not supported. `Config.json` and the official
+  administration client manage the fields; Explorer edits preserve stored
+  forwarding settings but do not expose separate fields for them.
 
 ### Opt-in .NET reference queue smoke test
 
