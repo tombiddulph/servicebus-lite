@@ -130,7 +130,8 @@ Configure [NuGet trusted publishing](https://www.nuget.org/account/trustedpublis
 for GitHub owner `tombiddulph`, repository `servicebus-lite`, workflow filename
 `nuget.yml` and environment `nuget`. Include the environment in the policy.
 Limit new package and version permissions to `ServiceBusLite` and
-`ServiceBusLite.Aspire.Hosting`, using separate policies if necessary. After
+`ServiceBusLite.Aspire.Hosting`, one ID per line in **Glob Patterns and Packages**.
+Leave unrelated permissions unchecked. After
 initial publication, restrict permissions to new versions of the owned IDs.
 
 Store the policy creator's NuGet profile name in the `nuget` environment

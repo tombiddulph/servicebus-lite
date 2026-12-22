@@ -71,7 +71,11 @@ Do not commit private record URLs or real approvals.
 mismatched commit, missing notices, missing approvals, missing or invalid
 approval record configuration, approval URL substring/mismatch attempts,
 missing/failing tests and workflow publication attempts, and confirms the
-repository workflows remain read-only.
+PR and push workflows remain read-only. The only OIDC exception is the exact
+reviewed [manual NuGet login workflow](../../.github/workflows/nuget.yml).
+After reviewing changes to its triggers, permissions, environment, action
+pin and steps, refresh `NUGET_LOGIN_SHA256` in `private_rehearsal.py` using
+the SHA-256 of the UTF-8 file with LF line endings.
 
 ## Private staging layout
 
