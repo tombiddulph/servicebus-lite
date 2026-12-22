@@ -25,8 +25,10 @@ python3 tools/release/private_rehearsal.py rehearse --staging "$staging" \
   --approval-record-config /path/to/private/approval-records.json
 ```
 
-Supply the configuration only from a private path outside this repository; it
-is optional only in the sense that omitting it still fails the gate closed.
+Keep the configuration outside both the checkout and staging. For a dry run
+without a trusted record, omit `--approval-record-config`. The artifact checks
+still run and the promotion gate stays blocked. The tool checks the exact URL
+offline; the release owner must independently verify the decision at that URL.
 
 `rehearse` prepares private staging, verifies the candidate, runs negative
 verification cases, then evaluates the promotion gate. It exits non-zero while

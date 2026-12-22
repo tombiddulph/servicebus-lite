@@ -44,6 +44,8 @@ jobs:
       - name: Test architecture guard
         id: architecture-guard
         run: bash .github/scripts/test-architecture-guard.sh
+      - name: Test release approval checks with synthetic records
+        run: python3 -m unittest discover -s tools/release -p 'test_*.py'
       - name: Run .NET unit and SDK conformance tests
         id: tests
         run: bash .github/scripts/test-dotnet.sh

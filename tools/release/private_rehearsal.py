@@ -1374,7 +1374,18 @@ def resolve_approval_record_config_path(path: str | Path | None) -> Path | None:
     return Path(raw)
 
 
-def load_approval_record_config(path: Path | None) -> tuple[dict[str, str], list[str]]:
+def unique_json_fields(pairs: list[tuple[str, object]]) -> dict:
+    fields = {}
+    for key, value in pairs:
+        if key in fields:
+            raise ValueError("duplicate JSON field")
+        fields[key] = value
+    return fields
+
+
+def load_approval_record_config(
+    path: Path | None, *, excluded_roots: tuple[Path, ...] = ()
+) -> tuple[dict[str, str], list[str]]:
     """Load exact trusted approval record URLs; missing or invalid config fails closed."""
     if path is None:
         return {}, [
@@ -1385,7 +1396,10 @@ def load_approval_record_config(path: Path | None) -> tuple[dict[str, str], list
         ]
     path = Path(path)
     try:
-        raw = path.read_text(encoding="utf-8")
+        resolved = path.resolve(strict=True)
+        if not resolved.is_file() or any(resolved.is_relative_to(root) for root in excluded_roots):
+            return {}, [diagnostic("invalid-approval-record-config", "use a regular file outside the repository and staging")]
+        raw = resolved.read_text(encoding="utf-8")
     except FileNotFoundError:
         return {}, [
             diagnostic(
@@ -1393,11 +1407,11 @@ def load_approval_record_config(path: Path | None) -> tuple[dict[str, str], list
                 f"trusted approval record configuration not found: {path}",
             )
         ]
-    except OSError as error:
+    except (OSError, UnicodeError, RuntimeError) as error:
         return {}, [diagnostic("invalid-approval-record-config", f"cannot read {path}: {error}")]
     try:
-        data = json.loads(raw)
-    except json.JSONDecodeError as error:
+        data = json.loads(raw, object_pairs_hook=unique_json_fields)
+    except ValueError as error:
         return {}, [diagnostic("invalid-approval-record-config", f"{path} is not valid JSON: {error}")]
     diagnostics: list[str] = []
     if not isinstance(data, dict):
@@ -1446,7 +1460,9 @@ def gate_staging(
     diagnostics = verify_staging(staging, repo)
     staging = staging.resolve()
     repo = repo.resolve()
-    trusted_records, config_diagnostics = load_approval_record_config(approval_record_config_path)
+    trusted_records, config_diagnostics = load_approval_record_config(
+        approval_record_config_path, excluded_roots=(repo, staging)
+    )
     diagnostics.extend(config_diagnostics)
     provenance = json.loads((staging / "provenance.json").read_text(encoding="utf-8"))
     candidate_commit = provenance["candidate"]["commit"]
@@ -1457,12 +1473,12 @@ def gate_staging(
     approvals_by_destination: dict[str, list[dict]] = {d: [] for d in DESTINATIONS}
     for approval_file in approval_files:
         try:
-            data = json.loads(approval_file.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as error:
+            data = json.loads(approval_file.read_text(encoding="utf-8"), object_pairs_hook=unique_json_fields)
+        except (OSError, ValueError) as error:
             diagnostics.append(diagnostic("invalid-approval", f"{approval_file.name}: {error}"))
             continue
-        destination = data.get("destination")
-        if destination not in DESTINATIONS:
+        destination = data.get("destination") if isinstance(data, dict) else None
+        if not isinstance(destination, str) or destination not in DESTINATIONS:
             diagnostics.append(diagnostic("invalid-approval", f"{approval_file.name} has unknown destination {destination!r}"))
             continue
         approvals_by_destination[destination].append(data)
@@ -1478,7 +1494,7 @@ def gate_staging(
             source = data.get("_file", approval_paths_label(approvals_path, destination))
             required = ["owner", "approved_at", "record_url"]
             for field in required:
-                if not str(data.get(field, "")).strip():
+                if not isinstance(data.get(field), str) or not data[field].strip():
                     diagnostics.append(diagnostic("invalid-approval", f"{source} missing {field}"))
             if data.get("format") != "servicebus-lite-release-approval/v1":
                 diagnostics.append(diagnostic("invalid-approval", f"{source} has wrong format"))

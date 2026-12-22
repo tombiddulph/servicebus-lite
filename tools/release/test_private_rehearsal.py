@@ -114,6 +114,30 @@ class ApprovalRecordConfigTests(unittest.TestCase):
                 self.assertEqual(trusted, {})
                 self.assertTrue(rehearsal.has_diagnostic(diagnostics, "invalid-approval-record-config"))
 
+    def test_candidate_cannot_supply_its_own_trusted_records(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            candidate = Path(temp).resolve() / "candidate"
+            candidate.mkdir()
+            path = self.write_config(candidate, self.valid_config())
+            alias = candidate.parent / "alias.json"
+            alias.symlink_to(path)
+            for source in (path, alias):
+                trusted, errors = rehearsal.load_approval_record_config(source, excluded_roots=(candidate,))
+                self.assertEqual(trusted, {})
+                self.assertTrue(rehearsal.has_diagnostic(errors, "invalid-approval-record-config"))
+
+    def test_duplicate_fields_and_invalid_encoding_fail_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "records.json"
+            valid = json.dumps(self.valid_config())
+            duplicate = valid.replace('"records": {', '"records": {"oci-image":"https://example.invalid",')
+            for raw in (duplicate.encode(), b"\xff"):
+                path.write_bytes(raw)
+                trusted, errors = rehearsal.load_approval_record_config(path)
+                self.assertEqual(trusted, {})
+                self.assertTrue(rehearsal.has_diagnostic(errors, "invalid-approval-record-config"))
+
+    @mock.patch.dict(os.environ, {rehearsal.APPROVAL_RECORD_CONFIG_ENV: ""})
     def test_environment_path_resolution(self) -> None:
         self.assertIsNone(rehearsal.resolve_approval_record_config_path(None))
         self.assertEqual(
