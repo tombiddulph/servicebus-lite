@@ -25,14 +25,54 @@ The goal is that unmodified official SDK code runs against `servicebus-lite` wit
 
 ## SDKs
 
-| SDK | Target | Verification |
+**Tested** means the linked scenarios passed with the listed versions. **Partial**
+means the check covers a subset or requires a workaround. **Unverified** means
+there is no recorded passing run. **Unsupported** means the broker excludes that
+operation. The two columns use the separate plaintext endpoints above.
+
+| Client | AMQP/TCP messaging | HTTP administration |
 |---|---|---|
-| `Azure.Messaging.ServiceBus` (.NET) | Full MVP surface | Conformance tests in CI |
-| `azure-servicebus` (Python) | Full MVP surface | 7.15.0 live smoke test |
-| `@azure/service-bus` (JavaScript) | MVP surface, send/receive + admin | 7.10.0 live smoke test |
-| `azure-messaging-servicebus` (Java) | AMQP TCP messaging, peek and settlement; official admin client blocked by its HTTP endpoint assumptions | 7.19.2 live suite ([details](../tests/java/README.md)) |
-| Go (`azservicebus`) | Best effort | Manual |
-| MassTransit (`MassTransit.Azure.ServiceBus.Core` 8.5.13) | Best effort with required local-only overrides | Live probe on private broker 15671/15301; not default topology support |
+| [.NET 7.21.0](../tests/ServiceBusLite.Conformance/ServiceBusLite.Conformance.csproj) | Tested: [lifecycle](../tests/ServiceBusLite.Conformance/ServiceBusRoundTripTests.cs), [batches](../tests/ServiceBusLite.Conformance/BatchRoundTripTests.cs), [concurrency](../tests/ServiceBusLite.Conformance/SettlementLoadTests.cs), [recovery](../tests/ServiceBusLite.Conformance/RestartRecoveryTests.cs) | Tested: [queue CRUD](../tests/ServiceBusLite.Conformance/Administration/QueueAdministrationTests.cs), [listing boundaries](../tests/ServiceBusLite.Conformance/Administration/QueuePaginationTests.cs), [subscriptions and rules](../tests/ServiceBusLite.Conformance/Administration/SubscriptionRuleAdministrationTests.cs) |
+| [Python 7.15.0](../tests/python/requirements.txt) | Partial: [send, peek-lock, complete, missing queue](../tests/python/smoke_test.py) | Unverified SDK. The smoke uses Python `urllib` for queue creation and deletion. |
+| [JavaScript 7.10.0](../tests/javascript/package.json) | Partial: [send, peek-lock, complete](../tests/javascript/smoke.js) | Partial: [queue CRUD and pagination](../tests/javascript/smoke.js); topic and rule administration unverified. |
+| Java 21, `azure-messaging-servicebus` 7.19.2 | Tested: [live suite](../tests/java/README.md) covers send, receive, peek, settlement, DLQ metadata and routing. | Unsupported with this client: requires HTTPS and drops the custom port. |
+| Go 1.27.5, `azservicebus` 1.11.0 | Partial: [loopback suite #203](https://github.com/tombiddulph/servicebus-lite/pull/203) covers settlement, DLQ metadata and SQL routing. Missing entities return raw AMQP errors. | Unsupported with this client: requires HTTPS. |
+
+### Frameworks and packaging
+
+| Integration | Evidence and limits |
+|---|---|
+| Aspire 17.0.2, .NET 11 AppHost | Tested: [orders sample](../samples/Aspire/README.md), dynamic ports, health and isolated local resources. The [Azure adapter](aspire-azure.md) is a prototype. |
+| MassTransit.Azure.ServiceBus.Core 8.5.13 | Partial: [topology probe #210](https://github.com/tombiddulph/servicebus-lite/pull/210) covers provisioning, SQL routing, request/response, retry and SQLite restart. Use separate AMQP and HTTP clients, `_` as namespace separator and explicit subscription endpoints. Default topology fails. |
+| Azure Functions 4.1055.300.4, isolated Worker 2.52.0, Service Bus extension 5.24.0 | Tested locally: [Docker bridge probe](functions.md), AMQP/TCP via `messaging`, mixed-case paths, retry, DLQ and host restart with Azurite 3.38.0. |
+| .NET Testcontainers 4.17.0 | Tested locally: [private fixtures](../tests/testcontainers/README.md), dynamic loopback ports, optional SQLite, parallel isolation and cleanup. |
+| .NET 11 private reset fixture | Tested locally: [generation replacement](private-reset.md) on fresh loopback endpoints with SQLite. Only available to the owning test fixture. |
+| [Diagnostics](telemetry.md) | Tested: [redacted JSON operation logs](../tests/ServiceBusLite.Conformance/OperationLogTests.cs) and [Prometheus scraping](../tests/ServiceBusLite.Conformance/PrometheusMetricsTests.cs). Both are disabled by default and work independently of OTLP. |
+| Linux amd64 | Tested: [executable, installed tool, non-root image, offline Chromium and packed Aspire checks](https://github.com/tombiddulph/servicebus-lite/actions/runs/50997777204). Reproduce with the [integration commands](release.md#reproduce-and-review). |
+| Windows x64 | Partial: [local results](release.md). Native screen reader validation remains [open](explorer-accessibility.md). |
+| Linux ARM64 and Apple Silicon | Unverified until [native execution #187](https://github.com/tombiddulph/servicebus-lite/issues/187). A multi-architecture base image alone establishes no host support. |
+
+### Differences from Azure
+
+One local namespace accepts placeholder credentials. Use only isolated networks
+and synthetic data. AMQP WebSockets, partitioned entities and Entra authentication
+are unsupported. Configured queues seed missing entries; configured topics and
+their children are read-only. Use SDK-created topology for provisioning tests.
+In-memory state disappears on shutdown; [SQLite](../README.md) retains messages
+and dynamic topology. Capacity depends on resources. [Protocol limits](#listener-and-storage-limits)
+and the [SQL subset](filters.md) still apply. See [scope](scope.md) for advanced
+features and [reference traces](reference-traces.md) for the separate emulator
+comparison. Local regression tests do not establish Azure parity.
+
+### Reviewing version changes
+
+For each SDK, runtime or packaging update, compare pins in the linked manifests,
+run the [Test workflow](../.github/workflows/test.yml) and repeat the affected
+[integration lanes](../.github/workflows/integration.yml). Record the commit,
+toolchain, platform, storage mode, transport, pass/skip counts and run link.
+Review messaging and administration separately. Mark untested combinations
+unverified, link failures to an issue and update this table before using it in
+release notes. The [release checklist](release.md) tracks separate artifact decisions.
 
 ## Platforms
 
@@ -111,6 +151,10 @@ available. Receive restrictions include the DLQ, deferred retrieval and local
 removal. Send restrictions include scheduling and cancellation. Earlier schedules,
 TTL and lock expiry continue to run. Set `Active` to resume without replacing the
 entity. SQLite retains the status of dynamic entities across restarts.
+The [Explorer browser test](../tests/ServiceBusLite.UI.Tests/EntitySettingsTests.cs)
+suspends a populated queue, checks the SDK error, resumes receives and settles
+the original message. Run `dotnet test tests/ServiceBusLite.UI.Tests -c Release
+--filter FullyQualifiedName~Suspend_and_resume` after [Chromium setup](../tests/ServiceBusLite.UI.Tests/README.md).
 
 ### MassTransit local-only overrides
 
@@ -185,9 +229,3 @@ AMQP frames and encoded queue or topic deliveries are limited to 256 KiB each. T
 For in-flight assembly, the listener assigns AMQPNetLite's supported `ConnectionListener.BufferManager` to a bounded `IBufferManager`. AMQPNetLite reads each frame through that manager and grows a fragmented delivery through `RefCountedByteBuffer.DuplicateBuffer`, which also requests buffers from the same manager. Any single buffer request over 1 MiB is rejected before allocation with an `amqp:link:message-size-exceeded` error. That conservative cap covers a first-frame prefix up to the 256 KiB frame limit plus a 256 KiB payload, doubled for buffer growth. It is not an exact 256 KiB cutoff for incomplete deliveries: an oversized incomplete transfer can grow to roughly 1 MiB before rejection, and a growth copy can briefly hold the old and new buffers together. The cap applies to each AMQPNetLite buffer request, not to the aggregate memory of concurrent deliveries, links or connections. Completed deliveries still have their separate 256 KiB encoded-message check before storage. Assembly errors use a fixed description and never include payload or credentials. Use the development listener with trusted clients.
 
 SQLite writes that encounter lock contention return a transient `ServiceBusy` error. Other storage failures return a generic error without disclosing database details. In SQLite mode, a publish is acknowledged only after its transaction commits.
-
-## Known deviations (planned)
-
-- No fixed quota ceilings (see [scope.md](scope.md))
-- Durable persistence across restarts via SQLite
-- Unsupported advanced features return explicit, documented Service Bus errors rather than silent success

@@ -7,18 +7,27 @@ order of work. See [SDK compatibility](compatibility.md) for verified support.
 The [implementation plan](implementation-plan.md) splits the work into parallel
 pull requests and defines the checks required before merging.
 
+## Verified regressions
+
+The [JavaScript administration and .NET pagination fixes](https://github.com/tombiddulph/servicebus-lite/pull/195)
+and [entity status changes](https://github.com/tombiddulph/servicebus-lite/pull/198)
+passed [SDK CI](https://github.com/tombiddulph/servicebus-lite/actions/runs/51037779192).
+The conformance suite now exercises [55 queues and 20 simultaneous connections](../tests/ServiceBusLite.Conformance/TopologyScaleTests.cs)
+and [concurrent settlement in memory and SQLite](../tests/ServiceBusLite.Conformance/SettlementLoadTests.cs).
+See the [compatibility matrix](compatibility.md#sdks) for messaging and
+administration results by client.
+
 ## Next priorities
 
 | Priority | Workstream | Outcome |
 |---|---|---|
-| P0 | [Administration and reliability #173](https://github.com/tombiddulph/servicebus-lite/issues/173) | Fix [JavaScript administration responses](https://github.com/tombiddulph/servicebus-lite/issues/175), [.NET pagination at exactly 100 queues](https://github.com/tombiddulph/servicebus-lite/issues/176) and [entity status changes](https://github.com/tombiddulph/servicebus-lite/issues/177). Test large topologies, concurrent connections and dead-letter settlement. Measure startup and memory and bound in-flight AMQP deliveries. |
+| P0 | [Administration and reliability #173](https://github.com/tombiddulph/servicebus-lite/issues/173) | Maintain SDK regression coverage. Measure [startup and memory](https://github.com/tombiddulph/servicebus-lite/issues/180) and bound [in-flight AMQP deliveries](https://github.com/tombiddulph/servicebus-lite/issues/70). |
 | P1 | [Frameworks and isolated tests #172](https://github.com/tombiddulph/servicebus-lite/issues/172) | Exercise MassTransit, Azure Functions, Java and Go against real local brokers. Provide Testcontainers fixtures, safe reset for test-owned brokers and native ARM64 verification. |
 | P1 | [Azure behaviour #174](https://github.com/tombiddulph/servicebus-lite/issues/174) | Compare lifecycle behaviour using opt-in reference runs. Prioritise [sessions](https://github.com/tombiddulph/servicebus-lite/issues/15) and [duplicate detection](https://github.com/tombiddulph/servicebus-lite/issues/17). |
-| P2 | [Diagnostics, migration and releases #171](https://github.com/tombiddulph/servicebus-lite/issues/171) | Add redacted operation logs, expand the compatibility matrix and write migration guidance. Rehearse release automation and publish approved artifacts with versioned release notes. |
+| P2 | [Diagnostics, migration and releases #171](https://github.com/tombiddulph/servicebus-lite/issues/171) | Maintain [operation logs and Prometheus](telemetry.md), the compatibility matrix and [migration guidance](migration.md). Repeat the [private rehearsal](../tools/release/README.md) for release candidates. Publication requires separate approvals. |
 
 Framework probes, performance measurements, documentation and manual checks can
-proceed in parallel. Transactions, forwarding, TLS and SAS validation, and a
-Prometheus scrape endpoint remain separate stretch goals.
+proceed in parallel. See the [scope](scope.md) for post-MVP features.
 
 ## Explorer and release readiness
 

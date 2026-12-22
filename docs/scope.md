@@ -21,15 +21,21 @@ Target: match the **documented feature surface of the official Azure Service Bus
 | Ops | OpenTelemetry traces and metrics | Explicit opt-in; OTLP export; no payload or credential tags |
 | Persistence | SQLite store + in-memory mode | Messages, entities and subscriptions survive restarts in SQLite mode |
 
+## Available local developer tools
+
+- [Explorer and diagnostics](management-ui.md) — offline inspection, send and settlement, entity editing, routing previews and opt-in history for one namespace.
+- [Aspire hosting](../src/ServiceBusLite.Aspire.Hosting/README.md) — local AppHost integration with separate AMQP and HTTP endpoints.
+
+See the [compatibility matrix](compatibility.md#sdks) for tested versions and the [roadmap](roadmap.md) for remaining verification.
+
 ## In scope — post-MVP (`stretch`)
 
-- [Local management UI, diagnostics and Aspire hosting](management-ui.md) for a single development namespace
 - Sessions (ordered, stateful message processing)
 - Transactions
 - Auto-forwarding / forwarding rules
 - Advanced prefetch tuning
 - TLS and real SAS token validation
-- Prometheus metrics endpoint
+- [Prometheus metrics endpoint](telemetry.md) — available as a separate opt-in from OTLP.
 
 ## Explicit non-goals
 

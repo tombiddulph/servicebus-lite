@@ -66,6 +66,39 @@ public sealed class EntitySettingsTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public Task Suspend_and_resume_receives_without_losing_a_waiting_delivery() =>
+        BrowserBroker.RunAsync(output, sqlite: true, async broker =>
+        {
+            var page = broker.Page;
+            var panel = await OpenAsync(page);
+            var admin = Admin(page);
+            await using var sender = broker.Client.CreateSender("orders");
+            await sender.SendMessageAsync(new ServiceBusMessage("before suspension"));
+            await Link(page, "orders").PressAsync("Enter");
+            await ManageAsync(page);
+
+            async Task ChangeStatus(EntityStatus status)
+            {
+                await Button(panel, "Edit settings").ClickAsync();
+                await panel.GetByRole(AriaRole.Combobox, new() { Name = "Status" }).SelectOptionAsync(status.ToString());
+                await Button(panel, "Save changes").ClickAsync();
+                await Expect(panel).ToContainTextAsync($"Status: {status}");
+                Assert.Equal(status, (await admin.GetQueueAsync("orders")).Value.Status);
+            }
+
+            await ChangeStatus(EntityStatus.ReceiveDisabled);
+            await using var receiver = broker.Client.CreateReceiver("orders");
+            var failure = await Assert.ThrowsAsync<ServiceBusException>(() =>
+                receiver.ReceiveMessageAsync(TimeSpan.FromSeconds(5)));
+            Assert.Equal(ServiceBusFailureReason.MessagingEntityDisabled, failure.Reason);
+            await ChangeStatus(EntityStatus.Active);
+            var received = await receiver.ReceiveMessageAsync(TimeSpan.FromSeconds(5));
+            Assert.NotNull(received);
+            Assert.Equal("before suspension", received.Body.ToString());
+            await receiver.CompleteMessageAsync(received);
+        });
+
+    [Fact]
     public Task Edit_seeded_queue_by_keyboard_and_review_an_sdk_conflict() =>
         BrowserBroker.RunAsync(output, sqlite: true, async broker =>
         {
