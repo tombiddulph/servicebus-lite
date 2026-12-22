@@ -57,6 +57,7 @@ public sealed partial class AmqpHost
                 {
                     var pending = Take(confirmation, redrive: false);
                     var queue = reader.Resolve(pending.Entity, pending.Scope);
+                    RequireReceive(queue);
                     var result = Commit(() => queue.RemoveAvailable(pending.Plan, cancellationToken));
                     return new RemovalOutcome(result.Removed, result.Skipped, result.Stale);
                 });

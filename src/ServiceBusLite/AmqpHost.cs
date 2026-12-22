@@ -39,7 +39,7 @@ public sealed partial class AmqpHost : IDisposable
         _store = store;
         _sqlOptions = store?.SqlOptions ?? sqlOptions ?? new SqlOptions();
         _queueSync = store?.QueueSync ?? new object();
-        _host.AddressResolver = (_, attach) => ResolveQueueAddress(attach, attach.Role);
+        _host.AddressResolver = (_, attach) => ResolveAttach(attach);
         _messageStore = store?.DatabasePath is { } path ? new Broker.SqliteQueueStore(path) : null;
         if (store is null)
         {
@@ -99,7 +99,7 @@ public sealed partial class AmqpHost : IDisposable
             subscriptions.Add(sub.Name, queue);
         }
 
-        var scheduled = CreateQueue($"{topic.Name}/$scheduled", options: null, topicName: topic.Name);
+        var scheduled = CreateQueue($"{topic.Name}/$scheduled", new() { Status = topic.Properties.Status }, topicName: topic.Name);
         var publisher = new TopicEndpoint(topic, subscriptions, _queueSync, scheduled, _sqlOptions);
         var runtime = new TopicRuntime(topic, publisher, subscriptions, scheduled, configurationOwned);
         var address = "/" + topic.Name.ToUpperInvariant();
@@ -156,9 +156,10 @@ public sealed partial class AmqpHost : IDisposable
             throw;
         }
 
+        existing.Scheduled.UpdateOptions(new() { Status = topic.Configuration.Properties.Status });
         foreach (var subscription in topic.Configuration.Subscriptions)
             if (existing.Subscriptions.TryGetValue(subscription.Name, out var queue))
-                queue.UpdateOptions(GetSubscriptionQueueOptions(topic.Configuration, subscription));
+                _queues[queue.Name].UpdateOptions(GetSubscriptionQueueOptions(topic.Configuration, subscription));
         foreach (var removed in existing.Subscriptions.Where(pair => !subscriptions.ContainsKey(pair.Key)))
             DeleteSubscriptionQueue(removed.Value.Name);
         _topics[topic.Name] = existing with { Configuration = topic.Configuration, Subscriptions = subscriptions };
@@ -174,6 +175,7 @@ public sealed partial class AmqpHost : IDisposable
         return new Broker.QueueOptions
         {
             DefaultTimeToLive = ttl,
+            Status = subscription.Properties.Status,
             MaxDeliveryCount = subscription.Properties.MaxDeliveryCount ?? 10,
             LockDuration = subscription.Properties.LockDuration ?? TimeSpan.FromMinutes(1),
             DeadLetterOnExpiration = subscription.Properties.DeadLetteringOnMessageExpiration ?? false
@@ -269,6 +271,22 @@ public sealed partial class AmqpHost : IDisposable
         _host.UnregisterMessageSource(address + "/$DEADLETTERQUEUE");
         _host.UnregisterRequestProcessor(address + "/$MANAGEMENT");
         _host.UnregisterRequestProcessor(address + "/$DEADLETTERQUEUE/$MANAGEMENT");
+    }
+
+    private string? ResolveAttach(Attach attach)
+    {
+        var address = ResolveQueueAddress(attach, attach.Role);
+        if (attach.Role && address is not null)
+        {
+            const string dlq = "/$DEADLETTERQUEUE";
+            var path = address.EndsWith(dlq, StringComparison.Ordinal) ? address[1..^dlq.Length] : address[1..];
+            lock (_queueSync)
+            {
+                if (_queues.TryGetValue(path, out var endpoint) && !endpoint.Queue.CanReceive)
+                    throw new AmqpException(DisabledError());
+            }
+        }
+        return address;
     }
 
     internal static string? ResolveQueueAddress(Attach attach, bool clientIsReceiver)
@@ -461,6 +479,9 @@ public sealed partial class AmqpHost : IDisposable
             queue.History is { CaptureBodies: true }), ScheduledEnqueueTime(message)));
     }
 
+    internal static Error DisabledError() =>
+        new("com.microsoft:entity-disabled") { Description = "The messaging entity is disabled for this operation." };
+
     private sealed class QueueEndpoint(Broker.MessageQueue queue) : IMessageProcessor, IMessageSource
     {
         public Broker.MessageQueue Queue => queue;
@@ -470,7 +491,31 @@ public sealed partial class AmqpHost : IDisposable
 
         public int Credit => 100;
 
-        internal void UpdateOptions(Broker.QueueOptions options) => queue.UpdateOptions(options);
+        private readonly Dictionary<ListenerLink, int> _receivers = new();
+
+        internal void UpdateOptions(Broker.QueueOptions options)
+        {
+            queue.UpdateOptions(options);
+            if (!queue.CanReceive)
+            {
+                DetachIdleReceivers();
+                DeadLetters?.DetachIdleReceivers();
+            }
+        }
+
+        // Reject the next attach before the SDK issues credit. Keep links with
+        // outstanding locks alive so their owners can still settle them.
+        private void DetachIdleReceivers()
+        {
+            foreach (var link in _receivers.Where(pair => pair.Value == 0).Select(pair => pair.Key).ToArray())
+                link.Close(TimeSpan.Zero, DisabledError());
+        }
+
+        private void RemoveReceiver(IAmqpObject link, Error error)
+        {
+            lock (queue.SyncRoot)
+                _receivers.Remove((ListenerLink)link);
+        }
         internal bool DeleteEntity(Func<bool> commitDeletion) => queue.DeleteEntity(commitDeletion);
         internal void Dispose() => queue.Dispose();
 
@@ -494,7 +539,12 @@ public sealed partial class AmqpHost : IDisposable
                 var pending = new List<(Broker.MessageQueue, Broker.Message, DateTimeOffset?)>(messages.Count);
                 foreach (var message in messages)
                     PrepareQueueSend(message, queue, pending);
-                Broker.MessageQueue.EnqueueBatch(pending);
+                lock (queue.SyncRoot)
+                {
+                    if (!queue.CanSend)
+                        throw new AmqpException(DisabledError());
+                    Broker.MessageQueue.EnqueueBatch(pending);
+                }
             }
             catch (AmqpException ex)
             {
@@ -525,12 +575,12 @@ public sealed partial class AmqpHost : IDisposable
             var mode = link.SettleOnSend ? Broker.ReceiveMode.ReceiveAndDelete : Broker.ReceiveMode.PeekLock;
             try
             {
-                var received = Deleted ? null : queue.Receive(mode);
+                var received = TryReceive(link, mode);
                 if (received is null && !link.IsDraining)
                 {
                     await Task.Delay(25).ConfigureAwait(false);
-                    if (!Deleted && !link.IsClosed)
-                        received = queue.Receive(mode);
+                    if (!link.IsClosed)
+                        received = TryReceive(link, mode);
                 }
                 return received is null ? null! : Delivery(link, received);
             }
@@ -538,6 +588,26 @@ public sealed partial class AmqpHost : IDisposable
             {
                 return null!;
             }
+        }
+
+        private Broker.ReceivedMessage? TryReceive(ListenerLink link, Broker.ReceiveMode mode)
+        {
+            lock (queue.SyncRoot)
+            {
+                if (Deleted) return null;
+                if (queue.CanReceive)
+                {
+                    if (_receivers.TryAdd(link, 0))
+                        link.AddClosedCallback(RemoveReceiver);
+                    if (link.IsClosed) return null;
+                    var received = queue.Receive(mode);
+                    if (received?.LockToken is not null)
+                        _receivers[link]++;
+                    return received;
+                }
+            }
+            link.Close(TimeSpan.Zero, DisabledError());
+            return null;
         }
 
         private static ReceiveContext Delivery(ListenerLink link, Broker.ReceivedMessage received)
@@ -590,6 +660,16 @@ public sealed partial class AmqpHost : IDisposable
                 error = AmqpStorageError.Create(exception);
             }
             dispositionContext.Link.DisposeMessage(message, error is null ? new Accepted() : new Rejected { Error = error }, true);
+            lock (queue.SyncRoot)
+            {
+                var link = dispositionContext.Link;
+                if (_receivers.TryGetValue(link, out var pending) && pending > 0)
+                {
+                    _receivers[link] = pending - 1;
+                    if (pending == 1 && !queue.CanReceive)
+                        link.Close(TimeSpan.Zero, DisabledError());
+                }
+            }
             if (error is null)
                 operation?.Succeed();
         }

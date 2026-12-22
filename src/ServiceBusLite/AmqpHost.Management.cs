@@ -43,8 +43,8 @@ public sealed partial class AmqpHost
                 {
                     entities = host._topics.Values.Select(t => new EntitySummary(
                         new(EntityKind.Topic, t.Configuration.Name, t.Scheduled.InstanceId),
-                        t.ConfigurationOwned, !t.ConfigurationOwned, CanSend: true, CanReceive: false,
-                        new(t.Configuration.Properties.DefaultMessageTimeToLive)));
+                        t.ConfigurationOwned, !t.ConfigurationOwned, CanSend: t.Scheduled.CanSend, CanReceive: false,
+                        new(t.Configuration.Properties.DefaultMessageTimeToLive, Status: t.Configuration.Properties.Status.ToString())));
                 }
                 else
                 {
@@ -68,8 +68,9 @@ public sealed partial class AmqpHost
         {
             var options = queue.Options;
             var id = new EntityId(topic is null ? EntityKind.Queue : EntityKind.Subscription, name, queue.InstanceId, topic);
-            return new(id, owned, !owned, CanSend: topic is null, CanReceive: true,
-                new(options.DefaultTimeToLive, options.MaxDeliveryCount, options.LockDuration, options.DeadLetterOnExpiration));
+            return new(id, owned, !owned, CanSend: topic is null && queue.CanSend, CanReceive: queue.CanReceive,
+                new(options.DefaultTimeToLive, options.MaxDeliveryCount, options.LockDuration, options.DeadLetterOnExpiration,
+                    Status: options.Status.ToString()));
         }
 
         public Task<MessageCounts> GetCountsAsync(EntityId entity, CancellationToken cancellationToken) =>
@@ -133,6 +134,8 @@ public sealed partial class AmqpHost
         private List<(MessageQueue, Message, DateTimeOffset?)> Prepare(EntityId destination, Amqp.Message message)
         {
             var queue = Resolve(destination);
+            if (destination.Kind == EntityKind.Subscription || !queue.CanSend)
+                throw new ManagementException(ManagementError.InvalidRequest, "Sending is disabled for this entity.");
             var pending = new List<(MessageQueue, Message, DateTimeOffset?)>();
             try
             {
@@ -160,6 +163,8 @@ public sealed partial class AmqpHost
             var cancelled = WithBroker(cancellationToken, () =>
             {
                 var queue = Resolve(key.Entity);
+                if (!queue.CanSend)
+                    throw new ManagementException(ManagementError.InvalidRequest, "Scheduling is disabled for this entity.");
                 if (key.Entity.Kind == EntityKind.Queue)
                     return Commit(() => queue.CancelScheduled(key.SequenceNumber));
 
@@ -193,6 +198,12 @@ public sealed partial class AmqpHost
             {
                 throw new ManagementException(ManagementError.Uncertain, "Storage outcome unknown. Check the destination before retrying.");
             }
+        }
+
+        private static void RequireReceive(MessageQueue queue)
+        {
+            if (!queue.CanReceive)
+                throw new ManagementException(ManagementError.InvalidRequest, "Receiving is disabled for this entity.");
         }
 
         private MessageQueue Resolve(EntityId entity, Subqueue subqueue = Subqueue.Main)

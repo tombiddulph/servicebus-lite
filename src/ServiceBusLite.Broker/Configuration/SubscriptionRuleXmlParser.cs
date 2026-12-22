@@ -59,8 +59,8 @@ public static class SubscriptionRuleXmlParser
                         throw Unsupported(element);
                     break;
                 case "Status":
-                    if (!string.Equals(element.Value, "Active", StringComparison.OrdinalIgnoreCase))
-                        throw Unsupported(element);
+                    properties[element.Name.LocalName] =
+                        MessagingStatusParser.ParseSubscription(element.Value).ToString();
                     break;
                 case "UserMetadata":
                     if (element.Value.Length != 0)

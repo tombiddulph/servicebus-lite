@@ -106,6 +106,8 @@ public sealed class ReceivedMessage
 /// <summary>Knobs for a queue's delivery behaviour.</summary>
 public sealed class QueueOptions
 {
+    public Configuration.MessagingStatus Status { get; init; } = Configuration.MessagingStatus.Active;
+
     /// <summary>Queue TTL ceiling and fallback for messages without their own TTL; <c>null</c> means no expiry.</summary>
     public TimeSpan? DefaultTimeToLive { get; init; }
 
@@ -213,6 +215,14 @@ public sealed partial class MessageQueue : IDisposable
     internal string? TopicName { get; init; }
 
     public QueueOptions Options { get; private set; }
+
+    // Check permissions and perform the operation under the same lock as live settings
+    // updates. Dead-letter receivers follow the parent without copying stale options.
+    internal object SyncRoot => _sync;
+    internal bool CanReceive => (_parent ?? this).Options.Status is
+        Configuration.MessagingStatus.Active or Configuration.MessagingStatus.SendDisabled;
+    internal bool CanSend => !IsDeadLetterQueue && Options.Status is
+        Configuration.MessagingStatus.Active or Configuration.MessagingStatus.ReceiveDisabled;
 
     public void UpdateOptions(QueueOptions options)
     {

@@ -26,16 +26,24 @@ internal sealed class QueueManagement(MessageQueue queue, bool scheduleOnly = fa
             if (body is null)
                 throw new ArgumentException("Management request body must be an AMQP map.");
 
-            responseBody = operation switch
+            lock (queue.SyncRoot)
             {
-                "com.microsoft:peek-message" when !scheduleOnly => Peek(body, properties),
-                "com.microsoft:receive-by-sequence-number" when !scheduleOnly => ReceiveBySequenceNumber(body, properties),
-                "com.microsoft:schedule-message" when !queue.IsDeadLetterQueue => Schedule(body),
-                "com.microsoft:cancel-scheduled-message" when !queue.IsDeadLetterQueue => Cancel(body),
-                "com.microsoft:renew-lock" when !scheduleOnly => RenewLock(body, properties),
-                "com.microsoft:update-disposition" when !scheduleOnly => UpdateDisposition(body, properties),
-                _ => throw new ArgumentException("Unsupported management operation."),
-            };
+                // Existing locks can still be renewed or settled. A status change only
+                // prevents new work in the disabled direction.
+                responseBody = operation switch
+                {
+                    "com.microsoft:peek-message" when !scheduleOnly => Peek(body, properties),
+                    "com.microsoft:receive-by-sequence-number" when !scheduleOnly =>
+                        queue.CanReceive ? ReceiveBySequenceNumber(body, properties) : Disabled(properties),
+                    "com.microsoft:schedule-message" when !queue.IsDeadLetterQueue =>
+                        queue.CanSend ? Schedule(body) : Disabled(properties),
+                    "com.microsoft:cancel-scheduled-message" when !queue.IsDeadLetterQueue =>
+                        queue.CanSend ? Cancel(body) : Disabled(properties),
+                    "com.microsoft:renew-lock" when !scheduleOnly => RenewLock(body, properties),
+                    "com.microsoft:update-disposition" when !scheduleOnly => UpdateDisposition(body, properties),
+                    _ => throw new ArgumentException("Unsupported management operation."),
+                };
+            }
         }
         catch (ObjectDisposedException)
         {
@@ -63,6 +71,15 @@ internal sealed class QueueManagement(MessageQueue queue, bool scheduleOnly = fa
             ApplicationProperties = properties,
         };
         requestContext.Complete(response);
+    }
+
+    private static Map Disabled(ApplicationProperties response)
+    {
+        var error = AmqpHost.DisabledError();
+        response["statusCode"] = 400;
+        response["errorCondition"] = error.Condition;
+        response["statusDescription"] = error.Description;
+        return new Map();
     }
 
     private Map Peek(Map body, ApplicationProperties response)

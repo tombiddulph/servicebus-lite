@@ -428,6 +428,7 @@ public sealed partial class QueueMetadataStore : IDisposable
     public bool TryUpdate(QueueMetadata queue)
     {
         lock (_gate)
+        lock (QueueSync)
         {
             using var command = _connection.CreateCommand();
             command.CommandText = """
@@ -509,6 +510,8 @@ public sealed partial class QueueMetadataStore : IDisposable
     {
         var elements = new List<XElement>();
         AddDuration(elements, "LockDuration", properties.LockDuration);
+        if (properties.Status != MessagingStatus.Active)
+            elements.Add(new XElement(ServiceBusNamespace + "Status", properties.Status));
         AddBoolean(elements, "RequiresDuplicateDetection", properties.RequiresDuplicateDetection);
         AddBoolean(elements, "RequiresSession", properties.RequiresSession);
         AddDuration(elements, "DefaultMessageTimeToLive", properties.DefaultMessageTimeToLive);

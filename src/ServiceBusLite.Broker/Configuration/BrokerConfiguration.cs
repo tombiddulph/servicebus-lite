@@ -21,14 +21,16 @@ public sealed record QueueProperties(
     bool? RequiresDuplicateDetection,
     bool? RequiresSession,
     string? ForwardDeadLetteredMessagesTo,
-    string? ForwardTo);
+    string? ForwardTo,
+    MessagingStatus Status = MessagingStatus.Active);
 
 public sealed record TopicConfiguration(string Name, TopicProperties Properties, IReadOnlyList<SubscriptionConfiguration> Subscriptions);
 
 public sealed record TopicProperties(
     TimeSpan? DefaultMessageTimeToLive,
     TimeSpan? DuplicateDetectionHistoryTimeWindow,
-    bool? RequiresDuplicateDetection);
+    bool? RequiresDuplicateDetection,
+    MessagingStatus Status = MessagingStatus.Active);
 
 public sealed record SubscriptionConfiguration(
     string Name,
@@ -43,7 +45,8 @@ public sealed record SubscriptionProperties(
     int? MaxDeliveryCount,
     bool? RequiresSession,
     string? ForwardDeadLetteredMessagesTo,
-    string? ForwardTo);
+    string? ForwardTo,
+    MessagingStatus Status = MessagingStatus.Active);
 
 public sealed record RuleConfiguration(string Name, RuleFilter Filter, string? ActionExpression);
 

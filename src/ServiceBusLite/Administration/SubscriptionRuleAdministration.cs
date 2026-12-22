@@ -256,7 +256,8 @@ internal static class SubscriptionRuleAdministration
             Duration("DefaultMessageTimeToLive", properties.DefaultMessageTimeToLive),
             Boolean("DeadLetteringOnMessageExpiration", properties.DeadLetteringOnMessageExpiration),
             Integer("MaxDeliveryCount", properties.MaxDeliveryCount),
-            Boolean("RequiresSession", properties.RequiresSession));
+            Boolean("RequiresSession", properties.RequiresSession),
+            new XElement(ServiceBus + "Status", properties.Status));
         if (properties.ForwardTo is not null)
             description.Add(new XElement(ServiceBus + "ForwardTo", properties.ForwardTo));
         if (properties.ForwardDeadLetteredMessagesTo is not null)

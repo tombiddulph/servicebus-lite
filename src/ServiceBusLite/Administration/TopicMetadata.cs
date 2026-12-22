@@ -43,7 +43,8 @@ internal static class TopicMetadataOptionsMapper
         var properties = new TopicProperties(
             Duration(description, "DefaultMessageTimeToLive"),
             Duration(description, "DuplicateDetectionHistoryTimeWindow"),
-            Boolean(description, "RequiresDuplicateDetection"));
+            Boolean(description, "RequiresDuplicateDetection"),
+            Status(description));
         if (properties.DefaultMessageTimeToLive is { } ttl && ttl <= TimeSpan.Zero ||
             properties.DuplicateDetectionHistoryTimeWindow is { } window && window <= TimeSpan.Zero)
             throw new FormatException("Topic durations must be positive.");
@@ -66,6 +67,7 @@ internal static class TopicMetadataOptionsMapper
             elements.Add(new XElement(ServiceBusNamespace + "RequiresDuplicateDetection", XmlConvert.ToString(duplicateDetection)));
         if (properties.DuplicateDetectionHistoryTimeWindow is { } window)
             elements.Add(new XElement(ServiceBusNamespace + "DuplicateDetectionHistoryTimeWindow", XmlConvert.ToString(window)));
+        elements.Add(new XElement(ServiceBusNamespace + "Status", properties.Status));
         return new XElement(ServiceBusNamespace + "TopicDescription", elements).ToString(SaveOptions.DisableFormatting);
     }
 
@@ -78,4 +80,9 @@ internal static class TopicMetadataOptionsMapper
         root.Element(ServiceBusNamespace + name) is { } element
             ? XmlConvert.ToBoolean(element.Value)
             : null;
+
+    private static MessagingStatus Status(XElement root) =>
+        root.Element(ServiceBusNamespace + "Status") is { } element
+            ? MessagingStatusParser.ParseTopic(element.Value)
+            : MessagingStatus.Active;
 }

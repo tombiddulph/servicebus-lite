@@ -17,10 +17,16 @@ public partial class EntitySettingsPanel
     private List<string> children = [];
     private ElementReference panel;
     private bool busy, focus, conflict, deadLetter, showTable;
-    private string name = "", ttl = "", duration = "", deliveries = "";
+    private string name = "", ttl = "", duration = "", deliveries = "", entityStatus = "Active";
     private string? error, status;
 
     private bool ViewOnly => mode == Mode.Edit && snapshot!.ConfigurationOwned;
+    private string[] Statuses => kind switch
+    {
+        EntityKind.Queue => ["Active", "Disabled", "SendDisabled", "ReceiveDisabled"],
+        EntityKind.Topic => ["Active", "Disabled", "SendDisabled"],
+        _ => ["Active", "Disabled", "ReceiveDisabled"]
+    };
     private string KindName => kind.ToString().ToLowerInvariant();
     private string? ContextName => mode == Mode.Create
         ? parent is null ? null : $"in {parent.Target.Name}"
@@ -80,6 +86,7 @@ public partial class EntitySettingsPanel
             duration = Seconds(settings?.LockDuration);
             deliveries = settings?.MaxDeliveryCount?.ToString(CultureInfo.InvariantCulture) ?? "";
             deadLetter = settings?.DeadLetterOnExpiration == true;
+            entityStatus = settings?.Status ?? "Active";
         }
         catch (ManagementException ex)
         {
@@ -128,11 +135,13 @@ public partial class EntitySettingsPanel
                 }
                 maximum = count;
             }
-            var settings = new EntitySettings(lifetime, maximum, lease, kind == EntityKind.Topic ? null : deadLetter);
+            var settings = new EntitySettings(lifetime, maximum, lease,
+                kind == EntityKind.Topic ? null : deadLetter, entityStatus);
             var result = mode == Mode.Edit
                 ? await Manager.UpdateAsync(new(snapshot!.Target, snapshot.Version, settings), default)
                 : await Manager.CreateAsync(new(new(kind, name, parent?.Target.Name), settings, parent?.Version), default);
             var verb = mode == Mode.Edit ? "Updated" : "Created";
+            snapshot = result;
             Close();
             status = $"{verb} {result.Target.Kind.ToString().ToLowerInvariant()} {result.Target.Name}.";
             await Changed.InvokeAsync();

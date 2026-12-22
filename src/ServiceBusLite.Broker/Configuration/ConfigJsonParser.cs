@@ -78,7 +78,7 @@ public static class ConfigJsonParser
         Only(properties, $"{path}.Properties",
             "DeadLetteringOnMessageExpiration", "DefaultMessageTimeToLive", "DuplicateDetectionHistoryTimeWindow",
             "ForwardDeadLetteredMessagesTo", "ForwardTo", "LockDuration", "MaxDeliveryCount",
-            "RequiresDuplicateDetection", "RequiresSession");
+            "RequiresDuplicateDetection", "RequiresSession", "Status");
 
         var result = new QueueProperties(
             OptionalBoolean(properties, "DeadLetteringOnMessageExpiration", $"{path}.Properties"),
@@ -89,7 +89,8 @@ public static class ConfigJsonParser
             OptionalBoolean(properties, "RequiresDuplicateDetection", $"{path}.Properties"),
             OptionalBoolean(properties, "RequiresSession", $"{path}.Properties"),
             OptionalString(properties, "ForwardDeadLetteredMessagesTo", $"{path}.Properties"),
-            OptionalString(properties, "ForwardTo", $"{path}.Properties"));
+            OptionalString(properties, "ForwardTo", $"{path}.Properties"),
+            OptionalStatus(properties, "Status", $"{path}.Properties", MessagingStatusParser.ParseQueue));
 
         RejectEnabled(result.RequiresDuplicateDetection, $"{path}.Properties.RequiresDuplicateDetection");
         RejectEnabled(result.RequiresSession, $"{path}.Properties.RequiresSession");
@@ -104,11 +105,13 @@ public static class ConfigJsonParser
         Only(obj, path, "Name", "Properties", "Subscriptions");
         var name = RequiredString(obj, "Name", path);
         var properties = OptionalObject(obj, "Properties", path);
-        Only(properties, $"{path}.Properties", "DefaultMessageTimeToLive", "DuplicateDetectionHistoryTimeWindow", "RequiresDuplicateDetection");
+        Only(properties, $"{path}.Properties",
+            "DefaultMessageTimeToLive", "DuplicateDetectionHistoryTimeWindow", "RequiresDuplicateDetection", "Status");
         var topicProperties = new TopicProperties(
             OptionalDuration(properties, "DefaultMessageTimeToLive", $"{path}.Properties", mustBePositive: true),
             OptionalDuration(properties, "DuplicateDetectionHistoryTimeWindow", $"{path}.Properties"),
-            OptionalBoolean(properties, "RequiresDuplicateDetection", $"{path}.Properties"));
+            OptionalBoolean(properties, "RequiresDuplicateDetection", $"{path}.Properties"),
+            OptionalStatus(properties, "Status", $"{path}.Properties", MessagingStatusParser.ParseTopic));
         RejectEnabled(topicProperties.RequiresDuplicateDetection, $"{path}.Properties.RequiresDuplicateDetection");
 
         var subscriptions = ReadArray(obj, "Subscriptions", path, (subscription, subscriptionPath) =>
@@ -131,7 +134,7 @@ public static class ConfigJsonParser
         var properties = OptionalObject(obj, "Properties", path);
         Only(properties, $"{path}.Properties",
             "DeadLetteringOnMessageExpiration", "DefaultMessageTimeToLive", "ForwardDeadLetteredMessagesTo",
-            "ForwardTo", "LockDuration", "MaxDeliveryCount", "RequiresSession");
+            "ForwardTo", "LockDuration", "MaxDeliveryCount", "RequiresSession", "Status");
         var subscriptionProperties = new SubscriptionProperties(
             OptionalBoolean(properties, "DeadLetteringOnMessageExpiration", $"{path}.Properties"),
             OptionalDuration(properties, "DefaultMessageTimeToLive", $"{path}.Properties", mustBePositive: true),
@@ -139,7 +142,8 @@ public static class ConfigJsonParser
             OptionalInteger(properties, "MaxDeliveryCount", $"{path}.Properties"),
             OptionalBoolean(properties, "RequiresSession", $"{path}.Properties"),
             OptionalString(properties, "ForwardDeadLetteredMessagesTo", $"{path}.Properties"),
-            OptionalString(properties, "ForwardTo", $"{path}.Properties"));
+            OptionalString(properties, "ForwardTo", $"{path}.Properties"),
+            OptionalStatus(properties, "Status", $"{path}.Properties", MessagingStatusParser.ParseSubscription));
         RejectEnabled(subscriptionProperties.RequiresSession, $"{path}.Properties.RequiresSession");
         RejectForwarding(subscriptionProperties.ForwardDeadLetteredMessagesTo, $"{path}.Properties.ForwardDeadLetteredMessagesTo");
         RejectForwarding(subscriptionProperties.ForwardTo, $"{path}.Properties.ForwardTo");
@@ -333,6 +337,21 @@ public static class ConfigJsonParser
         catch (Exception exception) when ((exception is FormatException or OverflowException) && exception is not ConfigurationParseException)
         {
             throw new ConfigurationParseException($"must be an ISO-8601 duration, got '{value}'", $"{path}.{name}", exception);
+        }
+    }
+
+    private static MessagingStatus OptionalStatus(JsonElement obj, string name, string path, Func<string?, MessagingStatus> parse)
+    {
+        if (!TryGet(obj, name, out var element))
+            return MessagingStatus.Active;
+        var value = String(element, $"{path}.{name}");
+        try
+        {
+            return parse(value);
+        }
+        catch (FormatException exception)
+        {
+            throw Error($"{path}.{name}", exception.Message);
         }
     }
 

@@ -93,6 +93,7 @@ public sealed partial class AmqpHost
                         var (message, handle) = reader.WithBroker<(ReceivedMessage?, Guid?)>(cancellationToken, () =>
                         {
                             var queue = Target(request.Entity, request.Subqueue, mode == ReceiveMode.PeekLock ? 1 : 0);
+                            RequireReceive(queue);
                             if (items.Count == 0 && waitMs > 0 && timer.ElapsedMilliseconds >= waitMs)
                                 return default;
                             var received = Commit(() => queue.Receive(mode));
@@ -131,6 +132,7 @@ public sealed partial class AmqpHost
                 var batch = reader.WithBroker(cancellationToken, () =>
                 {
                     var queue = Target(request.Entity, request.Subqueue, mode == ReceiveMode.PeekLock ? sequences.Length : 0);
+                    RequireReceive(queue);
                     var messages = Commit(() => queue.RetrieveDeferred(sequences, mode));
                     if (messages.Count == 0)
                         throw new ManagementException(ManagementError.NotFound, "Deferred batch is unavailable.");

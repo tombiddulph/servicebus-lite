@@ -14,6 +14,7 @@
             @if (snapshot is { Target: var target })
             {
                 <strong>@ContextName</strong>
+                <span>Status: @(snapshot.Settings.Status ?? "Active")</span>
                 @if (target.Kind == EntityKind.Topic && !snapshot.ConfigurationOwned)
                 {
                     <button @onclick="() => OpenAsync(Mode.Create, EntityKind.Subscription)">Create subscription</button>
@@ -101,6 +102,14 @@
                         <label>@kind name<input maxlength="@(kind == EntityKind.Subscription ? 50 : 260)" required @bind="name" /></label>
                     }
                     <label>Default TTL (seconds)<input inputmode="decimal" maxlength="24" @bind="ttl" /></label>
+                    <label>Status
+                        <select @bind="entityStatus">
+                            @foreach (var value in Statuses)
+                            {
+                                <option value="@value">@value</option>
+                            }
+                        </select>
+                    </label>
                     @if (kind != EntityKind.Topic)
                     {
                         <label>Lock duration (seconds)<input inputmode="decimal" maxlength="24" @bind="duration" /></label>

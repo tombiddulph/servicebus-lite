@@ -15,7 +15,7 @@ internal sealed partial class ConfigurationPreview(QueueMetadataStore store) : I
     {
         WriteIndented = true,
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
-        Converters = { new DurationConverter() }
+        Converters = { new DurationConverter(), new JsonStringEnumConverter<MessagingStatus>() }
     };
 
     private sealed class DurationConverter : JsonConverter<TimeSpan>
@@ -84,7 +84,7 @@ internal sealed partial class ConfigurationPreview(QueueMetadataStore store) : I
                 Field("DuplicateDetectionHistoryTimeWindow") is { } window ? XmlConvert.ToTimeSpan(window.Value) : null,
                 Field("LockDuration") is null ? null : options.LockDuration,
                 Field("MaxDeliveryCount") is null ? null : options.MaxDeliveryCount,
-                (bool?)Field("RequiresDuplicateDetection"), (bool?)Field("RequiresSession"), null, null));
+                (bool?)Field("RequiresDuplicateDetection"), (bool?)Field("RequiresSession"), null, null, options.Status));
         }
         catch (Exception ex) when (ex is XmlException or FormatException or OverflowException)
         {

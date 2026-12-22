@@ -14,6 +14,35 @@ namespace ServiceBusLite.Conformance;
 public sealed class ManagementReceiverTests
 {
     [Fact]
+    public async Task Suspension_blocks_new_work_but_keeps_inspection_and_outstanding_locks()
+    {
+        using var store = new QueueMetadataStore();
+        using var host = new AmqpHost(FreePort(), store);
+        host.Start();
+        var manager = new EntityManager(store);
+        var created = await manager.CreateAsync(new(new(EntityKind.Queue, "orders")), default);
+        var reader = host.CreateManagementReader();
+        var queue = await Queue(reader);
+        using var session = Session(reader);
+        var sender = (IMessageSender)reader;
+        await sender.SendAsync(new(queue, "first"u8.ToArray()), default);
+        await sender.SendAsync(new(queue, "second"u8.ToArray()), default);
+        var held = Assert.Single((await session.ReceiveAsync(new(queue), default)).Items);
+        var disabled = await manager.UpdateAsync(new(created.Target, created.Version, new(null, Status: "Disabled")), default);
+        var summary = Assert.Single((await reader.ListEntitiesAsync(new(EntityKind.Queue), default)).Items);
+        Assert.False(summary.CanSend);
+        Assert.False(summary.CanReceive);
+        Assert.Equal("Disabled", summary.Settings?.Status);
+        Assert.Equal(1, (await reader.GetCountsAsync(queue, default)).Active);
+        await Assert.ThrowsAsync<ManagementException>(() => sender.SendAsync(new(queue, "blocked"u8.ToArray()), default));
+        await Assert.ThrowsAsync<ManagementException>(() => session.ReceiveAsync(new(queue), default));
+        await Assert.ThrowsAsync<ManagementException>(() => session.ReceiveAsync(new(queue, Subqueue.DeadLetter), default));
+        Assert.Equal(Succeeded, (await One(session, new(queue, [held.Handle!.Value], Complete))).Outcome);
+        await manager.UpdateAsync(new(created.Target, disabled.Version, new(null, Status: "Active")), default);
+        Assert.Single((await session.ReceiveAsync(new(queue), default)).Items);
+    }
+
+    [Fact]
     public async Task SDK_locks_are_not_handles_and_abandon_returns_the_exact_message_to_the_SDK()
     {
         var port = FreePort();

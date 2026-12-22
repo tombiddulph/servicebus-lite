@@ -37,7 +37,7 @@ would let the SDK report success while existing AMQP links still deliver message
    links, locks, scheduled messages, read-only configuration and SQLite reopen.
    Retain tests for lock-duration and delivery-count edits in both stores.
 
-### Status contract for #177 (proposed)
+### Status contract for #177
 
 The [Azure suspension rules](https://learn.microsoft.com/azure/service-bus-messaging/entity-suspend)
 give the following acceptance cases. `Active` restores normal operations in each row.
@@ -51,12 +51,9 @@ Reject system-only states and directions that do not apply to the entity.
 | Subscription | `Disabled` / `ReceiveDisabled` | Reject receives; allow topic publishing and sibling deliveries. |
 
 Exercise rejected operations with retries off on both existing and new links.
-Assert a typed SDK error, since an empty receive would mask suspension. Check
-the local management paths too. Record local decisions on in-flight settlement,
-scheduled activation and lock expiry separately from the documented matrix.
-Reopen SQLite while disabled and verify reactivation still exposes the original
-sequence number. Until enforcement lands, updating a subscription to `Disabled`
-returns HTTP 400.
+Check the typed SDK error and local management paths. Reopen SQLite while
+disabled and verify reactivation still exposes the original sequence number.
+See [local suspension behaviour](compatibility.md#entity-suspension).
 
 ## Independent P0 work
 

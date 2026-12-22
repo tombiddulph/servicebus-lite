@@ -62,6 +62,28 @@ using the configured administration endpoint for requests from containers.
 Sparse descriptions include SDK defaults in responses. The 1024 MiB size field
 is compatibility metadata; the broker does not enforce a queue size quota.
 
+### Entity suspension
+
+Set `Status` in `Config.json` entity properties, use the SDK administration
+client, or edit an entity in Explorer. Configured topics and their subscriptions
+remain read-only. [Azure's suspension rules](https://learn.microsoft.com/azure/service-bus-messaging/entity-suspend)
+define which operations each state disables:
+
+| Entity | Allowed states besides `Active` | Effect |
+|---|---|---|
+| Queue | `SendDisabled`, `ReceiveDisabled`, `Disabled` | Block sends, receives, or both respectively. |
+| Topic | `SendDisabled`, `Disabled` | Block new publications. Existing subscriptions can still drain. |
+| Subscription | `ReceiveDisabled`, `Disabled` | Block receives. Matching publications still accumulate, and siblings keep working. |
+
+Local behaviour: blocked SDK sends and receiver attaches return
+`MessagingEntityDisabled`. A receive already waiting as the link detaches may
+finish empty. Messages already prefetched are on the client. Complete or renew
+existing locks before requesting another delivery. Peek and inspection remain
+available. Receive restrictions include the DLQ, deferred retrieval and local
+removal. Send restrictions include scheduling and cancellation. Earlier schedules,
+TTL and lock expiry continue to run. Set `Active` to resume without replacing the
+entity. SQLite retains the status of dynamic entities across restarts.
+
 ### Opt-in .NET reference queue smoke test
 
 This test is skipped unless all three environment variables are set. Use only a queue you are authorized to use that is empty and dedicated exclusively to this test; do not point it at a production or shared queue. The test peeks before sending and refuses a non-empty queue without settling anything. If a message appears during the test that does not have this run's unique tag, the test fails without settling the messages it received. A concurrent producer can still race the initial empty check, so keep the queue exclusive for the entire run. No namespace or entity is created or deleted.

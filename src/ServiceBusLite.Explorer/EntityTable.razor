@@ -51,7 +51,7 @@
             <table aria-label="Entity counts">
                 <thead>
                     <tr>
-                        <th>Name</th><th>Settings</th><th>Scheduled</th>
+                        <th>Name</th><th>Settings</th><th>Status</th><th>Scheduled</th>
                         @if (kind != EntityKind.Topic)
                         {
                             <th>Active</th><th>Locked</th><th>Deferred</th><th>Dead-letter</th>
@@ -64,6 +64,7 @@
                         <tr @key="entity.Id">
                             <th scope="row"><a href="@EntityList.Link(entity.Id, Topic)" aria-label="Open @entity.Id.Name">@entity.Id.Name</a></th>
                             <td>@(entity.CanEdit ? "Editable" : "Read-only")</td>
+                            <td>@(entity.Settings?.Status ?? "Active")</td>
                             @if (counts is null)
                             {
                                 <td colspan="@(kind == EntityKind.Topic ? 1 : 5)">Unknown</td>

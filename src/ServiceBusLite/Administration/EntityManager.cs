@@ -74,30 +74,34 @@ internal sealed class EntityManager(QueueMetadataStore store) : IEntityManager
             var queue = store.Get(target.Name) ?? throw Missing();
             var options = QueueMetadataOptionsMapper.Parse(queue.DescriptionXml);
             return new(new(EntityKind.Queue, queue.Name),
-                new(options.DefaultTimeToLive, options.MaxDeliveryCount, options.LockDuration, options.DeadLetterOnExpiration),
+                new(options.DefaultTimeToLive, options.MaxDeliveryCount, options.LockDuration, options.DeadLetterOnExpiration,
+                    options.Status.ToString()),
                 false, store.VersionOf(queue.Name));
         }
 
         var topic = store.GetTopic(target.Topic ?? target.Name) ?? throw Missing();
         if (target.Kind == EntityKind.Topic)
-            return new(new(EntityKind.Topic, topic.Name), new(topic.Configuration.Properties.DefaultMessageTimeToLive),
+            return new(new(EntityKind.Topic, topic.Name),
+                new(topic.Configuration.Properties.DefaultMessageTimeToLive,
+                    Status: topic.Configuration.Properties.Status.ToString()),
                 topic.IsConfigurationOwned, store.VersionOf(topic.Name));
 
         var subscription = FindSubscription(topic, target.Name);
         var properties = subscription.Properties;
         return new(new(EntityKind.Subscription, subscription.Name, topic.Name),
             new(properties.DefaultMessageTimeToLive, properties.MaxDeliveryCount, properties.LockDuration,
-                properties.DeadLetteringOnMessageExpiration),
+                properties.DeadLetteringOnMessageExpiration, properties.Status.ToString()),
             topic.IsConfigurationOwned, store.VersionOf(topic.Name, subscription.Name));
     }
 
     private EntitySnapshot Save(EntityTarget target, EntitySettings settings, bool create)
     {
         var name = target.Name;
+        var requestedStatus = ParseStatus(target.Kind, settings.Status);
         switch (target.Kind)
         {
             case EntityKind.Queue:
-                var xml = Patch("QueueDescription", create ? null : store.Get(name)!.DescriptionXml, settings);
+                var xml = Patch("QueueDescription", create ? null : store.Get(name)!.DescriptionXml, settings, requestedStatus);
                 QueueMetadataOptionsMapper.Parse(xml);
                 var queue = new QueueMetadata(name, xml.ToString(SaveOptions.DisableFormatting));
                 if (!(create ? store.TryAdd(queue) : store.TryUpdate(queue)))
@@ -106,9 +110,9 @@ internal sealed class EntityManager(QueueMetadataStore store) : IEntityManager
             case EntityKind.Topic:
                 if (settings.MaxDeliveryCount.HasValue || settings.LockDuration.HasValue ||
                     settings.DeadLetterOnExpiration.HasValue)
-                    throw Invalid("Topics support only default time to live.");
+                    throw Invalid("Topics support only default time to live and status.");
                 var topic = TopicMetadataOptionsMapper.FromDescription(name,
-                    Patch("TopicDescription", create ? null : store.GetTopic(name)!.DescriptionXml, settings));
+                    Patch("TopicDescription", create ? null : store.GetTopic(name)!.DescriptionXml, settings, requestedStatus));
                 RequireSuccess(create ? store.TryAddTopic(topic) : store.TryUpdateTopic(topic));
                 break;
             case EntityKind.Subscription:
@@ -119,7 +123,8 @@ internal sealed class EntityManager(QueueMetadataStore store) : IEntityManager
                     settings.DefaultTimeToLive ?? previous?.DefaultMessageTimeToLive,
                     settings.LockDuration ?? previous?.LockDuration,
                     settings.MaxDeliveryCount ?? previous?.MaxDeliveryCount,
-                    previous?.RequiresSession, previous?.ForwardDeadLetteredMessagesTo, previous?.ForwardTo);
+                    previous?.RequiresSession, previous?.ForwardDeadLetteredMessagesTo, previous?.ForwardTo,
+                    requestedStatus ?? previous?.Status ?? MessagingStatus.Active);
                 // Materialize the default rule so SDK clients can list and remove it. Updates retain existing rules.
                 var subscription = new SubscriptionConfiguration(name, properties,
                     create ? [new(Broker.Routing.Rule.DefaultName, new SqlRuleFilter("1=1"), null)] : []);
@@ -131,7 +136,7 @@ internal sealed class EntityManager(QueueMetadataStore store) : IEntityManager
         return Snapshot(target);
     }
 
-    private static XElement Patch(string root, string? original, EntitySettings settings)
+    private static XElement Patch(string root, string? original, EntitySettings settings, MessagingStatus? requestedStatus)
     {
         var ns = QueueMetadataStore.ServiceBusNamespace;
         var xml = original is null ? new XElement(ns + root) : XElement.Parse(original, LoadOptions.PreserveWhitespace);
@@ -143,7 +148,25 @@ internal sealed class EntityManager(QueueMetadataStore store) : IEntityManager
             xml.SetElementValue(ns + "DeadLetteringOnMessageExpiration", XmlConvert.ToString(deadLetter));
         if (settings.MaxDeliveryCount is { } count)
             xml.SetElementValue(ns + "MaxDeliveryCount", count);
+        if (requestedStatus is { } status)
+            xml.SetElementValue(ns + "Status", status.ToString());
         return xml;
+    }
+
+    private static MessagingStatus? ParseStatus(EntityKind kind, string? text)
+    {
+        if (text is null)
+            return null;
+        var status = kind switch
+        {
+            EntityKind.Queue => MessagingStatusParser.ParseQueue(text),
+            EntityKind.Topic => MessagingStatusParser.ParseTopic(text),
+            EntityKind.Subscription => MessagingStatusParser.ParseSubscription(text),
+            _ => throw Invalid("Invalid entity target.")
+        };
+        if (!string.Equals(text, status.ToString(), StringComparison.Ordinal))
+            throw Invalid("Status names are case-sensitive: Active, Disabled, SendDisabled or ReceiveDisabled.");
+        return status;
     }
 
     private Task<T> Execute<T>(EntityTarget? target, CancellationToken cancellationToken, Func<EntityTarget, T> action)

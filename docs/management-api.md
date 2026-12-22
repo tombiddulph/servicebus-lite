@@ -128,7 +128,7 @@ For definitions use a metadata `target` (`kind`, `name`, plus `topic` for a subs
 | Route | Required fields |
 |---|---|
 | `POST /entities` | `target`, optional `settings`. Creating a subscription also requires the topic's `parentVersion`. |
-| `PUT /entity` | `target`, `version`, `settings` with changed fields only: `defaultTimeToLive`, and for queues or subscriptions `lockDuration`, `maxDeliveryCount`, `deadLetterOnExpiration`. |
+| `PUT /entity` | `target`, `version`, `settings` with changed fields only: `defaultTimeToLive`, case-sensitive [status](compatibility.md#entity-suspension) (`status`), and for queues or subscriptions `lockDuration`, `maxDeliveryCount`, `deadLetterOnExpiration`. |
 | `DELETE /entity` | `target`, `version`, `confirmation` equal to the stored name (204). Removes messages and child definitions. |
 | `POST /rules`, `PUT /rule` | Subscription `target`, `version`, `rule` with `name` and either `sqlFilter` with optional `sqlAction`, or `correlation` with system fields and typed `applicationProperties`. |
 | `DELETE /rule` | Subscription `target`, `version`, `name`, `confirmation` equal to the exact rule name. Removing the last explicit rule can leave no matches. |

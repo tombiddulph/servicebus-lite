@@ -107,7 +107,8 @@ public sealed class TopicEndpoint : IMessageProcessor
                     PrepareSend(message, prepared);
                 MessageQueue.EnqueueBatch(prepared);
             }
-            catch (AmqpException ex) when (ex.Error.Condition == AmqpHost.SizeExceeded)
+            catch (AmqpException ex) when (ex.Error.Condition == AmqpHost.SizeExceeded ||
+                ex.Error.Condition == "com.microsoft:entity-disabled")
             {
                 messageContext.Complete(ex.Error);
                 return;
@@ -152,6 +153,8 @@ public sealed class TopicEndpoint : IMessageProcessor
     internal void PrepareSend(AmqpMessage message, List<(MessageQueue Queue, BrokerMessage Message, DateTimeOffset? ScheduledFor)> prepared)
     {
         ArgumentNullException.ThrowIfNull(message);
+        if (_scheduled is { CanSend: false })
+            throw new AmqpException(AmqpHost.DisabledError());
         var encoded = AmqpHost.EncodeSend(message);
         var capture = _scheduled?.History is { CaptureBodies: true };
         if (_scheduled is not null && AmqpHost.ScheduledEnqueueTime(message) is { } due)

@@ -1,6 +1,7 @@
 using System.Xml;
 using System.Xml.Linq;
 using ServiceBusLite.Broker;
+using ServiceBusLite.Broker.Configuration;
 
 namespace ServiceBusLite.Administration;
 
@@ -33,7 +34,8 @@ internal static class QueueMetadataOptionsMapper
             DefaultTimeToLive = Duration(root, "DefaultMessageTimeToLive") ?? defaults.DefaultTimeToLive,
             LockDuration = Duration(root, "LockDuration") ?? defaults.LockDuration,
             MaxDeliveryCount = Integer(root, "MaxDeliveryCount") ?? defaults.MaxDeliveryCount,
-            DeadLetterOnExpiration = Boolean(root, "DeadLetteringOnMessageExpiration") ?? defaults.DeadLetterOnExpiration
+            DeadLetterOnExpiration = Boolean(root, "DeadLetteringOnMessageExpiration") ?? defaults.DeadLetterOnExpiration,
+            Status = Status(root)
         };
         if (options.LockDuration <= TimeSpan.Zero || options.DefaultTimeToLive <= TimeSpan.Zero || options.MaxDeliveryCount <= 0)
             throw new FormatException("Queue durations and maximum delivery count must be positive.");
@@ -54,4 +56,9 @@ internal static class QueueMetadataOptionsMapper
         root.Element(ServiceBusNamespace + name) is { } element
             ? XmlConvert.ToBoolean(element.Value)
             : null;
+
+    private static MessagingStatus Status(XElement root) =>
+        root.Element(ServiceBusNamespace + "Status") is { } element
+            ? MessagingStatusParser.ParseQueue(element.Value)
+            : MessagingStatus.Active;
 }

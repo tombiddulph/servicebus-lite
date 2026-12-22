@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
+using System.Text.Json;
 using System.Xml.Linq;
 using Azure.Messaging.ServiceBus;
 using Azure.Messaging.ServiceBus.Administration;
@@ -129,6 +130,122 @@ public sealed class EntityManagerTests
     }
 
     [Fact]
+    public async Task Statuses_are_case_sensitive_and_limited_to_operations_available_on_each_kind()
+    {
+        using var store = new QueueMetadataStore();
+        var manager = new EntityManager(store);
+        var queue = await manager.CreateAsync(new(Queue), default);
+        var topic = await manager.CreateAsync(new(Topic), default);
+        var subscription = await manager.CreateAsync(new(Subscription, ParentVersion: topic.Version), default);
+        Assert.Equal("Active", queue.Settings.Status);
+        Assert.Equal("Active", topic.Settings.Status);
+        Assert.Equal("Active", subscription.Settings.Status);
+
+        foreach (var invalid in new[] { "active", "DISABLED", "SystemOnly", "", "Active " })
+            await Reject(ManagementError.InvalidRequest, () =>
+                manager.UpdateAsync(new(Queue, queue.Version, new(Status: invalid)), default));
+        foreach (var status in new[] { "SendDisabled", "ReceiveDisabled", "Disabled", "Active" })
+        {
+            queue = await manager.UpdateAsync(new(Queue, queue.Version, new(Status: status)), default);
+            Assert.Equal(status, queue.Settings.Status);
+        }
+        queue = await manager.UpdateAsync(new(Queue, queue.Version, new(Status: "Disabled")), default);
+        queue = await manager.UpdateAsync(new(Queue, queue.Version, new(null, 8)), default);
+        Assert.Equal("Disabled", queue.Settings.Status);
+        Assert.Equal(8, queue.Settings.MaxDeliveryCount);
+
+        topic = await manager.GetAsync(Topic, default);
+        await Reject(ManagementError.InvalidRequest, () =>
+            manager.UpdateAsync(new(Topic, topic.Version, new(Status: "ReceiveDisabled")), default));
+        Assert.Equal(topic, await manager.GetAsync(Topic, default));
+        foreach (var status in new[] { "Disabled", "SendDisabled", "Active" })
+        {
+            topic = await manager.UpdateAsync(new(Topic, topic.Version, new(Status: status)), default);
+            Assert.Equal(status, topic.Settings.Status);
+        }
+
+        subscription = await manager.GetAsync(Subscription, default);
+        await Reject(ManagementError.InvalidRequest, () =>
+            manager.UpdateAsync(new(Subscription, subscription.Version, new(Status: "SendDisabled")), default));
+        Assert.Equal(subscription.Version, (await manager.GetAsync(Subscription, default)).Version);
+        foreach (var status in new[] { "Disabled", "ReceiveDisabled", "Active" })
+        {
+            subscription = await manager.UpdateAsync(new(Subscription, subscription.Version, new(Status: status)), default);
+            Assert.Equal(status, subscription.Settings.Status);
+        }
+
+        await Reject(ManagementError.InvalidRequest, () =>
+            manager.CreateAsync(new(new(EntityKind.Queue, "bad"), new(Status: "receiveDisabled")), default));
+        await Reject(ManagementError.NotFound, () => manager.GetAsync(new(EntityKind.Queue, "bad"), default));
+        await Reject(ManagementError.InvalidRequest, () =>
+            manager.CreateAsync(new(Topic with { Name = "bad-topic" }, new(Status: "ReceiveDisabled")), default));
+        await Reject(ManagementError.NotFound, () => manager.GetAsync(Topic with { Name = "bad-topic" }, default));
+        topic = await manager.GetAsync(Topic, default);
+        await Reject(ManagementError.InvalidRequest, () =>
+            manager.CreateAsync(new(Subscription with { Name = "bad-sub" }, new(Status: "SendDisabled"), topic.Version), default));
+        await Reject(ManagementError.NotFound, () =>
+            manager.GetAsync(Subscription with { Name = "bad-sub" }, default));
+    }
+
+    [Fact]
+    public async Task Statuses_persist_across_reopen_and_admin_reads_while_omitted_status_is_preserved()
+    {
+        var work = Directory.CreateTempSubdirectory("sbl-status-");
+        var path = Path.Combine(work.FullName, "test.db");
+        try
+        {
+            EntitySnapshot queue, topic, subscription;
+            using (var store = new QueueMetadataStore(path))
+            {
+                var manager = new EntityManager(store);
+                queue = await manager.CreateAsync(new(Queue, new(Status: "Disabled")), default);
+                topic = await manager.CreateAsync(new(Topic, new(Status: "SendDisabled")), default);
+                subscription = await manager.CreateAsync(new(Subscription, new(Status: "ReceiveDisabled"), topic.Version), default);
+                queue = await manager.UpdateAsync(new(Queue, queue.Version, new(null, 6)), default);
+                Assert.Equal("Disabled", queue.Settings.Status);
+                topic = await manager.GetAsync(Topic, default);
+                topic = await manager.UpdateAsync(new(Topic, topic.Version, new(TimeSpan.FromMinutes(4))), default);
+                Assert.Equal("SendDisabled", topic.Settings.Status);
+                subscription = await manager.GetAsync(Subscription, default);
+                subscription = await manager.UpdateAsync(new(Subscription, subscription.Version, new(null, 3)), default);
+                Assert.Equal("ReceiveDisabled", subscription.Settings.Status);
+
+                await using var server = await QueueAdministrationServer.StartAsync(store);
+                var admin = new ServiceBusAdministrationClient(Connection(server.Port));
+                Assert.Equal(EntityStatus.Disabled, (await admin.GetQueueAsync("orders", default)).Value.Status);
+                Assert.Equal(EntityStatus.SendDisabled, (await admin.GetTopicAsync("events", default)).Value.Status);
+                Assert.Equal(EntityStatus.ReceiveDisabled, (await admin.GetSubscriptionAsync("events", "all", default)).Value.Status);
+            }
+            using (var store = new QueueMetadataStore(path))
+            {
+                var manager = new EntityManager(store);
+                var reopenedQueue = await manager.GetAsync(Queue, default);
+                var reopenedTopic = await manager.GetAsync(Topic, default);
+                var reopenedSubscription = await manager.GetAsync(Subscription, default);
+                Assert.Equal("Disabled", reopenedQueue.Settings.Status);
+                Assert.Equal("SendDisabled", reopenedTopic.Settings.Status);
+                Assert.Equal("ReceiveDisabled", reopenedSubscription.Settings.Status);
+                Assert.NotEqual(queue.Version, reopenedQueue.Version);
+                Assert.NotEqual(topic.Version, reopenedTopic.Version);
+                Assert.NotEqual(subscription.Version, reopenedSubscription.Version);
+            }
+        }
+        finally
+        {
+            work.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public void Management_contract_carries_status_in_views_and_edits()
+    {
+        var settings = new EntitySettings(MaxDeliveryCount: 5, Status: "SendDisabled");
+        var json = JsonSerializer.SerializeToElement(settings, JsonSerializerOptions.Web);
+        Assert.Equal("SendDisabled", json.GetProperty("status").GetString());
+        Assert.Equal(settings, json.Deserialize<EntitySettings>(JsonSerializerOptions.Web));
+    }
+
+    [Fact]
     public async Task Rule_commands_share_sdk_limits_confirm_deletion_and_preserve_the_previous_version_on_failure()
     {
         using var store = new QueueMetadataStore(sqlOptions: new Broker.Filters.SqlOptions { MaxExpressions = 2 });
@@ -229,6 +346,8 @@ public sealed class EntityManagerTests
             await Reject(ManagementError.InvalidRequest, () =>
                 manager.UpdateAsync(new(target, current.Version, new(TimeSpan.FromHours(1))), default));
             await Reject(ManagementError.InvalidRequest, () =>
+                manager.UpdateAsync(new(target, current.Version, new(Status: "Disabled")), default));
+            await Reject(ManagementError.InvalidRequest, () =>
                 manager.DeleteAsync(new(target, current.Version, target.Name), default));
         }
         var parent = await manager.GetAsync(Topic, default);
@@ -238,7 +357,8 @@ public sealed class EntityManagerTests
         await Reject(ManagementError.InvalidRequest, () =>
             new RuleManager(store).DeleteAsync(new(Subscription, child.Version, "$Default", "$Default"), default));
         var queue = await manager.GetAsync(Queue, default);
-        var edited = await manager.UpdateAsync(new(Queue, queue.Version, new(null, 9)), default);
+        var edited = await manager.UpdateAsync(new(Queue, queue.Version, new(null, 9, Status: "Disabled")), default);
+        Assert.Equal("Disabled", edited.Settings.Status);
         store.SeedQueues(config, _ => { });
         Assert.Equal(edited, await manager.GetAsync(Queue, default));
         await manager.DeleteAsync(new(Queue, edited.Version, "orders"), default);

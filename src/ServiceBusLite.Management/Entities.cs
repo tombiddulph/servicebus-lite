@@ -11,8 +11,9 @@ public sealed record EntityId(EntityKind Kind, string Name, Guid InstanceId, str
 public sealed record EntitySummary(EntityId Id, bool ConfigurationOwned, bool CanEdit, bool CanSend, bool CanReceive,
     EntitySettings? Settings = null);
 
+/// <summary>Null values leave stored settings unchanged. Status names are case-sensitive and depend on the entity kind.</summary>
 public sealed record EntitySettings(TimeSpan? DefaultTimeToLive = null, int? MaxDeliveryCount = null,
-    TimeSpan? LockDuration = null, bool? DeadLetterOnExpiration = null);
+    TimeSpan? LockDuration = null, bool? DeadLetterOnExpiration = null, string? Status = null);
 
 /// <summary>Subscriptions are scoped to one parent topic. The continuation is opaque to callers.</summary>
 public sealed record EntityQuery(EntityKind Kind, EntityId? Parent = null, string? Search = null,

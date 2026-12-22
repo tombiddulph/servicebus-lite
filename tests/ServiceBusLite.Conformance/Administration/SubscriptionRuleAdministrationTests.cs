@@ -12,6 +12,108 @@ namespace ServiceBusLite.Conformance.Administration;
 
 public sealed class SubscriptionRuleAdministrationTests
 {
+    private static async Task AssertDisabled(Func<Task> operation)
+    {
+        var error = await Assert.ThrowsAsync<ServiceBusException>(operation);
+        Assert.Equal(ServiceBusFailureReason.MessagingEntityDisabled, error.Reason);
+    }
+
+    [Fact]
+    public async Task Disabled_subscription_and_original_delivery_survive_sqlite_reopen()
+    {
+        var directory = Directory.CreateTempSubdirectory("sbl-suspended-");
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            var ct = timeout.Token;
+            long sequence = 0;
+            foreach (var reopen in new[] { false, true })
+            {
+                using var store = new QueueMetadataStore(Path.Combine(directory.FullName, "broker.db"));
+                var port = GetFreeLoopbackPort();
+                using var host = new AmqpHost(port, store);
+                host.Start();
+                await using var http = await QueueAdministrationServer.StartAsync(store, ct);
+                var admin = CreateAdminClient(http.Port);
+                await using var client = CreateClient(port);
+                await using var receiver = client.CreateReceiver("events", "west");
+                if (!reopen)
+                {
+                    await admin.CreateTopicAsync("events", ct);
+                    var created = (await admin.CreateSubscriptionAsync("events", "west", ct)).Value;
+                    await using var sender = client.CreateSender("events");
+                    await sender.SendMessageAsync(new ServiceBusMessage("original"), ct);
+                    sequence = (await receiver.PeekMessageAsync(cancellationToken: ct)).SequenceNumber;
+                    created.Status = EntityStatus.ReceiveDisabled;
+                    await admin.UpdateSubscriptionAsync(created, ct);
+                    continue;
+                }
+
+                var saved = (await admin.GetSubscriptionAsync("events", "west", ct)).Value;
+                Assert.Equal(EntityStatus.ReceiveDisabled, saved.Status);
+                await AssertDisabled(() => receiver.ReceiveMessageAsync(TimeSpan.FromSeconds(2), ct));
+                saved.Status = EntityStatus.Active;
+                await admin.UpdateSubscriptionAsync(saved, ct);
+                var delivery = await receiver.ReceiveMessageAsync(TimeSpan.FromSeconds(3), ct);
+                Assert.NotNull(delivery);
+                Assert.Equal(sequence, delivery.SequenceNumber);
+                Assert.Equal("original", delivery.Body.ToString());
+                await receiver.CompleteMessageAsync(delivery, ct);
+            }
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task Directional_queue_status_protects_new_and_existing_links_schedules_and_deferred_messages()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var ct = timeout.Token;
+        using var store = new QueueMetadataStore();
+        var port = GetFreeLoopbackPort();
+        using var host = new AmqpHost(port, store);
+        host.Start();
+        await using var http = await QueueAdministrationServer.StartAsync(store, ct);
+        var admin = CreateAdminClient(http.Port);
+        await using var client = CreateClient(port);
+        var settings = (await admin.CreateQueueAsync("orders", ct)).Value;
+        await using var sender = client.CreateSender("orders");
+        await using var receiver = client.CreateReceiver("orders");
+        await sender.SendMessageAsync(new ServiceBusMessage("first"), ct);
+        var locked = await receiver.ReceiveMessageAsync(TimeSpan.FromSeconds(3), ct);
+        Assert.NotNull(locked);
+        var due = DateTimeOffset.UtcNow.AddMinutes(10);
+        var scheduled = await sender.ScheduleMessageAsync(new ServiceBusMessage("later"), due, ct);
+
+        settings.Status = EntityStatus.ReceiveDisabled;
+        await admin.UpdateQueueAsync(settings, ct);
+        await receiver.DeferMessageAsync(locked, cancellationToken: ct);
+        await sender.SendMessageAsync(new ServiceBusMessage("second"), ct);
+        await AssertDisabled(() => receiver.ReceiveDeferredMessageAsync(locked.SequenceNumber, ct));
+        await AssertDisabled(() => receiver.ReceiveMessageAsync(TimeSpan.FromSeconds(2), ct));
+        await using var another = client.CreateReceiver("orders");
+        await AssertDisabled(() => another.ReceiveMessageAsync(TimeSpan.FromSeconds(2), ct));
+
+        settings.Status = EntityStatus.SendDisabled;
+        await admin.UpdateQueueAsync(settings, ct);
+        await AssertDisabled(() => sender.SendMessageAsync(new ServiceBusMessage("blocked"), ct));
+        await AssertDisabled(() => sender.ScheduleMessageAsync(new ServiceBusMessage("blocked"), due, ct));
+        await AssertDisabled(() => sender.CancelScheduledMessageAsync(scheduled, ct));
+        var deferred = await receiver.ReceiveDeferredMessageAsync(locked.SequenceNumber, ct);
+        Assert.NotNull(deferred);
+        await receiver.CompleteMessageAsync(deferred, ct);
+        var next = await receiver.ReceiveMessageAsync(TimeSpan.FromSeconds(3), ct);
+        Assert.Equal("second", next?.Body.ToString());
+        await receiver.CompleteMessageAsync(next!, ct);
+        settings.Status = EntityStatus.Active;
+        await admin.UpdateQueueAsync(settings, ct);
+        await sender.CancelScheduledMessageAsync(scheduled, ct);
+        Assert.Null(await receiver.PeekMessageAsync(cancellationToken: ct));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -31,11 +133,32 @@ public sealed class SubscriptionRuleAdministrationTests
             await using var client = CreateClient(port);
             await admin.CreateTopicAsync("events", ct);
             var settings = (await admin.CreateSubscriptionAsync("events", "west", ct)).Value;
+            await admin.CreateSubscriptionAsync("events", "east", ct);
+            await using var sibling = client.CreateReceiver("events", "east");
             await using var sender = client.CreateSender("events");
             await using var receiver = client.CreateReceiver("events", "west");
             await sender.SendMessageAsync(new ServiceBusMessage("waiting") { MessageId = "original" }, ct);
             var original = await receiver.PeekMessageAsync(cancellationToken: ct);
             Assert.NotNull(original);
+
+            settings.Status = EntityStatus.Disabled;
+            await admin.UpdateSubscriptionAsync(settings, ct);
+            Assert.Equal(EntityStatus.Disabled, (await admin.GetSubscriptionAsync("events", "west", ct)).Value.Status);
+            await AssertDisabled(() => receiver.ReceiveMessageAsync(TimeSpan.FromSeconds(2), ct));
+            await sender.SendMessageAsync(new ServiceBusMessage("during"), ct);
+            var topic = (await admin.GetTopicAsync("events", ct)).Value;
+            topic.Status = EntityStatus.Disabled;
+            await admin.UpdateTopicAsync(topic, ct);
+            await AssertDisabled(() => sender.SendMessageAsync(new ServiceBusMessage("blocked"), ct));
+            foreach (var body in new[] { "waiting", "during" })
+            {
+                var copy = await sibling.ReceiveMessageAsync(TimeSpan.FromSeconds(3), ct);
+                Assert.Equal(body, copy?.Body.ToString());
+                await sibling.CompleteMessageAsync(copy!, ct);
+            }
+            settings.Status = EntityStatus.Active;
+            await admin.UpdateSubscriptionAsync(settings, ct);
+            Assert.Equal(original.SequenceNumber, (await receiver.PeekMessageAsync(original.SequenceNumber, ct))?.SequenceNumber);
 
             settings.MaxDeliveryCount = 5;
             foreach (var seconds in new[] { 30, 90 })
@@ -55,6 +178,9 @@ public sealed class SubscriptionRuleAdministrationTests
             Assert.Equal(original.SequenceNumber, received.SequenceNumber);
             Assert.Equal(1, received.DeliveryCount);
             await receiver.CompleteMessageAsync(received, ct);
+            var accumulated = await receiver.ReceiveMessageAsync(TimeSpan.FromSeconds(3), ct);
+            Assert.Equal("during", accumulated?.Body.ToString());
+            await receiver.CompleteMessageAsync(accumulated!, ct);
         }
         finally
         {

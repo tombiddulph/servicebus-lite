@@ -20,6 +20,7 @@ public sealed partial class AmqpHost
             var result = WithBroker(cancellationToken, () =>
             {
                 var owner = Resolve(key.Entity);
+                RequireReceive(owner);
                 var path = key.Entity.Kind == EntityKind.Queue ? request.Confirmation
                     : $"{key.Entity.Topic}/Subscriptions/{request.Confirmation}";
                 if (owner.Name != path)

@@ -54,6 +54,7 @@ public sealed partial class AmqpHost
                 return WithBroker(cancellationToken, () =>
                 {
                     var source = Resolve(entity, Subqueue.DeadLetter);
+                    RequireReceive(source);
                     using var operation = Telemetry.StartOperation("publish", deferTrace: true);
                     var batch = PrepareRecovery(recovery, item, operation);
                     var (status, numbers) = Commit(() => source.Redrive(sequence, batch, item));
