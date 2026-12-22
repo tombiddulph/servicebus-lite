@@ -31,7 +31,7 @@ jobs:
             echo "installed=false" >> "$GITHUB_OUTPUT"
           fi
       - name: Install .NET 11 if needed
-        uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         if: steps.dotnet-check.outputs.installed != 'true'
         with:
           dotnet-version: 11.0.x
@@ -80,7 +80,7 @@ jobs:
             echo "installed=false" >> "$GITHUB_OUTPUT"
           fi
       - name: Install .NET 11 if needed
-        uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         if: steps.dotnet-check.outputs.installed != 'true'
         with:
           dotnet-version: 11.0.x
@@ -145,7 +145,7 @@ jobs:
             echo "installed=false" >> "$GITHUB_OUTPUT"
           fi
       - name: Install .NET 11 if needed
-        uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         if: steps.dotnet-check.outputs.installed != 'true'
         with:
           dotnet-version: 11.0.x
@@ -216,7 +216,7 @@ jobs:
             echo "installed=false" >> "$GITHUB_OUTPUT"
           fi
       - name: Install .NET 11 if needed
-        uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         if: steps.dotnet-check.outputs.installed != 'true'
         with:
           dotnet-version: 11.0.x
