@@ -12,16 +12,32 @@ internal sealed class CbsLinkProcessor : ILinkProcessor
     private readonly Dictionary<Session, CbsSession> _sessions = new();
     private readonly SasTokenValidator? _validator;
     private readonly ConnectionAuthorizations? _authorizations;
+    private readonly TransactionCoordinator? _transactions;
 
-    internal CbsLinkProcessor(SasTokenValidator? validator = null, ConnectionAuthorizations? authorizations = null)
+    internal CbsLinkProcessor(SasTokenValidator? validator = null, ConnectionAuthorizations? authorizations = null,
+        TransactionCoordinator? transactions = null)
     {
         _validator = validator;
         _authorizations = authorizations;
+        _transactions = transactions;
     }
 
     public void Process(AttachContext attachContext)
     {
         var attach = attachContext.Attach;
+        if (!attach.Role && attach.Target is Amqp.Transactions.Coordinator)
+        {
+            if (_transactions is null)
+            {
+                attachContext.Complete(new Error(ErrorCode.NotAllowed)
+                {
+                    Description = "Transactions are not enabled."
+                });
+                return;
+            }
+            _transactions.Attach(attachContext);
+            return;
+        }
         var address = attach.Role
             ? (attach.Source as Source)?.Address
             : (attach.Target as Target)?.Address;

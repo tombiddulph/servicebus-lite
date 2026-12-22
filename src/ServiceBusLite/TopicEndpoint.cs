@@ -3,6 +3,7 @@ namespace ServiceBusLite;
 using Amqp;
 using Amqp.Framing;
 using Amqp.Listener;
+using Amqp.Transactions;
 using Amqp.Types;
 using ServiceBusLite.Broker;
 using ServiceBusLite.Broker.Configuration;
@@ -21,6 +22,7 @@ public sealed class TopicEndpoint : IMessageProcessor
     private readonly TimeProvider _fallbackClock;
     private bool _requiresDuplicateDetection;
     private TimeSpan _duplicateWindow;
+    private readonly AmqpHost? _host;
     private bool _deleted;
 
     public int Credit => 100;
@@ -37,7 +39,8 @@ public sealed class TopicEndpoint : IMessageProcessor
         IReadOnlyDictionary<string, MessageQueue> subscriptions,
         object sync,
         MessageQueue? scheduled,
-        SqlOptions sqlOptions)
+        SqlOptions sqlOptions,
+        AmqpHost? host = null)
     {
         ArgumentNullException.ThrowIfNull(config);
         ArgumentNullException.ThrowIfNull(subscriptions);
@@ -47,6 +50,7 @@ public sealed class TopicEndpoint : IMessageProcessor
         _name = config.Name;
         _fallbackClock = subscriptions.Values.FirstOrDefault()?.Clock ?? TimeProvider.System;
         (_requiresDuplicateDetection, _duplicateWindow) = DuplicateSettings(config);
+        _host = host;
         _subscriptions = BuildSubscriptions(config, subscriptions, sqlOptions);
     }
 
@@ -165,6 +169,19 @@ public sealed class TopicEndpoint : IMessageProcessor
             {
                 var messages = BatchDecoder.Decode(messageContext.Message);
                 operation?.StartTrace(batch: messages);
+                if (messageContext.DeliveryState is TransactionalState transactional)
+                {
+                    if (_host is null)
+                        throw new AmqpException(ErrorCode.NotAllowed, "Transactions are not enabled.");
+                    _host.StageTopicSend(messageContext.Link.Session.Connection, transactional.TxnId, this, messages);
+                    AmqpHost.CompleteListenerMessage(messageContext, new TransactionalState
+                    {
+                        TxnId = transactional.TxnId,
+                        Outcome = new Accepted()
+                    });
+                    operation?.Succeed();
+                    return;
+                }
                 var prepared = new List<(MessageQueue Queue, BrokerMessage Message, DateTimeOffset? ScheduledFor)>();
                 var duplicates = _scheduled is null ? new List<PendingDuplicate>() : null;
                 foreach (var message in messages)
@@ -191,6 +208,32 @@ public sealed class TopicEndpoint : IMessageProcessor
             }
             messageContext.Complete();
             operation?.Succeed();
+        }
+    }
+
+    internal Error? ValidateTransactionalSend()
+    {
+        lock (_sync)
+        {
+            if (_deleted)
+                return new Error(ErrorCode.NotFound) { Description = "The messaging entity could not be found." };
+            return _scheduled is { CanSend: false } ? AmqpHost.DisabledError() : null;
+        }
+    }
+
+    internal IReadOnlyList<(MessageQueue Queue, BrokerMessage Message, DateTimeOffset? ScheduledFor)> PrepareTransactionalSend(
+        IReadOnlyList<AmqpMessage> messages)
+    {
+        lock (_sync)
+        {
+            if (_deleted)
+                throw new AmqpException(ErrorCode.NotFound, "The messaging entity could not be found.");
+            if (_scheduled is { CanSend: false })
+                throw new AmqpException(AmqpHost.DisabledError());
+            var prepared = new List<(MessageQueue Queue, BrokerMessage Message, DateTimeOffset? ScheduledFor)>();
+            foreach (var message in messages)
+                PrepareSend(message, prepared);
+            return prepared;
         }
     }
 

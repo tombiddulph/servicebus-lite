@@ -186,6 +186,34 @@ public sealed class LocalSecurityTests
     }
 
     [Fact]
+    public async Task Authenticated_connection_can_commit_and_rollback_transactional_sends()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var key = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
+        using var security = CreateSecurity(key, "Send,Listen");
+        var port = FreePort();
+        using var host = new AmqpHost(port, security: security);
+        host.Start();
+        await using var client = CreateTlsClient(port, "root", key, security.TlsCertificate!);
+        await using var sender = client.CreateSender("orders");
+        await using var receiver = client.CreateReceiver("orders");
+
+        foreach (var body in new[] { "rollback", "commit" })
+        {
+            using var scope = new System.Transactions.TransactionScope(
+                System.Transactions.TransactionScopeAsyncFlowOption.Enabled);
+            await sender.SendMessageAsync(new ServiceBusMessage(body), timeout.Token);
+            if (body == "commit")
+                scope.Complete();
+        }
+
+        var received = await receiver.ReceiveMessageAsync(CallTimeout, timeout.Token);
+        Assert.NotNull(received);
+        Assert.Equal("commit", received.Body.ToString());
+        await receiver.CompleteMessageAsync(received, timeout.Token);
+    }
+
+    [Fact]
     public async Task Optional_tls_listener_accepts_valid_sas_policy_sdk_operations_and_rejects_plaintext()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));

@@ -306,8 +306,11 @@ Explicitly unsupported in configuration and at runtime:
 - multiple namespaces, unknown properties, unsupported filter types, SQL
   actions on correlation rules, and SQL outside the documented
   [filter/action subset](filters.md)
-- partitions, transactions, JMS, AMQP over WebSockets,
+- partitions, global AMQP transaction identifiers, JMS, AMQP over WebSockets,
   Entra/RBAC, ARM management and geo-disaster recovery; see [scope](scope.md)
+
+For local atomic sends and settlements, use a single SDK client and follow
+the [transaction scope and staging limits](compatibility.md#transactions).
 
 ### Configured topology is read-only in places
 

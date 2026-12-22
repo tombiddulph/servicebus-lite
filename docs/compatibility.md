@@ -106,6 +106,7 @@ Run `dotnet test -c Release` from the repository root with the .NET 11 SDK. Test
 | `Azure.Messaging.ServiceBus` 7.21.0 | Typed errors for missing entities and deferred messages, lost locks, oversized messages, busy storage, and invalid dead-letter settlement. A failed SQLite commit leaves no partial topic fan-out and can be retried. |
 | `Azure.Messaging.ServiceBus` 7.21.0 | Tagged differential scenarios against isolated in-memory and SQLite local brokers: lock expiry and renewal, deferred retrieval, DLQ settlement, TTL, schedule cancellation, routing, subscription updates and typed errors. Opt-in dedicated reference targets are separate and never run in normal CI; see [differential conformance](differential-conformance.md). |
 | `Azure.Messaging.ServiceBus` 7.21.0 | Opt-in reference smoke: send an SDK batch, abandon and redeliver one tagged message, then complete the tagged messages on an explicitly authorized empty dedicated queue. |
+| `Azure.Messaging.ServiceBus` 7.21.0 | Local `TransactionScope` transactions with `IsolationLevel.Serializable`: commit and rollback of send, complete, abandon, defer and dead-letter, topic fan-out, cross-entity send/complete, and rollback after a forced SQLite commit failure. |
 | `azure-servicebus` 7.15.0 | Live smoke: send, peek-lock receive, complete and empty receive on `orders`; create an HTTP-admin queue, use it over AMQP with different casing, delete it, and verify the SDK reports the missing entity. |
 | `@azure/service-bus` 7.10.0 | Live smoke: send, peek-lock receive, complete and empty receive on `orders`. Queue administration over HTTP: create, get, list across one-item pages, update, read back and delete. |
 | `MassTransit.Azure.ServiceBus.Core` 8.5.13 (Apache-2.0) | Live probe: automatic queue/topic/subscription/SQL-rule provisioning with separate AMQP and HTTP clients, queue send/consume, filtered publish/consume, request/response, retries, and unchanged topology across bus and SQLite broker restarts. The blockers probe reproduces default host administration port failure, slash topic 404, and subscription `ForwardTo`/`AutoDeleteOnIdle` 400. Requires local-only overrides; see [tests/masstransit/README.md](../tests/masstransit/README.md). |
@@ -129,6 +130,45 @@ Queue Atom IDs use the listener's loopback address and port for identity. Contin
 using the configured administration endpoint for requests from containers.
 Sparse descriptions include SDK defaults in responses. The 1024 MiB size field
 is compatibility metadata; the broker does not enforce a queue size quota.
+
+### Transactions
+
+Local AMQP transactions are supported through `System.Transactions.TransactionScope` with
+`IsolationLevel.Serializable`, using the coordinator link emitted by the official SDK. Sends
+and settlements are staged until discharge: commit applies every staged send and settlement in
+one transaction, while rollback discards all of them with no partial effect. Complete, abandon,
+defer and dead-letter settlements are supported across queues, topics and subscriptions, and
+cross-entity transactions work when `ServiceBusClientOptions.EnableCrossEntityTransactions` is
+enabled. Transaction IDs are scoped to the declaring AMQP connection; another connection cannot
+reuse or discharge them. Duplicate-detection probes are staged with transactional sends and are
+rolled back on rollback or commit failure in both stores. Global transaction identifiers are
+rejected.
+
+The AMQPNetLite listener implements the coordinator and transactional states using its public
+listener APIs and public `Amqp.Transactions` wire types; it does not patch or rely on internal
+library members. Closing a coordinator link rolls back its pending transactions.
+
+Transaction staging is bounded per connection and per transaction:
+
+| Bound | Limit |
+| --- | --- |
+| Pending declared transactions per AMQP connection | 16 |
+| Staged operations per transaction | 64 |
+| Staged deliveries per transaction | 100 |
+| Staged bytes per transaction | 4 MiB |
+
+Each transactional send transfer or settlement counts as one staged operation. Each prepared
+queue message, scheduled envelope, topic marker or copy, and each settlement counts as one staged
+delivery. Staged bytes include encoded payload and captured diagnostic bytes for every prepared
+delivery, plus staged settlement lock-token and reason/description metadata bytes.
+
+Exceeding the pending-transaction bound rejects the declare with
+`amqp:resource-limit-exceeded` without creating a transaction. Exceeding a per-transaction bound
+rejects that transfer or settlement with `amqp:resource-limit-exceeded`, discards the
+transaction's staged work, and prevents commit; rolling back that transaction still succeeds.
+No part of the over-limit operation or earlier staged work is committed, and duplicate-detection
+history is not consumed. The SDK surfaces quota failures as
+`ServiceBusFailureReason.QuotaExceeded`.
 
 ### Local TLS and SAS validation
 

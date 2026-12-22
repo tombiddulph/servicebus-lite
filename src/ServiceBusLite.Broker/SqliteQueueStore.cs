@@ -78,6 +78,7 @@ internal sealed class SqliteQueueStore : IDisposable
 
     private readonly object _gate = new();
     private readonly SqliteConnection _connection;
+    private SqliteTransaction? _transaction;
 
     public SqliteQueueStore(string databasePath)
     {
@@ -113,18 +114,65 @@ internal sealed class SqliteQueueStore : IDisposable
         command.ExecuteNonQuery();
     }
 
+    /// <summary>
+    /// Runs several store operations as one SQLite transaction. Calls made on the same
+    /// thread join the active transaction instead of committing independently.
+    /// </summary>
+    public void RunInTransaction(Action action)
+    {
+        ArgumentNullException.ThrowIfNull(action);
+        lock (_gate)
+        {
+            if (_transaction is not null)
+                throw new InvalidOperationException("A transaction is already active on this store.");
+            using var transaction = _connection.BeginTransaction();
+            _transaction = transaction;
+            try
+            {
+                action();
+                transaction.Commit();
+            }
+            catch
+            {
+                try
+                {
+                    transaction.Rollback();
+                }
+                catch
+                {
+                }
+                throw;
+            }
+            finally
+            {
+                _transaction = null;
+            }
+        }
+    }
+
+    private T WithTransaction<T>(Func<SqliteTransaction, T> action)
+    {
+        if (_transaction is { } active)
+            return action(active);
+        using var transaction = _connection.BeginTransaction();
+        var result = action(transaction);
+        transaction.Commit();
+        return result;
+    }
+
     /// <summary>Inserts a new row, allocating the next sequence number. Returns zero when a duplicate probe rejects it.</summary>
     public long Insert(string queueName, PersistedMessage message, DuplicateProbe? duplicate = null)
     {
         lock (_gate)
         {
-            using var transaction = _connection.BeginTransaction();
-            if (duplicate is not null && !AcceptProbe(duplicate, transaction))
-                return 0;
-            var sequence = AllocateSequence(queueName, transaction);
-            InsertRow(transaction, queueName, sequence, message);
-            transaction.Commit();
-            return sequence;
+            return WithTransaction(transaction =>
+            {
+                if (duplicate is not null && !AcceptProbe(duplicate, transaction))
+                    return 0;
+                var sequence = AllocateSequence(queueName, transaction);
+                InsertRow(transaction, queueName, sequence, message);
+                return sequence;
+            });
         }
     }
 
@@ -136,25 +184,27 @@ internal sealed class SqliteQueueStore : IDisposable
     {
         lock (_gate)
         {
-            using var transaction = _connection.BeginTransaction();
-            foreach (var (sequence, message) in messages)
+            WithTransaction(transaction =>
             {
-                using var command = _connection.CreateCommand();
-                command.Transaction = transaction;
-                command.CommandText = """
-                    UPDATE queue_messages SET
-                        payload = $payload, message_id = $message_id, content_type = $content_type,
-                        correlation_id = $correlation_id, subject = $subject, partition_key = $partition_key,
-                        time_to_live_ticks = $ttl, user_properties = $user_properties, enqueued_at = $enqueued_at,
-                        expires_at = $expires_at, scheduled_for = $scheduled_for, state = $state,
-                        delivery_count = $delivery_count, lock_token = $lock_token, locked_until = $locked_until,
-                        dead_letter_reason = $dl_reason, dead_letter_description = $dl_description
-                    WHERE queue_name = $queue AND sequence_number = $sequence;
-                    """;
-                BindParameters(command, queueName, sequence, message);
-                command.ExecuteNonQuery();
-            }
-            transaction.Commit();
+                foreach (var (sequence, message) in messages)
+                {
+                    using var command = _connection.CreateCommand();
+                    command.Transaction = transaction;
+                    command.CommandText = """
+                        UPDATE queue_messages SET
+                            payload = $payload, message_id = $message_id, content_type = $content_type,
+                            correlation_id = $correlation_id, subject = $subject, partition_key = $partition_key,
+                            time_to_live_ticks = $ttl, user_properties = $user_properties, enqueued_at = $enqueued_at,
+                            expires_at = $expires_at, scheduled_for = $scheduled_for, state = $state,
+                            delivery_count = $delivery_count, lock_token = $lock_token, locked_until = $locked_until,
+                            dead_letter_reason = $dl_reason, dead_letter_description = $dl_description
+                        WHERE queue_name = $queue AND sequence_number = $sequence;
+                        """;
+                    BindParameters(command, queueName, sequence, message);
+                    command.ExecuteNonQuery();
+                }
+                return true;
+            });
         }
     }
 
@@ -165,18 +215,20 @@ internal sealed class SqliteQueueStore : IDisposable
     {
         lock (_gate)
         {
-            using var transaction = _connection.BeginTransaction();
-            using var command = _connection.CreateCommand();
-            command.Transaction = transaction;
-            command.CommandText = "DELETE FROM queue_messages WHERE queue_name = $queue AND sequence_number = $sequence;";
-            command.Parameters.AddWithValue("$queue", queueName);
-            var sequence = command.Parameters.Add("$sequence", SqliteType.Integer);
-            foreach (var id in sequences)
+            WithTransaction(transaction =>
             {
-                sequence.Value = id;
-                command.ExecuteNonQuery();
-            }
-            transaction.Commit();
+                using var command = _connection.CreateCommand();
+                command.Transaction = transaction;
+                command.CommandText = "DELETE FROM queue_messages WHERE queue_name = $queue AND sequence_number = $sequence;";
+                command.Parameters.AddWithValue("$queue", queueName);
+                var sequence = command.Parameters.Add("$sequence", SqliteType.Integer);
+                foreach (var id in sequences)
+                {
+                    sequence.Value = id;
+                    command.ExecuteNonQuery();
+                }
+                return true;
+            });
         }
     }
 
@@ -184,30 +236,31 @@ internal sealed class SqliteQueueStore : IDisposable
     {
         lock (_gate)
         {
-            using var transaction = _connection.BeginTransaction();
-            using var command = _connection.CreateCommand();
-            command.Transaction = transaction;
-            command.CommandText = """
-                DELETE FROM queue_messages
-                WHERE queue_name = $queue AND sequence_number = $sequence AND state = $active
-                  AND delivery_count = $count AND enqueued_at = $enqueued AND lock_token IS NULL;
-                """;
-            command.Parameters.AddWithValue("$queue", queueName);
-            command.Parameters.AddWithValue("$active", (int)MessageState.Active);
-            var sequence = command.Parameters.Add("$sequence", SqliteType.Integer);
-            var count = command.Parameters.Add("$count", SqliteType.Integer);
-            var enqueued = command.Parameters.Add("$enqueued", SqliteType.Text);
-            var removed = new List<long>(candidates.Count);
-            foreach (var item in candidates)
+            return WithTransaction(transaction =>
             {
-                sequence.Value = item.Sequence;
-                count.Value = item.DeliveryCount;
-                enqueued.Value = item.EnqueuedAt.ToString("O", CultureInfo.InvariantCulture);
-                if (command.ExecuteNonQuery() == 1)
-                    removed.Add(item.Sequence);
-            }
-            transaction.Commit();
-            return removed;
+                using var command = _connection.CreateCommand();
+                command.Transaction = transaction;
+                command.CommandText = """
+                    DELETE FROM queue_messages
+                    WHERE queue_name = $queue AND sequence_number = $sequence AND state = $active
+                      AND delivery_count = $count AND enqueued_at = $enqueued AND lock_token IS NULL;
+                    """;
+                command.Parameters.AddWithValue("$queue", queueName);
+                command.Parameters.AddWithValue("$active", (int)MessageState.Active);
+                var sequence = command.Parameters.Add("$sequence", SqliteType.Integer);
+                var count = command.Parameters.Add("$count", SqliteType.Integer);
+                var enqueued = command.Parameters.Add("$enqueued", SqliteType.Text);
+                var removed = new List<long>(candidates.Count);
+                foreach (var item in candidates)
+                {
+                    sequence.Value = item.Sequence;
+                    count.Value = item.DeliveryCount;
+                    enqueued.Value = item.EnqueuedAt.ToString("O", CultureInfo.InvariantCulture);
+                    if (command.ExecuteNonQuery() == 1)
+                        removed.Add(item.Sequence);
+                }
+                return removed;
+            });
         }
     }
 
@@ -216,19 +269,20 @@ internal sealed class SqliteQueueStore : IDisposable
     {
         lock (_gate)
         {
-            using var transaction = _connection.BeginTransaction();
-            var sequence = AllocateSequence(dlqQueue, transaction);
-            using (var remove = _connection.CreateCommand())
+            return WithTransaction(transaction =>
             {
-                remove.Transaction = transaction;
-                remove.CommandText = "DELETE FROM queue_messages WHERE queue_name = $queue AND sequence_number = $sequence;";
-                remove.Parameters.AddWithValue("$queue", sourceQueue);
-                remove.Parameters.AddWithValue("$sequence", sourceSequence);
-                remove.ExecuteNonQuery();
-            }
-            InsertRow(transaction, dlqQueue, sequence, message);
-            transaction.Commit();
-            return sequence;
+                var sequence = AllocateSequence(dlqQueue, transaction);
+                using (var remove = _connection.CreateCommand())
+                {
+                    remove.Transaction = transaction;
+                    remove.CommandText = "DELETE FROM queue_messages WHERE queue_name = $queue AND sequence_number = $sequence;";
+                    remove.Parameters.AddWithValue("$queue", sourceQueue);
+                    remove.Parameters.AddWithValue("$sequence", sourceSequence);
+                    remove.ExecuteNonQuery();
+                }
+                InsertRow(transaction, dlqQueue, sequence, message);
+                return sequence;
+            });
         }
     }
 
@@ -237,9 +291,11 @@ internal sealed class SqliteQueueStore : IDisposable
     {
         lock (_gate)
         {
-            using var transaction = _connection.BeginTransaction();
-            DeleteAll(transaction, queueName, deadLetterQueue);
-            transaction.Commit();
+            WithTransaction(transaction =>
+            {
+                DeleteAll(transaction, queueName, deadLetterQueue);
+                return true;
+            });
         }
     }
 
@@ -248,32 +304,33 @@ internal sealed class SqliteQueueStore : IDisposable
     {
         lock (_gate)
         {
-            using var transaction = _connection.BeginTransaction();
-            if (consumed is { } source)
+            return WithTransaction(transaction =>
             {
-                using var delete = _connection.CreateCommand();
-                delete.Transaction = transaction;
-                delete.CommandText = "DELETE FROM queue_messages WHERE queue_name = $queue AND sequence_number = $sequence;";
-                delete.Parameters.AddWithValue("$queue", source.Queue);
-                delete.Parameters.AddWithValue("$sequence", source.Sequence);
-                if (delete.ExecuteNonQuery() != 1)
-                    throw new InvalidOperationException("The scheduled message is no longer stored.");
-            }
-            var accepted = new bool[probes.Count];
-            for (var index = 0; index < probes.Count; index++)
-                accepted[index] = AcceptProbe(probes[index], transaction);
+                if (consumed is { } source)
+                {
+                    using var delete = _connection.CreateCommand();
+                    delete.Transaction = transaction;
+                    delete.CommandText = "DELETE FROM queue_messages WHERE queue_name = $queue AND sequence_number = $sequence;";
+                    delete.Parameters.AddWithValue("$queue", source.Queue);
+                    delete.Parameters.AddWithValue("$sequence", source.Sequence);
+                    if (delete.ExecuteNonQuery() != 1)
+                        throw new InvalidOperationException("The scheduled message is no longer stored.");
+                }
+                var accepted = new bool[probes.Count];
+                for (var index = 0; index < probes.Count; index++)
+                    accepted[index] = AcceptProbe(probes[index], transaction);
 
-            var sequences = new long[messages.Count];
-            for (var index = 0; index < messages.Count; index++)
-            {
-                var item = messages[index];
-                if (item.ProbeIndex is { } probe && !accepted[probe])
-                    continue;
-                sequences[index] = AllocateSequence(item.Queue, transaction);
-                InsertRow(transaction, item.Queue, sequences[index], item.Message);
-            }
-            transaction.Commit();
-            return new StoreBatchResult(sequences, accepted);
+                var sequences = new long[messages.Count];
+                for (var index = 0; index < messages.Count; index++)
+                {
+                    var item = messages[index];
+                    if (item.ProbeIndex is { } probe && !accepted[probe])
+                        continue;
+                    sequences[index] = AllocateSequence(item.Queue, transaction);
+                    InsertRow(transaction, item.Queue, sequences[index], item.Message);
+                }
+                return new StoreBatchResult(sequences, accepted);
+            });
         }
     }
 

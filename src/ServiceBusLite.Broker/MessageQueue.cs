@@ -137,7 +137,7 @@ public sealed class QueueOptions
 /// </summary>
 public sealed partial class MessageQueue : IDisposable
 {
-    private sealed class Entry
+    internal sealed class Entry
     {
         public required Message Message { get; init; }
         public DiagnosticMessage? Identity { get; set; }

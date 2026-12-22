@@ -5,6 +5,7 @@ using Amqp.Framing;
 using Amqp.Handler;
 using Amqp.Listener;
 using System.Security.Authentication;
+using Amqp.Transactions;
 using ServiceBusLite.Administration;
 using ServiceBusLite.Broker.Filters;
 using ServiceBusLite.Diagnostics;
@@ -55,10 +56,13 @@ public sealed partial class AmqpHost : IDisposable
         var address = listenOnAllInterfaces ? "0.0.0.0" : "127.0.0.1";
         _localAmqpPort = listenOnAllInterfaces ? null : port;
         _host = new ContainerHost(new Address($"{(IsTls ? "amqps" : "amqp")}://{address}:{port}"));
+        _transactionCoordinator = new TransactionCoordinator(this);
         _store = store;
         _sqlOptions = store?.SqlOptions ?? sqlOptions ?? new SqlOptions();
         _queueSync = store?.QueueSync ?? new object();
-        _host.AddressResolver = (_, attach) => ResolveQueueAddress(attach, attach.Role);
+        _host.AddressResolver = (_, attach) => !attach.Role && attach.Target is Amqp.Transactions.Coordinator
+            ? CoordinatorAddress
+            : ResolveQueueAddress(attach, attach.Role);
         _messageStore = store?.DatabasePath is { } path ? new Broker.SqliteQueueStore(path) : null;
         if (store is null)
         {
@@ -86,7 +90,7 @@ public sealed partial class AmqpHost : IDisposable
             store.UpdateLiveTopic = UpdateTopic;
             store.TopicRemoved += RemoveTopic;
         }
-        _host.RegisterLinkProcessor(new EntityLinks(this, new CbsLinkProcessor(validator, authorizations)));
+        _host.RegisterLinkProcessor(new EntityLinks(this, new CbsLinkProcessor(validator, authorizations, _transactionCoordinator)));
 
         foreach (var listener in _host.Listeners)
         {
@@ -134,7 +138,7 @@ public sealed partial class AmqpHost : IDisposable
         }
 
         var scheduled = CreateQueue($"{topic.Name}/$scheduled", GetTopicScheduledOptions(topic), topicName: topic.Name);
-        var publisher = new TopicEndpoint(topic, subscriptions, _queueSync, scheduled, _sqlOptions);
+        var publisher = new TopicEndpoint(topic, subscriptions, _queueSync, scheduled, _sqlOptions, this);
         var runtime = new TopicRuntime(topic, publisher, subscriptions, scheduled, configurationOwned);
         var address = "/" + topic.Name.ToUpperInvariant();
         _topics.Add(topic.Name, runtime);
@@ -285,8 +289,8 @@ public sealed partial class AmqpHost : IDisposable
     {
         var name = queue.Name;
         var deadLetters = queue.DeadLetterQueue;
-        var endpoint = new QueueEndpoint(queue) { AllowSend = allowSend };
-        endpoint.DeadLetters = new QueueEndpoint(deadLetters);
+        var endpoint = new QueueEndpoint(queue, this) { AllowSend = allowSend };
+        endpoint.DeadLetters = new QueueEndpoint(deadLetters, this);
         var management = new QueueManagement(queue);
         _queues.Add(name, endpoint);
         var address = "/" + name.ToUpperInvariant();
@@ -469,6 +473,7 @@ public sealed partial class AmqpHost : IDisposable
                     queue.Dispose();
                 foreach (var topic in _topics.Values)
                     topic.Scheduled.Dispose();
+                _transactionsByConnection.Clear();
                 _messageStore?.Dispose();
                 _disposed = true;
             }
@@ -572,7 +577,7 @@ public sealed partial class AmqpHost : IDisposable
     internal static Error DisabledError() =>
         new("com.microsoft:entity-disabled") { Description = "The messaging entity is disabled for this operation." };
 
-    private sealed class QueueEndpoint(Broker.MessageQueue queue) : IMessageProcessor, IMessageSource
+    private sealed class QueueEndpoint(Broker.MessageQueue queue, AmqpHost? host = null) : IMessageProcessor, IMessageSource
     {
         public Broker.MessageQueue Queue => queue;
         public bool AllowSend { get; init; }
@@ -648,6 +653,19 @@ public sealed partial class AmqpHost : IDisposable
             {
                 var messages = BatchDecoder.Decode(messageContext.Message);
                 operation?.StartTrace(batch: messages);
+                if (messageContext.DeliveryState is TransactionalState transactional)
+                {
+                    if (host is null)
+                        throw new AmqpException(ErrorCode.NotAllowed, "Transactions are not enabled.");
+                    host.StageQueueSend(messageContext.Link.Session.Connection, transactional.TxnId, this, queue, messages);
+                    CompleteListenerMessage(messageContext, new TransactionalState
+                    {
+                        TxnId = transactional.TxnId,
+                        Outcome = new Accepted()
+                    });
+                    operation?.Succeed();
+                    return;
+                }
                 var pending = new List<(Broker.MessageQueue, Broker.Message, DateTimeOffset?)>(messages.Count);
                 foreach (var message in messages)
                     PrepareQueueSend(message, queue, pending);
@@ -737,31 +755,45 @@ public sealed partial class AmqpHost : IDisposable
             using var operation = Telemetry.StartOperation("settlement", deferTrace: true, targetKind: "queue", targetIdentity: queue.Name);
             using var message = receiveContext.Message;
             operation?.StartTrace(message);
-            var outcome = dispositionContext.DeliveryState ?? new Released();
+            var deliveryState = dispositionContext.DeliveryState;
+            var outcome = deliveryState ?? new Released();
             Error? error = null;
             try
             {
                 if (receiveContext.UserToken is string token)
                 {
-                    var result = outcome switch
+                    if (deliveryState is TransactionalState transactional)
                     {
-                        Accepted => queue.Complete(token),
-                        Rejected rejected => queue.DeadLetter(token,
-                            DeadLetterInfo(rejected, "DeadLetterReason") ?? "DeadLettered",
-                            DeadLetterInfo(rejected, "DeadLetterErrorDescription")),
-                        Modified { UndeliverableHere: true } => queue.Defer(token),
-                        _ => queue.Abandon(token)
-                    };
-                    error = result switch
+                        if (host is null)
+                            throw new AmqpException(ErrorCode.NotAllowed, "Transactions are not enabled.");
+                        host.StageSettlement(dispositionContext.Link.Session.Connection, transactional.TxnId, queue, token, transactional);
+                    }
+                    else
                     {
-                        Broker.SettlementResult.Success => null,
-                        Broker.SettlementResult.InvalidState => new Error(ErrorCode.NotAllowed)
+                        var result = outcome switch
                         {
-                            Description = "The message cannot be settled in its current state."
-                        },
-                        _ => new Error("com.microsoft:message-lock-lost")
-                    };
+                            Accepted => queue.Complete(token),
+                            Rejected rejected => queue.DeadLetter(token,
+                                DeadLetterInfo(rejected, "DeadLetterReason") ?? "DeadLettered",
+                                DeadLetterInfo(rejected, "DeadLetterErrorDescription")),
+                            Modified { UndeliverableHere: true } => queue.Defer(token),
+                            _ => queue.Abandon(token)
+                        };
+                        error = result switch
+                        {
+                            Broker.SettlementResult.Success => null,
+                            Broker.SettlementResult.InvalidState => new Error(ErrorCode.NotAllowed)
+                            {
+                                Description = "The message cannot be settled in its current state."
+                            },
+                            _ => new Error("com.microsoft:message-lock-lost")
+                        };
+                    }
                 }
+            }
+            catch (AmqpException exception)
+            {
+                error = exception.Error;
             }
             catch (ObjectDisposedException)
             {
@@ -771,7 +803,10 @@ public sealed partial class AmqpHost : IDisposable
             {
                 error = AmqpStorageError.Create(exception);
             }
-            dispositionContext.Link.DisposeMessage(message, SettlementAcknowledgement(outcome, error), true);
+            var response = error is null && deliveryState is TransactionalState settledTransactional
+                ? new TransactionalState { TxnId = settledTransactional.TxnId, Outcome = new Accepted() }
+                : SettlementAcknowledgement(outcome, error);
+            dispositionContext.Link.DisposeMessage(message, response, true);
             lock (queue.SyncRoot)
             {
                 var link = dispositionContext.Link;
@@ -801,7 +836,7 @@ public sealed partial class AmqpHost : IDisposable
             };
         }
 
-        private static string? DeadLetterInfo(Rejected rejected, string name)
+        internal static string? DeadLetterInfo(Rejected rejected, string name)
         {
             if (rejected.Error?.Info is not { } info)
                 return null;

@@ -22,6 +22,19 @@ internal sealed class DuplicateHistory
     }
 
     public void Clear() => _entries.Clear();
+
+    internal sealed record Snapshot(Dictionary<string, DateTimeOffset> Entries, int Writes);
+
+    internal Snapshot Capture() =>
+        new(new Dictionary<string, DateTimeOffset>(_entries, StringComparer.Ordinal), _writes);
+
+    internal void Restore(Snapshot snapshot)
+    {
+        _entries.Clear();
+        foreach (var pair in snapshot.Entries)
+            _entries.Add(pair.Key, pair.Value);
+        _writes = snapshot.Writes;
+    }
 }
 
 /// <summary>Settings and in-memory history shared by a batch of related sends.</summary>

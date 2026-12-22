@@ -59,6 +59,11 @@ deleted.
   the same SQLite transaction as message inserts and scheduled-row removal.
   A failed or rolled-back write does not consume the ID, and a failed batch
   leaves no partial copies or history entries.
+- Transactional sends stage duplicate probes until discharge. A rolled-back,
+  over-limit staged transaction or failed commit does not consume IDs in memory
+  or SQLite; accepted history from staged sends is restored with the
+  transaction. Transaction IDs are scoped to the declaring AMQP connection, so
+  another connection cannot reuse or discharge them.
 - Deleting a queue or calling the broker's full `MessageQueue.Purge()` clears
   its history. Explorer's scoped message removal preserves the window.
   Deleting a topic clears the
