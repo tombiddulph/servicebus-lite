@@ -45,4 +45,6 @@ Target: match the **documented feature surface of the official Azure Service Bus
 
 `servicebus-lite` serves one namespace per process. It does not impose fixed counts on queues, topics, subscriptions, rules, connections, or concurrent receives. Queue and topic capacity depend on available disk space in SQLite mode and on available memory in in-memory mode.
 
+The regression suite currently exercises a seeded topology of 55 queues, 5 topics, 15 subscriptions and 20 rules, plus 20 simultaneous independent SDK AMQP connections over loopback. These are tested scale points, not hard limits; capacity remains resource-dependent.
+
 Protocol safety limits (frame and message size, link credit) and [SQL parser limits](compatibility.md#sql-parser-limits) still apply.
