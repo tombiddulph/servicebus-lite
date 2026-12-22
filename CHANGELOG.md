@@ -11,8 +11,16 @@ only after the approvals described in the policy and #147.
 
 ### Added
 
+- Exclusive sessions, local transactions, duplicate detection and ordered forwarding (#15–18). See [scope](docs/scope.md#available-post-mvp-features) for supported combinations.
+- Optional AMQP TLS and SAS policy validation, Prometheus scraping and redacted operation logs (#19, #20, #189).
+- Java and Go SDK checks, MassTransit and Functions probes, Testcontainers fixtures and private reset (#181–186).
+
 - Private offline release rehearsal and artifact verification in `tools/release/private_rehearsal.py`, covering version consistency, checksums, inventories, generated notice coverage, provenance, release notes, workflow publication safety, new-only `0700` staging path guards (existing/symlink/repository paths rejected without deletion), NuGet signature verification and negative verification cases (#192).
 - Version policy, release decision criteria, rollback procedure, upgrade notes and draft preview release notes (#192).
+
+### Fixed
+
+- Administration pagination and entity suspension (#175–177), receiver drain and session window handling (#219, #221), and JavaScript SASL handoff (#215).
 
 ### Documentation
 

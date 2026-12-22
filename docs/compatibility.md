@@ -91,7 +91,9 @@ Public emulator installer repository (config format and connection strings):
 The separate [Functions isolated Docker probe](functions.md) exercises the
 Functions host and broker on a local bridge with a network alias.
 
-Run `dotnet test -c Release` from the repository root with the .NET 11 SDK. Tests start isolated loopback servers; no Azure account or emulator container is required. CI runs Python and JavaScript smoke tests in parallel jobs alongside .NET, plus an independent Java live suite job. Each job packs and installs the .NET tool locally, starts its own broker, waits for `/health` readiness, and stops the broker afterward. A failure in one SDK job does not cancel the other. The Java job pins Temurin 21.0.13 and uses a SHA-512 verified Maven 3.9.11 wrapper (`tests/java/mvnw`); `tests/java/run-live.sh` starts a fresh broker on ports 15673/15303, polls `/health`, runs the suite, and cleans up the broker and temporary files on exit. The suite blocks and records any non-loopback socket connect, including an explicit SDK attempt to an external address.
+Run `dotnet test -c Release` from the repository root with the .NET 11 SDK. Tests start isolated loopback servers; no Azure account or emulator container is required. CI runs Python, JavaScript, Java and Go in separate jobs alongside .NET. Each SDK job installs the local tool, starts its own broker, waits for `/health` and stops the broker afterward.
+
+The [Java suite](../tests/java/README.md) uses Temurin 21.0.13 and a SHA-512 verified Maven 3.9.11 wrapper. It runs on ports 15673/15303 and blocks and records non-loopback connection attempts. The [Go suite](../tests/go/README.md) uses ports 15674/15304 and runs the quick-start against the same private broker.
 
 | Package | Tested scenario |
 |---|---|

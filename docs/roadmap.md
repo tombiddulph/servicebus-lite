@@ -17,13 +17,13 @@ and [concurrent settlement in memory and SQLite](../tests/ServiceBusLite.Conform
 See the [compatibility matrix](compatibility.md#sdks) for messaging and
 administration results by client.
 
-## Next priorities
+## Remaining verification
 
 | Priority | Workstream | Outcome |
 |---|---|---|
-| P0 | [Administration and reliability #173](https://github.com/tombiddulph/servicebus-lite/issues/173) | Maintain SDK regression coverage. Measure [startup and memory](https://github.com/tombiddulph/servicebus-lite/issues/180) and bound [in-flight AMQP deliveries](https://github.com/tombiddulph/servicebus-lite/issues/70). |
-| P1 | [Frameworks and isolated tests #172](https://github.com/tombiddulph/servicebus-lite/issues/172) | Exercise MassTransit, Azure Functions, Java and Go against real local brokers. Provide Testcontainers fixtures, safe reset for test-owned brokers and native ARM64 verification. |
-| P1 | [Azure behaviour #174](https://github.com/tombiddulph/servicebus-lite/issues/174) | Compare lifecycle behaviour using opt-in reference runs. Prioritise [sessions](https://github.com/tombiddulph/servicebus-lite/issues/15) and [duplicate detection](https://github.com/tombiddulph/servicebus-lite/issues/17). |
+| P0 | [Administration and reliability #173](https://github.com/tombiddulph/servicebus-lite/issues/173) | Repeat the [local startup and memory measurements](https://github.com/tombiddulph/servicebus-lite/issues/180#issuecomment-7949067502) when changing storage or packaging. The vendor comparison requires acceptance of the applicable terms. |
+| P1 | [Frameworks and isolated tests #172](https://github.com/tombiddulph/servicebus-lite/issues/172) | Run the [native ARM64 checklist](arm64.md). See [framework results](compatibility.md#frameworks-and-packaging) for local SDK probes, Testcontainers and private reset. |
+| P1 | [Azure behaviour #174](https://github.com/tombiddulph/servicebus-lite/issues/174) | [Differential tests](differential-conformance.md) cover memory and SQLite. Azure and Microsoft emulator comparisons require separately authorized dedicated targets, with additional consent for long session handlers. |
 | P2 | [Diagnostics, migration and releases #171](https://github.com/tombiddulph/servicebus-lite/issues/171) | Maintain [operation logs and Prometheus](telemetry.md), the compatibility matrix and [migration guidance](migration.md). Repeat the [private rehearsal](../tools/release/README.md) for release candidates. Publication requires separate approvals. |
 
 Framework probes, performance measurements, documentation and manual checks can

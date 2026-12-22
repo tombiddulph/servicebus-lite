@@ -10,13 +10,9 @@ Target: match the **documented feature surface of the official Azure Service Bus
 | Auth | Accept `UseDevelopmentEmulator=true` connection strings with the documented shared-access placeholder key | No SAS validation by default; optional local SAS policies require TLS and synthetic credentials |
 | Entities | Queues | Single and batch send, receive (peek-lock and receive-and-delete), basic prefetch, peek, complete, abandon, dead-letter, defer, retrieve deferred, renew lock |
 | Entities | Topics and subscriptions | Fan-out to all subscriptions; per-subscription rules |
-| Entities | Sessions | Session-enabled queues and subscriptions, exclusive ordered session receivers, session lock renewal and expiry, session state, deferred retrieval, session-aware management checks, and session IDs preserved through transactions and forwarding |
 | Rules | Correlation filters | Match system and application properties |
 | Rules | SQL filter and action expressions | Supported subset documented in code; unsupported syntax returns a clear error |
 | Message features | TTL, dead-letter on expiration, max delivery count, scheduled messages + cancel | |
-| Message features | [Duplicate detection](duplicate-detection.md) | Optional per-queue and per-topic MessageId windows |
-| Message features | Local auto-forwarding | Queue and subscription `ForwardTo` and `ForwardDeadLetteredMessagesTo` to local queues/topics, ordered chains, duplicate checks, transactional staging bounds and rollback; cross-namespace and subscription targets unsupported |
-| Transactions | Local AMQP transactions | Atomic send and settlement commit, including cross-entity, topic fan-out and local forwarding, with rollback in memory and SQLite and documented per-connection/transaction staging limits |
 | Admin | Config file (`Config.json` compatible shape) | Entities declared at startup; no practical entity-count cap |
 | Admin | Official administration client over HTTP (default port 5300) | Create/get/update/delete queues, topics, subscriptions and rules; list entities |
 | Packaging | Docker image | Publish local ports on loopback |
@@ -31,11 +27,16 @@ Target: match the **documented feature surface of the official Azure Service Bus
 
 See the [compatibility matrix](compatibility.md#sdks) for tested versions and the [roadmap](roadmap.md) for remaining verification.
 
-## In scope — post-MVP (`stretch`)
+## Available post-MVP features
 
-- Advanced prefetch tuning
-- Optional TLS and local SAS policy validation (synthetic HMAC policies only; no Entra ID/RBAC or production auth)
+- [Sessions](compatibility.md#sessions) — exclusive, ordered receivers on queues and subscriptions, session state, lock renewal and deferred retrieval. Transactional settlement on session receivers is unsupported.
+- [Duplicate detection](duplicate-detection.md) — optional per-queue and per-topic `MessageId` windows shared across sessions.
+- [Local transactions](compatibility.md#transactions) — bounded atomic sends and settlements on one connection, including cross-entity operations and topic fan-out in memory and SQLite.
+- [Auto-forwarding](compatibility.md#local-auto-forwarding) — ordered `ForwardTo` and `ForwardDeadLetteredMessagesTo` chains from queues and subscriptions to local queues and topics.
+- [Optional TLS and local SAS policies](compatibility.md#local-tls-and-sas-validation) — synthetic credentials for AMQP only. HTTP administration remains unauthenticated.
 - [Prometheus metrics endpoint](telemetry.md) — available as a separate opt-in from OTLP.
+
+Advanced prefetch tuning remains a future goal.
 
 ## Explicit non-goals
 
