@@ -14,10 +14,10 @@ The file is loaded by Kestrel. Keep the private key readable only by the
 service account and provide a certificate whose subject matches the hostname
 clients use. When HTTPS is enabled the administration listener (including the
 Explorer) serves HTTPS only; the AMQP listener is unchanged. Unset the variable
-to retain the default HTTP behavior.
+to retain the default HTTP behaviour.
 
 The administration API does not add authentication. HTTPS protects traffic in
-transit but does not authorize clients; restrict network access and use
+transit but does not authorise clients; restrict network access and use
 synthetic data where appropriate.
 
 Use a currently valid certificate with a subject alternative name matching
