@@ -10,6 +10,9 @@ Build the preview from the repository root. There is no public image yet.
 The local image name is `servicebus-lite:<PackageVersion>`. The Dockerfile pins
 both .NET base images by digest and sets `org.opencontainers.image.source` to the
 repository URL and `org.opencontainers.image.version` to the package version.
+The project licence and bundled notices are readable at `/app/LICENSE` and
+`/app/THIRD-PARTY-NOTICES.md`. The runtime's own licence and notices remain
+under `/usr/share/dotnet/`.
 
 ```sh
 image=${SERVICEBUSLITE_IMAGE:-servicebus-lite:0.1.0-preview.1}

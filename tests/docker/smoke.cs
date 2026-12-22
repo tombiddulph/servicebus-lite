@@ -19,6 +19,13 @@ try
     Console.WriteLine($"Testing {image} on {platform}");
     Check(Docker("image", "inspect", "-f", """{{index .Config.Labels "org.opencontainers.image.version"}}""", image) == version,
         "Image version must match PackageVersion.");
+    Check(Docker("image", "inspect", "-f", """{{index .Config.Labels "org.opencontainers.image.licenses"}}""", image) == "Apache-2.0",
+        "Unexpected project license.");
+    foreach (var file in new[] { "LICENSE", "THIRD-PARTY-NOTICES.md" })
+    {
+        var contents = Docker("run", "--rm", "--network", "none", "--read-only", "--entrypoint", "cat", image, $"/app/{file}");
+        Check(contents == File.ReadAllText(file).Trim(), $"Missing, unreadable or incorrect {file}.");
+    }
     ArchitectureGuard(image);
     Docker("volume", "create", name);
     try

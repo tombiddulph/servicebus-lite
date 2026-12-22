@@ -6,6 +6,10 @@ workflows:
     '.github/workflows/integration.yml':
         - 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
         - 'actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73'
+    '.github/workflows/nuget.yml':
+        - 'nuget/login@8d196754b4036150537f80ac539e15c2f1028841'
+    '.github/workflows/registries.yml':
+        - 'docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550'
     '.github/workflows/test.yml':
         - 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
         - 'actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73'
@@ -32,3 +36,13 @@ dependencies:
         commit: 'sha1-d1374f8ac74474200d16ef8ecee22c7ae7a51880'
         owner_id: 44036562
         repo_id: 196057608
+    'docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550':
+        ref: 'v4.8.0'
+        commit: 'sha1-8aa5831fb8d48d8f76594c7ddde61ae58019f550'
+        owner_id: 5429470
+        repo_id: 287743349
+    'nuget/login@8d196754b4036150537f80ac539e15c2f1028841':
+        ref: 'v1.2.0'
+        commit: 'sha1-8d196754b4036150537f80ac539e15c2f1028841'
+        owner_id: 968310
+        repo_id: 1037624552

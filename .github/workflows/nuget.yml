@@ -1,0 +1,20 @@
+name: Verify NuGet trusted publishing
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  login:
+    if: github.repository_id == '1507281708' && github.ref == 'refs/heads/main' && github.actor_id == '16706554'
+    environment: nuget
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      id-token: write
+    steps:
+      - name: Verify the token exchange without publishing
+        uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1.2.0
+        with:
+          user: ${{ secrets.NUGET_USER }}

@@ -1,6 +1,6 @@
 # Changelog
 
-Format: keep a changelog-style entries with an `Unreleased` section followed by
+Keep an `Unreleased` section followed by
 released versions. Each version heading is `## [<version>] - <date>` (or `Unreleased`)
 and uses the categories `Added`, `Changed`, `Fixed`, `Security`, `Compatibility`,
 `Upgrade notes` and `Documentation`. See [release policy](docs/release-policy.md).
@@ -34,6 +34,8 @@ only after the approvals described in the policy.
 - Offline Explorer, OTLP diagnostics, .NET tool packaging, Aspire 17 integration and Docker image build.
 - Local release checks for the .NET tool, Aspire NuGet package and OCI image from one commit.
 - Private release rehearsal, version policy, changelog and draft release notes.
+- NuGet package READMEs, Apache-2.0 metadata and bundled third-party notices
+  for the .NET tool, Aspire library and container image.
 
 ### Compatibility
 

@@ -4,6 +4,29 @@
 
 For each candidate, record the SHA, package versions, OS/architecture, SDK and runtimes, Docker platform, browser version, pass/fail/skip counts and links to runs in the private release record. Name the owner and follow-up for each outstanding check. Track standalone and Aspire decisions separately.
 
+## First preview inventory
+
+| Candidate | Expected identity | Consumer check |
+|---|---|---|
+| .NET tool | `ServiceBusLite.0.1.0-preview.1.nupkg` | Install from an isolated local feed, start `servicebus-lite`, and run the [README example](../README.md#send-and-receive-with-the-net-sdk). |
+| Aspire hosting library | `ServiceBusLite.Aspire.Hosting.0.1.0-preview.1.nupkg` | Restore the [AppHost](../samples/Aspire/README.md) with the exact hosting package mapped to the local feed. Test both target frameworks. |
+| Linux image | `servicebus-lite:0.1.0-preview.1` | Check the non-root user, OCI revision, project and runtime notices, and [loopback startup](docker.md#build-and-run). |
+
+Before promotion, confirm ownership of both NuGet IDs, the container registry
+namespaces and any repository links. A missing search result does not reserve
+a name. Record each approved destination separately, including any Docker Hub
+and GHCR mirrors. Use the exact preview tag and omit `latest`. For a multi-platform
+image, retain each native build's manifest digest and test evidence. Review the
+index separately; a local Docker archive checksum identifies the saved file only.
+
+Use the [private rehearsal](../tools/release/README.md) from a clean checkout.
+Keep credentials, approvals and evidence outside the checkout and Docker context.
+Enable registry authentication only in a separately approved promotion session.
+Verify the exact bytes before upload; if a rebuild, signing step or metadata change
+alters the candidate, regenerate checksums and obtain fresh approval. Record the
+actual registry digests after publication. Keep the GitHub release and its tag
+pending until the [release policy](release-policy.md) is satisfied.
+
 ## Standalone broker
 
 - [ ] Confirm **Test** passes the Release build, .NET SDK conformance suite and installed-tool Python, JavaScript, Java and Go SDK checks. Record SDK versions and any opt-in skips.

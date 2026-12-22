@@ -8,10 +8,13 @@
     <EnableAspireIntegrationAnalyzers>true</EnableAspireIntegrationAnalyzers>
     <PackageVersion>0.1.0-preview.1</PackageVersion>
     <Version>$(PackageVersion)</Version>
+    <Authors>Tom Biddulph</Authors>
     <PackageTags>aspire integration hosting polyglot servicebus emulator</PackageTags>
     <RepositoryUrl>https://github.com/tombiddulph/servicebus-lite</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
     <PackageProjectUrl>$(RepositoryUrl)/blob/main/docs/aspire-exports.md</PackageProjectUrl>
     <Description>Run a local ServiceBus Lite container from an Aspire AppHost.</Description>
+    <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
     <PackageReadmeFile>README.md</PackageReadmeFile>
   </PropertyGroup>
   <ItemGroup>
@@ -19,5 +22,7 @@
     <!-- Aspire.Hosting 17.0.2 resolves 18.1.0, affected by GHSA-r5w3-c3gf-w53h. -->
     <PackageReference Include="YamlDotNet" Version="18.1.2" />
     <None Include="README.md" Pack="true" PackagePath="/" />
+    <None Include="../../LICENSE" Pack="true" PackagePath="/" />
+    <None Include="../../THIRD-PARTY-NOTICES.md" Pack="true" PackagePath="/" />
   </ItemGroup>
 </Project>

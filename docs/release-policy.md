@@ -102,9 +102,11 @@ The private rehearsal verifies all three artifacts from one commit:
   inventory and OCI archive/layer/label inventory must match the artifact bytes.
   Forbidden runtime data, build files and prerelease dependencies fail.
 - **Notices**: generated `notices/*.NOTICE.txt` files must cover every
-  dependency and resolved license. Distribution notice readiness still requires
-  a declared package license/notice file and OCI image notice/license file;
-  missing declarations block the gate and require release-owner review.
+  dependency and resolved license. Both NuGet packages must include a README,
+  `LICENSE`, `THIRD-PARTY-NOTICES.md` and Apache-2.0 metadata. Check the
+  same licence and notices under `/app` in the final image filesystem.
+  Verify the OCI revision against the candidate SHA and review the pinned
+  base image and runtime terms separately for each architecture.
 - **Provenance**: records the clean candidate commit/tree, version, build SDK,
   input file hashes, artifact hashes and `publicationAuthorized: false`. It is
   local evidence, not a hosted attestation or signature.
@@ -121,6 +123,51 @@ build, but no registry pull, upload, release creation or publication occurs.
 The rehearsal inspects the saved archive but does not run the container smoke
 suite, so the full Test/Integration lanes, manual accessibility checks and
 owner approvals remain required.
+
+## NuGet trusted publishing
+
+Configure [NuGet trusted publishing](https://www.nuget.org/account/trustedpublishing)
+for GitHub owner `tombiddulph`, repository `servicebus-lite`, workflow filename
+`nuget.yml` and environment `nuget`. Include the environment in the policy.
+Limit new package and version permissions to `ServiceBusLite` and
+`ServiceBusLite.Aspire.Hosting`, one ID per line in **Glob Patterns and Packages**.
+Leave unrelated permissions unchecked. After
+initial publication, restrict permissions to new versions of the owned IDs.
+
+Store the policy creator's NuGet profile name in the `nuget` environment
+secret `NUGET_USER`. Never store a password or API key. Allow only the `main`
+branch, require the repository owner's review and disable administrator bypass.
+Self-review is enabled for the sole maintainer.
+
+The owner can dispatch **Verify NuGet trusted publishing** on `main` and
+approve the pending environment deployment after checking the commit. The
+single job has only `id-token: write` and runs the pinned NuGet login action.
+It performs no checkout, build or upload. The temporary key expires after
+one hour. Successful authentication does not prove package ownership or
+authorize a release. Adding a promotion step requires separate review.
+
+## Registry mirrors
+
+Use **Verify registry access** on `main` for one destination at a time.
+Require owner review in each environment and disable administrator bypass.
+
+| Environment | Destination | Authentication check |
+|---|---|---|
+| `github-packages` | Both NuGet packages at `https://nuget.pkg.github.com/tombiddulph/index.json` | Read the service index with the job token. |
+| `ghcr` | `ghcr.io/tombiddulph/servicebus-lite` | Sign in with the job token. |
+| `dockerhub` | `docker.io/<namespace>/servicebus-lite` | Use environment variable `DOCKERHUB_USERNAME` and environment secret `DOCKERHUB_TOKEN`. |
+
+GitHub registry checks request only `packages: read`. For a personal Docker Hub
+account, use a short-lived read-only token for verification. Enter it directly
+in GitHub environment settings. Never commit credentials or send them in chat.
+For a Docker Team or Business organization, review an
+[OIDC connection](https://docs.docker.com/security/authentication/oidc-connections/)
+before changing the workflow. These checks do not verify write access.
+
+Review and approve each mirror separately before enabling any uploads.
+The three artifact approvals below do not grant permission for additional
+registries. Record the exact namespace, package ID or image digest, visibility
+and approval for each destination in the private release record.
 
 ## Separate approvals and manual promotion
 

@@ -276,6 +276,17 @@ void Inspect(string id, string version)
     var meta = root.Element(ns + "metadata")!;
     if ((string?)meta.Element(ns + "id") != id || (string?)meta.Element(ns + "version") != version)
         throw new InvalidDataException("Package metadata mismatch.");
+    var licenseNode = meta.Element(ns + "license");
+    if ((string?)licenseNode?.Attribute("type") != "expression" || licenseNode.Value != "Apache-2.0" ||
+        (string?)meta.Element(ns + "readme") != "README.md")
+        throw new InvalidDataException($"Missing license or README metadata in {id}.");
+    foreach (var file in new[] { "README.md", "LICENSE", "THIRD-PARTY-NOTICES.md" })
+    {
+        var source = file == "README.md" ? Path.Combine("src", id, file) : file;
+        using var entry = new StreamReader((zip.GetEntry(file) ?? throw new InvalidDataException($"Missing {file} in {id}.")).Open());
+        if (entry.ReadToEnd() != File.ReadAllText(source))
+            throw new InvalidDataException($"Incorrect {file} in {id}.");
+    }
     if (zip.Entries.Any(e => Regex.IsMatch(e.Name,
         @"^\.env($|\.)|^(appsettings.*|config|secrets)\.json$|\.(db|sqlite3?)(-.*)?$|\.(log|trx|pem|pfx|key|pdb|PackageAssets\.json)$",
         RegexOptions.IgnoreCase))) throw new InvalidDataException("Unexpected data in package.");

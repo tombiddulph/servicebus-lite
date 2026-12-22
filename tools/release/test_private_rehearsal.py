@@ -4,8 +4,11 @@
 from __future__ import annotations
 
 import importlib.util
+import io
 import json
 import os
+import tarfile
+import zipfile
 from pathlib import Path
 import tempfile
 import unittest
@@ -16,6 +19,36 @@ SPEC = importlib.util.spec_from_file_location("private_rehearsal", MODULE_PATH)
 assert SPEC and SPEC.loader
 rehearsal = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(rehearsal)
+
+
+class LoginWorkflowTests(unittest.TestCase):
+    def test_registry_workflow_cannot_silently_gain_write_access(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            path = repo / ".github/workflows/registries.yml"
+            path.parent.mkdir(parents=True)
+            raw = (rehearsal.ROOT / ".github/workflows/registries.yml").read_text(encoding="utf-8")
+            path.write_text(raw, encoding="utf-8")
+            self.assertEqual([], rehearsal.check_workflows(repo))
+            path.write_text(raw.replace("packages: read", "packages: write"), encoding="utf-8")
+            self.assertTrue(rehearsal.has_diagnostic(rehearsal.check_workflows(repo), "workflow-unreviewed"))
+
+    def test_only_reviewed_login_workflow_may_request_oidc(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            path = repo / ".github/workflows/nuget.yml"
+            path.parent.mkdir(parents=True)
+            raw = (rehearsal.ROOT / ".github/workflows/nuget.yml").read_text(encoding="utf-8")
+            path.write_text(raw, encoding="utf-8")
+            self.assertEqual([], rehearsal.check_workflows(repo))
+            for changed in (raw.replace("workflow_dispatch:", "push:"),
+                            raw.replace("environment: nuget", "environment: other"),
+                            raw + "      - run: dotnet nuget push fake.nupkg\n"):
+                path.write_text(changed, encoding="utf-8")
+                self.assertTrue(rehearsal.has_diagnostic(rehearsal.check_workflows(repo), "workflow-unreviewed"))
+            path.write_text(raw, encoding="utf-8")
+            path.rename(path.with_name("other.yml"))
+            self.assertTrue(rehearsal.has_diagnostic(rehearsal.check_workflows(repo), "workflow-permission"))
 
 TRUSTED = "https://tracker.example/private-records/123"
 TRUSTED_URLS = {
@@ -197,6 +230,472 @@ class ApprovalRecordUrlTests(unittest.TestCase):
             rehearsal.approval_record_url_problem("http://tracker.example/records/123", TRUSTED),
             "record_url must be an exact HTTPS URL",
         )
+
+
+VERSION = "0.1.0-preview.1"
+COMMIT = "a" * 40
+DEFAULT_REPOSITORY = object()
+
+
+class PackageVerificationTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._temp = tempfile.TemporaryDirectory()
+        self.root = Path(self._temp.name)
+        self.repo = self.root / "repo"
+        self.repo.mkdir()
+        self.license_bytes = b"Apache License\nVersion 2.0\nfixture\n"
+        self.notices_bytes = b"# Third-party notices\nfixture notices\n"
+        (self.repo / "LICENSE").write_bytes(self.license_bytes)
+        (self.repo / "THIRD-PARTY-NOTICES.md").write_bytes(self.notices_bytes)
+        self.assets = self.root / "project.assets.json"
+        self.assets.write_text(
+            json.dumps(
+                {
+                    "project": {"restore": {"packagesPath": str(self.root / "packages")}},
+                    "libraries": {},
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    def tearDown(self) -> None:
+        self._temp.cleanup()
+
+    def base_files(self, artifact: str) -> dict[str, bytes | str]:
+        files: dict[str, bytes | str] = {
+            "README.md": "# Service Bus Lite\nPopulated package readme.\n",
+            "LICENSE": self.license_bytes,
+            "THIRD-PARTY-NOTICES.md": self.notices_bytes,
+        }
+        if artifact == "tool":
+            files.update(
+                {
+                    "tools/net11.0/any/ServiceBusLite.dll": b"tool",
+                    "tools/net11.0/any/ServiceBusLite.runtimeconfig.json": b"{}",
+                    "tools/net11.0/any/DotnetToolSettings.xml": b"<tool />",
+                }
+            )
+        else:
+            files.update(
+                {
+                    f"lib/net10.0/{rehearsal.ASPIRE_ID}.dll": b"net10",
+                    f"lib/net11.0/{rehearsal.ASPIRE_ID}.dll": b"net11",
+                }
+            )
+        return files
+
+    def write_package(
+        self,
+        *,
+        artifact: str = "tool",
+        files: dict[str, bytes | str] | None = None,
+        license_xml: str | None = '<license type="expression">Apache-2.0</license>',
+        repository_xml: object = DEFAULT_REPOSITORY,
+        extra_metadata: str = "",
+        duplicate: tuple[str, bytes | str] | None = None,
+        filename: str | None = None,
+    ) -> Path:
+        package_id = rehearsal.ARTIFACTS[artifact]["id"]
+        if repository_xml is DEFAULT_REPOSITORY:
+            repository_xml = (
+                f'<repository type="git" url="{rehearsal.REPO_URL}" commit="{COMMIT}" />'
+            )
+        package_types = (
+            "<packageTypes><packageType name=\"DotnetTool\" /></packageTypes>"
+            if artifact == "tool"
+            else ""
+        )
+        metadata = [
+            f"<id>{package_id}</id>",
+            f"<version>{VERSION}</version>",
+            "<authors>fixture</authors>",
+            "<readme>README.md</readme>",
+            "<description>fixture</description>",
+        ]
+        if license_xml is not None:
+            metadata.append(license_xml)
+        if repository_xml is not None:
+            metadata.append(repository_xml)
+        metadata.append(package_types)
+        metadata.append(extra_metadata)
+        nuspec = (
+            '<?xml version="1.0" encoding="utf-8"?>'
+            '<package xmlns="http://schemas.microsoft.com/packaging/2013/05/nuspec.xsd">'
+            "<metadata>"
+            + "".join(metadata)
+            + "</metadata></package>"
+        )
+        package_path = self.root / (
+            filename or f"{package_id}.{VERSION}.nupkg"
+        )
+        with zipfile.ZipFile(package_path, "w", zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr(f"{package_id}.nuspec", nuspec)
+            for name, content in (files if files is not None else self.base_files(artifact)).items():
+                archive.writestr(name, content)
+            if duplicate is not None:
+                archive.writestr(duplicate[0], duplicate[1])
+        return package_path
+
+    def inspect(self, package: Path, artifact: str = "tool") -> list[str]:
+        _inventory, diagnostics = rehearsal.inspect_package(
+            package, artifact, VERSION, self.assets, COMMIT, self.repo
+        )
+        return diagnostics
+
+    def test_valid_package_accepted_for_both_artifacts(self) -> None:
+        for artifact in ("tool", "aspire"):
+            with self.subTest(artifact=artifact):
+                package = self.write_package(artifact=artifact)
+                inventory, diagnostics = rehearsal.inspect_package(
+                    package, artifact, VERSION, self.assets, COMMIT, self.repo
+                )
+                self.assertEqual(diagnostics, [])
+                self.assertEqual(
+                    inventory["package"]["metadata"]["license"],
+                    {"type": "expression", "value": "Apache-2.0"},
+                )
+                self.assertEqual(
+                    inventory["package"]["metadata"]["repository"],
+                    {
+                        "type": "git",
+                        "url": rehearsal.REPO_URL,
+                        "commit": COMMIT,
+                    },
+                )
+
+    def test_package_license_must_be_exact_apache_spdx_expression(self) -> None:
+        cases = {
+            "missing": None,
+            "url-only": None,
+            "file": '<license type="file">LICENSE</license>',
+            "wrong": '<license type="expression">MIT</license>',
+            "compound": '<license type="expression">Apache-2.0 OR MIT</license>',
+            "with-exception": '<license type="expression">Apache-2.0 WITH LLVM-exception</license>',
+            "lowercase": '<license type="expression">apache-2.0</license>',
+        }
+        for name, license_xml in cases.items():
+            with self.subTest(case=name):
+                extra = (
+                    "<licenseUrl>https://www.apache.org/licenses/LICENSE-2.0</licenseUrl>"
+                    if name == "url-only"
+                    else ""
+                )
+                package = self.write_package(license_xml=license_xml, extra_metadata=extra)
+                diagnostics = self.inspect(package)
+                self.assertTrue(rehearsal.has_diagnostic(diagnostics, "license-mismatch"), diagnostics)
+
+    def test_package_requires_root_readme_license_and_notices(self) -> None:
+        for required in rehearsal.PACKAGE_REQUIRED_ROOT_FILES:
+            with self.subTest(missing=required):
+                files = self.base_files("tool")
+                del files[required]
+                files[f"nested/{required}"] = b"nested copy is not at root\n"
+                diagnostics = self.inspect(self.write_package(files=files))
+                self.assertTrue(rehearsal.has_diagnostic(diagnostics, "package-incomplete"), diagnostics)
+
+    def test_package_readme_must_be_populated_utf8(self) -> None:
+        for name, content in {
+            "empty": b"",
+            "whitespace": b" \n\t\r\n",
+            "invalid-utf8": b"\xff\xfe",
+        }.items():
+            with self.subTest(case=name):
+                files = self.base_files("tool")
+                files["README.md"] = content
+                diagnostics = self.inspect(self.write_package(files=files))
+                self.assertTrue(rehearsal.has_diagnostic(diagnostics, "package-incomplete"), diagnostics)
+
+    def test_package_license_and_notices_content_must_match_repository(self) -> None:
+        for name in rehearsal.NOTICE_CONTENT_FILES:
+            with self.subTest(changed=name):
+                files = self.base_files("tool")
+                files[name] = b"changed content\n"
+                diagnostics = self.inspect(self.write_package(files=files))
+                self.assertTrue(rehearsal.has_diagnostic(diagnostics, "notice-mismatch"), diagnostics)
+
+    def test_package_missing_repository_notice_source_fails_closed(self) -> None:
+        (self.repo / "LICENSE").unlink()
+        diagnostics = self.inspect(self.write_package())
+        self.assertTrue(rehearsal.has_diagnostic(diagnostics, "notice-mismatch"), diagnostics)
+
+    def test_package_duplicate_root_file_fails_closed(self) -> None:
+        package = self.write_package(duplicate=("LICENSE", self.license_bytes))
+        diagnostics = self.inspect(package)
+        self.assertTrue(rehearsal.has_diagnostic(diagnostics, "package-invalid"), diagnostics)
+
+    def test_package_repository_metadata_must_be_exact(self) -> None:
+        cases = {
+            "missing": None,
+            "wrong-type": f'<repository type="svn" url="{rehearsal.REPO_URL}" commit="{COMMIT}" />',
+            "wrong-url": f'<repository type="git" url="https://example.invalid/repo" commit="{COMMIT}" />',
+            "trailing-slash": f'<repository type="git" url="{rehearsal.REPO_URL}/" commit="{COMMIT}" />',
+            "dot-git": f'<repository type="git" url="{rehearsal.REPO_URL}.git" commit="{COMMIT}" />',
+            "missing-type": f'<repository url="{rehearsal.REPO_URL}" commit="{COMMIT}" />',
+            "missing-url": f'<repository type="git" commit="{COMMIT}" />',
+        }
+        for name, repository_xml in cases.items():
+            with self.subTest(case=name):
+                package = self.write_package(repository_xml=repository_xml)
+                diagnostics = self.inspect(package)
+                self.assertTrue(
+                    rehearsal.has_diagnostic(diagnostics, "provenance-mismatch"),
+                    diagnostics,
+                )
+                if name == "missing":
+                    self.assertTrue(rehearsal.has_diagnostic(diagnostics, "commit-mismatch"), diagnostics)
+
+    def test_package_repository_commit_must_match_candidate(self) -> None:
+        other = "b" * 40
+        package = self.write_package(
+            repository_xml=f'<repository type="git" url="{rehearsal.REPO_URL}" commit="{other}" />'
+        )
+        diagnostics = self.inspect(package)
+        self.assertTrue(rehearsal.has_diagnostic(diagnostics, "commit-mismatch"), diagnostics)
+
+
+class ImageVerificationTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._temp = tempfile.TemporaryDirectory()
+        self.root = Path(self._temp.name)
+        self.repo = self.root / "repo"
+        self.repo.mkdir()
+        self.license_bytes = b"Apache License\nVersion 2.0\nfixture\n"
+        self.notices_bytes = b"# Third-party notices\nfixture notices\n"
+        (self.repo / "LICENSE").write_bytes(self.license_bytes)
+        (self.repo / "THIRD-PARTY-NOTICES.md").write_bytes(self.notices_bytes)
+
+    def tearDown(self) -> None:
+        self._temp.cleanup()
+
+    def make_layer(self, entries: list[tuple]) -> bytes:
+        buffer = io.BytesIO()
+        with tarfile.open(fileobj=buffer, mode="w") as layer:
+            for entry in entries:
+                name, content = entry[0], entry[1]
+                info = tarfile.TarInfo(name)
+                if len(entry) == 2:
+                    data = content.encode("utf-8") if isinstance(content, str) else content
+                    info.size = len(data)
+                    layer.addfile(info, io.BytesIO(data))
+                    continue
+                kind = entry[1]
+                target = entry[2]
+                if kind == "symlink":
+                    info.type = tarfile.SYMTYPE
+                    info.linkname = target
+                elif kind == "dir":
+                    info.type = tarfile.DIRTYPE
+                elif kind == "file":
+                    data = content.encode("utf-8") if isinstance(content, str) else content
+                    info.size = len(data)
+                    layer.addfile(info, io.BytesIO(data))
+                    continue
+                else:
+                    raise AssertionError(f"unknown kind {kind}")
+                layer.addfile(info)
+        return buffer.getvalue()
+
+    def write_image(
+        self,
+        layers: list[bytes],
+        *,
+        labels: dict[str, str] | None = None,
+        filename: str = "servicebus-lite-0.1.0-preview.1.oci.tar",
+    ) -> Path:
+        if labels is None:
+            labels = {
+                "org.opencontainers.image.version": VERSION,
+                "org.opencontainers.image.source": rehearsal.REPO_URL,
+                rehearsal.OCI_LICENSE_LABEL: "Apache-2.0",
+            }
+        layer_names = [f"layer-{index}.tar" for index in range(len(layers))]
+        config = {
+            "architecture": "amd64",
+            "os": "linux",
+            "config": {
+                "Labels": labels,
+                "User": "1654",
+                "Entrypoint": ["dotnet", "ServiceBusLite.dll"],
+                "ExposedPorts": {"5672/tcp": {}, "5300/tcp": {}},
+            },
+            "rootfs": {"type": "layers", "diff_ids": [f"sha256:{'0' * 64}" for _ in layers]},
+        }
+        manifest = [{"Config": "config.json", "RepoTags": ["fixture:local"], "Layers": layer_names}]
+        path = self.root / filename
+        with tarfile.open(path, "w") as outer:
+            for name, data in [
+                ("manifest.json", json.dumps(manifest).encode("utf-8")),
+                ("config.json", json.dumps(config).encode("utf-8")),
+                *[(layer_name, raw) for layer_name, raw in zip(layer_names, layers)],
+            ]:
+                info = tarfile.TarInfo(name)
+                info.size = len(data)
+                outer.addfile(info, io.BytesIO(data))
+        return path
+
+    def app_layer(self, **overrides: bytes | str | None) -> bytes:
+        files: dict[str, bytes | str | None] = {
+            "app/LICENSE": self.license_bytes,
+            "app/THIRD-PARTY-NOTICES.md": self.notices_bytes,
+            "app/ServiceBusLite.dll": b"app",
+        }
+        files.update(overrides)
+        entries = []
+        for name, content in files.items():
+            if content is None:
+                continue
+            entries.append((name, content))
+        return self.make_layer(entries)
+
+    def base_layer(self) -> bytes:
+        return self.make_layer(
+            [
+                ("usr/share/doc/dotnet/LICENSE", self.license_bytes),
+                ("LICENSE", self.license_bytes),
+                ("app/base.txt", b"base"),
+            ]
+        )
+
+    def inspect(self, path: Path) -> tuple[dict, list[str]]:
+        return rehearsal.inspect_image(path, VERSION, self.repo)
+
+    def test_valid_image_accepted_and_base_license_not_used_as_app_notice(self) -> None:
+        path = self.write_image([self.base_layer(), self.app_layer()])
+        inventory, diagnostics = self.inspect(path)
+        self.assertEqual(diagnostics, [])
+        self.assertEqual(
+            inventory["image"]["appNoticePaths"],
+            ["app/LICENSE", "app/THIRD-PARTY-NOTICES.md"],
+        )
+        self.assertEqual(
+            set(inventory["image"]["appNoticeFiles"]),
+            {"app/LICENSE", "app/THIRD-PARTY-NOTICES.md"},
+        )
+
+    def test_base_layers_alone_do_not_satisfy_app_license_notices(self) -> None:
+        base = self.make_layer(
+            [
+                ("LICENSE", self.license_bytes),
+                ("usr/share/doc/dotnet/LICENSE", self.license_bytes),
+                ("usr/share/doc/dotnet/THIRD-PARTY-NOTICES.md", self.notices_bytes),
+            ]
+        )
+        path = self.write_image([base, self.make_layer([("app/ServiceBusLite.dll", b"app")])])
+        _inventory, diagnostics = self.inspect(path)
+        self.assertEqual(
+            sum(1 for line in diagnostics if line.startswith("[missing-notice]")),
+            2,
+            diagnostics,
+        )
+
+    def test_image_requires_both_root_app_notice_files(self) -> None:
+        for name in ("app/LICENSE", "app/THIRD-PARTY-NOTICES.md"):
+            with self.subTest(missing=name):
+                path = self.write_image([self.base_layer(), self.app_layer(**{name: None})])
+                _inventory, diagnostics = self.inspect(path)
+                self.assertTrue(rehearsal.has_diagnostic(diagnostics, "missing-notice"), diagnostics)
+
+    def test_image_notice_content_must_match_repository(self) -> None:
+        for name in ("app/LICENSE", "app/THIRD-PARTY-NOTICES.md"):
+            with self.subTest(changed=name):
+                path = self.write_image(
+                    [self.base_layer(), self.app_layer(**{name: b"changed\n"})]
+                )
+                _inventory, diagnostics = self.inspect(path)
+                self.assertTrue(rehearsal.has_diagnostic(diagnostics, "notice-mismatch"), diagnostics)
+
+    def test_image_requires_exact_licenses_label(self) -> None:
+        labels = {
+            "org.opencontainers.image.version": VERSION,
+            "org.opencontainers.image.source": rehearsal.REPO_URL,
+        }
+        cases = {
+            "missing": {},
+            "wrong": {rehearsal.OCI_LICENSE_LABEL: "MIT"},
+            "compound": {rehearsal.OCI_LICENSE_LABEL: "Apache-2.0 OR MIT"},
+            "lowercase": {rehearsal.OCI_LICENSE_LABEL: "apache-2.0"},
+        }
+        for name, extra in cases.items():
+            with self.subTest(case=name):
+                path = self.write_image(
+                    [self.base_layer(), self.app_layer()],
+                    labels={**labels, **extra},
+                )
+                _inventory, diagnostics = self.inspect(path)
+                self.assertTrue(
+                    rehearsal.has_diagnostic(diagnostics, "license-mismatch"), diagnostics
+                )
+
+    def test_upper_layer_shadows_base_app_license(self) -> None:
+        base = self.make_layer(
+            [
+                ("app/LICENSE", b"base wrong license\n"),
+                ("app/THIRD-PARTY-NOTICES.md", b"base wrong notices\n"),
+            ]
+        )
+        path = self.write_image([base, self.app_layer()])
+        _inventory, diagnostics = self.inspect(path)
+        self.assertEqual(diagnostics, [])
+
+    def test_whiteout_removes_lower_app_license(self) -> None:
+        base = self.app_layer()
+        top = self.make_layer([("app/.wh.LICENSE", b"")])
+        path = self.write_image([base, top])
+        inventory, diagnostics = self.inspect(path)
+        self.assertEqual(inventory["image"]["appNoticePaths"], ["app/THIRD-PARTY-NOTICES.md"])
+        self.assertTrue(rehearsal.has_diagnostic(diagnostics, "missing-notice"), diagnostics)
+        self.assertFalse(rehearsal.has_diagnostic(diagnostics, "notice-mismatch"), diagnostics)
+
+    def test_opaque_whiteout_applies_to_lower_layers_not_same_layer_entries(self) -> None:
+        base = self.app_layer()
+        # The whiteout marker appears after replacement entries in the same layer;
+        # it must only remove lower-layer entries.
+        top = self.make_layer(
+            [
+                ("app/LICENSE", self.license_bytes),
+                ("app/THIRD-PARTY-NOTICES.md", self.notices_bytes),
+                ("app/.wh..wh..opq", b""),
+            ]
+        )
+        path = self.write_image([base, top])
+        _inventory, diagnostics = self.inspect(path)
+        self.assertEqual(diagnostics, [])
+
+        hidden_top = self.make_layer([("app/.wh..wh..opq", b""), ("app/ServiceBusLite.dll", b"new")])
+        path = self.write_image([base, hidden_top], filename="hidden.oci.tar")
+        inventory, diagnostics = self.inspect(path)
+        self.assertEqual(inventory["image"]["appNoticePaths"], [])
+        self.assertEqual(
+            sum(1 for line in diagnostics if line.startswith("[missing-notice]")),
+            2,
+            diagnostics,
+        )
+
+    def test_symlink_at_required_app_notice_path_fails_closed(self) -> None:
+        top = self.make_layer(
+            [
+                ("app/LICENSE", "symlink", "/usr/share/doc/dotnet/LICENSE"),
+                ("app/THIRD-PARTY-NOTICES.md", self.notices_bytes),
+            ]
+        )
+        path = self.write_image([self.base_layer(), top])
+        inventory, diagnostics = self.inspect(path)
+        self.assertEqual(inventory["image"]["appNoticePaths"], ["app/THIRD-PARTY-NOTICES.md"])
+        self.assertTrue(rehearsal.has_diagnostic(diagnostics, "missing-notice"), diagnostics)
+
+    def test_base_license_cannot_mask_missing_app_notice_after_whiteout(self) -> None:
+        base = self.make_layer(
+            [
+                ("app/LICENSE", self.license_bytes),
+                ("app/THIRD-PARTY-NOTICES.md", self.notices_bytes),
+                ("usr/share/doc/dotnet/LICENSE", self.license_bytes),
+            ]
+        )
+        top = self.make_layer([("app/.wh.THIRD-PARTY-NOTICES.md", b"")])
+        path = self.write_image([base, top])
+        inventory, diagnostics = self.inspect(path)
+        self.assertEqual(inventory["image"]["appNoticePaths"], ["app/LICENSE"])
+        self.assertTrue(rehearsal.has_diagnostic(diagnostics, "missing-notice"), diagnostics)
 
 
 if __name__ == "__main__":
