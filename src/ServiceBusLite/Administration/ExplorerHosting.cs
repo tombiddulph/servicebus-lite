@@ -57,10 +57,10 @@ internal static class ExplorerHosting
         });
     }
 
-    internal static bool ValidOrigin(string origin) =>
+    internal static bool ValidOrigin(string origin, string scheme = "http") =>
         Uri.TryCreate(origin, UriKind.Absolute, out var uri) && uri.Port > 0 &&
         uri.Host is "localhost" or "127.0.0.1" &&
-        string.Equals(origin, $"http://{uri.Host}:{uri.Port}", StringComparison.OrdinalIgnoreCase);
+        string.Equals(origin, $"{scheme}://{uri.Host}:{uri.Port}", StringComparison.OrdinalIgnoreCase);
 
     public static void UseAdministrationBoundary(this WebApplication app, bool mappedPorts, bool enabled, string? adminAlias,
         string? uiOrigin)
@@ -81,7 +81,7 @@ internal static class ExplorerHosting
             if (path.Contains('%') || path.Contains('\\') || path.Contains("//", StringComparison.Ordinal) ||
                 (!sdkAlias && !ValidAuthority(request, mappedPorts)) ||
                 (explorer && uiOrigin is not null &&
-                    !string.Equals(uiOrigin, $"{request.Scheme}://{request.Host.Host}:{request.Host.Port ?? 80}",
+                    !string.Equals(uiOrigin, $"{request.Scheme}://{request.Host.Host}:{request.Host.Port ?? (request.IsHttps ? 443 : 80)}",
                         StringComparison.OrdinalIgnoreCase)))
             {
                 context.Response.StatusCode = StatusCodes.Status400BadRequest;
@@ -122,9 +122,10 @@ internal static class ExplorerHosting
 
         var host = request.Host;
         var expected = $"{request.Scheme}://{host.Host}";
-        var port = host.Port ?? 80;
+        var defaultPort = request.IsHttps ? 443 : 80;
+        var port = host.Port ?? defaultPort;
         return string.Equals(origin[0], $"{expected}:{port}", StringComparison.OrdinalIgnoreCase) ||
-            (port == 80 && string.Equals(origin[0], expected, StringComparison.OrdinalIgnoreCase));
+            (port == defaultPort && string.Equals(origin[0], expected, StringComparison.OrdinalIgnoreCase));
     }
 
     private static bool ValidAuthority(HttpRequest request, bool mappedPorts)
@@ -135,7 +136,7 @@ internal static class ExplorerHosting
             !(host == "[::1]" && request.HttpContext.Connection.LocalIpAddress?.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6))
             return false;
 
-        var port = authority.Port ?? 80;
+        var port = authority.Port ?? (request.IsHttps ? 443 : 80);
         return port is > 0 and <= 65535 && (mappedPorts || request.HttpContext.Connection.LocalPort == port) &&
             (authority.Value == host || authority.Value == $"{host}:{port}");
     }

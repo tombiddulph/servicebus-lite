@@ -8,12 +8,14 @@ using ServiceBusLite.Broker.Filters;
 using ServiceBusLite.Security;
 
 int amqpPort, adminPort;
+string? httpsCertificatePath;
 SqlOptions sqlOptions;
 LocalSecurityOptions? localSecurity;
 try
 {
     amqpPort = ReadPort("SERVICEBUSLITE_AMQP_PORT", 5672);
     adminPort = ReadPort("SERVICEBUSLITE_ADMIN_PORT", 5300);
+    httpsCertificatePath = Environment.GetEnvironmentVariable("SERVICEBUSLITE_ADMIN_HTTPS_PEM");
     if (amqpPort == adminPort)
         return Fail("SERVICEBUSLITE_AMQP_PORT and SERVICEBUSLITE_ADMIN_PORT must be different.");
     sqlOptions = SqlOptions.FromEnvironment(Environment.GetEnvironmentVariable);
@@ -56,8 +58,9 @@ if (adminAlias is not null && (!listenOnAllInterfaces || Uri.CheckHostName(admin
 if (Environment.GetEnvironmentVariable("SERVICEBUSLITE_UI_ENABLED") is { } ui && !bool.TryParse(ui, out enableExplorer))
     return Fail("Set SERVICEBUSLITE_UI_ENABLED to true or false.");
 var uiOrigin = Environment.GetEnvironmentVariable("SERVICEBUSLITE_UI_ORIGIN");
-if (uiOrigin is not null && !ExplorerHosting.ValidOrigin(uiOrigin))
-    return Fail("Set SERVICEBUSLITE_UI_ORIGIN to http://localhost:<port> or http://127.0.0.1:<port>.");
+var scheme = httpsCertificatePath is null ? "http" : "https";
+if (uiOrigin is not null && !ExplorerHosting.ValidOrigin(uiOrigin, scheme))
+    return Fail($"Set SERVICEBUSLITE_UI_ORIGIN to {scheme}://localhost:<port> or {scheme}://127.0.0.1:<port>.");
 var enablePrometheus = false;
 if (Environment.GetEnvironmentVariable("SERVICEBUSLITE_PROMETHEUS_ENABLED") is { } prometheus &&
     !bool.TryParse(prometheus, out enablePrometheus))
@@ -85,18 +88,23 @@ try
     await using var admin = await QueueAdministrationServer.StartAsync(
         store, port: adminPort, isReady: () => host.IsReady, listenOnAllInterfaces: listenOnAllInterfaces,
         reader: enableExplorer ? host.CreateManagementReader(config is not null) : null, adminAlias: adminAlias, uiOrigin: uiOrigin,
-        prometheusEnabled: enablePrometheus, metricsHost: host);
+        prometheusEnabled: enablePrometheus, metricsHost: host, httpsCertificatePath: httpsCertificatePath);
     host.Start();
     var storageMode = store.DatabasePath is null ? "in-memory" : "SQLite";
-    Console.WriteLine($"AMQP ready on {bindAddress}:{amqpPort}. HTTP administration on {bindAddress}:{adminPort}. Message storage: {storageMode}.");
+    var adminScheme = httpsCertificatePath is null ? "HTTP" : "HTTPS";
+    Console.WriteLine($"AMQP ready on {bindAddress}:{amqpPort}. {adminScheme} administration on {bindAddress}:{adminPort}. Message storage: {storageMode}.");
     if (enableExplorer && !listenOnAllInterfaces)
-        Console.WriteLine($"Explorer: {uiOrigin ?? $"http://127.0.0.1:{adminPort}"}/$explorer/");
+        Console.WriteLine($"Explorer: {uiOrigin ?? $"{scheme}://127.0.0.1:{adminPort}"}/$explorer/");
     if (host.IsSasValidationEnabled)
-        Console.Error.WriteLine("WARNING: SAS policy validation is enabled for AMQP; HTTP administration remains unauthenticated. Use synthetic credentials only.");
+        Console.Error.WriteLine($"WARNING: SAS policy validation is enabled for AMQP; {adminScheme} administration remains unauthenticated. Use synthetic credentials only.");
     else
         Console.Error.WriteLine("WARNING: development credentials are accepted without validation; use synthetic data only.");
     await admin.WaitForShutdownAsync();
     return 0;
+}
+catch (InvalidOperationException ex) when (ex.Message == QueueAdministrationServer.CertificateError)
+{
+    return Fail(ex.Message);
 }
 catch (SqliteException ex)
 {
