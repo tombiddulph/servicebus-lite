@@ -8,6 +8,43 @@ namespace ServiceBusLite.IsolatedReset;
 public sealed class IsolatedResetScopeTests
 {
     [Fact]
+    public async Task Reset_clears_duplicate_history_and_reapplies_the_configured_window()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        var ct = timeout.Token;
+        await using var fixture = await IsolatedResetFixture.StartAsync(new IsolatedResetOptions
+        {
+            EnableReset = true,
+            ConfigJson = """
+                {"UserConfig":{"Namespaces":[{"Name":"local","Queues":[
+                  {"Name":"orders","Properties":{"RequiresDuplicateDetection":true,"DuplicateDetectionHistoryTimeWindow":"PT5M"}}
+                ]}]}}
+                """
+        }, ct);
+
+        async Task<string> VerifyGenerationAsync(string body)
+        {
+            using var lease = fixture.AcquireLease(ct);
+            await using var client = TestSupport.CreateClient(lease.AmqpPort);
+            await using var sender = client.CreateSender("orders");
+            await using var receiver = client.CreateReceiver("orders");
+            await sender.SendMessageAsync(new ServiceBusMessage(body) { MessageId = "reused" }, ct);
+            await sender.SendMessageAsync(new ServiceBusMessage("duplicate") { MessageId = "reused" }, ct);
+            var message = await receiver.ReceiveMessageAsync(TimeSpan.FromSeconds(5), ct);
+            Assert.NotNull(message);
+            Assert.Equal(body, message.Body.ToString());
+            await receiver.CompleteMessageAsync(message, ct);
+            Assert.Empty(await receiver.PeekMessagesAsync(1, cancellationToken: ct));
+            return lease.GenerationId;
+        }
+
+        var old = await VerifyGenerationAsync("first");
+        var replacement = await fixture.ResetAsync(old, ct);
+        Assert.NotEqual(old, replacement.GenerationId);
+        Assert.Equal(replacement.GenerationId, await VerifyGenerationAsync("second"));
+    }
+
+    [Fact]
     public async Task Reset_discards_topology_messages_schedules_dlq_deferred_locks_receivers_rules_and_history()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));

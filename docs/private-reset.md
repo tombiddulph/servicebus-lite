@@ -50,7 +50,7 @@ A reset always creates a fresh process and fresh private SQLite database. It doe
 | Pending timers and scheduled delivery | Old scheduled messages and the old broker's scheduler/timers are gone. Waiting beyond the old due time performs no delivery in the new generation. |
 | Active, deferred, scheduled and DLQ messages | All are gone, including dead-letter reasons and deferred sequence indexes. |
 | History and diagnostics | New broker process: diagnostic history, captured bodies, connection/link activity and local metrics start fresh. |
-| Duplicate detection | Duplicate detection is currently unsupported by the broker (configuration rejects enabling it), so there is no duplicate state to retain. A future implementation would start empty because the process/store are fresh. |
+| Duplicate detection | The replacement reapplies the configured [duplicate window](duplicate-detection.md) with empty history. The same message ID is accepted once in each generation. |
 | SQLite persistence | The new generation opens a new `broker.db` in WAL mode. The old broker is stopped before the old database/directory is removed. Reopening or restarting the new store sees only post-reset rows and sequences. |
 | Other namespaces and fixtures | The broker supports one namespace per process. Reset is scoped to the fixture's own root/process/ports; another fixture or namespace is untouched. |
 | Normal purge | Unchanged. Reset is not purge and preserves nothing selectively; it never calls purge or removal code. |

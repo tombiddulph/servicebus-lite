@@ -285,9 +285,9 @@ reference.
 |---|---|
 | `UserConfig` | `Namespaces` (exactly one) and optional `Logging.Type` |
 | Namespace | `Name`, `Queues`, `Topics` |
-| Queue `Properties` | `DeadLetteringOnMessageExpiration`, `DefaultMessageTimeToLive`, `DuplicateDetectionHistoryTimeWindow`, `LockDuration`, `MaxDeliveryCount`, `RequiresDuplicateDetection: false`, `RequiresSession: false`, empty/omitted `ForwardTo` and `ForwardDeadLetteredMessagesTo` |
-| Topic `Properties` | `DefaultMessageTimeToLive`, `DuplicateDetectionHistoryTimeWindow`, `RequiresDuplicateDetection: false` |
-| Subscription `Properties` | `DeadLetteringOnMessageExpiration`, `DefaultMessageTimeToLive`, `LockDuration`, `MaxDeliveryCount`, `RequiresSession: false`, empty/omitted forwarding targets, and `Rules` |
+| Queue `Properties` | `Status`, `DeadLetteringOnMessageExpiration`, `DefaultMessageTimeToLive`, `DuplicateDetectionHistoryTimeWindow`, `LockDuration`, `MaxDeliveryCount`, `RequiresDuplicateDetection`, `RequiresSession: false`, empty/omitted `ForwardTo` and `ForwardDeadLetteredMessagesTo` |
+| Topic `Properties` | `Status`, `DefaultMessageTimeToLive`, `DuplicateDetectionHistoryTimeWindow`, `RequiresDuplicateDetection` |
+| Subscription `Properties` | `Status`, `DeadLetteringOnMessageExpiration`, `DefaultMessageTimeToLive`, `LockDuration`, `MaxDeliveryCount`, `RequiresSession: false`, empty/omitted forwarding targets, and `Rules` |
 | Rule `Properties` | `FilterType: "Sql"` with `SqlFilter.SqlExpression` and optional `Action.SqlExpression`, or `FilterType: "Correlation"` with `CorrelationFilter` scalar properties |
 
 Names are unique case-insensitively within their scope. TTL and lock durations
@@ -295,11 +295,13 @@ are positive ISO-8601 values; `MaxDeliveryCount` is a positive integer. Unknown
 keys are rejected rather than ignored. `Logging` is parsed for file
 compatibility but does not control process logging.
 
+With [duplicate detection](duplicate-detection.md) enabled, a repeated `MessageId`
+within the window succeeds without creating another delivery. SQLite keeps the
+history across restarts. Use a fresh ID to test a distinct delivery.
+
 Explicitly unsupported in configuration and at runtime:
 
 - sessions (`RequiresSession: true`)
-- duplicate detection (`RequiresDuplicateDetection: true`); its history-window
-  property is accepted only as metadata while detection stays off
 - auto-forwarding (`ForwardTo`, `ForwardDeadLetteredMessagesTo`)
 - multiple namespaces, unknown properties, unsupported filter types, SQL
   actions on correlation rules, and SQL outside the documented
