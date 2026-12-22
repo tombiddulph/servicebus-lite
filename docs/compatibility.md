@@ -34,6 +34,10 @@ The goal is that unmodified official SDK code runs against `servicebus-lite` wit
 | Go (`azservicebus`) | Best effort | Manual |
 | MassTransit (`MassTransit.Azure.ServiceBus.Core` 8.5.13) | Best effort with required local-only overrides | Live probe on private broker 15671/15301; not default topology support |
 
+## Platforms
+
+Recorded local coverage includes Linux amd64 for standalone, installed-tool and container checks, plus prior Windows x64 local coverage (see [release.md](release.md)). The base images include `linux/arm64`, but native ARM64 remains unverified in [#187](https://github.com/tombiddulph/servicebus-lite/issues/187); see [native ARM64 verification](arm64.md) for the architecture guard, manual checklist and current limits. Emulated or cross-architecture runs are refused and do not establish support. Multi-architecture publishing remains subject to [#147](https://github.com/tombiddulph/servicebus-lite/issues/147).
+
 ## Public reference
 
 Official emulator overview and documented limitations:

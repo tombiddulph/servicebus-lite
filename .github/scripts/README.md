@@ -37,3 +37,9 @@ Older or missing fingerprints select the configured NuGet sources.
 
 Run `bash .github/scripts/test-dotnet-deps.sh` to check cache selection in a
 temporary fixture with a stub `dotnet`. This requires no network or runner.
+
+Run `bash .github/scripts/test-architecture-guard.sh` to verify that the
+[architecture guard](../../tests/architecture/guard.cs) accepts native evidence
+and refuses required-architecture, image, daemon and process mismatches with
+stubbed `uname` and `docker`. See [native ARM64 verification](../../docs/arm64.md)
+for the manual native-ARM64 checklist.

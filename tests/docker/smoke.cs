@@ -10,6 +10,7 @@ var version = XDocument.Load("src/ServiceBusLite/ServiceBusLite.csproj").Descend
 var image = $"{name}:{version}";
 var config = Path.GetFullPath("samples/Config.json");
 using var http = new HttpClient();
+DateTimeOffset? scheduledDue = null;
 
 Docker("build", "--quiet", "-t", image, ".");
 try
@@ -18,6 +19,7 @@ try
     Console.WriteLine($"Testing {image} on {platform}");
     Check(Docker("image", "inspect", "-f", """{{index .Config.Labels "org.opencontainers.image.version"}}""", image) == version,
         "Image version must match PackageVersion.");
+    ArchitectureGuard(image);
     Docker("volume", "create", name);
     try
     {
@@ -105,11 +107,25 @@ async Task Run(string mode, bool replacement = false)
             await admin.CreateQueueAsync("smoke", token);
             await using var sender = client.CreateSender("orders");
             await sender.SendMessageAsync(new ServiceBusMessage(mode), token);
+            if (mode == "SQLite")
+            {
+                scheduledDue = DateTimeOffset.UtcNow.AddSeconds(6);
+                await sender.ScheduleMessageAsync(new ServiceBusMessage($"{mode}-scheduled"), scheduledDue.Value, token);
+                await admin.CreateQueueAsync("deadletter", token);
+                await using var poisonSender = client.CreateSender("deadletter");
+                await poisonSender.SendMessageAsync(new ServiceBusMessage("poison"), token);
+                await using var poisonReceiver = client.CreateReceiver("deadletter");
+                var poison = await poisonReceiver.ReceiveMessageAsync(TimeSpan.FromSeconds(3), token);
+                Check(poison?.Body.ToString() == "poison", "Missing dead-letter message before replacement.");
+                await poisonReceiver.DeadLetterMessageAsync(poison, "invalid", "smoke dead letter", token);
+            }
         }
         else
         {
             Check((await admin.QueueExistsAsync("smoke", token)).Value == (mode == "SQLite"),
                 "Unexpected queue metadata after replacement.");
+            Check((await admin.QueueExistsAsync("deadletter", token)).Value == (mode == "SQLite"),
+                "Unexpected dead-letter queue metadata after replacement.");
             if (mode == "SQLite") await admin.DeleteQueueAsync("smoke", token);
             await using var receiver = client.CreateReceiver("orders");
             var message = await receiver.ReceiveMessageAsync(TimeSpan.FromSeconds(3), token);
@@ -119,6 +135,21 @@ async Task Run(string mode, bool replacement = false)
             {
                 Check(message?.Body.ToString() == mode, "Message did not survive container replacement.");
                 await receiver.CompleteMessageAsync(message, token);
+                var untilDue = scheduledDue!.Value - DateTimeOffset.UtcNow;
+                var scheduled = await receiver.ReceiveMessageAsync(
+                    (untilDue > TimeSpan.Zero ? untilDue : TimeSpan.Zero) + TimeSpan.FromSeconds(3), token);
+                Check(scheduled?.Body.ToString() == $"{mode}-scheduled", "Scheduled message did not survive container replacement.");
+                await receiver.CompleteMessageAsync(scheduled, token);
+                await using var dead = client.CreateReceiver("deadletter", new ServiceBusReceiverOptions
+                {
+                    SubQueue = SubQueue.DeadLetter,
+                    ReceiveMode = ServiceBusReceiveMode.ReceiveAndDelete,
+                });
+                var poison = await dead.ReceiveMessageAsync(TimeSpan.FromSeconds(3), token);
+                Check(poison?.Body.ToString() == "poison" && poison.DeadLetterReason == "invalid"
+                    && poison.DeadLetterErrorDescription == "smoke dead letter",
+                    "Dead-lettered message did not survive container replacement.");
+                await admin.DeleteQueueAsync("deadletter", token);
             }
         }
     }
@@ -132,6 +163,28 @@ async Task Run(string mode, bool replacement = false)
 
 static string Connection(string address) =>
     $"Endpoint=sb://{address};SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;";
+
+static void ArchitectureGuard(string image)
+{
+    var info = new ProcessStartInfo("dotnet")
+    {
+        RedirectStandardOutput = true,
+        RedirectStandardError = true
+    };
+    foreach (var argument in new[] { "run", "--file", "tests/architecture/guard.cs", "-c", "Release", "--", "--image", image })
+        info.ArgumentList.Add(argument);
+    using var process = Process.Start(info)!;
+    var errors = process.StandardError.ReadToEndAsync();
+    var output = process.StandardOutput.ReadToEnd();
+    process.WaitForExit();
+    if (process.ExitCode != 0)
+    {
+        Console.Error.WriteLine((output + errors.Result).Trim());
+        throw new InvalidOperationException("Architecture guard refused emulated or mismatched execution.");
+    }
+    foreach (var line in output.Split('\n').Where(l => l.StartsWith("Architecture guard:", StringComparison.Ordinal)))
+        Console.WriteLine(line.Trim());
+}
 
 static string Docker(params string[] arguments)
 {

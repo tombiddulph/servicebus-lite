@@ -36,6 +36,7 @@ try
     if (OperatingSystem.IsLinux() && Run("runner UID", "id", "-u") == "0")
         throw new InvalidOperationException("Run integration checks as a non-root user.");
     Report($"{lane}: {GetEnvironmentVariable("GITHUB_SHA")} {RuntimeInformation.RuntimeIdentifier}, SDK {sdk}, .NET {Environment.Version}");
+    ArchitectureGuard("--no-docker");
     if (lane == "masstransit")
     {
         stage = "MassTransit integration";
@@ -96,6 +97,7 @@ try
         var label = Run("image version", "docker", "image", "inspect", "-f",
             """{{index .Config.Labels "org.opencontainers.image.version"}}""", image);
         if (!Compatible(version, hostingVersion, label)) throw new InvalidDataException("Missing or incompatible OCI version.");
+        ArchitectureGuard("--image", image);
         if (lane == "oci") Artifacts(version);
         else
         {
@@ -179,6 +181,33 @@ void Test(string project, params string[] options)
     })
         if (!tests.Any(t => ((string?)t.Attribute("testName"))?.EndsWith("." + required, StringComparison.Ordinal) == true))
             throw new InvalidDataException($"Missing test: {required}");
+}
+
+void ArchitectureGuard(params string[] options)
+{
+    var previous = stage;
+    stage = "architecture guard";
+    var info = new ProcessStartInfo("dotnet")
+    {
+        RedirectStandardOutput = true,
+        RedirectStandardError = true
+    };
+    string[] guardArguments = ["run", "--file", "tests/architecture/guard.cs", "-c", "Release", "--", .. options];
+    foreach (var argument in guardArguments)
+        info.ArgumentList.Add(argument);
+    using var process = Process.Start(info)!;
+    var errors = process.StandardError.ReadToEndAsync();
+    var output = process.StandardOutput.ReadToEnd();
+    process.WaitForExit();
+    if (process.ExitCode != 0)
+    {
+        foreach (var line in (output + errors.Result).Split('\n').Where(l => l.StartsWith("Architecture guard:", StringComparison.Ordinal)))
+            Console.Error.WriteLine(line.Trim());
+        throw new InvalidOperationException("Architecture guard refused emulated or mismatched execution.");
+    }
+    foreach (var line in output.Split('\n').Where(l => l.StartsWith("Architecture guard:", StringComparison.Ordinal)))
+        Report(line.Trim());
+    stage = previous;
 }
 
 void Artifacts(string version)

@@ -41,6 +41,9 @@ jobs:
       - name: Build Release with warnings as errors
         id: build
         run: dotnet build --no-restore -c Release -warnaserror
+      - name: Test architecture guard
+        id: architecture-guard
+        run: bash .github/scripts/test-architecture-guard.sh
       - name: Run .NET unit and SDK conformance tests
         id: tests
         run: bash .github/scripts/test-dotnet.sh
@@ -54,6 +57,7 @@ jobs:
           | --- | --- |
           | Restore packages | ${{ steps.restore.outcome || 'skipped' }} |
           | Release build | ${{ steps.build.outcome || 'skipped' }} |
+          | Architecture guard checks | ${{ steps.architecture-guard.outcome || 'skipped' }} |
           | Unit and SDK conformance tests | ${{ steps.tests.outcome || 'skipped' }} |
           EOF
 
