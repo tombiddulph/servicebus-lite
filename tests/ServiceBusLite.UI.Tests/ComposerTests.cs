@@ -169,7 +169,7 @@ public sealed class ComposerTests(ITestOutputHelper output)
             await using var all = broker.Client.CreateReceiver("events", "all");
             await all.DeadLetterMessageAsync(await all.ReceiveMessageAsync(TimeSpan.FromSeconds(5)), "bad", "details");
             var page = broker.Page;
-            await page.GotoAsync("/$explorer/entities");
+            await page.OpenExplorerAsync("/$explorer/entities");
             await page.GetByRole(AriaRole.Link, new() { Name = "events", Exact = true }).ClickAsync();
             await page.GetByRole(AriaRole.Link, new() { Name = "all", Exact = true }).ClickAsync();
             await Expect(page.GetByRole(AriaRole.Button, new() { Name = "Send message" })).ToHaveCountAsync(0);
@@ -339,7 +339,7 @@ public sealed class ComposerTests(ITestOutputHelper output)
 
     private static async Task OpenAsync(IPage page, string origin = "")
     {
-        await page.GotoAsync(origin + "/$explorer/entities");
+        await page.OpenExplorerAsync(origin + "/$explorer/entities");
         await page.GetByRole(AriaRole.Link, new() { Name = "orders", Exact = true }).ClickAsync();
         await page.GetByRole(AriaRole.Button, new() { Name = "Send message" }).ClickAsync();
     }

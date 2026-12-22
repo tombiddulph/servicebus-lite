@@ -163,7 +163,7 @@ public sealed class InspectorTests(ITestOutputHelper output)
             await sender.SendMessagesAsync(Enumerable.Range(1, 12).Select(i => new ServiceBusMessage($"body-{i}")));
             var page = broker.Page;
             await page.SetViewportSizeAsync(1366, 768);
-            await page.GotoAsync("/$explorer/entities?queue=orders");
+            await page.OpenExplorerAsync("/$explorer/entities?queue=orders");
             await page.GetByRole(AriaRole.Button, new() { Name = "Inspect 2", Exact = true }).ClickAsync();
             await Expect(page.GetByRole(AriaRole.Region, new() { Name = "Message inspector" })).ToBeInViewportAsync();
         });
@@ -176,7 +176,7 @@ public sealed class InspectorTests(ITestOutputHelper output)
             await using var sender = broker.Client.CreateSender("events");
             await sender.SendMessageAsync(new ServiceBusMessage(json));
             var page = broker.Page;
-            await page.GotoAsync("/$explorer/entities");
+            await page.OpenExplorerAsync("/$explorer/entities");
             await page.GetByRole(AriaRole.Link, new() { Name = "events", Exact = true }).ClickAsync();
             await page.GetByRole(AriaRole.Link, new() { Name = "all", Exact = true }).ClickAsync();
             await InspectAsync(page, 1);
@@ -196,7 +196,7 @@ public sealed class InspectorTests(ITestOutputHelper output)
 
     private static async Task<ILocator> OpenAsync(IPage page)
     {
-        await page.GotoAsync("/$explorer/entities");
+        await page.OpenExplorerAsync("/$explorer/entities");
         await page.GetByRole(AriaRole.Link, new() { Name = "orders" }).ClickAsync();
         await InspectAsync(page, 1);
         return page.GetByRole(AriaRole.Region, new() { Name = "Message inspector" });

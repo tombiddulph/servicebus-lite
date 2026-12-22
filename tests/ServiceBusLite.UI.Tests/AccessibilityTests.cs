@@ -14,7 +14,7 @@ public sealed class AccessibilityTests(ITestOutputHelper output)
             var page = broker.Page;
             var keys = page.Keyboard;
             await page.Clock.InstallAsync();
-            await page.GotoAsync("/$explorer/entities");
+            await page.OpenExplorerAsync("/$explorer/entities");
             await Expect(page.GetByRole(AriaRole.Button, new() { Name = "Commands" })).ToBeEnabledAsync();
             await TabToAsync(page.GetByLabel("Refresh lists and counts"));
             await keys.PressAsync("Space");
@@ -209,7 +209,7 @@ public sealed class AccessibilityTests(ITestOutputHelper output)
         BrowserBroker.RunAsync(output, sqlite: false, async broker =>
         {
             var page = broker.Page;
-            await page.GotoAsync("/$explorer/");
+            await page.OpenExplorerAsync("/$explorer/");
             await Expect(page.GetByRole(AriaRole.Button, new() { Name = "Commands" })).ToBeEnabledAsync();
             var queue = page.GetByRole(AriaRole.Link, new() { Name = "orders", Exact = true });
             await TabToAsync(queue);
@@ -227,7 +227,7 @@ public sealed class AccessibilityTests(ITestOutputHelper output)
 
     private static async Task OpenQueueAsync(IPage page)
     {
-        await page.GotoAsync("/$explorer/entities?queue=orders");
+        await page.OpenExplorerAsync("/$explorer/entities?queue=orders");
         await Expect(page.GetByRole(AriaRole.Button, new() { Name = "Commands" })).ToBeEnabledAsync();
     }
 

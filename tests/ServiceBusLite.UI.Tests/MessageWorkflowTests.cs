@@ -20,7 +20,7 @@ public sealed class MessageWorkflowTests(ITestOutputHelper output)
             await using var receiver = broker.Client.CreateReceiver("orders");
             await sender.SendMessagesAsync([new("locked"), new("remove")]);
             var page = broker.Page;
-            await page.GotoAsync("/$explorer/entities?queue=orders");
+            await page.OpenExplorerAsync("/$explorer/entities?queue=orders");
             await InteractiveAsync(page);
             await page.GetByText("Delete messages", new() { Exact = true }).ClickAsync();
             await Button(page, "Review purge: entire displayed subqueue (2)").ClickAsync();
@@ -45,7 +45,7 @@ public sealed class MessageWorkflowTests(ITestOutputHelper output)
             await using var all = broker.Client.CreateReceiver("events", "all");
             await using var west = broker.Client.CreateReceiver("events", "west");
             var page = broker.Page;
-            await page.GotoAsync("/$explorer/entities?topic=events");
+            await page.OpenExplorerAsync("/$explorer/entities?topic=events");
             await InteractiveAsync(page);
             await Button(page, "Send message").ClickAsync();
             var dialog = page.GetByRole(AriaRole.Dialog, new() { Name = "Message composer" });
@@ -82,7 +82,7 @@ public sealed class MessageWorkflowTests(ITestOutputHelper output)
             var first = await sender.ScheduleMessageAsync(new("first"), when);
             var other = await sender.ScheduleMessageAsync(new("second"), when);
             var page = broker.Page;
-            await page.GotoAsync($"/$explorer/entities?{kind}={name}");
+            await page.OpenExplorerAsync($"/$explorer/entities?{kind}={name}");
             await InteractiveAsync(page);
             Assert.Contains("instance=", page.Url);
             await Button(page, $"Inspect {first}").ClickAsync();
@@ -94,7 +94,7 @@ public sealed class MessageWorkflowTests(ITestOutputHelper output)
             await Button(page, "Cancel schedule").ClickAsync();
             await Button(page, "Confirm cancellation").ClickAsync();
             await Expect(page.GetByText("Schedule cancelled.", new() { Exact = true })).ToBeVisibleAsync();
-            await page.ReloadAsync();
+            await page.ReloadExplorerAsync();
             await InteractiveAsync(page);
             await Expect(Button(page, $"Inspect {other}")).ToBeVisibleAsync();
             await Expect(Button(page, $"Inspect {first}")).ToHaveCountAsync(0);
@@ -113,7 +113,7 @@ public sealed class MessageWorkflowTests(ITestOutputHelper output)
                 new ServiceBusReceiverOptions { SubQueue = SubQueue.DeadLetter });
             var original = await dlq.PeekMessageAsync();
             var page = broker.Page;
-            await page.GotoAsync("/$explorer/entities?topic=events&subscription=west");
+            await page.OpenExplorerAsync("/$explorer/entities?topic=events&subscription=west");
             await InteractiveAsync(page);
             await page.GetByRole(AriaRole.Combobox, new() { Name = "Subqueue", Exact = true }).SelectOptionAsync("DeadLetter");
             await Button(page, $"Inspect {original.SequenceNumber}").ClickAsync();
@@ -181,7 +181,7 @@ public sealed class MessageWorkflowTests(ITestOutputHelper output)
 
     private static async Task CorrectOrderAsync(IPage page, string explorer)
     {
-        await page.GotoAsync(explorer);
+        await page.OpenExplorerAsync(explorer);
         await InteractiveAsync(page);
         await page.GetByRole(AriaRole.Link, new() { Name = "Entities", Exact = true }).ClickAsync();
         await page.GetByRole(AriaRole.Link, new() { Name = "orders", Exact = true }).ClickAsync();

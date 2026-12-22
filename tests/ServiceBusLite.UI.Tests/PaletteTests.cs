@@ -13,7 +13,7 @@ public sealed class PaletteTests(ITestOutputHelper output)
         BrowserBroker.RunAsync(output, sqlite: false, async broker =>
         {
             var page = broker.Page;
-            await page.GotoAsync("/$explorer/");
+            await page.OpenExplorerAsync("/$explorer/");
             await Expect(page.Locator(".command-box")).ToBeEnabledAsync();
             var divider = page.GetByRole(AriaRole.Separator, new() { Name = "Sidebar width" });
             await divider.PressAsync("ArrowRight");
@@ -22,7 +22,7 @@ public sealed class PaletteTests(ITestOutputHelper output)
             await page.Mouse.DownAsync();
             await page.Mouse.MoveAsync(320, 220);
             await page.Mouse.UpAsync();
-            await page.ReloadAsync();
+            await page.ReloadExplorerAsync();
             await Expect(divider).ToHaveAttributeAsync("aria-valuenow", "20");
             await divider.PressAsync("Control+b");
             await Expect(page.Locator("#sidebar")).ToBeHiddenAsync();
@@ -43,7 +43,7 @@ public sealed class PaletteTests(ITestOutputHelper output)
         {
             var page = broker.Page;
             await page.Context.GrantPermissionsAsync(["clipboard-write", "clipboard-read"]);
-            await page.GotoAsync("/$explorer/connection");
+            await page.OpenExplorerAsync("/$explorer/connection");
             await Expect(page.Locator(".command-box")).ToBeEnabledAsync();
             await page.GetByText("Copy AMQP connection string").ClickAsync();
             await Expect(page.Locator("#workspace-feedback")).ToHaveTextAsync("Copied.");
@@ -76,7 +76,7 @@ public sealed class PaletteTests(ITestOutputHelper output)
         BrowserBroker.RunAsync(output, sqlite: false, async broker =>
         {
             var page = broker.Page;
-            await page.GotoAsync("/$explorer/entities?queue=orders");
+            await page.OpenExplorerAsync("/$explorer/entities?queue=orders");
             await Expect(page.Locator(".command-box")).ToBeEnabledAsync();
             await Expect(page.Locator(".entity-summary .primary")).ToBeVisibleAsync();
             await page.Keyboard.PressAsync("Control+Enter");
@@ -101,7 +101,7 @@ public sealed class PaletteTests(ITestOutputHelper output)
         BrowserBroker.RunAsync(output, sqlite: false, async broker =>
         {
             var page = broker.Page;
-            await page.GotoAsync("/$explorer/entities");
+            await page.OpenExplorerAsync("/$explorer/entities");
             var trigger = page.GetByRole(AriaRole.Button, new() { Name = "Commands" });
             var palette = page.GetByRole(AriaRole.Dialog, new() { Name = "Command palette" });
             await Expect(trigger).ToBeEnabledAsync();
@@ -121,13 +121,13 @@ public sealed class PaletteTests(ITestOutputHelper output)
             await page.GetByRole(AriaRole.Link, new() { Name = "west", Exact = true }).PressAsync("Enter");
             await Expect(page.GetByRole(AriaRole.Heading, new() { Name = "events / west" })).ToBeVisibleAsync();
             var link = page.Url;
-            await page.GotoAsync(link + "&deliveryToken=never-store-me&sequence=63");
+            await page.OpenExplorerAsync(link + "&deliveryToken=never-store-me&sequence=63");
             await trigger.ClickAsync();
             await palette.GetByRole(AriaRole.Button, new() { Name = "Add to favourites" }).PressAsync("Enter");
             await Expect(palette.GetByRole(AriaRole.Button, new() { Name = "Remove from favourites" })).ToBeFocusedAsync();
             await palette.GetByRole(AriaRole.Button, new() { Name = "Connection" }).PressAsync("Enter");
             await Expect(page.GetByRole(AriaRole.Heading, new() { Name = "Connection", Exact = true })).ToBeVisibleAsync();
-            await page.ReloadAsync();
+            await page.ReloadExplorerAsync();
             await trigger.ClickAsync();
             var favourites = palette.GetByRole(AriaRole.Group, new() { Name = "Favourites" });
             var recent = palette.GetByRole(AriaRole.Group, new() { Name = "Recent" });
@@ -144,7 +144,7 @@ public sealed class PaletteTests(ITestOutputHelper output)
         BrowserBroker.RunAsync(output, sqlite: false, async broker =>
         {
             var page = broker.Page;
-            await page.GotoAsync("/$explorer/entities");
+            await page.OpenExplorerAsync("/$explorer/entities");
             var admin = new ServiceBusAdministrationClient(
                 $"Endpoint=sb://{new Uri(page.Url).Authority};SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;");
             for (var i = 0; i < 200; i++)
@@ -184,7 +184,7 @@ public sealed class PaletteTests(ITestOutputHelper output)
         BrowserBroker.RunAsync(output, sqlite: true, async broker =>
         {
             var page = broker.Page;
-            await page.GotoAsync("/$explorer/entities");
+            await page.OpenExplorerAsync("/$explorer/entities");
             await Expect(page.GetByRole(AriaRole.Button, new() { Name = "Commands" })).ToBeEnabledAsync();
             await page.GetByRole(AriaRole.Link, new() { Name = "orders", Exact = true }).ClickAsync();
             var trigger = page.GetByRole(AriaRole.Button, new() { Name = "Commands" });
@@ -197,7 +197,7 @@ public sealed class PaletteTests(ITestOutputHelper output)
             await page.GetByLabel("Count timestamps").SelectOptionAsync("Local");
             await page.GetByLabel("Navigation width").PressAsync("ArrowRight");
             await page.Keyboard.PressAsync("Escape");
-            await page.ReloadAsync();
+            await page.ReloadExplorerAsync();
             await Expect(trigger).ToBeEnabledAsync();
             await Expect(page.Locator("html")).ToHaveCSSAsync("color-scheme", "dark");
             await Expect(page.Locator("html")).ToHaveAttributeAsync("data-density", "Compact");

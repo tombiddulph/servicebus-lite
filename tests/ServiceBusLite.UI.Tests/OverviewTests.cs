@@ -23,7 +23,7 @@ public sealed class OverviewTests(ITestOutputHelper output)
             await receiver.DeadLetterMessageAsync(await receiver.ReceiveMessageAsync(), "bad order");
 
             var page = broker.Page;
-            await page.GotoAsync("/$explorer/");
+            await page.OpenExplorerAsync("/$explorer/");
             ILocator Link(string name) => page.GetByRole(AriaRole.Link, new() { Name = name, Exact = true });
             await Expect(page.GetByRole(AriaRole.Status)).ToContainTextAsync("SQLite");
             await Expect(Link("1 active in events / all")).ToBeVisibleAsync();
@@ -66,7 +66,7 @@ public sealed class OverviewTests(ITestOutputHelper output)
         using var playwright = await Playwright.CreateAsync();
         await using var browser = await playwright.Chromium.LaunchAsync();
         var page = await browser.NewPageAsync();
-        await page.GotoAsync(new Uri(server.Endpoint, "/$explorer/").AbsoluteUri);
+        await page.OpenExplorerAsync(new Uri(server.Endpoint, "/$explorer/").AbsoluteUri);
         var refresh = page.GetByRole(AriaRole.Button, new() { Name = "Refresh", Exact = true });
         await Expect(page.GetByRole(AriaRole.Status)).ToContainTextAsync("Not ready");
         await Expect(refresh).ToBeEnabledAsync();

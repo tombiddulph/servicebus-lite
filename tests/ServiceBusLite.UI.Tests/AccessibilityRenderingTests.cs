@@ -15,7 +15,7 @@ public sealed class AccessibilityRenderingTests(ITestOutputHelper output)
             await sender.SendMessagesAsync(Enumerable.Range(1, 20).Select(i => new Azure.Messaging.ServiceBus.ServiceBusMessage($"visible-{i}")));
             var page = broker.Page;
             await page.SetViewportSizeAsync(1366, 768);
-            await page.GotoAsync("/$explorer/entities?queue=orders");
+            await page.OpenExplorerAsync("/$explorer/entities?queue=orders");
             await Expect(page.GetByRole(AriaRole.Button, new() { Name = "Skip to content" })).ToBeEnabledAsync();
             await Expect(page.GetByRole(AriaRole.Button, new() { Name = "Inspect 1", Exact = true }))
                 .ToBeInViewportAsync(new() { Ratio = 1 });
@@ -53,17 +53,17 @@ public sealed class AccessibilityRenderingTests(ITestOutputHelper output)
             Assert.NotNull(message);
             await receiver.DeadLetterMessageAsync(message, deadLetterReason: "contrast fixture");
 
-            await page.GotoAsync("/$explorer/dead-letters");
+            await page.OpenExplorerAsync("/$explorer/dead-letters");
             var hint = await ContrastAsync(page.GetByText("Filters and reason counts"));
 
-            await page.GotoAsync("/$explorer/entities?topic=events&subscription=west");
+            await page.OpenExplorerAsync("/$explorer/entities?topic=events&subscription=west");
             await page.GetByRole(AriaRole.Button, new() { Name = "Simulate rule" }).ClickAsync();
             await page.GetByLabel("Sample properties (JSON)").FillAsync("{");
             await page.GetByRole(AriaRole.Button, new() { Name = "Run simulation" }).ClickAsync();
             var rules = page.GetByRole(AriaRole.Region, new() { Name = "Subscription rules" });
             var error = await ContrastAsync(rules.GetByRole(AriaRole.Alert));
 
-            await page.GotoAsync("/$explorer/entities?queue=orders");
+            await page.OpenExplorerAsync("/$explorer/entities?queue=orders");
             await page.GetByRole(AriaRole.Button, new() { Name = "Send message" }).ClickAsync();
             var composer = page.GetByRole(AriaRole.Dialog, new() { Name = "Message composer" });
             await composer.GetByLabel("Message body").FillAsync("preview body");
@@ -103,7 +103,7 @@ public sealed class AccessibilityRenderingTests(ITestOutputHelper output)
         {
             var page = broker.Page;
             await page.SetViewportSizeAsync(width, height);
-            await page.GotoAsync("/$explorer/");
+            await page.OpenExplorerAsync("/$explorer/");
             var root = page.Locator("html");
             await root.EvaluateAsync("(el, percent) => el.style.fontSize = percent + '%'", textPercent);
             var orders = page.GetByRole(AriaRole.Link, new() { Name = "orders", Exact = true });
@@ -154,7 +154,7 @@ public sealed class AccessibilityRenderingTests(ITestOutputHelper output)
             var page = broker.Page;
             await using var sender = broker.Client.CreateSender("orders");
             await sender.SendMessageAsync(new("test body"));
-            await page.GotoAsync("/$explorer/");
+            await page.OpenExplorerAsync("/$explorer/");
             await Expect(page.GetByRole(AriaRole.Main)).ToMatchAriaSnapshotAsync("""
                 - heading "Namespace overview" [level=1]
                 - region "Message backlog":

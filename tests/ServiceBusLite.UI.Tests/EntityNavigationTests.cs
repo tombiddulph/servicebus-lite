@@ -27,7 +27,7 @@ public sealed class EntityNavigationTests(ITestOutputHelper output)
                 """);
             foreach (var page in new[] { first, second })
             {
-                await page.GotoAsync("/$explorer/entities?queue=orders");
+                await page.OpenExplorerAsync("/$explorer/entities?queue=orders");
                 await Expect(Count(page, "Active")).ToHaveTextAsync("2");
                 await Expect(Count(page, "Dead-letter")).ToHaveTextAsync("0");
             }
@@ -54,7 +54,7 @@ public sealed class EntityNavigationTests(ITestOutputHelper output)
         {
             var page = broker.Page;
             await page.Clock.InstallAsync();
-            await page.GotoAsync("/$explorer/entities");
+            await page.OpenExplorerAsync("/$explorer/entities");
             await Expect(page.GetByRole(AriaRole.Button, new() { Name = "Skip to content" })).ToBeEnabledAsync();
             var sdk = new ServiceBusAdministrationClient(
                 $"Endpoint=sb://{new Uri(page.Url).Authority};SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;");
@@ -93,7 +93,7 @@ public sealed class EntityNavigationTests(ITestOutputHelper output)
             var page = broker.Page;
             await using var sender = broker.Client.CreateSender("events");
             await sender.SendMessageAsync(new ServiceBusMessage("order-97") { ApplicationProperties = { ["region"] = "west" } });
-            await page.GotoAsync("/$explorer/");
+            await page.OpenExplorerAsync("/$explorer/");
             await Expect(page.GetByRole(AriaRole.Button, new() { Name = "Skip to content" })).ToBeEnabledAsync();
             await page.GetByRole(AriaRole.Link, new() { Name = "Entities", Exact = true }).PressAsync("Enter");
             await Expect(page.GetByRole(AriaRole.Heading, new() { Name = "Entities", Exact = true })).ToBeVisibleAsync();
@@ -105,7 +105,7 @@ public sealed class EntityNavigationTests(ITestOutputHelper output)
             await page.GetByRole(AriaRole.Link, new() { Name = "west", Exact = true }).PressAsync("Enter");
             var row = page.GetByRole(AriaRole.Button, new() { Name = "Inspect 1", Exact = true });
             await Expect(row).ToBeVisibleAsync();
-            await page.ReloadAsync();
+            await page.ReloadExplorerAsync();
             await Expect(page.GetByRole(AriaRole.Button, new() { Name = "Skip to content" })).ToBeEnabledAsync();
             await row.PressAsync("Enter");
             await Expect(page.GetByLabel("Message body")).ToHaveValueAsync("order-97");
@@ -125,7 +125,7 @@ public sealed class EntityNavigationTests(ITestOutputHelper output)
         BrowserBroker.RunAsync(output, sqlite: false, async broker =>
         {
             var page = broker.Page;
-            await page.GotoAsync("/$explorer/entities?queue=orders");
+            await page.OpenExplorerAsync("/$explorer/entities?queue=orders");
             await Expect(page.GetByRole(AriaRole.Button, new() { Name = "Skip to content" })).ToBeEnabledAsync();
             var meta = page.Locator(".count-meta");
             await Expect(meta).ToBeVisibleAsync();

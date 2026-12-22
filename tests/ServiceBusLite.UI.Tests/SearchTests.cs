@@ -20,7 +20,7 @@ public sealed class SearchTests(ITestOutputHelper output)
             for (var i = 0; i < 3; i++)
                 await receiver.DeadLetterMessageAsync(await receiver.ReceiveMessageAsync(TimeSpan.FromSeconds(5)), "Retry");
             var page = broker.Page;
-            await page.GotoAsync("/$explorer/entities?queue=orders");
+            await page.OpenExplorerAsync("/$explorer/entities?queue=orders");
             var search = page.GetByRole(AriaRole.Region, new() { Name = "Message search", Exact = true });
             ILocator Button(string name) => search.GetByRole(AriaRole.Button, new() { Name = name });
             await Button("Search and export messages").ClickAsync();
@@ -71,7 +71,7 @@ public sealed class SearchTests(ITestOutputHelper output)
             });
 
             var page = broker.Page;
-            await page.GotoAsync("/$explorer/entities");
+            await page.OpenExplorerAsync("/$explorer/entities");
             await page.GetByRole(AriaRole.Link, new() { Name = "orders", Exact = true }).ClickAsync();
             var search = page.GetByRole(AriaRole.Region, new() { Name = "Message search", Exact = true });
             ILocator Button(string name) => search.GetByRole(AriaRole.Button, new() { Name = name });
@@ -120,7 +120,7 @@ public sealed class SearchTests(ITestOutputHelper output)
             await using var sender = broker.Client.CreateSender("orders");
             await sender.SendMessagesAsync([new("first"), new("preserve"), new("third")]);
             var page = broker.Page;
-            await page.GotoAsync("/$explorer/entities?queue=orders");
+            await page.OpenExplorerAsync("/$explorer/entities?queue=orders");
             var search = page.GetByRole(AriaRole.Region, new() { Name = "Message search", Exact = true });
             ILocator Button(string name) => search.GetByRole(AriaRole.Button, new() { Name = name });
             await Button("Search and export messages").ClickAsync();
@@ -144,7 +144,7 @@ public sealed class SearchTests(ITestOutputHelper output)
             await using var sender = broker.Client.CreateSender("orders");
             await sender.SendMessagesAsync([new("first"), new("second")]);
             var page = broker.Page;
-            await page.GotoAsync("/$explorer/entities");
+            await page.OpenExplorerAsync("/$explorer/entities");
             await page.GetByRole(AriaRole.Link, new() { Name = "orders", Exact = true }).ClickAsync();
             var search = page.GetByRole(AriaRole.Region, new() { Name = "Message search", Exact = true });
             await search.GetByRole(AriaRole.Button, new() { Name = "Search and export messages" }).ClickAsync();

@@ -14,7 +14,7 @@ public sealed class ActivityTests(ITestOutputHelper output)
         BrowserBroker.RunAsync(output, sqlite: false, async broker =>
         {
             var page = broker.Page;
-            await page.GotoAsync("/$explorer/activity");
+            await page.OpenExplorerAsync("/$explorer/activity");
             await Expect(Button("Pause")).ToBeEnabledAsync();
             await using var sender = broker.Client.CreateSender("orders");
             await using var receiver = broker.Client.CreateReceiver("orders");
@@ -74,7 +74,7 @@ public sealed class ActivityTests(ITestOutputHelper output)
                     constructor(...args) { super(...args); window.socket = this; }
                 };
                 """);
-            await page.GotoAsync("/$explorer/activity");
+            await page.OpenExplorerAsync("/$explorer/activity");
             await using var sender = broker.Client.CreateSender("events");
             await Expect(page.GetByText("Broker restarted.", new() { Exact = false })).ToBeVisibleAsync();
             await page.GetByLabel("Entity", new() { Exact = true }).FillAsync("west");
@@ -96,7 +96,7 @@ public sealed class ActivityTests(ITestOutputHelper output)
         BrowserBroker.RunAsync(output, sqlite: sqlite, async broker =>
         {
             var page = broker.Page;
-            await page.GotoAsync("/$explorer/activity");
+            await page.OpenExplorerAsync("/$explorer/activity");
             await Expect(Button("Pause")).ToBeEnabledAsync();
             await page.GetByText("Capture and retention").ClickAsync();
             await Expect(page.GetByText("Up to 1 MiB of decoded bodies")).ToBeVisibleAsync();
@@ -174,7 +174,7 @@ public sealed class ActivityTests(ITestOutputHelper output)
         BrowserBroker.RunAsync(output, sqlite: false, async broker =>
         {
             var page = broker.Page;
-            await page.GotoAsync("/$explorer/activity");
+            await page.OpenExplorerAsync("/$explorer/activity");
             await Button("Pause").ClickAsync();
             await using var sender = broker.Client.CreateSender("orders");
             await sender.SendMessagesAsync(Enumerable.Range(1, 120).Select(i => new ServiceBusMessage("item") { MessageId = $"m-{i}" }));

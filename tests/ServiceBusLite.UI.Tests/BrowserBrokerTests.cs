@@ -1,4 +1,5 @@
 using Azure.Messaging.ServiceBus;
+using Microsoft.Playwright;
 using Xunit;
 using Xunit.Abstractions;
 
@@ -6,6 +7,22 @@ namespace ServiceBusLite.UI.Tests;
 
 public sealed class BrowserBrokerTests(ITestOutputHelper output)
 {
+    [Fact]
+    public Task ExplorerNavigationDoesNotRetryAnOrdinaryScriptFailure() =>
+        BrowserBroker.RunAsync(output, sqlite: false, async broker =>
+        {
+            var page = broker.Page;
+            var requests = 0;
+            await page.RouteAsync("**/_framework/blazor.web*.js", route =>
+                ++requests == 1 ? route.AbortAsync() : route.ContinueAsync());
+
+            await page.OpenExplorerAsync("/$explorer/");
+
+            Assert.Equal(1, requests);
+            await Assertions.Expect(page.GetByRole(AriaRole.Button, new() { Name = "Skip to content" }))
+                .ToBeDisabledAsync();
+        });
+
     [Fact]
     public async Task ParallelBrokersAreReadyAndOnlyExposeTheirOwnMessages()
     {

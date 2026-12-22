@@ -26,7 +26,7 @@ public sealed class DeadLettersTests(ITestOutputHelper output)
             }
 
             var page = broker.Page;
-            await page.GotoAsync("/$explorer/dead-letters");
+            await page.OpenExplorerAsync("/$explorer/dead-letters");
             var westQueue = page.GetByRole(AriaRole.Region, new() { Name = "events / west" });
             var allQueue = page.GetByRole(AriaRole.Region, new() { Name = "events / all" });
             await Expect(allQueue).ToContainTextAsync("bad data × 2");
@@ -71,7 +71,7 @@ public sealed class DeadLettersTests(ITestOutputHelper output)
         using var playwright = await Playwright.CreateAsync();
         await using var browser = await playwright.Chromium.LaunchAsync();
         var page = await browser.NewPageAsync();
-        await page.GotoAsync(new Uri(server.Endpoint, "/$explorer/dead-letters").AbsoluteUri);
+        await page.OpenExplorerAsync(new Uri(server.Endpoint, "/$explorer/dead-letters").AbsoluteUri);
         await Expect(page.GetByRole(AriaRole.Alert)).ToContainTextAsync("counts unavailable");
         await Expect(page.Locator("main")).Not.ToContainTextAsync("private-path");
         reader.Available = true;

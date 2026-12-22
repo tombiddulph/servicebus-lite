@@ -235,7 +235,7 @@ public sealed class EntitySettingsTests(ITestOutputHelper output)
 
     private static async Task<ILocator> OpenAsync(IPage page)
     {
-        await page.GotoAsync("/$explorer/entities");
+        await page.OpenExplorerAsync("/$explorer/entities");
         await Expect(page.GetByRole(AriaRole.Button, new() { Name = "Skip to content" })).ToBeEnabledAsync();
         return page.GetByRole(AriaRole.Region, new() { Name = "Entity settings" });
     }

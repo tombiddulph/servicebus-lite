@@ -191,7 +191,7 @@ public sealed class TemplateTests(ITestOutputHelper output)
 
     private static async Task<ILocator> OpenAsync(IPage page, string entity = "orders")
     {
-        await page.GotoAsync("/$explorer/entities");
+        await page.OpenExplorerAsync("/$explorer/entities");
         await page.GetByRole(AriaRole.Link, new() { Name = entity, Exact = true }).ClickAsync();
         await Button(page.Locator("main"), "Send message").ClickAsync();
         return page.GetByRole(AriaRole.Dialog, new() { Name = "Message composer" });

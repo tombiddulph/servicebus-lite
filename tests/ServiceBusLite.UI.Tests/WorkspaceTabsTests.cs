@@ -18,12 +18,12 @@ public sealed class WorkspaceTabsTests(ITestOutputHelper output)
             await using var sender = broker.Client.CreateSender("orders");
             await sender.SendMessageAsync(new("one"));
             var page = broker.Page;
-            await page.GotoAsync("/$explorer/entities");
+            await page.OpenExplorerAsync("/$explorer/entities");
             await ReadyAsync(page);
             var ordersUrl = await page.Locator("#sidebar a.entity-link[href^='entities?queue=orders']")
                 .First.GetAttributeAsync("href");
             Assert.NotNull(ordersUrl);
-            await page.GotoAsync(new Uri(new Uri(page.Url), ordersUrl).AbsoluteUri +
+            await page.OpenExplorerAsync(new Uri(new Uri(page.Url), ordersUrl).AbsoluteUri +
                 "&subqueue=Main&state=Active&from=0&sequence=1&deliveryToken=never-store-me");
             await ReadyAsync(page);
             await Expect(Switch(page, "Queue: orders")).ToBeVisibleAsync();
@@ -70,7 +70,7 @@ public sealed class WorkspaceTabsTests(ITestOutputHelper output)
         BrowserBroker.RunAsync(output, sqlite: false, async broker =>
         {
             var page = broker.Page;
-            await page.GotoAsync("/$explorer/entities?queue=orders");
+            await page.OpenExplorerAsync("/$explorer/entities?queue=orders");
             await ReadyAsync(page);
             await page.Locator("#sidebar a.entity-link[href^='entities?topic=events&instance=']").First.ClickAsync();
             await Expect(Switch(page, "Queue: orders")).ToBeVisibleAsync();
@@ -91,7 +91,7 @@ public sealed class WorkspaceTabsTests(ITestOutputHelper output)
         BrowserBroker.RunAsync(output, sqlite: false, async broker =>
         {
             var page = broker.Page;
-            await page.GotoAsync("/$explorer/entities?queue=orders");
+            await page.OpenExplorerAsync("/$explorer/entities?queue=orders");
             await ReadyAsync(page);
             var original = page.Url;
             var oldInstance = QueryHelpers.ParseQuery(new Uri(original).Query)["instance"].ToString();
@@ -121,7 +121,7 @@ public sealed class WorkspaceTabsTests(ITestOutputHelper output)
         BrowserBroker.RunAsync(output, sqlite: false, async broker =>
         {
             var page = broker.Page;
-            await page.GotoAsync("/$explorer/entities");
+            await page.OpenExplorerAsync("/$explorer/entities");
             await ReadyAsync(page);
             var admin = Admin(page);
             for (var i = 0; i < 10; i++) await admin.CreateQueueAsync($"synthetic-test-queue-{i}");
@@ -150,7 +150,7 @@ public sealed class WorkspaceTabsTests(ITestOutputHelper output)
         BrowserBroker.RunAsync(output, sqlite: false, async broker =>
         {
             var page = broker.Page;
-            await page.GotoAsync("/$explorer/entities?queue=orders");
+            await page.OpenExplorerAsync("/$explorer/entities?queue=orders");
             await ReadyAsync(page);
             await page.Locator("#sidebar a.entity-link[href^='entities?topic=events&instance=']").First.ClickAsync();
             await Expect(Switch(page, "Topic: events")).ToBeVisibleAsync();

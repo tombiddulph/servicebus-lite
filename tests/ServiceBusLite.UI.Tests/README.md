@@ -22,6 +22,13 @@ starts the real loopback hosts in-process with `samples/Config.json`. Use relati
 paths with `broker.Page` and verify broker state with `broker.Client`. The fixture
 closes both and deletes its temporary directory even if the workflow throws.
 
+Use `page.OpenExplorerAsync(url)` and `page.ReloadExplorerAsync()` for Explorer
+workflows. Creating or removing a Docker bridge can make Chromium cancel pending
+scripts and stylesheets with `net::ERR_NETWORK_CHANGED`. The helpers reload once
+on that error during navigation, before any test actions. They leave ordinary
+resource failures visible. Keep direct Playwright navigation for performance
+measurements and non-Explorer pages.
+
 Use synthetic messages. xUnit reports the storage mode and local endpoints.
 Screenshots, videos and traces are disabled by default. Keep any captures and
 test logs private.

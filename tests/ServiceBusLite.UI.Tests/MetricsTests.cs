@@ -21,7 +21,7 @@ public sealed class MetricsTests(ITestOutputHelper output)
             };
             await using var sender = broker.Client.CreateSender("orders");
             await sender.SendMessageAsync(new("private-payload"));
-            await page.GotoAsync("/$explorer/metrics");
+            await page.OpenExplorerAsync("/$explorer/metrics");
             var refresh = page.GetByRole(AriaRole.Button, new() { Name = "Refresh", Exact = true });
             await Expect(refresh).ToBeEnabledAsync();
             var range = page.GetByLabel("Time range");

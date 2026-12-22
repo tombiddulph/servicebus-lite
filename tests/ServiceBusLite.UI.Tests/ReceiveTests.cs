@@ -166,7 +166,7 @@ public sealed class ReceiveTests(ITestOutputHelper output)
 
     private static async Task<ILocator> OpenAsync(IPage page, string target = "queue=orders")
     {
-        await page.GotoAsync("/$explorer/entities?" + target);
+        await page.OpenExplorerAsync("/$explorer/entities?" + target);
         await Expect(page.GetByRole(AriaRole.Button, new() { Name = "Skip to content" })).ToBeEnabledAsync();
         var panel = page.GetByRole(AriaRole.Region, new() { Name = "Message receiver" });
         await Button(panel, "Receive messages").ClickAsync();
