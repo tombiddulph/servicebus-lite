@@ -1,6 +1,7 @@
 <Solution>
   <Folder Name="/src/">
     <Project Path="src/ServiceBusLite/ServiceBusLite.csproj" />
+    <Project Path="src/ServiceBusLite.Testing/ServiceBusLite.Testing.csproj" />
     <Project Path="src/ServiceBusLite.Aspire.Hosting/ServiceBusLite.Aspire.Hosting.csproj" />
     <Project Path="src/ServiceBusLite.Broker/ServiceBusLite.Broker.csproj" />
     <Project Path="src/ServiceBusLite.Explorer/ServiceBusLite.Explorer.csproj" />
