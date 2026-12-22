@@ -39,7 +39,7 @@ public sealed partial class AmqpHost : IDisposable
         _store = store;
         _sqlOptions = store?.SqlOptions ?? sqlOptions ?? new SqlOptions();
         _queueSync = store?.QueueSync ?? new object();
-        _host.AddressResolver = (_, attach) => ResolveAttach(attach);
+        _host.AddressResolver = (_, attach) => ResolveQueueAddress(attach, attach.Role);
         _messageStore = store?.DatabasePath is { } path ? new Broker.SqliteQueueStore(path) : null;
         if (store is null)
         {
@@ -67,7 +67,7 @@ public sealed partial class AmqpHost : IDisposable
             store.UpdateLiveTopic = UpdateTopic;
             store.TopicRemoved += RemoveTopic;
         }
-        _host.RegisterLinkProcessor(new CbsLinkProcessor());
+        _host.RegisterLinkProcessor(new EntityLinks(this, new CbsLinkProcessor()));
 
         foreach (var listener in _host.Listeners)
         {
@@ -109,13 +109,11 @@ public sealed partial class AmqpHost : IDisposable
         {
             foreach (var queue in subscriptions.Values)
                 RegisterQueue(queue, allowSend: false);
-            _host.RegisterMessageProcessor(address, publisher);
             _host.RegisterRequestProcessor(address + "/$MANAGEMENT", new QueueManagement(scheduled, scheduleOnly: true));
         }
         catch
         {
             _topics.Remove(topic.Name);
-            _host.UnregisterMessageProcessor(address);
             _host.UnregisterRequestProcessor(address + "/$MANAGEMENT");
             scheduled.Dispose();
             foreach (var queue in subscriptions.Values)
@@ -200,7 +198,6 @@ public sealed partial class AmqpHost : IDisposable
             var address = "/" + name.ToUpperInvariant();
             topic.Publisher.MarkDeleted();
             topic.Scheduled.DeleteEntity(static () => true);
-            _host.UnregisterMessageProcessor(address);
             _host.UnregisterRequestProcessor(address + "/$MANAGEMENT");
             foreach (var queue in topic.Subscriptions.Values)
                 DeleteSubscriptionQueue(queue.Name);
@@ -259,10 +256,6 @@ public sealed partial class AmqpHost : IDisposable
         var management = new QueueManagement(queue);
         _queues.Add(name, endpoint);
         var address = "/" + name.ToUpperInvariant();
-        if (allowSend)
-            _host.RegisterMessageProcessor(address, endpoint);
-        _host.RegisterMessageSource(address, endpoint);
-        _host.RegisterMessageSource(address + "/$DEADLETTERQUEUE", endpoint.DeadLetters);
         _host.RegisterRequestProcessor(address + "/$MANAGEMENT", management);
         _host.RegisterRequestProcessor(address + "/$DEADLETTERQUEUE/$MANAGEMENT", new QueueManagement(deadLetters));
     }
@@ -274,27 +267,71 @@ public sealed partial class AmqpHost : IDisposable
         endpoint.Deleted = true;
         endpoint.DeadLetters!.Deleted = true;
         var address = "/" + name.ToUpperInvariant();
-        _host.UnregisterMessageProcessor(address);
-        _host.UnregisterMessageSource(address);
-        _host.UnregisterMessageSource(address + "/$DEADLETTERQUEUE");
         _host.UnregisterRequestProcessor(address + "/$MANAGEMENT");
         _host.UnregisterRequestProcessor(address + "/$DEADLETTERQUEUE/$MANAGEMENT");
     }
 
-    private string? ResolveAttach(Attach attach)
+    // Bind links to the entity generation that accepted the attach. Unregistering
+    // a ContainerHost processor forces a detach that races the next SDK send.
+    private sealed class EntityLinks(AmqpHost host, ILinkProcessor fallback) : ILinkProcessor
     {
-        var address = ResolveQueueAddress(attach, attach.Role);
-        if (attach.Role && address is not null)
+        public void Process(AttachContext context)
         {
-            const string dlq = "/$DEADLETTERQUEUE";
-            var path = address.EndsWith(dlq, StringComparison.Ordinal) ? address[1..^dlq.Length] : address[1..];
-            lock (_queueSync)
+            var attach = context.Attach;
+            var address = ResolveQueueAddress(attach, attach.Role);
+            if (address is not null)
             {
-                if (_queues.TryGetValue(path, out var endpoint) && !endpoint.Queue.CanReceive)
-                    throw new AmqpException(DisabledError());
+                lock (host._queueSync)
+                {
+                    var name = address[1..];
+                    if (attach.Role)
+                    {
+                        const string suffix = "/$DEADLETTERQUEUE";
+                        var dead = name.EndsWith(suffix, StringComparison.Ordinal);
+                        if (host._queues.TryGetValue(dead ? name[..^suffix.Length] : name, out var queue))
+                        {
+                            if (!queue.Queue.CanReceive)
+                            {
+                                context.Complete(DisabledError());
+                                return;
+                            }
+                            context.Complete(new DrainableSource(dead ? queue.DeadLetters! : queue, context.Link), 0);
+                            return;
+                        }
+                    }
+                    else
+                    {
+                        IMessageProcessor? target = host._topics.TryGetValue(name, out var topic)
+                            ? topic.Publisher
+                            : host._queues.TryGetValue(name, out var queue) && queue.AllowSend ? queue : null;
+                        if (target is not null)
+                        {
+                            context.Complete(new TargetLinkEndpoint(target, context.Link), target.Credit);
+                            return;
+                        }
+                    }
+                }
             }
+            fallback.Process(context);
         }
-        return address;
+    }
+
+    private sealed class DrainableSource : SourceLinkEndpoint
+    {
+        private readonly QueueEndpoint _queue;
+
+        public DrainableSource(QueueEndpoint queue, ListenerLink link) : base(queue, link) => _queue = queue;
+
+        public override void OnFlow(FlowContext context)
+        {
+            // AMQPNetLite 2.5.5 skips the receive pump when a drain repeats
+            // the current delivery limit. Acknowledge even with zero credit.
+            _queue.SetCredit(context.Link, context.Messages > 0);
+            if (context.Link.IsDraining && context.Messages <= 0)
+                context.Link.CompleteDrain();
+            else
+                base.OnFlow(context);
+        }
     }
 
     internal static string? ResolveQueueAddress(Attach attach, bool clientIsReceiver)
@@ -501,6 +538,25 @@ public sealed partial class AmqpHost : IDisposable
         public int Credit => 100;
 
         private readonly Dictionary<ListenerLink, int> _receivers = new();
+        private readonly HashSet<ListenerLink> _paused = [];
+
+        // A receive can already be waiting when the peer withdraws credit.
+        // Keep that pump from dequeuing after the drain was acknowledged.
+        internal void SetCredit(ListenerLink link, bool hasCredit)
+        {
+            lock (queue.SyncRoot)
+            {
+                if (hasCredit)
+                    _paused.Remove(link);
+                else if (!link.IsClosed)
+                {
+                    if (_receivers.TryAdd(link, 0))
+                        link.AddClosedCallback(RemoveReceiver);
+                    if (!link.IsClosed)
+                        _paused.Add(link);
+                }
+            }
+        }
 
         internal void UpdateOptions(Broker.QueueOptions options)
         {
@@ -523,7 +579,10 @@ public sealed partial class AmqpHost : IDisposable
         private void RemoveReceiver(IAmqpObject link, Error error)
         {
             lock (queue.SyncRoot)
+            {
+                _paused.Remove((ListenerLink)link);
                 _receivers.Remove((ListenerLink)link);
+            }
         }
         internal bool DeleteEntity(Func<bool> commitDeletion) => queue.DeleteEntity(commitDeletion);
         internal void Dispose() => queue.Dispose();
@@ -603,7 +662,7 @@ public sealed partial class AmqpHost : IDisposable
         {
             lock (queue.SyncRoot)
             {
-                if (Deleted) return null;
+                if (Deleted || _paused.Contains(link)) return null;
                 if (queue.CanReceive)
                 {
                     if (_receivers.TryAdd(link, 0))

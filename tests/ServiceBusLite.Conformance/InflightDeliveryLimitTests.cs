@@ -15,6 +15,18 @@ public sealed class InflightDeliveryLimitTests
     private static readonly TimeSpan CallTimeout = TimeSpan.FromSeconds(10);
 
     [Fact]
+    public async Task Receiver_drain_with_zero_credit_gets_a_flow_response()
+    {
+        var port = GetFreeLoopbackPort();
+        using var host = new AmqpHost(port);
+        host.Start();
+        using var timeout = new CancellationTokenSource(CallTimeout);
+        using var peer = await RawAmqpPeer.ConnectAsync(port, "idle-receiver", timeout.Token, receiver: true);
+        await peer.DrainAsync();
+        await peer.DrainAsync();
+    }
+
+    [Fact]
     public async Task Fragmented_delivery_is_assembled_within_the_bounded_buffer_and_accepted()
     {
         var port = GetFreeLoopbackPort();
@@ -155,14 +167,14 @@ public sealed class InflightDeliveryLimitTests
             _ct = ct;
         }
 
-        public static async Task<RawAmqpPeer> ConnectAsync(int port, string linkName, CancellationToken ct)
+        public static async Task<RawAmqpPeer> ConnectAsync(int port, string linkName, CancellationToken ct, bool receiver = false)
         {
             var peer = new TcpClient();
             await peer.ConnectAsync(IPAddress.Loopback, port, ct);
             var raw = new RawAmqpPeer(peer, ct);
             try
             {
-                await raw.NegotiateAsync(linkName);
+                await raw.NegotiateAsync(linkName, receiver);
                 return raw;
             }
             catch
@@ -208,7 +220,19 @@ public sealed class InflightDeliveryLimitTests
             _peer.Dispose();
         }
 
-        private async Task NegotiateAsync(string linkName)
+        public async Task DrainAsync()
+        {
+            await WriteFrameAsync(AzureAmqp.Framing.FrameType.Amqp, 0, new AzureAmqp.Framing.Flow
+            {
+                Handle = 0, DeliveryCount = 0, LinkCredit = 0, Drain = true,
+                IncomingWindow = 1000, NextOutgoingId = 0, OutgoingWindow = 1000
+            }, default, _ct);
+            var response = await ReadUntilAsync<AzureAmqp.Framing.Flow>(_ct);
+            Assert.Equal(0u, response.LinkCredit);
+            Assert.Equal(0u, response.DeliveryCount);
+        }
+
+        private async Task NegotiateAsync(string linkName, bool receiver)
         {
             byte[] saslHeader = [(byte)'A', (byte)'M', (byte)'Q', (byte)'P', 3, 1, 0, 0];
             await _stream.WriteAsync(saslHeader, _ct);
@@ -249,7 +273,7 @@ public sealed class InflightDeliveryLimitTests
                 {
                     LinkName = linkName,
                     Handle = 0,
-                    Role = false,
+                    Role = receiver,
                     Source = new Microsoft.Azure.Amqp.Framing.Source { Address = "orders" },
                     Target = new Microsoft.Azure.Amqp.Framing.Target { Address = "orders" }
                 }, default, _ct);
