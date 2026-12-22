@@ -4,14 +4,20 @@
 .composer .fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(13rem, 100%), 1fr)); gap: .75rem; margin-block: .75rem; align-items: end; }
 .composer label { display: grid; min-width: 0; font-size: .9rem; gap: .25rem; }
 .composer label[hidden] { display: none; }
-.composer input, .composer select, .composer textarea { font: inherit; color: inherit; min-width: 0; padding: .5rem; border: 1px solid #8195a5; border-radius: .35rem; }
-.composer textarea { font: .95rem/1.5 monospace; resize: vertical; }
+.composer input, .composer select, .composer textarea { min-width: 0; }
+.composer input[type=file] { padding: .375rem; border: 1px solid var(--border-strong); border-radius: var(--radius); }
+.composer .body-tools { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin-bottom: .5rem; }
+.composer .body-tools label { margin-right: auto; }
+.composer textarea { width: 100%; font: .875rem/1.5 var(--font-mono); resize: vertical; }
+textarea:has(+ sbl-json[ready]) { display: none; }
+sbl-json[ready] { display: block; height: 100%; min-width: 0; }
+.composer sbl-json[ready] { display: grid; grid-template-rows: minmax(0, 1fr) auto; gap: .25rem; height: clamp(12rem, 32vh, 32rem); min-height: 10rem; resize: vertical; overflow: hidden; }
 .composer output { margin-right: .75rem; }
 .composer .property { border-left: 3px solid #ced9e3; padding-left: .75rem; }
 .composer .actions { padding-block: .75rem; background: white; border-top: 1px solid #dae2ea; }
 @media (min-height: 30rem) {
     .composer { scroll-padding-bottom: 10rem; }
-    .composer .actions { position: sticky; bottom: -1.25rem; }
+    .composer .actions { position: sticky; bottom: -1rem; }
 }
 .composer .actions p { margin: 0 0 .5rem; }
 .composer [role="alert"] { color: #95220e; }

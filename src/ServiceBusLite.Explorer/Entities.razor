@@ -39,38 +39,41 @@
         }
         else if (target is not null && counts is not null)
         {
-            <section>
-                <small>@target.Kind</small>
+            var link = EntityList.Link(target, topicId);
+            <section class="entity-summary">
                 <div class="heading">
+                    <small>@target.Kind</small>
                     <h2>@(target.Topic is null ? target.Name : $"{target.Topic} / {target.Name}")</h2>
                     @if (Reader is IMessageSender && target.Kind != EntityKind.Subscription)
                     {
-                        <button data-workspace-command @onclick="() => OpenComposer(null)">Send message</button>
+                        <button class="primary" data-workspace-command @onclick="() => OpenComposer(null)">Send message</button>
+                    }
+                    @if (target.Kind != EntityKind.Topic && Reader is IManagementReceiver)
+                    {
+                        <ReceivePanel Entity="target" Changed="ReloadAsync" @key="(target, nameof(ReceivePanel))" />
                     }
                 </div>
                 <dl class="counts">
                     @if (target.Kind != EntityKind.Topic)
                     {
-                        <div><dt>Active</dt><dd>@counts.Active</dd></div>
-                        <div><dt>Locked</dt><dd>@counts.Locked</dd></div>
-                        <div><dt>Deferred</dt><dd>@counts.Deferred</dd></div>
-                        <div><dt>Dead-letter</dt><dd>@counts.DeadLetter</dd></div>
+                        <div><dt>Active</dt><dd><a href="@(link)&subqueue=Main&state=Active" aria-label="Show active: @counts.Active">@counts.Active</a></dd></div>
+                        <div><dt>Locked</dt><dd><a href="@(link)&subqueue=Main&state=Locked" aria-label="Show locked: @counts.Locked">@counts.Locked</a></dd></div>
+                        <div><dt>Deferred</dt><dd><a href="@(link)&subqueue=Main&state=Deferred" aria-label="Show deferred: @counts.Deferred">@counts.Deferred</a></dd></div>
+                        <div><dt>Dead-letter</dt><dd><a href="@(link)&subqueue=DeadLetter" aria-label="Show dead letters: @counts.DeadLetter">@counts.DeadLetter</a></dd></div>
                     }
-                    <div><dt>Scheduled</dt><dd>@counts.Scheduled</dd></div>
+                    <div><dt>Scheduled</dt><dd><a href="@(link)&subqueue=Main&state=Scheduled" aria-label="Show scheduled: @counts.Scheduled">@counts.Scheduled</a></dd></div>
                 </dl>
-                <small>Counts at <time datetime="@counts.ObservedAt.ToString("O")">@counts.ObservedAt.UtcDateTime.ToString("HH:mm:ss") UTC</time></small>
-                @if (Reader is IMetricReader)
-                {
-                    <a href="metrics?instance=@target.InstanceId">Entity metrics</a>
-                }
+                <div class="count-meta">
+                    <small>Counts at <time datetime="@counts.ObservedAt.ToString("O")">@counts.ObservedAt.UtcDateTime.ToString("HH:mm:ss") UTC</time></small>
+                    @if (Reader is IMetricReader)
+                    {
+                        <a href="metrics?instance=@target.InstanceId">Entity metrics</a>
+                    }
+                </div>
             </section>
             @if (notice is not null)
             {
                 <p role="status">@notice</p>
-            }
-            @if (target.Kind != EntityKind.Topic && Reader is IManagementReceiver)
-            {
-                <ReceivePanel Entity="target" Changed="ReloadAsync" @key="(target, nameof(ReceivePanel))" />
             }
             <MessageGrid Entity="target" @key="target" @ref="grid" Changed="RefreshAsync">
                 <SelectionActions Context="row">

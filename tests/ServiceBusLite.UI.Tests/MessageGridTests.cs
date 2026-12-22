@@ -32,6 +32,13 @@ public sealed class MessageGridTests(ITestOutputHelper output)
             await Button("Previous").ClickAsync();
             await Expect(Button("Inspect 1")).ToBeVisibleAsync();
 
+            await page.GetByRole(AriaRole.Link, new() { Name = "Show dead letters: 1" }).ClickAsync();
+            await Expect(grid.GetByLabel("Subqueue")).ToHaveValueAsync("DeadLetter");
+            await Expect(grid.GetByText("bad order")).ToBeVisibleAsync();
+            await page.GetByRole(AriaRole.Link, new() { Name = "Show deferred: 1" }).PressAsync("Enter");
+            await Expect(grid.GetByLabel("Subqueue")).ToHaveValueAsync("Main");
+            await Expect(grid.GetByLabel("State")).ToHaveValueAsync("Deferred");
+            await Expect(Button("Inspect 1")).ToBeVisibleAsync();
             await grid.GetByLabel("State").SelectOptionAsync("Active");
             await Button("Inspect 3").PressAsync("Enter");
             await Expect(Button("Inspect 3")).ToHaveAttributeAsync("aria-pressed", "true");

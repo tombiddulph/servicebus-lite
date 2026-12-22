@@ -50,14 +50,24 @@
                 <InputFile OnChange="args => RunAsync(Operation.LoadBody, args.File)" />
             </label>
         </div>
-        <label>Message body
-            <textarea rows="7" spellcheck="false" autofocus></textarea>
-        </label>
-        <output></output>
-        @if (draft.Format is "JSON" or "XML")
+        <div class="body-tools">
+            <label for="composer-body">Message body</label>
+            @if (draft.Format is "JSON" or "XML")
+            {
+                <button @onclick="() => RunAsync(Operation.Format)">Format @draft.Format</button>
+            }
+            @if (draft.Format == "JSON")
+            {
+                <button @onclick="() => RunAsync(Operation.Minify)">Minify JSON</button>
+                <button @onclick="() => plain = !plain">@(plain ? "Code editor" : "Plain editor")</button>
+            }
+        </div>
+        <textarea id="composer-body" rows="7" spellcheck="false" autofocus></textarea>
+        @if (draft.Format == "JSON" && !plain)
         {
-            <button @onclick="() => RunAsync(Operation.Format)">Format @draft.Format</button>
+            <sbl-json inert="@(busy || review || sample is not null)"></sbl-json>
         }
+        <output></output>
         <p><small>Files stream up to 256 KiB. The encoded AMQP message must fit 256 KiB including headers
             and properties. The HTTP API’s separate 256 KiB limit includes JSON and Base64 overhead.</small></p>
         <div class="fields">
@@ -245,7 +255,7 @@
             {
                 <button disabled="@busy" @onclick="Edit">Edit draft</button>
             }
-            <button disabled="@(busy || Destination.Kind is not (EntityKind.Queue or EntityKind.Topic))"
+            <button class="primary" disabled="@(busy || Destination.Kind is not (EntityKind.Queue or EntityKind.Topic))"
                     @onclick="() => RunAsync(Operation.Send)">Send</button>
         }
         }
@@ -268,12 +278,12 @@
     private static string Describe(PropertyValue? property) =>
         property is null ? "absent" : $"{property.Type} {property.Value}";
 
-    private enum Operation { LoadBody, Format, Import, Export, PreviewBatch, Simulate, ReviewMove, Send }
+    private enum Operation { LoadBody, Format, Minify, Import, Export, PreviewBatch, Simulate, ReviewMove, Send }
     private readonly CancellationTokenSource lifetime = new();
     private ElementReference dialog, keep;
     private IJSObjectReference module = default!;
     private MessageDraft draft = default!;
-    private bool busy, review, discard;
+    private bool busy, review, discard, plain;
     private string? status, error;
     private string DestinationLink => $"entities?{Destination.Kind.ToString().ToLowerInvariant()}={Uri.EscapeDataString(Destination.Name)}&instance={Destination.InstanceId}";
 
@@ -330,7 +340,7 @@
     {
         if (busy || review) return;
         if (sample is not null && operation != Operation.Send) return;
-        if (Move && operation is not (Operation.LoadBody or Operation.Format or Operation.ReviewMove)) return;
+        if (Move && operation is not (Operation.LoadBody or Operation.Format or Operation.Minify or Operation.ReviewMove)) return;
         busy = true;
         error = status = null;
         try
@@ -367,9 +377,9 @@
                 using var reader = new StreamReader(stream, new System.Text.UTF8Encoding(false), detectEncodingFromByteOrderMarks: false);
                 draft.Body = await reader.ReadToEndAsync(lifetime.Token);
             }
-            if (operation == Operation.Format)
+            if (operation is Operation.Format or Operation.Minify)
             {
-                draft.FormatBody();
+                draft.FormatBody(minify: operation == Operation.Minify);
                 await module.InvokeVoidAsync("setBody", dialog, draft.Body);
                 return;
             }

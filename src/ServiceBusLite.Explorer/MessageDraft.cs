@@ -93,9 +93,9 @@ internal sealed class MessageDraft
         Format = format;
     }
 
-    public void FormatBody() => Body = ValidateBody(Body, format: true);
+    public void FormatBody(bool minify) => Body = ValidateBody(Body, format: true, minify);
 
-    private string ValidateBody(string text, bool format)
+    private string ValidateBody(string text, bool format, bool minify = false)
     {
         if (format && Utf8.GetByteCount(text) > 16 * 1024)
             throw new FormatException("Formatting is limited to 16 KiB. You can still send the original body.");
@@ -104,7 +104,7 @@ internal sealed class MessageDraft
             if (Format == "JSON")
             {
                 using var document = JsonDocument.Parse(text, new() { MaxDepth = 32 });
-                if (format) return JsonSerializer.Serialize(document.RootElement, JsonOptions);
+                if (format) return JsonSerializer.Serialize(document.RootElement, minify ? JsonSerializerOptions.Default : JsonOptions);
             }
             else if (Format == "XML")
             {

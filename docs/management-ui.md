@@ -13,6 +13,16 @@ Run `dotnet run --project src/ServiceBusLite` at the repository root. Open `http
 5. To remove the original you copied earlier, select **Dead-letter (DLQ)** in the grid, inspect the exact sequence and open **Delete messages**. Review that single deletion or the displayed page of up to 100 rows. For a subset, open **Search and export messages**, set **Search subqueue**, run the search and check the rows to remove. Open **Delete messages** within those results. Verify the name, scope and eligible sequences before typing the entity name. Each batch commits separately. New arrivals, active locks, deferred and scheduled messages survive. Refresh after an interrupted operation before deciding whether to try again.
 6. Open **Activity** for recent transitions and AMQP connections, or **Metrics** for local rates and depths. Diagnostic history is bounded, metadata-only by default and lost on restart. **Configuration** exports definitions and compares an uploaded file without changing the broker.
 
+### Edit and inspect JSON
+
+In **Send message**, choose **Body format → JSON**. The offline editor highlights JSON, indents new lines and marks syntax errors. Use the gutter to fold objects and arrays. **Ctrl+F** (**⌘F** on macOS) opens find and replace; **Esc** closes search and **Tab** moves out of the editor. **Plain editor** switches to a standard text area without changing the draft. The broker validates the final message after any batch substitutions.
+
+**Format JSON** and **Minify JSON** rewrite the draft explicitly. Both accept up to 16 KiB and 32 levels of nesting. Formatting can change string escapes and line endings. An unedited imported body or message copy retains the original bytes.
+
+The inspector opens valid JSON objects and arrays up to 16 KiB in a read-only viewer, even without a content type. Use **Inspector view → Compact JSON** or **Text**, **Expand body**, and **Copy view** to work with the displayed representation. **Download original** always returns the original bytes. Find works here too.
+
+The [CodeMirror bundle](../tools/json-editor/README.md) loads from the broker only when a JSON editor or viewer opens. It includes third-party notices.
+
 ### Recover several dead letters
 
 Use this when the consumer has been fixed and the original bodies are ready to process unchanged. For a bad quantity, edit the individual message first. Replaying invalid data can put it straight back into the DLQ.

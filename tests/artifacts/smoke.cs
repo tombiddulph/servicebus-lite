@@ -151,6 +151,12 @@ async Task Verify(string name, string admin, string amqp, Process? broker = null
         await Expect(page.GetByRole(AriaRole.Heading, new() { Name = "orders", Exact = true })).ToBeVisibleAsync();
         await page.GetByRole(AriaRole.Button, new() { Name = "Inspect 1", Exact = true }).ClickAsync();
         await Expect(page.GetByLabel("Message body")).ToHaveValueAsync("offline");
+        if (i == 1)
+        {
+            await page.GetByRole(AriaRole.Button, new() { Name = "Send message", Exact = true }).ClickAsync();
+            await page.GetByLabel("Body format").SelectOptionAsync("JSON");
+            await Expect(page.GetByRole(AriaRole.Textbox, new() { Name = "JSON body" })).ToBeVisibleAsync();
+        }
         Check(await page.EvaluateAsync<bool>("""
             () => [...document.styleSheets].some(s => s.href?.includes('/explorer.') && s.cssRules.length)
                && ['/blazor.web.', '/explorer.'].every(name => [...document.scripts].some(s => s.src.includes(name)))

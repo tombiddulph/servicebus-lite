@@ -1,3 +1,9 @@
+.entity-summary .heading { justify-content: flex-start; gap: .5rem; }
+.entity-summary .heading h2 { margin-right: auto; min-width: 0; }
+.entity-summary .counts { padding-top: .5rem; margin: .5rem 0; }
+.entity-summary .counts div { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 .5rem; }
+.counts a { display: inline-block; min-width: 1.5rem; text-underline-offset: .2em; text-decoration-thickness: 1px; }
+.count-meta { display: flex; flex-wrap: wrap; align-items: baseline; gap: .5rem 1rem; }
 .broker-details, .backlog-paging { margin-top: 1rem; }
 .broker-details summary { cursor: pointer; }
 .attention { border-left: .35rem solid #ad5300; }

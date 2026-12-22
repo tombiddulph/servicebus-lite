@@ -29,6 +29,7 @@ dotnet run --file tests/integration.cs -c Release -- aspire
 - [ ] Compare the manifest, `.nuspec`, executable, live broker and OCI versions. The [integration app](../tests/integration.cs) screens common runtime and credential filenames and lists restored NuGet dependencies, including build and native packages. It rejects prerelease dependencies for the standalone tool. Review any prereleases for Aspire and disclose constraints.
 - [ ] Inspect actual package and image contents and the filtered CI output for sensitive data. Use the release commands: plain `dotnet pack` can embed local paths in debug data and `ServiceBusLite.PackageAssets.json`. The tool check excludes library build files and retains the published web assets.
 - [ ] Review NuGet advisories, license expressions, file-based or missing licenses, required notices and base image/runtime terms. Record decisions with the release owner. An inventory alone establishes no distribution rights.
+- [ ] [Rebuild the offline editor](../tools/json-editor/README.md) and compare it with the committed bundle. Review `npm audit`, the locked JavaScript dependencies and the MIT notices embedded in `json-editor.js` separately from the NuGet inventory.
 
 ## Local evidence · 0.1.0-preview.1 · 2026-12-22
 

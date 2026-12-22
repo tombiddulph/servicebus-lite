@@ -4,8 +4,11 @@ export function open(dialog, body) {
         dialog.querySelector(".close").click();
     });
     const editor = dialog.querySelector("textarea");
-    dialog.addEventListener("input", () => dialog.dirty = true);
-    dialog.addEventListener("change", () => dialog.dirty = true);
+    function markDirty(event) {
+        if (!event.target.closest("sbl-json")) dialog.dirty = true;
+    }
+    dialog.addEventListener("input", markDirty);
+    dialog.addEventListener("change", markDirty);
     editor.addEventListener("input", () => {
         editor.original = null;
         measure(dialog);
@@ -13,6 +16,7 @@ export function open(dialog, body) {
     dialog.querySelector(".format").addEventListener("change", () => measure(dialog));
     setBody(dialog, body);
     dialog.showModal();
+    dialog.querySelector("sbl-json")?.editor?.focus();
 }
 
 export function close(dialog) {
@@ -27,6 +31,7 @@ export function setBody(dialog, body, format) {
     const editor = dialog.querySelector("textarea");
     // Textareas normalize CRLF. Preserve unedited file and delivery bytes.
     editor.original = editor.value = body;
+    dialog.querySelector("sbl-json")?.editor?.reset();
     measure(dialog, format);
 }
 

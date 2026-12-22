@@ -7,6 +7,24 @@ namespace ServiceBusLite.UI.Tests;
 
 public sealed class AccessibilityRenderingTests(ITestOutputHelper output)
 {
+    [Fact]
+    public Task Queue_shows_the_first_message_without_scrolling_on_a_laptop() =>
+        BrowserBroker.RunAsync(output, sqlite: false, async broker =>
+        {
+            await using var sender = broker.Client.CreateSender("orders");
+            await sender.SendMessageAsync(new("visible"));
+            var page = broker.Page;
+            await page.SetViewportSizeAsync(1366, 768);
+            await page.GotoAsync("/$explorer/entities?queue=orders");
+            await Expect(page.GetByRole(AriaRole.Button, new() { Name = "Skip to content" })).ToBeEnabledAsync();
+            await Expect(page.GetByRole(AriaRole.Button, new() { Name = "Inspect 1", Exact = true }))
+                .ToBeInViewportAsync(new() { Ratio = 1 });
+            await page.SetViewportSizeAsync(1440, 950);
+            var grid = page.GetByRole(AriaRole.Region, new() { Name = "Peek messages" });
+            var top = await grid.EvaluateAsync<double>("el => el.getBoundingClientRect().top + scrollY");
+            Assert.InRange(top, 0, 450);
+        });
+
     [Theory]
     [InlineData(ColorScheme.Light)]
     [InlineData(ColorScheme.Dark)]

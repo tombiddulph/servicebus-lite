@@ -27,11 +27,12 @@
         </div>
         <div class="inspector-controls">
             <label>Inspector view
-                <select @bind="view" @bind:after="ChangeView">
+                <select @bind="view" @bind:after="() => ChangeView()">
                     @if (text is not null)
                     {
                         <option>Text</option>
                         <option disabled="@(detail.Body.Length > FormatLimit)">JSON</option>
+                        <option disabled="@(detail.Body.Length > FormatLimit)">Compact JSON</option>
                         <option disabled="@(detail.Body.Length > FormatLimit)">XML</option>
                     }
                     <option>Base64</option>
@@ -117,6 +118,10 @@
             else
             {
                 <textarea aria-label="Message body" readonly spellcheck="false" value="@body"></textarea>
+                @if (showJson)
+                {
+                    <sbl-json @key="(Selection, view, body)"></sbl-json>
+                }
             }
         </div>
     }
@@ -135,13 +140,13 @@
     private IReadOnlyList<ActivityEvent> events = [];
     private MessageDetail? detail;
     private ElementReference inspector;
-    private bool ready;
+    private bool ready, showJson;
     private string? text, body, status;
     private string view = "Text";
     private static readonly string[] Tabs = ["Body", "System properties", "Application properties", "Annotations", "Lifecycle", "Raw"];
     private string ActiveTab => view switch
     {
-        "Text" or "JSON" or "XML" => "Body",
+        "Text" or "JSON" or "Compact JSON" or "XML" => "Body",
         "Base64" or "Hex" => "Raw",
         _ => view
     };
@@ -206,7 +211,7 @@
                 catch (DecoderFallbackException) { /* Keep binary data in Base64. */ }
             }
             if (!keepView) view = text is null ? "Base64" : "Text";
-            ChangeView();
+            ChangeView(detectJson: !keepView);
         }
         catch (OperationCanceledException) when (request.IsCancellationRequested) { }
         catch (ManagementException ex)
@@ -226,7 +231,7 @@
         }
     }
 
-    private void ChangeView()
+    private void ChangeView(bool detectJson = false)
     {
         if (detail is null) return;
         events = [];
@@ -239,6 +244,10 @@
         if (detail.DataSectionLengths is { Count: > 1 } sections)
             status += $" · {sections.Count} data sections";
 
+        showJson = false;
+        if (detectJson && text is not null && detail.Body.Length <= FormatLimit &&
+            text.AsSpan().TrimStart() is ['{' or '[', ..])
+            view = "JSON";
         try
         {
             body = view switch
@@ -246,14 +255,22 @@
                 "Text" => text,
                 "Base64" => Convert.ToBase64String(detail.Body.Span),
                 "Hex" => Convert.ToHexString(detail.Body.Span),
-                "JSON" when text is not null && detail.Body.Length <= FormatLimit =>
-                    JsonSerializer.Serialize(JsonSerializer.Deserialize<JsonElement>(text, JsonOptions), JsonOptions),
+                "JSON" or "Compact JSON" when text is not null && detail.Body.Length <= FormatLimit =>
+                    JsonSerializer.Serialize(JsonSerializer.Deserialize<JsonElement>(text, JsonOptions),
+                        view == "JSON" ? JsonOptions : JsonSerializerOptions.Default),
                 "XML" when text is not null && detail.Body.Length <= FormatLimit => FormatXml(text),
                 _ => null
             };
+            showJson = body is not null && view is "JSON" or "Compact JSON";
         }
         catch (Exception ex) when (ex is JsonException or XmlException or InvalidOperationException)
         {
+            if (detectJson)
+            {
+                view = "Text";
+                body = text;
+                return;
+            }
             status += $" · Cannot safely format {view}. Showing original bytes as Base64.";
             body = Convert.ToBase64String(detail.Body.Span);
         }

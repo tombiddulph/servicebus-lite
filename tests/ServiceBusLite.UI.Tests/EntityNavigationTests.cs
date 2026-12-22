@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using Azure.Messaging.ServiceBus;
 using Azure.Messaging.ServiceBus.Administration;
 using Microsoft.Playwright;
@@ -116,5 +117,35 @@ public sealed class EntityNavigationTests(ITestOutputHelper output)
             await receiver.CompleteMessageAsync(received);
             await page.GoBackAsync();
             await Expect(page.GetByRole(AriaRole.Heading, new() { Name = "Scheduled publishes" })).ToBeVisibleAsync();
+        });
+
+    [Fact]
+    public Task Counts_and_metrics_stay_separated_when_they_wrap() =>
+        BrowserBroker.RunAsync(output, sqlite: false, async broker =>
+        {
+            var page = broker.Page;
+            await page.GotoAsync("/$explorer/entities?queue=orders");
+            await Expect(page.GetByRole(AriaRole.Button, new() { Name = "Skip to content" })).ToBeEnabledAsync();
+            var meta = page.Locator(".count-meta");
+            await Expect(meta).ToBeVisibleAsync();
+            var timestamp = meta.Locator("time");
+            var link = meta.GetByRole(AriaRole.Link, new() { Name = "Entity metrics" });
+            await Expect(timestamp).ToContainTextAsync("UTC");
+            await Expect(timestamp).ToHaveAttributeAsync("datetime", new Regex(@"^\d{4}-\d{2}-\d{2}T"));
+            await Expect(link).ToHaveAttributeAsync("href", new Regex(@"^metrics\?instance="));
+            foreach (var (width, scheme) in new[] { (1440, ColorScheme.Light), (1440, ColorScheme.Dark), (320, ColorScheme.Dark) })
+            {
+                await page.SetViewportSizeAsync(width, 640);
+                await page.EmulateMediaAsync(new() { ColorScheme = scheme });
+                var gap = await meta.EvaluateAsync<double>("""
+                    el => {
+                        const time = el.querySelector('time').getBoundingClientRect();
+                        const link = el.querySelector('a').getBoundingClientRect();
+                        return link.top >= time.bottom ? link.top - time.bottom : link.left - time.right;
+                    }
+                    """);
+                Assert.True(gap >= 8, $"Counts and metrics gap at {width}px: {gap}px");
+                Assert.True(await page.Locator("html").EvaluateAsync<bool>("el => el.scrollWidth <= el.clientWidth"));
+            }
         });
 }

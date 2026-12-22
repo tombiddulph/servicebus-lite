@@ -6,9 +6,9 @@
 .inspector [type="range"] { vertical-align: middle; }
 .inspector [role="tabpanel"] { height: 16rem; overflow: auto; }
 .inspector select { font: inherit; padding: .35rem; max-width: 100%; }
-.inspector textarea { display: block; width: 100%; height: 100%; box-sizing: border-box; resize: none; padding: .75rem; color: inherit; background: #f4f7fa; border: 1px solid #8598aa; font: .95rem/1.5 monospace; }
+.inspector textarea { display: block; width: 100%; height: 100%; resize: none; padding: .75rem; background: var(--canvas); font: .875rem/1.5 var(--font-mono); }
 .inspector textarea:focus-visible { outline-offset: -3px; }
 .inspector table { width: 100%; table-layout: fixed; border-collapse: collapse; }
-.inspector th, .inspector td { text-align: left; vertical-align: top; padding: .5rem; border-bottom: 1px solid #dae2ea; white-space: pre-wrap; }
+.inspector th, .inspector td { text-align: left; vertical-align: top; padding: .5rem; border-bottom: 1px solid var(--border); white-space: pre-wrap; }
 .inspector th:last-child { width: 45%; }
 .inspector dd { white-space: pre-wrap; }

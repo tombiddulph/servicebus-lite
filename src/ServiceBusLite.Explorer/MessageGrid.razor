@@ -31,7 +31,7 @@
         <label>Max rows
             <input type="number" min="1" max="100" required @bind="limit" />
         </label>
-        <button type="submit" disabled="@loading">Peek</button>
+        <button class="primary" type="submit" disabled="@loading">Peek</button>
         <button id="refresh-messages" type="button" disabled="@(loading || invalidLink)" @onclick="RefreshAsync">Refresh</button>
     </form>
     <details>

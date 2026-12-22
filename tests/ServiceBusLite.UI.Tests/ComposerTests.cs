@@ -27,12 +27,23 @@ public sealed class ComposerTests(ITestOutputHelper output)
             await Expect(dialog.GetByRole(AriaRole.Alert)).ToContainTextAsync("Invalid XML");
             await Expect(body).ToHaveValueAsync(xml);
             await format.SelectOptionAsync("JSON");
-            await body.FillAsync("{");
+            var editor = dialog.GetByRole(AriaRole.Textbox, new() { Name = "JSON body" });
+            await editor.PressAsync("Control+a");
+            await page.Keyboard.InsertTextAsync("{");
+            await Expect(dialog.GetByText("JSON syntax error on line 1")).ToBeVisibleAsync();
             await Send(dialog).ClickAsync();
             await Expect(dialog.GetByRole(AriaRole.Alert)).ToContainTextAsync("Invalid JSON");
-            await body.FillAsync("""{"order":1}""");
+            await editor.PressAsync("Control+a");
+            await page.Keyboard.InsertTextAsync("""{"order":1}""");
             await dialog.GetByRole(AriaRole.Button, new() { Name = "Format JSON" }).ClickAsync();
             await Expect(body).ToHaveValueAsync("{\n  \"order\": 1\n}");
+            var gutter = dialog.Locator(".cm-lineNumbers");
+            await Expect(gutter).ToBeVisibleAsync();
+            var numbers = (await gutter.BoundingBoxAsync())!;
+            var code = (await editor.BoundingBoxAsync())!;
+            Assert.True(numbers.X + numbers.Width <= code.X && numbers.Y + numbers.Height > code.Y);
+            await editor.PressAsync("Tab");
+            await Expect(dialog.GetByLabel("Content type")).ToBeFocusedAsync();
             await dialog.GetByLabel("Reply to").FillAsync("replies");
             await dialog.GetByLabel("TTL").FillAsync("60");
             await dialog.GetByRole(AriaRole.Button, new() { Name = "Add property" }).ClickAsync();
@@ -58,6 +69,39 @@ public sealed class ComposerTests(ITestOutputHelper output)
             await page.Keyboard.PressAsync("Escape");
             await Expect(dialog).ToHaveCountAsync(0);
             await Expect(page.GetByRole(AriaRole.Button, new() { Name = "Send message" })).ToBeFocusedAsync();
+        });
+
+    [Fact]
+    public Task JsonEditorsPreserveNumbersDuplicateKeysAndUneditedFileBytes() =>
+        BrowserBroker.RunAsync(output, sqlite: true, async broker =>
+        {
+            var page = broker.Page;
+            await OpenAsync(page);
+            var dialog = Composer(page);
+            const string compact = """{"n":9007199254740993,"n":1.20e+3}""";
+            var original = System.Text.Encoding.UTF8.GetBytes("{\r\n  \"n\": 9007199254740993, \"n\": 1.20e+3\r\n}\r\n");
+            var file = new FilePayload { Name = "body.json", MimeType = "application/json", Buffer = original };
+            var upload = dialog.GetByLabel("Load body from file");
+            await upload.SetInputFilesAsync(file);
+            var editor = dialog.GetByRole(AriaRole.Textbox, new() { Name = "JSON body" });
+            await Expect(editor).ToContainTextAsync("9007199254740993");
+            await editor.PressAsync("Control+f");
+            await Expect(dialog.GetByLabel("Replace", new() { Exact = true })).ToBeVisibleAsync();
+            await page.Keyboard.PressAsync("Escape");
+            await dialog.GetByText("Minify JSON", new() { Exact = true }).ClickAsync();
+            await Expect(editor).ToHaveTextAsync(compact);
+            await dialog.GetByText("Plain editor").ClickAsync();
+            await Expect(dialog.GetByLabel("Message body")).ToHaveValueAsync(compact);
+            await dialog.GetByText("Code editor").ClickAsync();
+            await Expect(editor).ToHaveTextAsync(compact);
+            await upload.SetInputFilesAsync(file);
+            await Expect(editor.Locator(".cm-line")).ToHaveCountAsync(4);
+            await dialog.GetByText("Preview batch", new() { Exact = true }).ClickAsync();
+            await Expect(dialog.Locator("sbl-json[inert]")).ToHaveCountAsync(1);
+            await Send(dialog).ClickAsync();
+            await Expect(dialog.GetByText("Sent 1 of 1.")).ToBeVisibleAsync();
+            await using var receiver = broker.Client.CreateReceiver("orders");
+            Assert.Equal(original, (await receiver.PeekMessageAsync()).Body.ToArray());
         });
 
     [Fact]

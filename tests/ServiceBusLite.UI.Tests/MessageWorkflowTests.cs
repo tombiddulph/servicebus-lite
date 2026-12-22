@@ -186,9 +186,10 @@ public sealed class MessageWorkflowTests(ITestOutputHelper output)
             .GetByRole(AriaRole.Button, new() { Name = "Inspect" }).ClickAsync();
         await Button(page, "Send a copy").ClickAsync();
         var dialog = page.GetByRole(AriaRole.Dialog, new() { Name = "Message composer" });
-        var editor = dialog.GetByLabel("Message body");
-        await Expect(editor).ToHaveValueAsync("""{"Id":102,"Quantity":0}""");
-        await editor.FillAsync("""{"Id":102,"Quantity":2}""");
+        var editor = dialog.GetByRole(AriaRole.Textbox, new() { Name = "JSON body" });
+        await Expect(editor).ToHaveTextAsync("""{"Id":102,"Quantity":0}""");
+        await editor.PressAsync("Control+a");
+        await page.Keyboard.InsertTextAsync("""{"Id":102,"Quantity":2}""");
         await dialog.GetByLabel("ID policy").SelectOptionAsync(new SelectOptionValue { Label = "Use the same ID for all sends" });
         await dialog.GetByLabel("Message ID", new() { Exact = true }).FillAsync("order-102-fixed");
         await Button(page, "Send").ClickAsync();

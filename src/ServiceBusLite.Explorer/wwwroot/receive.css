@@ -1,3 +1,5 @@
+.entity-summary .receive-panel { margin: 0; padding: 0; border: 0; min-width: 0; }
+.receive-panel:has(> [aria-expanded="true"]) { flex-basis: 100%; }
 .receive-panel fieldset { display: flex; flex-wrap: wrap; align-items: end; gap: .75rem; border: 0; padding: 0; margin: 1rem 0; min-width: 0; }
 .receive-panel legend { padding: 0 0 .5rem; font-weight: 600; }
 .receive-panel label { min-width: 0; font-size: .9rem; }
