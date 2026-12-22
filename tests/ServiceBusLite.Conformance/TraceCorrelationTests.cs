@@ -19,7 +19,8 @@ public sealed class TraceCorrelationTests
     public async Task Concurrent_sdk_producers_correlate_both_subscription_copies_and_settlements()
     {
         var spans = new ConcurrentQueue<Activity>();
-        using var listener = Listen(spans, sdk: true);
+        var stopped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var listener = Listen(spans, sdk: true, expectedBrokerSpans: 10, stopped: stopped);
         var port = FreePort();
         using var host = new AmqpHost(port);
         host.AddTopic(Broker.Configuration.ConfigJsonParser.Parse("""
@@ -64,6 +65,7 @@ public sealed class TraceCorrelationTests
             }
         }
 
+        await stopped.Task.WaitAsync(TimeSpan.FromSeconds(5));
         var broker = spans.Where(span => span.Source.Name == Telemetry.SourceName).ToArray();
         Assert.Equal(10, broker.Length);
         foreach (var producer in producers)
@@ -111,7 +113,6 @@ public sealed class TraceCorrelationTests
     public async Task Mixed_batch_links_only_distinct_valid_parents_and_preserves_each_message()
     {
         var spans = new ConcurrentQueue<Activity>();
-        using var listener = Listen(spans);
         var port = FreePort();
         using var host = new AmqpHost(port);
         host.Start();
@@ -131,6 +132,8 @@ public sealed class TraceCorrelationTests
             (42, Private, null),
             (null, null, null)
         };
+        var stopped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var listener = Listen(spans, expectedBrokerSpans: 1 + inputs.Length * 2, stopped: stopped);
         foreach (var (traceParent, diagnosticId, _) in inputs)
         {
             var message = new ServiceBusMessage(Private);
@@ -142,11 +145,6 @@ public sealed class TraceCorrelationTests
             Assert.True(batch.TryAddMessage(message));
         }
         await sender.SendMessagesAsync(batch);
-        var publish = Assert.Single(spans, span => span.OperationName == "servicebuslite.publish");
-        Assert.Null(publish.ParentId);
-        Assert.True(ActivityContext.TryParse(First, null, isRemote: true, out var first));
-        Assert.True(ActivityContext.TryParse(Second, null, isRemote: true, out var second));
-        Assert.Equal(new[] { first, second }, publish.Links.Select(link => link.Context));
         foreach (var (traceParent, diagnosticId, _) in inputs)
         {
             var received = await receiver.ReceiveMessageAsync(TimeSpan.FromSeconds(5));
@@ -156,6 +154,13 @@ public sealed class TraceCorrelationTests
             Assert.Equal("vendor=" + Private, received.ApplicationProperties["tracestate"]);
             await receiver.CompleteMessageAsync(received);
         }
+        // AMQP acknowledgements can reach the SDK before ActivityStopped runs.
+        await stopped.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var publish = Assert.Single(spans, span => span.OperationName == "servicebuslite.publish");
+        Assert.Null(publish.ParentId);
+        Assert.True(ActivityContext.TryParse(First, null, isRemote: true, out var first));
+        Assert.True(ActivityContext.TryParse(Second, null, isRemote: true, out var second));
+        Assert.Equal(new[] { first, second }, publish.Links.Select(link => link.Context));
         foreach (var name in new[] { "servicebuslite.receive", "servicebuslite.settlement" })
             Assert.Equal(inputs.Select(input => input.Expected),
                 spans.Where(span => span.OperationName == name).Select(span => span.ParentId));
@@ -206,14 +211,20 @@ public sealed class TraceCorrelationTests
         Assert.DoesNotContain(span.TagObjects, tag => tag.Value?.ToString()?.Contains(Private) == true);
     }
 
-    private static ActivityListener Listen(ConcurrentQueue<Activity> spans, bool sdk = false)
+    private static ActivityListener Listen(ConcurrentQueue<Activity> spans, bool sdk = false,
+        int expectedBrokerSpans = 0, TaskCompletionSource? stopped = null)
     {
         var listener = new ActivityListener
         {
             ShouldListenTo = source => source.Name == Telemetry.SourceName
                 || sdk && source.Name == "Azure.Messaging.ServiceBus.Message",
             Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllDataAndRecorded,
-            ActivityStopped = spans.Enqueue
+            ActivityStopped = span =>
+            {
+                spans.Enqueue(span);
+                if (span.Source.Name == Telemetry.SourceName && Interlocked.Decrement(ref expectedBrokerSpans) == 0)
+                    stopped?.TrySetResult();
+            }
         };
         ActivitySource.AddActivityListener(listener);
         return listener;

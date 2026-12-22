@@ -15,11 +15,14 @@ public sealed class PackagedToolTests
     public async Task Installed_tool_validates_settings_and_runs_independent_brokers_across_restart()
     {
         var directory = Directory.CreateTempSubdirectory("servicebus lite ");
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(50));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
         var ct = timeout.Token;
         try
         {
             var tool = await InstallAsync(directory, ct);
+            // The cold pack/install and the independent broker scenarios each need
+            // their own budget on shared runners.
+            timeout.CancelAfter(TimeSpan.FromSeconds(50));
             var (amqp, adminPort, otherAmqp, otherAdminPort) = FreePorts();
             await CheckFailure("SERVICEBUSLITE_AMQP_PORT", "0", "1 to 65535");
             await CheckFailure("SERVICEBUSLITE_ADMIN_PORT", "65536", "1 to 65535");

@@ -23,9 +23,9 @@ public sealed class TopicSchedulingTests
                     {"Name":"events","Subscriptions":[{"Name":"first"},{"Name":"second"}]}
                 ]}]}}
                 """);
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
             var ct = timeout.Token;
-            var due = DateTimeOffset.UtcNow.AddSeconds(5);
+            DateTimeOffset due;
             {
                 using var store = new QueueMetadataStore(databasePath);
                 store.SeedQueues(config, _ => { });
@@ -36,6 +36,9 @@ public sealed class TopicSchedulingTests
                 await using var client = CreateClient(port);
                 await using var sender = client.CreateSender("events");
                 await using var receiver = client.CreateReceiver("events", "first");
+                // Establish the AMQP connection before starting the scheduling deadline.
+                Assert.Null(await receiver.PeekMessageAsync(cancellationToken: ct));
+                due = DateTimeOffset.UtcNow.AddSeconds(10);
                 var sequences = await sender.ScheduleMessagesAsync(
                     [new ServiceBusMessage("cancel"), new ServiceBusMessage("first due")], due, ct);
                 Assert.Equal(2, sequences.Count);
@@ -73,8 +76,9 @@ public sealed class TopicSchedulingTests
                 await using (var receiver = client.CreateReceiver("events", "first"))
                 {
                     var untilDue = due - DateTimeOffset.UtcNow;
-                    Assert.Null(await receiver.ReceiveMessageAsync(
-                        TimeSpan.FromMilliseconds(250) + (untilDue > TimeSpan.Zero ? untilDue : TimeSpan.Zero), ct));
+                    if (untilDue > TimeSpan.Zero)
+                        await Task.Delay(untilDue, ct);
+                    Assert.Null(await receiver.ReceiveMessageAsync(TimeSpan.FromMilliseconds(250), ct));
                 }
                 sql.CommandText = "SELECT COUNT(*) FROM queue_messages WHERE queue_name = 'EVENTS/$SCHEDULED';";
                 Assert.Equal(2L, sql.ExecuteScalar());
