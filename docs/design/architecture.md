@@ -43,6 +43,7 @@ Client SDKs (AMQP 1.0, TCP 5672)       Admin SDKs & Browser (HTTP 5300)
 - **`ServiceBusLite.Management`** — Dependency-free read/command contracts shared by the JSON API and Explorer, keeping HTTP, AMQP, and SQLite types out of management contracts.
 - **`ServiceBusLite.Explorer`** — Offline Blazor Razor Class Library mounted at `/$explorer` ([management UI](../management-ui.md)).
 - **`ServiceBusLite.Aspire.Hosting`** — Optional AppHost package that starts the broker and supplies SDK connection strings. The standalone host starts without Aspire, network access, or telemetry collectors.
+- **`ServiceBusLite.Testing`** — Embedded in-process test host (`ServiceBusLiteHost`) that starts isolated brokers on dynamic loopback ports with optional SQLite storage, `Config.json` seeding, and deterministic manual broker time ([testing guide](../testing.md)).
 
 ## Safety, overload, and recovery
 
