@@ -95,3 +95,9 @@ OTLP export is off by default. To enable it, set
 `SERVICEBUSLITE_OTEL_ENABLED=true` and configure the standard
 `OTEL_EXPORTER_OTLP_ENDPOINT` (for example `http://host.docker.internal:4317` when the
 collector runs on the Docker host). See [telemetry](telemetry.md) for other exporter settings.
+
+For collector-free troubleshooting, add `-e SERVICEBUSLITE_OPERATION_LOGS=true` to the
+`docker run` command and read compact, redacted JSON operation lines with
+`docker logs -f servicebus-lite`. This works with OTLP disabled and is off by default.
+See [operation logs](telemetry.md#operation-logs) for fields and limits, or the
+[synthetic retry walkthrough](diagnostic-workflows.md#follow-a-retry-in-operation-logs).

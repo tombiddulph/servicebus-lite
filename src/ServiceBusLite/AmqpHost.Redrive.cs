@@ -14,7 +14,9 @@ public sealed partial class AmqpHost
                 request.Confirmation != key.Entity.Name || request.Replacement is not { ScheduledFor: null } replacement)
                 throw Invalid();
 
-            using var operation = Telemetry.StartOperation("publish", deferTrace: true);
+            var target = request.Replacement?.Destination;
+            using var operation = Telemetry.StartOperation("publish", deferTrace: true,
+                targetKind: target?.Kind == EntityKind.Topic ? "topic" : "queue", targetIdentity: target?.Name);
             using var message = ManagementSend.Create(replacement);
             operation?.StartTrace(message);
             var result = WithBroker(cancellationToken, () =>

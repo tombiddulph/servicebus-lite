@@ -45,3 +45,10 @@ avoid sharing environment dumps.
 Send and receive a message, then look for `servicebuslite.*` spans in **Traces**
 and `servicebuslite.operations` in **Metrics**. See [telemetry](telemetry.md)
 for client-side correlation and the broker's exported attributes.
+
+For collector-free **Console logs** in the Aspire dashboard, opt in separately with
+`.WithEnvironment("SERVICEBUSLITE_OPERATION_LOGS", "true")` on the broker resource.
+The broker writes one redacted JSON operation line per completed request or AMQP
+operation; OTLP and `WithDiagnostics()` are not required. See
+[operation logs](telemetry.md#operation-logs) and the
+[Docker-native retry walkthrough](diagnostic-workflows.md#follow-a-retry-in-operation-logs).

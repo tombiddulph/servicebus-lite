@@ -128,7 +128,8 @@ public sealed class QueueAdministrationServer : IAsyncDisposable
 
     private static async Task HandleRequestAsync(HttpContext context, QueueMetadataStore store)
     {
-        using var operation = Telemetry.StartOperation("admin_http");
+        using var operation = Telemetry.StartOperation("admin_http",
+            targetKind: "http", targetMethod: context.Request.Method, targetIdentity: context.Request.Path.Value);
         var path = context.Request.Path.Value?.Trim('/');
         if (await SubscriptionRuleAdministration.TryHandleAsync(context, store))
         {

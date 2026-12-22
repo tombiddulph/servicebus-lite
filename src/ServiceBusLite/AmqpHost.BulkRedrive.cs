@@ -55,7 +55,9 @@ public sealed partial class AmqpHost
                 {
                     var source = Resolve(entity, Subqueue.DeadLetter);
                     RequireReceive(source);
-                    using var operation = Telemetry.StartOperation("publish", deferTrace: true);
+                    using var operation = Telemetry.StartOperation("publish", deferTrace: true,
+                        targetKind: recovery.Destination.Kind == EntityKind.Topic ? "topic" : "queue",
+                        targetIdentity: recovery.Destination.Name);
                     var batch = PrepareRecovery(recovery, item, operation);
                     var (status, numbers) = Commit(() => source.Redrive(sequence, batch, item));
                     if (status == RedriveStatus.Committed) operation?.Succeed();

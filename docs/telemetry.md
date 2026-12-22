@@ -10,6 +10,7 @@ or reproduce a delivery with synthetic data. Explorer works offline with OTLP di
 | Is the backlog growing? | **Metrics** | Local samples taken on demand, shared by viewers. |
 | Can I read the body? | **Entities → Peek** for live messages; **Activity → Lifecycle** for captured messages | Body capture is off by default. |
 | Which client operation led to this span? | An OTLP collector or [Aspire dashboard](aspire-dashboard.md) | External trace and metric export off until enabled. |
+| Which broker operation ran without a collector? | Process stdout, `docker logs` or Aspire resource logs | Off until `SERVICEBUSLITE_OPERATION_LOGS=true`; one compact JSON line per completed operation. |
 
 ## Activity and retention
 
@@ -79,6 +80,47 @@ Message rates come from committed events. A capture gap, disabled capture or at 
 ten seconds between observations can make rates **unknown**. Zero means a measured
 idle interval. Independent depth and connection gauges may still be available.
 See [local metrics](local-metrics.md) for units, sampling limits and partial snapshots.
+
+## Operation logs
+
+For CI, headless processes and `docker logs`, opt in to one compact JSON line on
+stdout for each completed HTTP administration or AMQP operation:
+
+```bash
+SERVICEBUSLITE_OPERATION_LOGS=true SERVICEBUSLITE_OTEL_ENABLED=false \
+  dotnet run --project src/ServiceBusLite
+```
+
+Logging is off by default. Invalid values are treated as off. It is independent of
+OTLP export: no collector, listener or provider is required, and enabling OTLP does
+not enable these logs. Startup messages and warnings keep their normal lines, so
+read only lines whose `event` is `operation`.
+
+```json
+{"timestamp":"2026-01-01T00:00:00.0000000+00:00","event":"operation","operation":"publish","target":"queue:1c168adb","outcome":"success","duration_ms":1.234,"trace_id":"33333333333333333333333333333333","span_id":"4444444444444444"}
+```
+
+The event is emitted when an operation completes, with:
+
+| Field | Meaning |
+|---|---|
+| `timestamp` | UTC completion time in ISO 8601 format. |
+| `event` | Always `operation`. |
+| `operation` | `publish`, `receive`, `settlement` or `admin_http`. |
+| `target` | Safe bounded identity: `queue:<hash>`, `topic:<hash>` or `http:<METHOD>:<hash>`, where `<hash>` is the first 8 lowercase hexadecimal characters of SHA-256 over the bounded entity identity or HTTP path. Missing, malformed or oversized identities become `<kind>:invalid` or `http:<METHOD>:invalid`. Raw entity names and paths are never logged. |
+| `outcome` | `success` or `failure`. |
+| `duration_ms` | Elapsed monotonic time rounded to three decimal places. |
+| `trace_id`, `span_id` | Lowercase hexadecimal correlation IDs. With OTLP tracing they match the span; otherwise a valid producer W3C trace ID is reused when present and IDs are generated per operation. |
+
+Operation names are limited to 32 characters and targets to 128 sanitized
+characters; the line contains no exception text. Payloads, application properties,
+raw query strings, raw entity names or paths, SAS credentials, authorization
+headers, cookies, message/correlation IDs and lock tokens are never logged. Target
+identities are hashed only when logging is enabled, so disabled operations allocate
+no target strings. When logging is off, no log formatting, serialization or write
+occurs.
+
+See [follow a synthetic retry in native, Docker and Aspire logs](diagnostic-workflows.md#follow-a-retry-in-operation-logs).
 
 ## Enable OTLP export
 

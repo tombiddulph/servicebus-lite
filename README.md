@@ -23,7 +23,7 @@ Storage is in memory by default. Set `SERVICEBUSLITE_METADATA_PATH` to a SQLite 
 
 `GET http://127.0.0.1:5300/health` returns `{"ready":true}` (200) when AMQP is listening and `{"ready":false}` (503) while the HTTP server is running without a ready AMQP listener.
 
-[OpenTelemetry](docs/telemetry.md) is off by default. Set `SERVICEBUSLITE_OTEL_ENABLED=true` to export traces and metrics to an OTLP collector. Set `OTEL_EXPORTER_OTLP_ENDPOINT` to choose the endpoint.
+[OpenTelemetry](docs/telemetry.md) is off by default. Set `SERVICEBUSLITE_OTEL_ENABLED=true` to export traces and metrics to an OTLP collector. Set `OTEL_EXPORTER_OTLP_ENDPOINT` to choose the endpoint. For redacted JSON operation lines on stdout without a collector, set `SERVICEBUSLITE_OPERATION_LOGS=true`; see [operation logs](docs/telemetry.md#operation-logs).
 
 ## Why build this?
 

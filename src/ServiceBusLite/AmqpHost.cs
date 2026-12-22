@@ -340,7 +340,7 @@ public sealed partial class AmqpHost : IDisposable
                 catch (Exception ex) when (ex is Microsoft.Data.Sqlite.SqliteException or AmqpException or InvalidDataException or ArgumentException or InvalidOperationException)
                 {
                     // Leave the scheduled row in place for retry after a failed publish.
-                    using var operation = Telemetry.StartOperation("publish");
+                    using var operation = Telemetry.StartOperation("publish", targetKind: "topic", targetIdentity: topic.Configuration.Name);
                 }
             }
         }
@@ -522,7 +522,7 @@ public sealed partial class AmqpHost : IDisposable
 
         public void Process(MessageContext messageContext)
         {
-            using var operation = Telemetry.StartOperation("publish", deferTrace: true);
+            using var operation = Telemetry.StartOperation("publish", deferTrace: true, targetKind: "queue", targetIdentity: queue.Name);
             if (Deleted)
             {
                 messageContext.Complete(new Error(ErrorCode.NotFound) { Description = "The messaging entity could not be found." });
@@ -583,7 +583,7 @@ public sealed partial class AmqpHost : IDisposable
                     if (!link.IsClosed)
                         received = TryReceive(link, mode);
                 }
-                return received is null ? null! : Delivery(link, received);
+                return received is null ? null! : Delivery(link, received, queue.Name);
             }
             catch (ObjectDisposedException)
             {
@@ -611,9 +611,9 @@ public sealed partial class AmqpHost : IDisposable
             return null;
         }
 
-        private static ReceiveContext Delivery(ListenerLink link, Broker.ReceivedMessage received)
+        private static ReceiveContext Delivery(ListenerLink link, Broker.ReceivedMessage received, string targetIdentity)
         {
-            using var operation = Telemetry.StartOperation("receive", deferTrace: true);
+            using var operation = Telemetry.StartOperation("receive", deferTrace: true, targetKind: "queue", targetIdentity: targetIdentity);
             var message = DecodeDelivery(received);
             operation?.StartTrace(message);
             var context = new ReceiveContext(link, message) { UserToken = received.LockToken };
@@ -623,7 +623,7 @@ public sealed partial class AmqpHost : IDisposable
 
         public void DisposeMessage(ReceiveContext receiveContext, DispositionContext dispositionContext)
         {
-            using var operation = Telemetry.StartOperation("settlement", deferTrace: true);
+            using var operation = Telemetry.StartOperation("settlement", deferTrace: true, targetKind: "queue", targetIdentity: queue.Name);
             using var message = receiveContext.Message;
             operation?.StartTrace(message);
             var outcome = dispositionContext.DeliveryState ?? new Released();

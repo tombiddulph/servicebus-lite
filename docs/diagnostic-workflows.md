@@ -84,6 +84,36 @@ delivery counts reflect observed receives or send attempts; they cannot establis
 settlement or identify which link handled a historical event. Credit and unsettled
 counts are unavailable. A partial view shows up to 100 connections and 100 links.
 
+## Follow a retry in operation logs
+
+[Operation logs](telemetry.md#operation-logs) are optional, independent of OTLP and
+off by default. They write compact JSON lines to stdout without payloads or
+credentials. Use synthetic data only. Repeat the [retry steps](#explain-a-retry),
+and look for a `publish`, two `receive` events and two `settlement` events for
+`target: "queue:1c168adb"`. The second delivery has a fresh `span_id` and its own
+latency; producer trace IDs stay consistent when supplied (the first three lines
+are shown; the same entity always produces the same short target hash):
+
+```json
+{"timestamp":"2026-01-01T00:00:00.0000000+00:00","event":"operation","operation":"publish","target":"queue:1c168adb","outcome":"success","duration_ms":1.2,"trace_id":"33333333333333333333333333333333","span_id":"4444444444444444"}
+{"timestamp":"2026-01-01T00:00:00.1000000+00:00","event":"operation","operation":"receive","target":"queue:1c168adb","outcome":"success","duration_ms":0.4,"trace_id":"33333333333333333333333333333333","span_id":"5555555555555555"}
+{"timestamp":"2026-01-01T00:00:00.2000000+00:00","event":"operation","operation":"settlement","target":"queue:1c168adb","outcome":"success","duration_ms":0.7,"trace_id":"33333333333333333333333333333333","span_id":"6666666666666666"}
+```
+
+- **Native:** launch the broker with `SERVICEBUSLITE_OPERATION_LOGS=true` and
+  `SERVICEBUSLITE_OTEL_ENABLED=false`, then run the retry in Explorer. Logs appear
+  in the same terminal as the startup lines. Filter them with
+  `| grep '"event":"operation"'` on Unix or `Select-String '"event":"operation"'`
+  in PowerShell.
+- **Docker:** add `-e SERVICEBUSLITE_OPERATION_LOGS=true` to the
+  [container run command](docker.md), run the same retry and use
+  `docker logs -f servicebus-lite`. No shell inside the container or collector is
+  needed.
+- **Aspire:** opt the resource in without adding a collector:
+  `builder.AddServiceBusLite("messaging").WithEnvironment("SERVICEBUSLITE_OPERATION_LOGS", "true")`.
+  Open the broker's **Console logs** in the Aspire dashboard and filter for
+  `"event":"operation"`. `WithDiagnostics()` remains optional and separate.
+
 ## Import a template and cancel a batch
 
 Save this UTF-8 JSON as `orders-demo.json`. Under **orders → Send message**, choose

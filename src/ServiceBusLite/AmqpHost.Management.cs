@@ -112,7 +112,11 @@ public sealed partial class AmqpHost
         public Task<SendResult> SendAsync(SendRequest request, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            using var operation = Telemetry.StartOperation("publish", deferTrace: true);
+            if (request is null)
+                throw Invalid();
+            var target = request.Destination;
+            using var operation = Telemetry.StartOperation("publish", deferTrace: true,
+                targetKind: target?.Kind == EntityKind.Topic ? "topic" : "queue", targetIdentity: target?.Name);
             using var message = ManagementSend.Create(request);
             operation?.StartTrace(message);
             var result = WithBroker(cancellationToken, () =>

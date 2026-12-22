@@ -2,6 +2,11 @@ namespace ServiceBusLite;
 
 using System.Diagnostics;
 using System.Diagnostics.Metrics;
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using OpenTelemetry;
 using OpenTelemetry.Metrics;
 using OpenTelemetry.Resources;
@@ -11,12 +16,19 @@ internal static class Telemetry
 {
     internal const string SourceName = "ServiceBusLite";
     internal const string MeterName = "ServiceBusLite";
+    internal const string OperationLogsEnvironmentVariable = "SERVICEBUSLITE_OPERATION_LOGS";
 
     internal static readonly ActivitySource ActivitySource = new(SourceName);
     internal static readonly Meter Meter = new(MeterName);
     private static readonly Counter<long> Operations = Meter.CreateCounter<long>(
         "servicebuslite.operations", "{operation}");
+    private static readonly JsonSerializerOptions LogJson = new()
+    {
+        DefaultIgnoreCondition = JsonIgnoreCondition.Never
+    };
     internal static bool MetricsEnabled => Operations.Enabled;
+    internal static bool OperationLogsEnabled =>
+        bool.TryParse(Environment.GetEnvironmentVariable(OperationLogsEnvironmentVariable), out var enabled) && enabled;
 
     internal static TelemetryProviders? StartIfEnabled()
     {
@@ -60,26 +72,140 @@ internal static class Telemetry
                 ? context : null;
     }
 
-    internal static Operation? StartOperation(string name, bool deferTrace = false)
+    internal static Operation? StartOperation(string name, bool deferTrace = false,
+        string? targetKind = null, string? targetMethod = null, string? targetIdentity = null)
     {
+        var logging = OperationLogsEnabled;
         var tracing = ActivitySource.HasListeners();
-        if (!tracing && !Operations.Enabled)
+        if (!tracing && !Operations.Enabled && !logging)
             return null;
-        var operation = new Operation(name, tracing);
+        var operation = new Operation(name, tracing, logging, targetKind, targetMethod, targetIdentity);
         if (!deferTrace)
             operation.StartTrace();
         return operation;
     }
 
-    internal sealed class Operation(string name, bool tracing) : IDisposable
+    private static string BuildTarget(string? kind, string? method, string? identity)
     {
-        private readonly DateTimeOffset _start = tracing ? DateTimeOffset.UtcNow : default;
+        if (string.IsNullOrEmpty(kind))
+            return "unknown";
+        var normalizedKind = NormalizeKind(kind);
+        if (normalizedKind is null)
+            return "unknown";
+        if (normalizedKind == "http")
+        {
+            var verb = CanonicalHttpMethod(method);
+            if (string.IsNullOrEmpty(identity) || identity.Length > 512 ||
+                identity.Contains('?') || identity.Contains('#'))
+                return "http:" + verb + ":invalid";
+            return "http:" + verb + ":" + ShortHash(identity);
+        }
+        if (string.IsNullOrEmpty(identity) || identity.Length > 512)
+            return normalizedKind + ":invalid";
+        return normalizedKind + ":" + ShortHash(identity);
+    }
+
+    private static string? NormalizeKind(string kind)
+    {
+        if (kind.Length > 16)
+            return null;
+        foreach (var character in kind)
+        {
+            if (!IsKindCharacter(character))
+                return null;
+        }
+        return kind;
+    }
+
+    private static string CanonicalHttpMethod(string? method) =>
+        method?.ToUpperInvariant() switch
+        {
+            "GET" => "GET",
+            "PUT" => "PUT",
+            "DELETE" => "DELETE",
+            "POST" => "POST",
+            "PATCH" => "PATCH",
+            "HEAD" => "HEAD",
+            "OPTIONS" => "OPTIONS",
+            _ => "OTHER"
+        };
+
+    private static string ShortHash(string identity)
+    {
+        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(identity));
+        return Convert.ToHexStringLower(hash.AsSpan(0, 4));
+    }
+
+    private static bool IsKindCharacter(char character) =>
+        character is (>= 'a' and <= 'z') or (>= 'A' and <= 'Z') or (>= '0' and <= '9') or '_' or '-';
+
+    private static string NormalizeOperation(string operation)
+    {
+        if (string.IsNullOrEmpty(operation) || operation.Length > 32)
+            return "invalid";
+        var builder = new StringBuilder(operation.Length);
+        foreach (var character in operation)
+            builder.Append(IsKindCharacter(character) ? character : '_');
+        return builder.ToString();
+    }
+
+    private static void WriteOperationLog(string operation, string target, string outcome,
+        double durationMs, string traceId, string spanId)
+    {
+        try
+        {
+            var line = JsonSerializer.Serialize(new OperationLog(
+                DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture),
+                "operation",
+                NormalizeOperation(operation),
+                target,
+                outcome,
+                Math.Round(durationMs, 3),
+                traceId,
+                spanId), LogJson);
+            Console.Out.WriteLine(line);
+        }
+        catch
+        {
+            // Logging must never affect an AMQP or HTTP operation.
+        }
+    }
+
+    internal sealed class Operation : IDisposable
+    {
+        private readonly string _name;
+        private readonly bool _logging;
+        private readonly DateTimeOffset _start;
+        private readonly long _startTimestamp;
+        private readonly string? _target;
         private Activity? _activity;
-        private bool _pending = tracing;
+        private bool _pending;
         private bool _succeeded;
+        private ActivityTraceId? _logTraceId;
+
+        internal Operation(string name, bool tracing, bool logging,
+            string? targetKind, string? targetMethod, string? targetIdentity)
+        {
+            _name = name;
+            _logging = logging;
+            _pending = tracing;
+            if (tracing)
+                _start = DateTimeOffset.UtcNow;
+            if (logging)
+            {
+                _startTimestamp = Stopwatch.GetTimestamp();
+                _target = BuildTarget(targetKind, targetMethod, targetIdentity);
+            }
+        }
 
         internal void StartTrace(Amqp.Message? message = null, IReadOnlyList<Amqp.Message>? batch = null)
         {
+            if (_logging && _logTraceId is null)
+            {
+                var logMessage = batch is { Count: 1 } ? batch[0] : batch is { Count: > 1 } ? null : message;
+                if (logMessage is not null && Extract(logMessage) is { } context && context != default)
+                    _logTraceId = context.TraceId;
+            }
             if (!_pending)
                 return;
             _pending = false;
@@ -96,7 +222,7 @@ internal static class Telemetry
             Activity.Current = null;
             try
             {
-                _activity = ActivitySource.StartActivity($"servicebuslite.{name}", ActivityKind.Internal,
+                _activity = ActivitySource.StartActivity($"servicebuslite.{_name}", ActivityKind.Internal,
                     parent, links: links, startTime: _start);
             }
             finally
@@ -113,16 +239,25 @@ internal static class Telemetry
             if (_pending)
                 StartTrace();
             var outcome = _succeeded ? "success" : "failure";
-            _activity?.SetTag("servicebuslite.operation", name);
+            _activity?.SetTag("servicebuslite.operation", _name);
             _activity?.SetTag("servicebuslite.outcome", outcome);
             if (!_succeeded)
             {
                 _activity?.SetStatus(ActivityStatusCode.Error);
             }
 
+            if (_logging)
+            {
+                var traceId = _activity?.TraceId ?? _logTraceId ?? ActivityTraceId.CreateRandom();
+                var spanId = _activity?.SpanId ?? ActivitySpanId.CreateRandom();
+                var elapsed = Stopwatch.GetElapsedTime(_startTimestamp).TotalMilliseconds;
+                WriteOperationLog(_name, _target ?? "unknown", outcome, elapsed,
+                    traceId.ToHexString(), spanId.ToHexString());
+            }
+
             var tags = new TagList
             {
-                { "servicebuslite.operation", name },
+                { "servicebuslite.operation", _name },
                 { "servicebuslite.outcome", outcome }
             };
             Operations.Add(1, tags);
@@ -135,6 +270,16 @@ internal static class Telemetry
             }
         }
     }
+
+    private sealed record OperationLog(
+        [property: JsonPropertyName("timestamp")] string Timestamp,
+        [property: JsonPropertyName("event")] string Event,
+        [property: JsonPropertyName("operation")] string Operation,
+        [property: JsonPropertyName("target")] string Target,
+        [property: JsonPropertyName("outcome")] string Outcome,
+        [property: JsonPropertyName("duration_ms")] double DurationMs,
+        [property: JsonPropertyName("trace_id")] string TraceId,
+        [property: JsonPropertyName("span_id")] string SpanId);
 }
 
 internal sealed class TelemetryProviders(TracerProvider traces, MeterProvider metrics) : IDisposable

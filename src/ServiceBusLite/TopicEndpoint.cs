@@ -16,6 +16,7 @@ public sealed class TopicEndpoint : IMessageProcessor
     private IReadOnlyList<(MessageQueue Queue, SubscriptionRouter Router)> _subscriptions;
     private readonly MessageQueue? _scheduled;
     private readonly object _sync;
+    private readonly string _name;
     private bool _deleted;
 
     public int Credit => 100;
@@ -36,6 +37,7 @@ public sealed class TopicEndpoint : IMessageProcessor
     {
         ArgumentNullException.ThrowIfNull(config);
         ArgumentNullException.ThrowIfNull(subscriptions);
+        _name = config.Name;
         _scheduled = scheduled;
         _sync = sync;
         _subscriptions = BuildSubscriptions(config, subscriptions, sqlOptions);
@@ -92,7 +94,7 @@ public sealed class TopicEndpoint : IMessageProcessor
                 return;
             }
 
-            using var operation = Telemetry.StartOperation("publish", deferTrace: true);
+            using var operation = Telemetry.StartOperation("publish", deferTrace: true, targetKind: "topic", targetIdentity: _name);
             if (messageContext.Message.Encode().Length > AmqpHost.MaxMessageSize)
             {
                 messageContext.Complete(new Error(AmqpHost.SizeExceeded));
