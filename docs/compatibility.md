@@ -36,7 +36,7 @@ operation. The two columns use the separate plaintext endpoints above.
 | [Python 7.15.0](../tests/python/requirements.txt) | Partial: [send, peek-lock, complete, missing queue](../tests/python/smoke_test.py) | Unverified SDK. The smoke uses Python `urllib` for queue creation and deletion. |
 | [JavaScript 7.10.0](../tests/javascript/package.json) | Partial: [send, peek-lock, complete](../tests/javascript/smoke.js) | Partial: [queue CRUD and pagination](../tests/javascript/smoke.js); topic and rule administration unverified. |
 | Java 21, `azure-messaging-servicebus` 7.19.2 | Tested: [live suite](../tests/java/README.md) covers send, receive, peek, settlement, DLQ metadata and routing. | Unsupported with this client: requires HTTPS and drops the custom port. |
-| Go 1.27.5, `azservicebus` 1.11.0 | Partial: [loopback suite #203](https://github.com/tombiddulph/servicebus-lite/pull/203) covers settlement, DLQ metadata and SQL routing. Missing entities return raw AMQP errors. | Unsupported with this client: requires HTTPS. |
+| Go 1.27.5, `azservicebus` 1.11.0 | Partial: [loopback suite](../tests/go/suite_test.go) (private PR `#203`) covers settlement, DLQ metadata and SQL routing. Missing entities return raw AMQP errors. | Unsupported with this client: requires HTTPS. |
 
 ### Frameworks and packaging
 
@@ -48,7 +48,7 @@ operation. The two columns use the separate plaintext endpoints above.
 | .NET Testcontainers 4.17.0 | Tested locally: [private fixtures](../tests/testcontainers/README.md), dynamic loopback ports, optional SQLite, parallel isolation and cleanup. |
 | .NET 11 private reset fixture | Tested locally: [generation replacement](private-reset.md) on fresh loopback endpoints with SQLite. Only available to the owning test fixture. |
 | [Diagnostics](telemetry.md) | Tested: [redacted JSON operation logs](../tests/ServiceBusLite.Conformance/OperationLogTests.cs) and [Prometheus scraping](../tests/ServiceBusLite.Conformance/PrometheusMetricsTests.cs). Both are disabled by default and work independently of OTLP. |
-| Linux amd64 | Tested: [executable, installed tool, non-root image, offline Chromium and packed Aspire checks](https://github.com/tombiddulph/servicebus-lite/actions/runs/50997777204). Reproduce with the [integration commands](release.md#reproduce-and-review). |
+| Linux amd64 | Tested: executable, installed tool, non-root image, offline Chromium and packed Aspire checks (private Integration run `50997777204`). Reproduce with the [integration commands](release.md#reproduce-and-review). |
 | Windows x64 | Partial: [local results](release.md). Native screen reader validation remains [open](explorer-accessibility.md). |
 | Linux ARM64 and Apple Silicon | [Native Linux ARM64](arm64.md) passed standalone, tool, OCI, browser and packed Aspire checks. Apple Silicon remains unverified. |
 
@@ -76,7 +76,7 @@ release notes. The [release checklist](release.md) tracks separate artifact deci
 
 ## Platforms
 
-Recorded coverage includes Linux amd64 and ARM64 for standalone, installed-tool and container checks, plus prior Windows x64 local coverage (see [release.md](release.md)). See [native ARM64 verification](arm64.md) for the architecture guard, workflow and current limits. Multi-architecture publishing remains subject to [#147](https://github.com/tombiddulph/servicebus-lite/issues/147).
+Recorded coverage includes Linux amd64 and ARM64 for standalone, installed-tool and container checks, plus prior Windows x64 local coverage (see [release.md](release.md)). See [native ARM64 verification](arm64.md) for the architecture guard, workflow and current limits. Multi-architecture publishing remains subject to [release approval](release.md) (private issue `#147`).
 
 ## Public reference
 

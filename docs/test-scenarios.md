@@ -1,6 +1,6 @@
 # Repeatable local test scenarios
 
-**Proposal for #134.** A future runner executes one JSON document against a fresh, private, in-memory broker seeded from [samples/Config.json](../samples/Config.json). The examples describe SDK operations you can try today. There is no scenario command or test mode in ordinary administration.
+**Proposal for private issue `#134`.** A future runner executes one JSON document against a fresh, private, in-memory broker seeded from [samples/Config.json](../samples/Config.json). The examples describe SDK operations you can try today. There is no scenario command or test mode in ordinary administration.
 
 ## Run contract
 

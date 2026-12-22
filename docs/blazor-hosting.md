@@ -1,6 +1,6 @@
 # Explorer hosting and controls
 
-**Decision for #91:** use .NET 11 Interactive Server on the existing administration listener, with a Razor Class Library (RCL) and native HTML controls. A 100-row page worked offline with the default SignalR limits. A table with explicit actions fits sequence-based paging and keeps focus and selection under our control. This was a disposable proof; #105 owns production integration.
+**Private design decision `#91`:** use .NET 11 Interactive Server on the existing administration listener, with a Razor Class Library (RCL) and native HTML controls. A 100-row page worked offline with the default SignalR limits. A table with explicit actions fits sequence-based paging and keeps focus and selection under our control. This was a disposable proof; private issue `#105` covered production integration.
 
 ## Hosting
 
@@ -50,7 +50,7 @@ Narrow:  [Entities] [breadcrumb] → toolbar → table → selected detail
 
 ## Reproduce the proof
 
-1. In a scratch copy of `9db546f`, apply the host recipe above. Use test ports 15391 (HTTP) and 15691 (AMQP). In the RCL map `/` and `/queues/{Name}`, include `wwwroot/site.css`, and render two synthetic pages of 100 numbered rows. On selection generate 255 × 1024 bytes (`i % 256`) and display base64 in a wrapping `<pre>`. Use the same fixture for upload.
+1. In a scratch project (original private baseline `9db546f`), apply the host recipe above. Use test ports 15391 (HTTP) and 15691 (AMQP). In the RCL map `/` and `/queues/{Name}`, include `wwwroot/site.css`, and render two synthetic pages of 100 numbered rows. On selection generate 255 × 1024 bytes (`i % 256`) and display base64 in a wrapping `<pre>`. Use the same fixture for upload.
 2. With SDK 11.0.101 run `dotnet publish src/ServiceBusLite -c Release -p:UseAppHost=false -o out`, then `dotnet out/ServiceBusLite.dll` from outside `out`. Repeat against Linux ASP.NET 11.0.1 with the published directory mounted read-only:
 
    ```sh

@@ -1,6 +1,6 @@
 # Local management UI and Service Bus Explorer
 
-**Product specification v0.1 · in development.** [Delivery tracker #73](https://github.com/tombiddulph/servicebus-lite/issues/73) lists dependencies and parallel workstreams.
+**Product specification v0.1 · in development.** The [delivery plan](#delivery-plan) uses issue numbers from the original private tracker (`#73`).
 
 ## Available now
 
@@ -179,10 +179,10 @@ Each workflow has an independent acceptance check. The epics below break them in
 
 ### Implementation epics
 
-- [Contracts #74](https://github.com/tombiddulph/servicebus-lite/issues/74), [broker access #75](https://github.com/tombiddulph/servicebus-lite/issues/75), [workspace #76](https://github.com/tombiddulph/servicebus-lite/issues/76).
-- [Administration #77](https://github.com/tombiddulph/servicebus-lite/issues/77), [Explorer #78](https://github.com/tombiddulph/servicebus-lite/issues/78), [messaging #79](https://github.com/tombiddulph/servicebus-lite/issues/79), [dead letters #80](https://github.com/tombiddulph/servicebus-lite/issues/80).
-- [History #81](https://github.com/tombiddulph/servicebus-lite/issues/81), [metrics #82](https://github.com/tombiddulph/servicebus-lite/issues/82), [developer tools #83](https://github.com/tombiddulph/servicebus-lite/issues/83).
-- [Aspire #84](https://github.com/tombiddulph/servicebus-lite/issues/84), [packaging #85](https://github.com/tombiddulph/servicebus-lite/issues/85), [sample #86](https://github.com/tombiddulph/servicebus-lite/issues/86), [quality #87](https://github.com/tombiddulph/servicebus-lite/issues/87), [release #88](https://github.com/tombiddulph/servicebus-lite/issues/88).
+- Contracts `#74`, broker access `#75`, workspace `#76`.
+- Administration `#77`, Explorer `#78`, messaging `#79`, dead letters `#80`.
+- History `#81`, metrics `#82`, developer tools `#83`.
+- Aspire `#84`, packaging `#85`, sample `#86`, quality `#87`, release `#88`.
 
 ### Deferred work
 

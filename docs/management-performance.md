@@ -1,6 +1,6 @@
 # Explorer performance with a 100,000-message backlog
 
-[Benchmark source](../tests/ServiceBusLite.UI.Tests/ManagementPerformance.cs) · [Issue #145](https://github.com/tombiddulph/servicebus-lite/issues/145)
+[Benchmark source](../tests/ServiceBusLite.UI.Tests/ManagementPerformance.cs) · Private issue `#145`. All commit IDs below refer to the original private repository.
 
 ## Local baseline · 2026-12-21
 

@@ -1,4 +1,4 @@
-# Using ServiceBus Lite with `AddAzureServiceBus` (#97)
+# Using ServiceBus Lite with `AddAzureServiceBus` (private issue `#97`)
 
 **Decision:** A run-only `RunAsServiceBusLite()` adapter is feasible with public
 Aspire 17.0.2 APIs. Keep it optional: only the adapter should depend on
