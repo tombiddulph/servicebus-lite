@@ -26,6 +26,7 @@ final class LiveTestSupport {
 
     static void ensureReady() {
         LoopbackGuard.ensureInstalled();
+        LoopbackGuard.takeBlockedConnections();
         HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build();
         URI health = URI.create("http://" + ADMIN_HOST + ":" + ADMIN_PORT + "/health");
         long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();

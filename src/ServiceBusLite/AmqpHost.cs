@@ -636,8 +636,8 @@ public sealed partial class AmqpHost : IDisposable
                     {
                         Accepted => queue.Complete(token),
                         Rejected rejected => queue.DeadLetter(token,
-                            rejected.Error?.Info?[new Amqp.Types.Symbol("DeadLetterReason")] as string ?? "DeadLettered",
-                            rejected.Error?.Info?[new Amqp.Types.Symbol("DeadLetterErrorDescription")] as string),
+                            DeadLetterInfo(rejected, "DeadLetterReason") ?? "DeadLettered",
+                            DeadLetterInfo(rejected, "DeadLetterErrorDescription")),
                         Modified { UndeliverableHere: true } => queue.Defer(token),
                         _ => queue.Abandon(token)
                     };
@@ -660,7 +660,7 @@ public sealed partial class AmqpHost : IDisposable
             {
                 error = AmqpStorageError.Create(exception);
             }
-            dispositionContext.Link.DisposeMessage(message, error is null ? new Accepted() : new Rejected { Error = error }, true);
+            dispositionContext.Link.DisposeMessage(message, SettlementAcknowledgement(outcome, error), true);
             lock (queue.SyncRoot)
             {
                 var link = dispositionContext.Link;
@@ -673,6 +673,39 @@ public sealed partial class AmqpHost : IDisposable
             }
             if (error is null)
                 operation?.Succeed();
+        }
+
+        private static DeliveryState SettlementAcknowledgement(DeliveryState outcome, Error? error)
+        {
+            if (error is not null)
+                return new Rejected { Error = error };
+            // SDKs expect the disposition acknowledgement type to match the requested outcome
+            // (for example Java's ReceiverUnsettledDeliveries compares the remote state type).
+            return outcome switch
+            {
+                Accepted => new Accepted(),
+                Rejected => new Rejected(),
+                Modified modified => new Modified { UndeliverableHere = modified.UndeliverableHere },
+                _ => new Released()
+            };
+        }
+
+        private static string? DeadLetterInfo(Rejected rejected, string name)
+        {
+            if (rejected.Error?.Info is not { } info)
+                return null;
+            foreach (var entry in info)
+            {
+                var key = entry.Key switch
+                {
+                    Amqp.Types.Symbol symbol => symbol.ToString(),
+                    string text => text,
+                    _ => null
+                };
+                if (key == name && entry.Value is string value)
+                    return value;
+            }
+            return null;
         }
     }
 

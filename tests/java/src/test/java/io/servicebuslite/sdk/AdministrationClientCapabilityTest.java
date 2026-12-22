@@ -21,6 +21,7 @@ class AdministrationClientCapabilityTest {
     @BeforeAll
     static void installGuard() {
         LoopbackGuard.ensureInstalled();
+        LoopbackGuard.takeBlockedConnections();
     }
 
     @Test

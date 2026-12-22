@@ -51,8 +51,31 @@ class NetworkGuardTest {
                 // The SDK wraps the guard's SecurityException in its connection failure path.
             }
         }
-        List<String> blocked = LoopbackGuard.takeBlockedConnections();
+        List<String> blocked = drainBlockedAttempts();
         assertTrue(blocked.contains("192.0.2.1:15673"),
                 "SDK transport attempted an unguarded external connection: " + blocked);
+    }
+
+    private static List<String> drainBlockedAttempts() {
+        List<String> all = new java.util.ArrayList<>();
+        long deadline = System.nanoTime() + Duration.ofSeconds(3).toNanos();
+        long quietSince = System.nanoTime();
+        while (System.nanoTime() < deadline) {
+            List<String> batch = LoopbackGuard.takeBlockedConnections();
+            if (!batch.isEmpty()) {
+                all.addAll(batch);
+                quietSince = System.nanoTime();
+            }
+            if (!all.isEmpty() && System.nanoTime() - quietSince >= Duration.ofMillis(300).toNanos()) {
+                break;
+            }
+            try {
+                Thread.sleep(50);
+            } catch (InterruptedException exception) {
+                Thread.currentThread().interrupt();
+                throw new AssertionError(exception);
+            }
+        }
+        return all;
     }
 }

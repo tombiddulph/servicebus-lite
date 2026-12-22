@@ -1,6 +1,7 @@
 package io.servicebuslite.sdk;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeout;
@@ -88,20 +89,41 @@ class MessagingLiveTest {
     }
 
     @Test
-    void peekManagementRequestIsBlockedByBrokerMessageIdCompatibility() {
+    void peekObservesQueuedMessageWithoutLockingIt() {
         String queue = LiveTestSupport.uniqueName("java-peek");
         ADMIN.createQueue(queue);
         try {
+            String body = "java-peek-" + UUID.randomUUID();
+            String messageId = "id-" + UUID.randomUUID();
             try (ServiceBusSenderClient sender = LiveTestSupport.builder().sender().queueName(queue).buildClient();
                  ServiceBusReceiverClient receiver = LiveTestSupport.builder().receiver()
                          .queueName(queue)
                          .receiveMode(ServiceBusReceiveMode.PEEK_LOCK)
                          .prefetchCount(0)
                          .buildClient()) {
-                sender.sendMessage(new ServiceBusMessage("java-peek-" + UUID.randomUUID()));
-                assertTimeout(Duration.ofSeconds(20), () -> assertThrows(ServiceBusException.class,
-                        () -> receiver.peekMessage(),
-                        "Java peek uses the AMQP management link, which the current broker rejects for unsigned message IDs"));
+                ServiceBusMessage outgoing = new ServiceBusMessage(body)
+                        .setMessageId(messageId)
+                        .setSubject("peek-subject");
+                outgoing.getApplicationProperties().put("region", "west");
+                sender.sendMessage(outgoing);
+
+                ServiceBusReceivedMessage peeked = assertTimeout(Duration.ofSeconds(20),
+                        () -> receiver.peekMessage());
+                assertNotNull(peeked, "peek should observe the queued message");
+                assertEquals(body, peeked.getBody().toString());
+                assertEquals(messageId, peeked.getMessageId());
+                assertEquals("peek-subject", peeked.getSubject());
+                assertEquals("west", peeked.getApplicationProperties().get("region"));
+
+                ServiceBusReceivedMessage peekedAgain = receiver.peekMessage(peeked.getSequenceNumber());
+                assertNotNull(peekedAgain, "peeking at the same sequence should still observe the message");
+                assertEquals(peeked.getSequenceNumber(), peekedAgain.getSequenceNumber());
+
+                List<ServiceBusReceivedMessage> received = receive(receiver, 1, LiveTestSupport.RECEIVE_WAIT);
+                assertEquals(1, received.size(), "peeked message should still be receivable");
+                assertEquals(peeked.getSequenceNumber(), received.get(0).getSequenceNumber());
+                receiver.complete(received.get(0));
+                assertNull(receiver.peekMessage(), "peek should be empty after completion");
             }
             LiveTestSupport.assertNoExternalConnections();
         } finally {
@@ -128,11 +150,7 @@ class MessagingLiveTest {
                 assertEquals(1, first.size(), "expected first delivery");
                 ServiceBusReceivedMessage original = first.get(0);
                 long initialDeliveryCount = original.getDeliveryCount();
-                ServiceBusException settlement = assertThrows(ServiceBusException.class,
-                        () -> receiver.abandon(original),
-                        "current broker echoes Accepted instead of Released for abandon");
-                assertTrue(settlement.getMessage().contains("Accepted"),
-                        "expected Accepted disposition diagnostic, got: " + settlement.getMessage());
+                assertTimeout(Duration.ofSeconds(10), () -> receiver.abandon(original));
 
                 List<ServiceBusReceivedMessage> redelivered = receive(receiver, 1, LiveTestSupport.RECEIVE_WAIT);
                 assertEquals(1, redelivered.size(), "abandoned message should be redelivered");
@@ -175,13 +193,10 @@ class MessagingLiveTest {
 
                 List<ServiceBusReceivedMessage> received = receive(receiver, 1, LiveTestSupport.RECEIVE_WAIT);
                 assertEquals(1, received.size(), "expected message before dead-lettering");
-                ServiceBusException settlement = assertThrows(ServiceBusException.class,
-                        () -> receiver.deadLetter(received.get(0), new DeadLetterOptions()
+                assertTimeout(Duration.ofSeconds(10), () -> receiver.deadLetter(received.get(0),
+                        new DeadLetterOptions()
                                 .setDeadLetterReason("JavaSmoke")
-                                .setDeadLetterErrorDescription("dead-lettered by the Java compatibility suite")),
-                        "current broker echoes Accepted instead of Rejected for dead-letter settlement");
-                assertTrue(settlement.getMessage().contains("Accepted"),
-                        "expected Accepted disposition diagnostic, got: " + settlement.getMessage());
+                                .setDeadLetterErrorDescription("dead-lettered by the Java compatibility suite")));
 
                 assertTrue(receive(receiver, 1, LiveTestSupport.EMPTY_WAIT).isEmpty(),
                         "main queue should be empty after dead-lettering");
@@ -191,10 +206,9 @@ class MessagingLiveTest {
                 ServiceBusReceivedMessage deadLetter = deadLetters.get(0);
                 assertEquals(body, deadLetter.getBody().toString());
                 assertEquals(messageId, deadLetter.getMessageId());
-                // Java encodes custom dead-letter info keys as strings; the current broker
-                // reads symbol keys and therefore falls back to the default reason.
-                assertEquals("DeadLettered", deadLetter.getDeadLetterReason());
-                assertNull(deadLetter.getDeadLetterErrorDescription());
+                assertEquals("JavaSmoke", deadLetter.getDeadLetterReason());
+                assertEquals("dead-lettered by the Java compatibility suite",
+                        deadLetter.getDeadLetterErrorDescription());
                 dlq.complete(deadLetter);
 
                 assertTrue(receive(dlq, 1, LiveTestSupport.EMPTY_WAIT).isEmpty(),

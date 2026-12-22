@@ -121,14 +121,19 @@ Evidence is in [`MessagingLiveTest.java`](src/test/java/io/servicebuslite/sdk/Me
 | --- | --- |
 | Public emulator connection string with `UseDevelopmentEmulator=true` over plain AMQP TCP | Verified: send, peek-lock receive, complete, empty receive timeout |
 | Message properties | Verified: message id, correlation id, subject, content type and application properties round-trip |
-| Abandon and redelivery | **Partial:** broker abandons and redelivers with an incremented delivery count, but Java 7.19.2 reports `ServiceBusException` (`Accepted{}`) because the broker replies with `Accepted` instead of `Released`; the test catches that response and verifies redelivery/complete |
-| Dead-letter queue | **Partial:** message moves to DLQ, is received from `DEAD_LETTER_QUEUE`, and can be completed; the same disposition mismatch raises `Accepted{}` for `deadLetter()`. Custom dead-letter reason/description from Java is not preserved; the broker returns the default `DeadLettered` reason because Java encodes info keys as strings while the broker looks up symbol keys |
+| Abandon and redelivery | Verified: `abandon()` succeeds with the matching disposition acknowledgement, the message is redelivered with an incremented delivery count, and the redelivery completes |
+| Dead-letter queue | Verified: `deadLetter()` succeeds, the message moves to `DEAD_LETTER_QUEUE`, custom `DeadLetterReason` and `DeadLetterErrorDescription` are preserved, and the DLQ delivery completes |
+| Peek | Verified: `peekMessage()` observes the message and properties without locking or consuming it, repeated peek at the same sequence observes it again, it remains receivable/completable, and peek returns null after completion. The broker preserves unsigned AMQP message-id/correlation-id types on management responses |
 | Routed subscription | Verified: topic publish fans out to a default subscription and a SQL-filtered subscription; SQL action property appears only on the matching subscription; non-matching message is absent |
 | Empty queue | Verified with a 2-second receive timeout (returns empty and waits) |
 | Missing entity | Verified within 20-second timeouts. Send raises `ServiceBusException` with reason `GENERAL_ERROR` and a cause containing `status-code: NOT_FOUND` / `No processor was found`; receive raises a terminated-receiver `RuntimeException` wrapping the same AMQP not-found cause. Java 7.19.2 does not surface `MESSAGING_ENTITY_NOT_FOUND` for this broker link-detach text |
 | WebSocket transport | Verified rejected: `AmqpTransportType.AMQP_WEB_SOCKETS` fails with `ServiceBusException` before the timeout |
-| Peek | **Blocked:** `peekMessage()` fails with `ServiceBusException` (`RequestResponseChannel didn't receive the acknowledgment...`). The Java SDK sends an AMQP management request with an unsigned 64-bit message id; broker AMQPNetLite `Properties.MessageId` casting closes the connection with `Unable to cast object of type 'System.UInt64' to type 'System.String'`. The suite keeps this as a live regression test documenting the gap |
 | Non-loopback network guard | Verified: direct socket and official SDK connection attempts to `192.0.2.1` are blocked and recorded; no external connections from other tests |
+
+The broker's settlement acknowledgement echoes the requested AMQP outcome type and preserves
+custom dead-letter reason/description from both symbol-keyed error-info maps (.NET) and
+string-keyed error-info maps (Java and Go). Java management requests retain their unsigned
+message-id type on responses.
 
 ## Administration evaluation (separate from verified messaging)
 
@@ -148,20 +153,13 @@ the .NET, Python and JavaScript suites in [`docs/compatibility.md`](../../docs/c
 
 ## Limitations recorded separately
 
-These Java SDK 7.19.2 / broker AMQPNetLite 2.5.5 interoperability gaps are deliberately exercised
-and documented rather than hidden:
+These remaining Java SDK 7.19.2 interoperability gaps are deliberately exercised and documented
+rather than hidden:
 
-1. `peekMessage()` management requests are rejected by the broker because of the unsigned
-   message-id cast described above.
-2. `abandon()` and `deadLetter()` operations apply on the broker, but the broker replies with
-   `Accepted` for every disposition; Java 7.19.2 treats that as an error for `Released`/`Rejected`
-   expectations.
-3. Custom dead-letter reason and description sent by Java are not preserved; the broker stores the
-   default `DeadLettered` reason.
-4. Missing-entity failures do not map to `ServiceBusException` / `MESSAGING_ENTITY_NOT_FOUND` for
+1. Missing-entity failures do not map to `ServiceBusException` / `MESSAGING_ENTITY_NOT_FOUND` for
    receive and map to `GENERAL_ERROR` for send, although the underlying AMQP cause contains the
    not-found detail.
-5. The official Java administration client cannot address plain HTTP on a non-default port.
+2. The official Java administration client cannot address plain HTTP on a non-default port.
 
 See [`docs/compatibility.md`](../../docs/compatibility.md) for the compatibility matrix and other
 SDK evidence.

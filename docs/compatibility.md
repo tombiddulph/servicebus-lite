@@ -27,7 +27,7 @@ The goal is that unmodified official SDK code runs against `servicebus-lite` wit
 | `Azure.Messaging.ServiceBus` (.NET) | Full MVP surface | Conformance tests in CI |
 | `azure-servicebus` (Python) | Full MVP surface | 7.15.0 live smoke test |
 | `@azure/service-bus` (JavaScript) | MVP surface, send/receive + admin | 7.10.0 live smoke test |
-| `azure-messaging-servicebus` (Java) | AMQP TCP messaging with recorded limitations; official admin client blocked by its HTTP endpoint assumptions | 7.19.2 live suite ([details](../tests/java/README.md)) |
+| `azure-messaging-servicebus` (Java) | AMQP TCP messaging, peek and settlement; official admin client blocked by its HTTP endpoint assumptions | 7.19.2 live suite ([details](../tests/java/README.md)) |
 | Go (`azservicebus`) | Best effort | Manual |
 
 ## Public reference
@@ -59,19 +59,19 @@ Run `dotnet test -c Release` from the repository root with the .NET 11 SDK. Test
 | `Azure.Messaging.ServiceBus` 7.21.0 | Opt-in reference smoke: send an SDK batch, abandon and redeliver one tagged message, then complete the tagged messages on an explicitly authorized empty dedicated queue. |
 | `azure-servicebus` 7.15.0 | Live smoke: send, peek-lock receive, complete and empty receive on `orders`; create an HTTP-admin queue, use it over AMQP with different casing, delete it, and verify the SDK reports the missing entity. |
 | `@azure/service-bus` 7.10.0 | Live smoke: send, peek-lock receive, complete and empty receive on `orders`. Queue administration over HTTP: create, get, list across one-item pages, update, read back and delete. |
-| `azure-messaging-servicebus` 7.19.2 | Live suite over plain AMQP TCP with `UseDevelopmentEmulator=true`: send with properties, peek-lock receive, complete and empty-receive timeout; abandon/redelivery and dead-letter move with the Java disposition and custom reason limitations below; routed topic default plus SQL-filtered subscription with SQL action isolation; WebSocket transport rejection; timed missing-entity failures; and loopback-only network guard. Official `ServiceBusAdministrationClient` is present but hardcodes `https://{host}` and drops the emulator HTTP port, so administration is recorded as unsupported. |
+| `azure-messaging-servicebus` 7.19.2 | Live suite over plain AMQP TCP with `UseDevelopmentEmulator=true`: send with properties, management peek without locking or consuming, peek-lock receive, complete and empty-receive timeout; abandon/redelivery and dead-letter move with matching disposition acknowledgements and preserved custom reason/description; routed topic default plus SQL-filtered subscription with SQL action isolation; WebSocket transport rejection; timed missing-entity failures; and loopback-only network guard. Official `ServiceBusAdministrationClient` is present but hardcodes `https://{host}` and drops the emulator HTTP port, so administration is recorded as unsupported. |
 
 ### Java SDK limitations (7.19.2)
 
-The live Java suite deliberately exercises the following interoperability gaps and records them
-separately from verified messaging support; see [`tests/java/README.md`](../tests/java/README.md)
-for the copyable quick-start, versions, and test links.
+The broker preserves unsigned AMQP message-id types on management responses, echoes the requested
+settlement outcome type for settlement acknowledgements, and accepts both symbol-keyed (.NET) and
+string-keyed (Java/Go) dead-letter reason/description error-info maps. The live Java suite still
+exercises and records these remaining interoperability gaps separately from verified messaging
+support; see [`tests/java/README.md`](../tests/java/README.md) for the copyable quick-start,
+versions, and test links.
 
 | Area | Observed behaviour |
 | --- | --- |
-| Peek | `ServiceBusReceiverClient.peekMessage()` uses an AMQP management request with an unsigned 64-bit message id. The broker's AMQPNetLite 2.5.5 `Properties.MessageId` string cast closes the connection (`Unable to cast object of type 'System.UInt64' to type 'System.String'`), so Java peek is currently blocked. |
-| Abandon and dead-letter settlement | The broker applies abandon/redelivery and dead-letter state changes, but replies `Accepted` to every disposition. Java 7.19.2 expects matching `Released`/`Rejected` outcomes and throws `ServiceBusException` (`Accepted{}`); the suite catches that response and verifies the broker state transition and completion. |
-| Dead-letter metadata | Custom Java dead-letter reason and description are not preserved; the broker falls back to the default `DeadLettered` reason because Java encodes error-info keys as strings while the broker looks up symbol keys. |
 | Missing entity | Timed send raises `ServiceBusException` with reason `GENERAL_ERROR` and a cause containing `status-code: NOT_FOUND` / `No processor was found`; timed receive raises a terminated-receiver `RuntimeException` wrapping the same AMQP cause. Java 7.19.2 does not surface `MESSAGING_ENTITY_NOT_FOUND` for this link-detach text. |
 | Administration | The official Java `ServiceBusAdministrationClient` exists in 7.19.2 but always targets `https://{host}` and drops the port from the emulator connection string, so it cannot reach the local HTTP administration endpoint. Raw HTTP administration is used only to prepare disposable test entities; administration support for this broker remains verified through the other SDK suites. |
 
