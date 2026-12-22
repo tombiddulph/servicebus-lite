@@ -10,9 +10,9 @@ using System.Xml.Linq;
 using static System.Environment;
 
 var lane = args.Length == 0 ? GetEnvironmentVariable("LANE") : args.Single();
-if (lane is not ("browser" or "oci" or "aspire"))
+if (lane is not ("browser" or "oci" or "aspire" or "masstransit"))
 {
-    Console.Error.WriteLine("Usage: dotnet run --file tests/integration.cs -c Release -- browser|oci|aspire");
+    Console.Error.WriteLine("Usage: dotnet run --file tests/integration.cs -c Release -- browser|oci|aspire|masstransit");
     return 2;
 }
 
@@ -36,6 +36,14 @@ try
     if (OperatingSystem.IsLinux() && Run("runner UID", "id", "-u") == "0")
         throw new InvalidOperationException("Run integration checks as a non-root user.");
     Report($"{lane}: {GetEnvironmentVariable("GITHUB_SHA")} {RuntimeInformation.RuntimeIdentifier}, SDK {sdk}, .NET {Environment.Version}");
+    if (lane == "masstransit")
+    {
+        stage = "MassTransit integration";
+        var output = Run(stage, "bash", "tests/masstransit/run.sh");
+        foreach (var line in output.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            Report(line);
+        return 0;
+    }
     if (lane != "browser") Run("Docker daemon", "docker", "info");
     if (lane != "aspire")
     {

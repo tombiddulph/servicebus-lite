@@ -32,6 +32,7 @@ The goal is that unmodified official SDK code runs against `servicebus-lite` wit
 | `@azure/service-bus` (JavaScript) | MVP surface, send/receive + admin | 7.10.0 live smoke test |
 | `azure-messaging-servicebus` (Java) | AMQP TCP messaging, peek and settlement; official admin client blocked by its HTTP endpoint assumptions | 7.19.2 live suite ([details](../tests/java/README.md)) |
 | Go (`azservicebus`) | Best effort | Manual |
+| MassTransit (`MassTransit.Azure.ServiceBus.Core` 8.5.13) | Best effort with required local-only overrides | Live probe on private broker 15671/15301; not default topology support |
 
 ## Public reference
 
@@ -63,6 +64,7 @@ Run `dotnet test -c Release` from the repository root with the .NET 11 SDK. Test
 | `Azure.Messaging.ServiceBus` 7.21.0 | Opt-in reference smoke: send an SDK batch, abandon and redeliver one tagged message, then complete the tagged messages on an explicitly authorized empty dedicated queue. |
 | `azure-servicebus` 7.15.0 | Live smoke: send, peek-lock receive, complete and empty receive on `orders`; create an HTTP-admin queue, use it over AMQP with different casing, delete it, and verify the SDK reports the missing entity. |
 | `@azure/service-bus` 7.10.0 | Live smoke: send, peek-lock receive, complete and empty receive on `orders`. Queue administration over HTTP: create, get, list across one-item pages, update, read back and delete. |
+| `MassTransit.Azure.ServiceBus.Core` 8.5.13 (Apache-2.0) | Live probe: automatic queue/topic/subscription/SQL-rule provisioning with separate AMQP and HTTP clients, queue send/consume, filtered publish/consume, request/response, retries, and unchanged topology across bus and SQLite broker restarts. The blockers probe reproduces default host administration port failure, slash topic 404, and subscription `ForwardTo`/`AutoDeleteOnIdle` 400. Requires local-only overrides; see [tests/masstransit/README.md](../tests/masstransit/README.md). |
 | `azure-messaging-servicebus` 7.19.2 | Live suite over plain AMQP TCP with `UseDevelopmentEmulator=true`: send with properties, management peek without locking or consuming, peek-lock receive, complete and empty-receive timeout; abandon/redelivery and dead-letter move with matching disposition acknowledgements and preserved custom reason/description; routed topic default plus SQL-filtered subscription with SQL action isolation; WebSocket transport rejection; timed missing-entity failures; and loopback-only network guard. Official `ServiceBusAdministrationClient` is present but hardcodes `https://{host}` and drops the emulator HTTP port, so administration is recorded as unsupported. |
 
 ### Java SDK limitations (7.19.2)
@@ -105,6 +107,22 @@ available. Receive restrictions include the DLQ, deferred retrieval and local
 removal. Send restrictions include scheduling and cancellation. Earlier schedules,
 TTL and lock expiry continue to run. Set `Active` to resume without replacing the
 entity. SQLite retains the status of dynamic entities across restarts.
+
+### MassTransit local-only overrides
+
+The `masstransit` integration lane starts a fresh broker on loopback ports 15671
+(AMQP) and 15301 (HTTP administration). MassTransit support is not default
+configuration support: `MassTransit.Azure.ServiceBus.Core` 8.5.13 requires
+separate `ServiceBusClient` and `ServiceBusAdministrationClient` instances
+because `Host(connectionString)` sends administration HTTP to the AMQP port; a
+namespace separator other than `/` because entity names containing `/` return
+HTTP 404; and a `SubscriptionEndpoint` or `ConfigureConsumeTopology = false`
+because default queue subscriptions and fault routing use `ForwardTo` and a
+finite `AutoDeleteOnIdle`, which return HTTP 400. Queue `AutoDeleteOnIdle` is
+accepted but not enforced, so a stable bus endpoint queue name avoids duplicate
+queues across restarts. MassTransit 9.3.1 requires a license and is not pinned.
+See [tests/masstransit/README.md](../tests/masstransit/README.md) for the
+minimal configuration and reproducible blocker output.
 
 ### Opt-in .NET reference queue smoke test
 
