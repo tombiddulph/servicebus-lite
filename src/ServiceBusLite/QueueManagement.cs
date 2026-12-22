@@ -65,24 +65,7 @@ internal sealed class QueueManagement(MessageQueue queue, bool scheduleOnly = fa
             responseBody = new Map();
         }
 
-        var response = new Amqp.Message(responseBody)
-        {
-            Properties = new Properties(),
-            ApplicationProperties = properties,
-        };
-        // AMQPNetLite's RequestContext.Complete reads Properties.MessageId as a string and
-        // corrupts unsigned IDs used by the Java management channel. Preserve the actual
-        // AMQP message-id type and complete the request without that string cast.
-        if (request.Properties?.GetMessageId() is { } messageId)
-            response.Properties.SetCorrelationId(messageId);
-        try
-        {
-            requestContext.ResponseLink.SendMessage(response);
-        }
-        finally
-        {
-            request.Dispose();
-        }
+        ManagementResponse.Complete(requestContext, responseBody, properties);
     }
 
     private static Map Disabled(ApplicationProperties response)

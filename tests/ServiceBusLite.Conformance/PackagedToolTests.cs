@@ -3,6 +3,8 @@ using System.Net;
 using System.Net.Sockets;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using Azure.Messaging.ServiceBus;
 using Azure.Messaging.ServiceBus.Administration;
 using Xunit;
@@ -32,6 +34,10 @@ public sealed class PackagedToolTests
             await CheckFailure("SERVICEBUSLITE_AMQP_PORT", adminPort.ToString(), "different");
             await CheckFailure("SERVICEBUSLITE_CONFIG_PATH", "secret.json", "readable");
             await CheckFailure("SERVICEBUSLITE_METADATA_PATH", "secret/missing.db", "writable");
+            await CheckFailure("SERVICEBUSLITE_SAS_POLICIES_PATH", "secret.json", "SERVICEBUSLITE_TLS_CERT_PATH");
+            await CheckFailure("SERVICEBUSLITE_SAS_NAMESPACE_HOST", "secret.host", "SERVICEBUSLITE_TLS_CERT_PATH");
+            await CheckFailure("SERVICEBUSLITE_TLS_KEY_PATH", "secret.key", "SERVICEBUSLITE_TLS_CERT_PATH");
+            await CheckFailure("SERVICEBUSLITE_TLS_CERT_PATH", "secret.pem", "TLS certificate");
 
             const string database = "first broker.db";
             var first = Broker(tool, directory.FullName, amqp, adminPort);
@@ -82,6 +88,53 @@ public sealed class PackagedToolTests
             await ReceiveAsync(otherAmqp, "orders", "other broker", ct);
             await restarted.StopAsync(ct);
             await other.StopAsync(ct);
+
+            var (tlsAmqp, tlsAdmin, _, _) = FreePorts();
+            var certPath = Path.Combine(directory.FullName, "tls cert.pem");
+            var keyPath = Path.Combine(directory.FullName, "tls key.pem");
+            var policyPath = Path.Combine(directory.FullName, "sas policies.json");
+            var syntheticKey = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
+            using var certificateKey = RSA.Create(2048);
+            var request = new CertificateRequest("CN=localhost", certificateKey, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+            var names = new SubjectAlternativeNameBuilder();
+            names.AddDnsName("localhost");
+            names.AddIpAddress(IPAddress.Loopback);
+            request.CertificateExtensions.Add(names.Build());
+            using var certificate = request.CreateSelfSigned(
+                DateTimeOffset.UtcNow.AddMinutes(-5), DateTimeOffset.UtcNow.AddHours(1));
+            File.WriteAllText(certPath, certificate.ExportCertificatePem());
+            File.WriteAllText(keyPath, certificateKey.ExportPkcs8PrivateKeyPem());
+            File.WriteAllText(policyPath,
+                $$"""{"Policies":[{"Name":"root","Key":"{{syntheticKey}}","Rights":["Manage","Send","Listen"]}]}""");
+            var securedInfo = Broker(tool, directory.FullName, tlsAmqp, tlsAdmin);
+            securedInfo.Environment["SERVICEBUSLITE_TLS_CERT_PATH"] = certPath;
+            securedInfo.Environment["SERVICEBUSLITE_TLS_KEY_PATH"] = keyPath;
+            securedInfo.Environment["SERVICEBUSLITE_SAS_POLICIES_PATH"] = policyPath;
+            securedInfo.Environment["SERVICEBUSLITE_SAS_NAMESPACE_HOST"] = "127.0.0.1";
+            using (var secured = new Child(securedInfo))
+            {
+                await secured.WaitForHealthAsync(tlsAdmin, ct);
+                await using var client = new ServiceBusClient(
+                    $"Endpoint=sb://127.0.0.1;SharedAccessKeyName=root;SharedAccessKey={syntheticKey};",
+                    new ServiceBusClientOptions
+                    {
+                        CustomEndpointAddress = new Uri($"amqps://127.0.0.1:{tlsAmqp}"),
+                        CertificateValidationCallback = (_, remote, _, _) =>
+                            remote is not null &&
+                            remote.GetCertHashString(HashAlgorithmName.SHA256) == certificate.GetCertHashString(HashAlgorithmName.SHA256),
+                        RetryOptions = new ServiceBusRetryOptions { MaxRetries = 0, TryTimeout = TimeSpan.FromSeconds(5) }
+                    });
+                await using var sender = client.CreateSender("orders");
+                await using var receiver = client.CreateReceiver("orders");
+                await sender.SendMessageAsync(new ServiceBusMessage("secured"), ct);
+                var securedMessage = await receiver.ReceiveMessageAsync(TimeSpan.FromSeconds(5), ct);
+                Assert.NotNull(securedMessage);
+                Assert.Equal("secured", securedMessage.Body.ToString());
+                await receiver.CompleteMessageAsync(securedMessage, ct);
+                var shutdown = await secured.StopAsync(ct);
+                Assert.DoesNotContain(syntheticKey, shutdown.Output + shutdown.Error, StringComparison.Ordinal);
+                Assert.DoesNotContain("SharedAccessSignature", shutdown.Output + shutdown.Error, StringComparison.Ordinal);
+            }
 
             async Task CheckFailure(string variable, string value, string hint)
             {
@@ -221,7 +274,7 @@ public sealed class PackagedToolTests
             Assert.Fail(await _output.WaitAsync(ct) + await _error.WaitAsync(ct));
         }
 
-        public async Task StopAsync(CancellationToken ct)
+        public async Task<(string Output, string Error)> StopAsync(CancellationToken ct)
         {
             Assert.False(_process.HasExited);
             if (OperatingSystem.IsWindows())
@@ -231,14 +284,14 @@ public sealed class PackagedToolTests
                 {
                     _process.Kill();
                     await _process.WaitForExitAsync(ct);
-                    return;
+                    return (await _output.WaitAsync(ct), await _error.WaitAsync(ct));
                 }
             }
             else
             {
                 Assert.Equal(0, Kill(_process.Id, 15)); // SIGTERM
             }
-            await WaitForExitAsync(0, ct);
+            return await WaitForExitAsync(0, ct);
         }
 
         [DllImport("kernel32.dll")]

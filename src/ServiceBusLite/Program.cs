@@ -5,9 +5,11 @@ using ServiceBusLite;
 using ServiceBusLite.Administration;
 using ServiceBusLite.Broker.Configuration;
 using ServiceBusLite.Broker.Filters;
+using ServiceBusLite.Security;
 
 int amqpPort, adminPort;
 SqlOptions sqlOptions;
+LocalSecurityOptions? localSecurity;
 try
 {
     amqpPort = ReadPort("SERVICEBUSLITE_AMQP_PORT", 5672);
@@ -15,8 +17,13 @@ try
     if (amqpPort == adminPort)
         return Fail("SERVICEBUSLITE_AMQP_PORT and SERVICEBUSLITE_ADMIN_PORT must be different.");
     sqlOptions = SqlOptions.FromEnvironment(Environment.GetEnvironmentVariable);
+    localSecurity = LocalSecurityLoader.Load(Environment.GetEnvironmentVariable);
 }
 catch (InvalidOperationException ex)
+{
+    return Fail(ex.Message);
+}
+catch (LocalSecurityConfigurationException ex)
 {
     return Fail(ex.Message);
 }
@@ -38,6 +45,7 @@ if (Environment.GetEnvironmentVariable("SERVICEBUSLITE_CONFIG_PATH") is { } conf
     }
 }
 
+using var security = localSecurity;
 using var telemetry = Telemetry.StartIfEnabled();
 var listenOnAllInterfaces = string.Equals(
     Environment.GetEnvironmentVariable("SERVICEBUSLITE_CONTAINER_BIND"), "true", StringComparison.OrdinalIgnoreCase);
@@ -73,7 +81,7 @@ try
         store.TryAdd(new QueueMetadata("orders",
             """<QueueDescription xmlns="http://schemas.microsoft.com/netservices/2010/10/servicebus/connect"/>"""));
     }
-    using var host = new AmqpHost(amqpPort, store, listenOnAllInterfaces);
+    using var host = new AmqpHost(amqpPort, store, listenOnAllInterfaces, security: security);
     await using var admin = await QueueAdministrationServer.StartAsync(
         store, port: adminPort, isReady: () => host.IsReady, listenOnAllInterfaces: listenOnAllInterfaces,
         reader: enableExplorer ? host.CreateManagementReader(config is not null) : null, adminAlias: adminAlias, uiOrigin: uiOrigin,
@@ -83,7 +91,10 @@ try
     Console.WriteLine($"AMQP ready on {bindAddress}:{amqpPort}. HTTP administration on {bindAddress}:{adminPort}. Message storage: {storageMode}.");
     if (enableExplorer && !listenOnAllInterfaces)
         Console.WriteLine($"Explorer: {uiOrigin ?? $"http://127.0.0.1:{adminPort}"}/$explorer/");
-    Console.Error.WriteLine("WARNING: development credentials are accepted without validation; use synthetic data only.");
+    if (host.IsSasValidationEnabled)
+        Console.Error.WriteLine("WARNING: SAS policy validation is enabled for AMQP; HTTP administration remains unauthenticated. Use synthetic credentials only.");
+    else
+        Console.Error.WriteLine("WARNING: development credentials are accepted without validation; use synthetic data only.");
     await admin.WaitForShutdownAsync();
     return 0;
 }

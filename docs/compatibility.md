@@ -11,7 +11,7 @@ Clients connect with a connection string in the documented local emulator form, 
 Endpoint=sb://localhost;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;
 ```
 
-The messaging endpoint uses AMQP 1.0 over TCP (port 5672 by default), without TLS. The local listener accepts the SDK's SAS/CBS handshake with placeholder credentials and does not validate them.
+By default the messaging endpoint uses AMQP 1.0 over plain TCP (port 5672), and the local listener accepts the SDK's SAS/CBS handshake with placeholder credentials without validating them. [Optional local TLS and SAS policy validation](#local-tls-and-sas-validation) is available when you explicitly configure synthetic policies and a PEM certificate; the default remains unchanged.
 
 Use the .NET SDK's default transport, `ServiceBusTransportType.AmqpTcp`. The AMQP listener does not accept WebSocket upgrades; with `AmqpWebSockets`, the first messaging call in `Azure.Messaging.ServiceBus` 7.21.0 fails with a `WebSocketException`.
 
@@ -129,6 +129,58 @@ Queue Atom IDs use the listener's loopback address and port for identity. Contin
 using the configured administration endpoint for requests from containers.
 Sparse descriptions include SDK defaults in responses. The 1024 MiB size field
 is compatibility metadata; the broker does not enforce a queue size quota.
+
+### Local TLS and SAS validation
+
+TLS and SAS policy validation are opt-in and apply to the AMQP listener only. The default plaintext listener and unvalidated development credentials remain unchanged when none of the variables below are set. Enable them together for authenticated local AMQP transport:
+
+- `SERVICEBUSLITE_TLS_CERT_PATH`: PEM certificate file. The listener switches from `amqp` to `amqps` and rejects plaintext connections. TLS 1.2 and 1.3 are enabled.
+- `SERVICEBUSLITE_TLS_KEY_PATH`: PEM private key file when the key is not in the certificate file. The key may also be stored in the same PEM file as the certificate.
+- `SERVICEBUSLITE_TLS_KEY_PASSWORD`: optional password for an encrypted PEM private key.
+- `SERVICEBUSLITE_SAS_POLICIES_PATH`: JSON file defining local SAS policies. SAS validation requires the TLS certificate variables and `SERVICEBUSLITE_SAS_NAMESPACE_HOST`; setting only this variable fails startup.
+- `SERVICEBUSLITE_SAS_NAMESPACE_HOST`: explicit expected local namespace hostname (for example `127.0.0.1`, `localhost` or the container service alias), without a scheme, port or path. Both the token resource host and the CBS audience host must match it case-insensitively. Missing, malformed or mismatched configuration fails closed.
+
+Relative file paths resolve from the process working directory. Startup fails closed if a TLS variable is incomplete, the certificate or key cannot be loaded, the certificate has no private key or is not currently valid, the policy file is missing or malformed, or no policies are defined. Invalid or incomplete configuration never falls back to a plaintext or unauthenticated listener. Error messages name the variables and JSON paths without echoing keys, tokens or passwords.
+
+The policy file has a strict shape (unknown properties, duplicate names and empty values are rejected):
+
+```json
+{
+  "Policies": [
+    {
+      "Name": "local-synthetic-policy",
+      "Key": "<synthetic-shared-access-key>",
+      "Rights": ["Manage", "Send", "Listen"]
+    }
+  ]
+}
+```
+
+`Key` is the `SharedAccessKey` string; signatures use HMAC-SHA256 over the URL-encoded resource, a newline and the Unix expiry, matching the official SDK. Use only isolated synthetic credentials and restrict file permissions. `Rights` may be a string such as `"Send,Listen"` or an array of `Send`, `Listen` and `Manage`; no right implies another.
+
+SAS validation checks CBS `put-token` requests of type `servicebus.windows.net:sastoken`: the policy name must exist, the signature must match, the token must not be expired, the audience host must match the token resource host and the configured `SERVICEBUSLITE_SAS_NAMESPACE_HOST`, and the token resource path must cover the requested entity. `Send` authorizes sends and schedule/cancel management operations; `Listen` authorizes receives and peek, deferred receive, lock renewal and disposition management operations; `Manage` authorizes other management operations. Invalid tokens receive a CBS `401 Unauthorized` response, which the .NET SDK surfaces as `UnauthorizedAccessException`. Connections with no token fail closed for send, receive and management operations. Expiry is checked again at operation time without a clock-skew allowance, so keep client and broker clocks aligned.
+
+With the official .NET SDK, omit `UseDevelopmentEmulator=true` because that flag disables TLS. Use the normal `sb://` connection string with `SharedAccessKeyName` and `SharedAccessKey` and a hostname matching `SERVICEBUSLITE_SAS_NAMESPACE_HOST`, set `ServiceBusClientOptions.CustomEndpointAddress` to `amqps://127.0.0.1:<port>` when the port is not 5671, and trust the configured certificate with `CertificateValidationCallback` or a local trust store. For example:
+
+```csharp
+var options = new ServiceBusClientOptions
+{
+    CustomEndpointAddress = new Uri("amqps://127.0.0.1:5672"),
+    CertificateValidationCallback = (_, certificate, _, _) =>
+        certificate?.GetCertHashString(HashAlgorithmName.SHA256) == "<local-certificate-sha256>"
+};
+var client = new ServiceBusClient(
+    "Endpoint=sb://127.0.0.1;SharedAccessKeyName=local-synthetic-policy;SharedAccessKey=<synthetic-key>;",
+    options);
+```
+
+Limitations:
+
+- Only AMQP is secured. HTTP administration and Explorer remain plaintext and unauthenticated; keep them on loopback and do not treat TLS/SAS as protecting administrative endpoints.
+- Only Service Bus HMAC-SHA256 SAS tokens and local static policies are supported. Microsoft Entra ID, JWT tokens, RBAC, entity-level administration UI, policy rotation/reload, mTLS and client-certificate authentication are not implemented. Restart to change policies.
+- Authorization is enforced when send, receive and management operations execute; an AMQP link may finish attaching before its first operation is rejected. A denied receiver gets no message, while the SDK may observe a closed link and return an empty receive before the next operation reports the authorization error.
+- Certificates must be PEM and valid at startup; certificate hostname/trust validation is the client's responsibility. Policy keys are held in the process environment/file as plaintext, so use synthetic credentials only.
+- This is a local development facility, not a production authentication or multi-tenant boundary.
 
 ### Entity suspension
 

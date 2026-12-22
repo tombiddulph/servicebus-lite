@@ -3,12 +3,21 @@ namespace ServiceBusLite;
 using Amqp;
 using Amqp.Framing;
 using Amqp.Listener;
+using ServiceBusLite.Security;
 
 internal sealed class CbsLinkProcessor : ILinkProcessor
 {
     private const int MaxPendingResponses = 100;
     private readonly object _sync = new();
     private readonly Dictionary<Session, CbsSession> _sessions = new();
+    private readonly SasTokenValidator? _validator;
+    private readonly ConnectionAuthorizations? _authorizations;
+
+    internal CbsLinkProcessor(SasTokenValidator? validator = null, ConnectionAuthorizations? authorizations = null)
+    {
+        _validator = validator;
+        _authorizations = authorizations;
+    }
 
     public void Process(AttachContext attachContext)
     {
@@ -39,6 +48,48 @@ internal sealed class CbsLinkProcessor : ILinkProcessor
         }
 
         attachContext.Complete(new CbsLinkEndpoint(cbsSession, isResponseLink), isResponseLink ? 0 : 100);
+    }
+
+    private (int StatusCode, string StatusDescription) Validate(MessageContext context, Session session)
+    {
+        if (_validator is null)
+            return (202, "Accepted");
+
+        var message = context.Message;
+        var operation = message.ApplicationProperties?["operation"] as string;
+        if (!string.Equals(operation, "put-token", StringComparison.Ordinal))
+            return (400, "Bad Request");
+
+        var tokenType = message.ApplicationProperties?["type"] as string;
+        var audience = message.ApplicationProperties?["name"] as string;
+        var token = message.Body switch
+        {
+            string text => text,
+            byte[] bytes => System.Text.Encoding.UTF8.GetString(bytes),
+            ArraySegment<byte> bytes => System.Text.Encoding.UTF8.GetString(bytes.AsSpan()),
+            _ => null
+        };
+
+        SasTokenValidation validation;
+        try
+        {
+            validation = _validator.Validate(tokenType, audience, token, DateTimeOffset.UtcNow);
+        }
+        catch (Exception)
+        {
+            // Treat malformed input as an authentication failure without reflecting token data.
+            return (401, "Unauthorized");
+        }
+
+        if (!validation.IsValid || validation.Grant is null)
+            return (401, "Unauthorized");
+
+        if (session.Connection is { } connection)
+            _authorizations?.AddGrant(connection, validation.Grant);
+        else
+            return (401, "Unauthorized");
+
+        return (202, "Accepted");
     }
 
     private void Remove(Session session, CbsSession cbsSession)
@@ -93,8 +144,9 @@ internal sealed class CbsLinkProcessor : ILinkProcessor
             if (context.Message.Properties?.GetMessageId() is { } messageId)
                 response.Properties.SetCorrelationId(messageId);
 
-            response.ApplicationProperties["status-code"] = 202;
-            response.ApplicationProperties["status-description"] = "Accepted";
+            var (statusCode, statusDescription) = owner.Validate(context, session);
+            response.ApplicationProperties["status-code"] = statusCode;
+            response.ApplicationProperties["status-description"] = statusDescription;
             Error? error = null;
             lock (_sync)
             {

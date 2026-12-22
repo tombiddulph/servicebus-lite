@@ -6,8 +6,8 @@ Target: match the **documented feature surface of the official Azure Service Bus
 
 | Area | Feature | Notes |
 |---|---|---|
-| Transport | AMQP 1.0 over plain TCP on port 5672 | No TLS required for local dev; TLS optional later |
-| Auth | Accept `UseDevelopmentEmulator=true` connection strings with the documented shared-access placeholder key | No real SAS validation in MVP; hooks for validation later |
+| Transport | AMQP 1.0 over plain TCP on port 5672 | No TLS required for local dev; optional TLS listener can be configured with a PEM certificate |
+| Auth | Accept `UseDevelopmentEmulator=true` connection strings with the documented shared-access placeholder key | No SAS validation by default; optional local SAS policies require TLS and synthetic credentials |
 | Entities | Queues | Single and batch send, receive (peek-lock and receive-and-delete), basic prefetch, peek, complete, abandon, dead-letter, defer, retrieve deferred, renew lock |
 | Entities | Topics and subscriptions | Fan-out to all subscriptions; per-subscription rules |
 | Rules | Correlation filters | Match system and application properties |
@@ -34,7 +34,7 @@ See the [compatibility matrix](compatibility.md#sdks) for tested versions and th
 - Transactions
 - Auto-forwarding / forwarding rules
 - Advanced prefetch tuning
-- TLS and real SAS token validation
+- Optional TLS and local SAS policy validation (synthetic HMAC policies only; no Entra ID/RBAC or production auth)
 - [Prometheus metrics endpoint](telemetry.md) — available as a separate opt-in from OTLP.
 
 ## Explicit non-goals

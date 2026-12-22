@@ -34,7 +34,7 @@ that data.
 | Explorer / JSON API | `http://127.0.0.1:5300/$explorer/` | Off on wildcard binds; loopback defaults on and `SERVICEBUSLITE_UI_ENABLED=false` disables it |
 
 Keep AMQP and HTTP endpoints separate: messaging clients use the AMQP port and
-`ServiceBusAdministrationClient` uses the HTTP port. Both connection strings
+`ServiceBusAdministrationClient` uses the HTTP port. In the default setup both connection strings
 need `UseDevelopmentEmulator=true`, which enables the documented local plaintext
 handshake. `SharedAccessKeyName` and `SharedAccessKey` are placeholders and are
 not checked. Publish container ports on loopback only; do not expose them on a
@@ -304,7 +304,7 @@ Explicitly unsupported in configuration and at runtime:
 - multiple namespaces, unknown properties, unsupported filter types, SQL
   actions on correlation rules, and SQL outside the documented
   [filter/action subset](filters.md)
-- partitions, transactions, JMS, AMQP over WebSockets, TLS/SAS validation,
+- partitions, transactions, JMS, AMQP over WebSockets,
   Entra/RBAC, ARM management and geo-disaster recovery; see [scope](scope.md)
 
 ### Configured topology is read-only in places
@@ -426,12 +426,17 @@ case-insensitive and listings return every item exactly once. See the
 `ServiceBusAdministrationClient` defaults to HTTPS port `443` unless the
 connection string contains `UseDevelopmentEmulator=true`. A refused connection
 to `127.0.0.1:443` means the emulator flag is missing or the admin connection
-string has the wrong port. There is no TLS endpoint; never set `https://` or add
+string has the wrong port. Administration has no TLS endpoint; never set `https://` or add
 certificate workarounds. Use the separate HTTP admin connection string.
 
-Messaging is AMQP 1.0 over plaintext TCP. Keep the SDK's default `AmqpTcp`
+Messaging defaults to AMQP 1.0 over plaintext TCP. Keep the SDK's default `AmqpTcp`
 transport; selecting `AmqpWebSockets` fails because the listener does not accept
 WebSocket upgrades.
+
+For [optional AMQP TLS and SAS checks](compatibility.md#local-tls-and-sas-validation),
+configure a local certificate and omit `UseDevelopmentEmulator=true` from the
+messaging connection string only. Keep the flag on the separate administration
+connection. AMQP security settings do not protect HTTP or Explorer.
 
 ### Azure Functions binding paths
 

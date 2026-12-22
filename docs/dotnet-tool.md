@@ -37,7 +37,7 @@ SERVICEBUSLITE_AMQP_PORT=15672 SERVICEBUSLITE_ADMIN_PORT=15300 \
   SERVICEBUSLITE_METADATA_PATH="second broker.db" "./local tools/servicebus-lite"
 ```
 
-Wait for `http://127.0.0.1:15300/health` to return HTTP 200 with `{"ready":true}` before sending. During startup the connection may be refused or health may return 503. Port overrides keep both listeners on loopback. Only `SERVICEBUSLITE_CONTAINER_BIND=true` opts into all interfaces for [Docker](docker.md). Development credentials are accepted without validation; use synthetic data only.
+Wait for `http://127.0.0.1:15300/health` to return HTTP 200 with `{"ready":true}` before sending. During startup the connection may be refused or health may return 503. Port overrides keep both listeners on loopback. Only `SERVICEBUSLITE_CONTAINER_BIND=true` opts into all interfaces for [Docker](docker.md). By default development credentials are accepted without validation; use synthetic data only. Optional [local TLS and SAS policy validation](compatibility.md#local-tls-and-sas-validation) is configured with `SERVICEBUSLITE_TLS_CERT_PATH`, optional key variables, `SERVICEBUSLITE_SAS_POLICIES_PATH` and the required `SERVICEBUSLITE_SAS_NAMESPACE_HOST`; HTTP administration remains unauthenticated.
 
 Set `SERVICEBUSLITE_CONFIG_PATH` to a readable [Config.json](../samples/Config.json) to declare entities. Storage defaults to memory. For persistence, use a separate SQLite file per instance in an existing writable directory. Relative paths resolve from the working directory. Stop with Ctrl+C or SIGTERM and wait for exit before reusing the ports and file. Keep the database and its WAL sidecars together. Restart with the same paths to recover messages.
 

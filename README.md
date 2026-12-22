@@ -15,6 +15,8 @@ Open [Explorer](http://127.0.0.1:5300/$explorer/) and select **Entities → orde
 
 Connect with `Endpoint=sb://localhost;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;`. See [tested scenarios](docs/compatibility.md) and the [MVP backlog](../../issues/21) for the distinction between working features and targets.
 
+TLS and SAS policy validation are optional and off by default. Configure `SERVICEBUSLITE_TLS_CERT_PATH` (plus optional key path/password), `SERVICEBUSLITE_SAS_POLICIES_PATH` and the expected `SERVICEBUSLITE_SAS_NAMESPACE_HOST` with synthetic credentials to require `amqps` and validate HMAC-SHA256 SAS tokens; see [local TLS and SAS validation](docs/compatibility.md#local-tls-and-sas-validation) for policy format, fail-closed rules and limitations. HTTP administration remains plaintext and unauthenticated.
+
 With no configuration file, startup creates the `orders` queue. Set `SERVICEBUSLITE_CONFIG_PATH` to a file like [samples/Config.json](samples/Config.json) to declare queues, topics and subscriptions. Startup validates the file and adds missing queues in one transaction; existing queue definitions take precedence. Topics and subscriptions are loaded from the file at every startup and support [correlation and SQL rules](docs/filters.md).
 
 Use the administration client with `Endpoint=sb://localhost:5300;` and the same credentials to manage queues, topics, subscriptions, and rules. Topics and subscriptions loaded from `Config.json` are read-only in the client. Default TTL, lock duration, maximum delivery count, and dead-lettering on expiration are applied at runtime. Existing messages and locks retain their original deadlines after a settings update.

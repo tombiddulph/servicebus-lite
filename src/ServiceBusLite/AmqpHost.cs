@@ -4,10 +4,12 @@ using Amqp;
 using Amqp.Framing;
 using Amqp.Handler;
 using Amqp.Listener;
+using System.Security.Authentication;
 using Amqp.Sasl;
 using ServiceBusLite.Administration;
 using ServiceBusLite.Broker.Filters;
 using ServiceBusLite.Diagnostics;
+using ServiceBusLite.Security;
 
 public sealed partial class AmqpHost : IDisposable
 {
@@ -17,6 +19,8 @@ public sealed partial class AmqpHost : IDisposable
     private readonly QueueMetadataStore? _store;
     private readonly SqlOptions _sqlOptions;
     private readonly Broker.SqliteQueueStore? _messageStore;
+    private readonly LocalSecurityOptions? _security;
+    private readonly LocalAuthorizer? _authorizer;
     private readonly object _queueSync;
     private readonly Dictionary<string, QueueEndpoint> _queues = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, TopicRuntime> _topics = new(StringComparer.OrdinalIgnoreCase);
@@ -25,17 +29,33 @@ public sealed partial class AmqpHost : IDisposable
     private bool _disposed;
 
     public bool IsReady => _started;
+    public bool IsTls => _security?.TlsCertificate is not null;
+    public bool IsSasValidationEnabled => _security?.Policies is not null;
 
     public AmqpSnapshot GetAmqpSnapshot() => _clients.Snapshot();
 
-    public AmqpHost(int port, QueueMetadataStore? store = null, bool listenOnAllInterfaces = false, SqlOptions? sqlOptions = null)
+    public AmqpHost(int port, QueueMetadataStore? store = null, bool listenOnAllInterfaces = false, SqlOptions? sqlOptions = null,
+        LocalSecurityOptions? security = null)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(port);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(port, 65535);
+        if (security?.Policies is not null &&
+            (security.TlsCertificate is null || string.IsNullOrWhiteSpace(security.SasNamespaceHost)))
+            throw new ArgumentException("SAS policy validation requires a TLS certificate and expected namespace hostname.", nameof(security));
+
+        _security = security;
+        ConnectionAuthorizations? authorizations = null;
+        SasTokenValidator? validator = null;
+        if (security?.Policies is { } policies)
+        {
+            authorizations = new ConnectionAuthorizations();
+            _authorizer = new LocalAuthorizer(authorizations);
+            validator = new SasTokenValidator(policies, security.SasNamespaceHost!);
+        }
 
         var address = listenOnAllInterfaces ? "0.0.0.0" : "127.0.0.1";
         _localAmqpPort = listenOnAllInterfaces ? null : port;
-        _host = new ContainerHost(new Address($"amqp://{address}:{port}"));
+        _host = new ContainerHost(new Address($"{(IsTls ? "amqps" : "amqp")}://{address}:{port}"));
         _store = store;
         _sqlOptions = store?.SqlOptions ?? sqlOptions ?? new SqlOptions();
         _queueSync = store?.QueueSync ?? new object();
@@ -67,7 +87,7 @@ public sealed partial class AmqpHost : IDisposable
             store.UpdateLiveTopic = UpdateTopic;
             store.TopicRemoved += RemoveTopic;
         }
-        _host.RegisterLinkProcessor(new EntityLinks(this, new CbsLinkProcessor()));
+        _host.RegisterLinkProcessor(new EntityLinks(this, new CbsLinkProcessor(validator, authorizations)));
 
         foreach (var listener in _host.Listeners)
         {
@@ -75,8 +95,22 @@ public sealed partial class AmqpHost : IDisposable
             listener.SASL.EnableMechanism("ANONYMOUS", new AnonymousListenerProfile());
             listener.SASL.EnableMechanism("MSSBCBS", SaslProfile.Anonymous);
             listener.HandlerFactory = _ => _clients.Observe(new DeliveryTagHandler());
+            if (security?.TlsCertificate is { } certificate)
+            {
+                listener.SSL.Certificate = certificate;
+                listener.SSL.Protocols = SslProtocols.Tls12 | SslProtocols.Tls13;
+            }
         }
     }
+
+    private IMessageProcessor AuthorizeSender(IMessageProcessor processor, string address) =>
+        _authorizer is null ? processor : new AuthorizingMessageProcessor(processor, _authorizer, address);
+
+    private IMessageSource AuthorizeReceiver(IMessageSource source, string address) =>
+        _authorizer is null ? source : new AuthorizingMessageSource(source, _authorizer, address);
+
+    private IRequestProcessor AuthorizeManagement(IRequestProcessor processor, string address) =>
+        _authorizer is null ? processor : new AuthorizingRequestProcessor(processor, _authorizer, address);
 
     internal void AddTopic(Broker.Configuration.TopicConfiguration topic)
     {
@@ -109,7 +143,8 @@ public sealed partial class AmqpHost : IDisposable
         {
             foreach (var queue in subscriptions.Values)
                 RegisterQueue(queue, allowSend: false);
-            _host.RegisterRequestProcessor(address + "/$MANAGEMENT", new QueueManagement(scheduled, scheduleOnly: true));
+            _host.RegisterRequestProcessor(address + "/$MANAGEMENT",
+                AuthorizeManagement(new QueueManagement(scheduled, scheduleOnly: true), address + "/$MANAGEMENT"));
         }
         catch
         {
@@ -256,8 +291,10 @@ public sealed partial class AmqpHost : IDisposable
         var management = new QueueManagement(queue);
         _queues.Add(name, endpoint);
         var address = "/" + name.ToUpperInvariant();
-        _host.RegisterRequestProcessor(address + "/$MANAGEMENT", management);
-        _host.RegisterRequestProcessor(address + "/$DEADLETTERQUEUE/$MANAGEMENT", new QueueManagement(deadLetters));
+        _host.RegisterRequestProcessor(address + "/$MANAGEMENT",
+            AuthorizeManagement(management, address + "/$MANAGEMENT"));
+        _host.RegisterRequestProcessor(address + "/$DEADLETTERQUEUE/$MANAGEMENT",
+            AuthorizeManagement(new QueueManagement(deadLetters), address + "/$DEADLETTERQUEUE/$MANAGEMENT"));
     }
 
     private void RemoveQueue(string name)
@@ -281,6 +318,13 @@ public sealed partial class AmqpHost : IDisposable
             var address = ResolveQueueAddress(attach, attach.Role);
             if (address is not null)
             {
+                if (host._authorizer is { } authorizer &&
+                    !authorizer.IsAuthorized(context.Link.Session.Connection, address,
+                        attach.Role ? SasRights.Listen : SasRights.Send))
+                {
+                    context.Complete(LocalAuthorizer.UnauthorizedError());
+                    return;
+                }
                 lock (host._queueSync)
                 {
                     var name = address[1..];
@@ -295,7 +339,8 @@ public sealed partial class AmqpHost : IDisposable
                                 context.Complete(DisabledError());
                                 return;
                             }
-                            context.Complete(new DrainableSource(dead ? queue.DeadLetters! : queue, context.Link), 0);
+                            var source = dead ? queue.DeadLetters! : queue;
+                            context.Complete(new DrainableSource(source, host.AuthorizeReceiver(source, address), context.Link), 0);
                             return;
                         }
                     }
@@ -306,7 +351,7 @@ public sealed partial class AmqpHost : IDisposable
                             : host._queues.TryGetValue(name, out var queue) && queue.AllowSend ? queue : null;
                         if (target is not null)
                         {
-                            context.Complete(new TargetLinkEndpoint(target, context.Link), target.Credit);
+                            context.Complete(new TargetLinkEndpoint(host.AuthorizeSender(target, address), context.Link), target.Credit);
                             return;
                         }
                     }
@@ -320,7 +365,7 @@ public sealed partial class AmqpHost : IDisposable
     {
         private readonly QueueEndpoint _queue;
 
-        public DrainableSource(QueueEndpoint queue, ListenerLink link) : base(queue, link) => _queue = queue;
+        public DrainableSource(QueueEndpoint queue, IMessageSource source, ListenerLink link) : base(source, link) => _queue = queue;
 
         public override void OnFlow(FlowContext context)
         {
