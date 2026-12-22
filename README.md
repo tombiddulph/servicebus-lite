@@ -100,6 +100,7 @@ Set `SERVICEBUSLITE_UI_ENABLED=false` to disable Explorer, its WebSocket endpoin
 | `SERVICEBUSLITE_CONFIG_PATH` | *(none)* | Startup topology file (see [samples/Config.json](samples/Config.json)). Adds missing queues; loads topics, subscriptions, and [rules](docs/filters.md) at every startup. |
 | `SERVICEBUSLITE_AMQP_PORT` | `5672` | Loopback AMQP listener port (`127.0.0.1`). |
 | `SERVICEBUSLITE_ADMIN_PORT` | `5300` | Loopback HTTP administration and Explorer port (`127.0.0.1`). |
+| `SERVICEBUSLITE_ADMIN_HTTPS_PEM` | *(off)* | Serve [administration and Explorer over HTTPS](docs/https.md) on the same port using a PEM certificate and private key. |
 | `SERVICEBUSLITE_UI_ENABLED` | `true` *(loopback)* | Set `false` to disable Explorer and `/$explorer/api/v1`. Defaults off on [container binds](docs/docker.md). |
 | `SERVICEBUSLITE_TLS_CERT_PATH` | *(off)* | PEM certificate path to enable `amqps` (with optional `SERVICEBUSLITE_TLS_KEY_PATH` and `SERVICEBUSLITE_TLS_KEY_PASSWORD`). |
 | `SERVICEBUSLITE_SAS_POLICIES_PATH` | *(off)* | JSON policy file for AMQP HMAC-SHA256 SAS validation; requires TLS and `SERVICEBUSLITE_SAS_NAMESPACE_HOST`. See [TLS and SAS](docs/tls-and-sas.md). |

@@ -10,6 +10,7 @@ const string defaultAdminPort = "15301";
 var mode = "scenario";
 var amqpPort = int.Parse(defaultAmqpPort, System.Globalization.CultureInfo.InvariantCulture);
 var adminPort = int.Parse(defaultAdminPort, System.Globalization.CultureInfo.InvariantCulture);
+var httpsAdmin = false;
 
 for (var index = 0; index < args.Length; index++)
 {
@@ -24,8 +25,11 @@ for (var index = 0; index < args.Length; index++)
         case "--admin-port" when index + 1 < args.Length:
             adminPort = ParsePort(args[++index], "--admin-port");
             break;
+        case "--https-admin":
+            httpsAdmin = true;
+            break;
         default:
-            Console.Error.WriteLine("Usage: MassTransitProbe [--mode scenario|blockers] [--amqp-port 15671] [--admin-port 15301]");
+            Console.Error.WriteLine("Usage: MassTransitProbe [--mode scenario|blockers] [--amqp-port 15671] [--admin-port 15301] [--https-admin]");
             return 2;
     }
 }
@@ -40,13 +44,13 @@ try
 {
     if (mode == "scenario")
     {
-        await RunScenarioAsync(amqpPort, adminPort);
+        await RunScenarioAsync(amqpPort, adminPort, httpsAdmin);
         return 0;
     }
 
     if (mode == "blockers")
     {
-        await RunBlockersAsync(amqpPort, adminPort);
+        await RunBlockersAsync(amqpPort, adminPort, httpsAdmin);
         return 0;
     }
 
@@ -72,10 +76,15 @@ static int ParsePort(string value, string option) =>
 static string ConnectionString(int port) =>
     $"Endpoint=sb://localhost:{port};SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;";
 
-static async Task RunScenarioAsync(int amqpPort, int adminPort)
+static string AdminConnectionString(int port, bool httpsAdmin) =>
+    httpsAdmin
+        ? $"Endpoint=sb://127.0.0.1:{port};SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;"
+        : ConnectionString(port);
+
+static async Task RunScenarioAsync(int amqpPort, int adminPort, bool httpsAdmin)
 {
     var amqpConnectionString = ConnectionString(amqpPort);
-    var adminConnectionString = ConnectionString(adminPort);
+    var adminConnectionString = AdminConnectionString(adminPort, httpsAdmin);
     var admin = new ServiceBusAdministrationClient(adminConnectionString);
     const string queueName = "mt-queue";
     const string subscriptionName = "mt-west";
@@ -335,10 +344,10 @@ static async Task RunScenarioAsync(int amqpPort, int adminPort)
     Console.WriteLine("MassTransit scenario: OK");
 }
 
-static async Task RunBlockersAsync(int amqpPort, int adminPort)
+static async Task RunBlockersAsync(int amqpPort, int adminPort, bool httpsAdmin)
 {
     var amqpConnectionString = ConnectionString(amqpPort);
-    var adminConnectionString = ConnectionString(adminPort);
+    var adminConnectionString = AdminConnectionString(adminPort, httpsAdmin);
     var admin = new ServiceBusAdministrationClient(adminConnectionString);
 
     // 1. Default MassTransit host connection-string configuration sends HTTP administration
