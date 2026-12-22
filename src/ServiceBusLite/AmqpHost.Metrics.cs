@@ -6,12 +6,19 @@ using static ServiceBusLite.Broker.Diagnostics.DiagnosticEventKind;
 
 namespace ServiceBusLite;
 
+internal interface IHostMetricsSource
+{
+    AmqpHost Host { get; }
+}
+
 public sealed partial class AmqpHost
 {
     private LocalMetricSampler? _metrics;
 
     private sealed partial class ManagementReader : IMetricReader
     {
+        AmqpHost IHostMetricsSource.Host => host;
+
         public LocalMetricSnapshot GetMetrics(int windowMinutes = 1)
         {
             if (!host.IsReady)

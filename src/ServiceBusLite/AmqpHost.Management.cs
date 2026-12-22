@@ -13,7 +13,7 @@ public sealed partial class AmqpHost
 
     public IManagementReader CreateManagementReader(bool? configFile = null) => new ManagementReader(this, configFile);
 
-    private sealed partial class ManagementReader(AmqpHost host, bool? configFile) : IManagementReader, IMessageSender
+    private sealed partial class ManagementReader(AmqpHost host, bool? configFile) : IManagementReader, IMessageSender, IHostMetricsSource
     {
         public Task<BrokerSummary> GetBrokerAsync(CancellationToken cancellationToken)
         {

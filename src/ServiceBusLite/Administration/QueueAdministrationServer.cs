@@ -10,6 +10,7 @@ using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Hosting;
+using ServiceBusLite.Diagnostics;
 using ServiceBusLite.Management;
 
 namespace ServiceBusLite.Administration;
@@ -20,13 +21,16 @@ public sealed class QueueAdministrationServer : IAsyncDisposable
     private const string ServiceBusNamespace = "http://schemas.microsoft.com/netservices/2010/10/servicebus/connect";
     private readonly WebApplication _app;
     private readonly bool _ownsStore;
+    private readonly PrometheusMetrics? _prometheus;
 
-    private QueueAdministrationServer(WebApplication app, QueueMetadataStore store, Uri endpoint, bool ownsStore)
+    private QueueAdministrationServer(WebApplication app, QueueMetadataStore store, Uri endpoint, bool ownsStore,
+        PrometheusMetrics? prometheus)
     {
         _app = app;
         Store = store;
         Endpoint = endpoint;
         _ownsStore = ownsStore;
+        _prometheus = prometheus;
     }
 
     public QueueMetadataStore Store { get; }
@@ -42,8 +46,13 @@ public sealed class QueueAdministrationServer : IAsyncDisposable
         bool listenOnAllInterfaces = false,
         IManagementReader? reader = null,
         string? adminAlias = null,
-        string? uiOrigin = null)
+        string? uiOrigin = null,
+        bool? prometheusEnabled = null,
+        AmqpHost? metricsHost = null)
     {
+        var enablePrometheus = prometheusEnabled ?? ReadPrometheusEnabled();
+        if (metricsHost is null && reader is IHostMetricsSource hostSource)
+            metricsHost = hostSource.Host;
         var ownsStore = store is null;
         store ??= new QueueMetadataStore();
         var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions
@@ -75,18 +84,24 @@ public sealed class QueueAdministrationServer : IAsyncDisposable
         }
 
         var app = builder.Build();
-        app.UseAdministrationBoundary(listenOnAllInterfaces, reader is not null, adminAlias, uiOrigin);
-        if (reader is not null)
-            app.MapExplorer();
-        app.UseRouting();
-        app.MapGet("/health", () =>
-        {
-            var ready = isReady?.Invoke() == true;
-            return Results.Json(new { ready }, statusCode: ready ? 200 : 503);
-        });
-        app.MapMethods("/{**path}", ["GET", "PUT", "DELETE"], context => HandleRequestAsync(context, store));
+        PrometheusMetrics? prometheus = null;
         try
         {
+            app.UseAdministrationBoundary(listenOnAllInterfaces, reader is not null, adminAlias, uiOrigin);
+            if (reader is not null)
+                app.MapExplorer();
+            app.UseRouting();
+            app.MapGet("/health", () =>
+            {
+                var ready = isReady?.Invoke() == true;
+                return Results.Json(new { ready }, statusCode: ready ? 200 : 503);
+            });
+            if (enablePrometheus)
+            {
+                prometheus = new PrometheusMetrics(metricsHost);
+                app.MapMethods("/metrics", ["GET", "HEAD"], context => PrometheusMetrics.WriteAsync(context, prometheus));
+            }
+            app.MapMethods("/{**path}", ["GET", "PUT", "DELETE"], context => HandleRequestAsync(context, store));
             await app.StartAsync(cancellationToken);
         }
         catch
@@ -97,6 +112,7 @@ public sealed class QueueAdministrationServer : IAsyncDisposable
             }
             finally
             {
+                prometheus?.Dispose();
                 if (ownsStore)
                 {
                     store.Dispose();
@@ -108,8 +124,11 @@ public sealed class QueueAdministrationServer : IAsyncDisposable
         var addresses = app.Services.GetRequiredService<IServer>()
             .Features.Get<IServerAddressesFeature>()!.Addresses;
         var endpoint = new Uri(addresses.Single(address => address.StartsWith("http://", StringComparison.Ordinal)));
-        return new QueueAdministrationServer(app, store, endpoint, ownsStore);
+        return new QueueAdministrationServer(app, store, endpoint, ownsStore, prometheus);
     }
+
+    private static bool ReadPrometheusEnabled() =>
+        bool.TryParse(Environment.GetEnvironmentVariable("SERVICEBUSLITE_PROMETHEUS_ENABLED"), out var enabled) && enabled;
 
     public async ValueTask DisposeAsync()
     {
@@ -119,6 +138,7 @@ public sealed class QueueAdministrationServer : IAsyncDisposable
         }
         finally
         {
+            _prometheus?.Dispose();
             if (_ownsStore)
             {
                 Store.Dispose();

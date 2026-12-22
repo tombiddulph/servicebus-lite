@@ -149,6 +149,48 @@ The exporter sends trace context and resource metadata. Review collector access 
 retention separately. The broker does not enable web auto-instrumentation or upload
 Explorer history or chart samples.
 
+## Optional Prometheus scrape endpoint
+
+Set `SERVICEBUSLITE_PROMETHEUS_ENABLED=true` before launch to expose `GET /metrics` on
+the administration listener. It is off by default. The endpoint is independent of
+`SERVICEBUSLITE_OTEL_ENABLED` and the OTLP exporter; `OTEL_SDK_DISABLED` does not turn
+the scrape endpoint off.
+
+```sh
+SERVICEBUSLITE_PROMETHEUS_ENABLED=true dotnet run --project src/ServiceBusLite
+curl -sS http://127.0.0.1:5300/metrics
+```
+
+The response uses Prometheus text format (`text/plain; version=0.0.4`) and
+`Cache-Control: no-store`. It reuses the existing `ServiceBusLite` .NET meter and activity
+source, plus the namespace aggregate reader used by local metrics. When disabled, no
+Prometheus collector or listener is created and `/metrics` is not reserved; a queue named
+`metrics` keeps its normal Atom administration route.
+
+| Metric | Type | Meaning |
+|---|---|---|
+| `servicebuslite_operations_total` | counter | Completed broker and administration operations, labeled by `operation` and `outcome`. |
+| `servicebuslite_operation_duration_seconds` | histogram | Operation latency in seconds, with the same `operation` and `outcome` labels and Prometheus `le` buckets. |
+| `servicebuslite_messages_sent_total` | counter | Committed logical messages accepted at ingress. |
+| `servicebuslite_messages_routed_copies_total` | counter | Committed subscription copies created by routing. |
+| `servicebuslite_messages_delivered_total` | counter | Committed deliveries, including retries and deferred retrieval. |
+| `servicebuslite_messages_completed_total` | counter | Committed completions. |
+| `servicebuslite_messages_abandoned_total` | counter | Committed abandonments. |
+| `servicebuslite_messages_expired_total` | counter | Committed expirations. |
+| `servicebuslite_messages_dead_lettered_total` | counter | Committed moves to a dead-letter queue. |
+| `servicebuslite_messages_main_depth` | gauge | Current entries in main stores. |
+| `servicebuslite_messages_active`, `_locked`, `_deferred`, `_scheduled` | gauge | Current main-store message states. |
+| `servicebuslite_dlq_depth` | gauge | Current messages in dead-letter queues across all states. |
+| `servicebuslite_connections`, `servicebuslite_links` | gauge | Current AMQP connections and attached data links. |
+| `servicebuslite_process_working_set_bytes`, `servicebuslite_sqlite_bytes` | gauge | Process resident memory and SQLite main file bytes. |
+
+`operation` values are limited to `publish`, `receive`, `settlement` and `admin_http`;
+`outcome` is `success` or `failure`. No metric has entity names, paths, message IDs,
+connection endpoints, credentials or other per-message labels. The response contains no
+message contents, application properties, headers or SQL. Message counts are namespace
+totals from committed diagnostic transitions; a process restart starts them at zero.
+Kestrel's [authority and origin checks](browser-safety.md) also apply to `/metrics`.
+
 ## Correlating .NET sends
 
 With `Azure.Messaging.ServiceBus` 7.21.0, start a W3C `Activity` around the send (or around

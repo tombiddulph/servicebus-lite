@@ -50,6 +50,10 @@ if (Environment.GetEnvironmentVariable("SERVICEBUSLITE_UI_ENABLED") is { } ui &&
 var uiOrigin = Environment.GetEnvironmentVariable("SERVICEBUSLITE_UI_ORIGIN");
 if (uiOrigin is not null && !ExplorerHosting.ValidOrigin(uiOrigin))
     return Fail("Set SERVICEBUSLITE_UI_ORIGIN to http://localhost:<port> or http://127.0.0.1:<port>.");
+var enablePrometheus = false;
+if (Environment.GetEnvironmentVariable("SERVICEBUSLITE_PROMETHEUS_ENABLED") is { } prometheus &&
+    !bool.TryParse(prometheus, out enablePrometheus))
+    return Fail("Set SERVICEBUSLITE_PROMETHEUS_ENABLED to true or false.");
 if (enableExplorer && listenOnAllInterfaces)
     Console.Error.WriteLine("WARNING: Explorer is enabled on all interfaces. Publish the HTTP port on loopback only.");
 var bindAddress = listenOnAllInterfaces ? "0.0.0.0" : "127.0.0.1";
@@ -72,7 +76,8 @@ try
     using var host = new AmqpHost(amqpPort, store, listenOnAllInterfaces);
     await using var admin = await QueueAdministrationServer.StartAsync(
         store, port: adminPort, isReady: () => host.IsReady, listenOnAllInterfaces: listenOnAllInterfaces,
-        reader: enableExplorer ? host.CreateManagementReader(config is not null) : null, adminAlias: adminAlias, uiOrigin: uiOrigin);
+        reader: enableExplorer ? host.CreateManagementReader(config is not null) : null, adminAlias: adminAlias, uiOrigin: uiOrigin,
+        prometheusEnabled: enablePrometheus, metricsHost: host);
     host.Start();
     var storageMode = store.DatabasePath is null ? "in-memory" : "SQLite";
     Console.WriteLine($"AMQP ready on {bindAddress}:{amqpPort}. HTTP administration on {bindAddress}:{adminPort}. Message storage: {storageMode}.");

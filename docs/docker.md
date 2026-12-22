@@ -98,6 +98,10 @@ OTLP export is off by default. To enable it, set
 `OTEL_EXPORTER_OTLP_ENDPOINT` (for example `http://host.docker.internal:4317` when the
 collector runs on the Docker host). See [telemetry](telemetry.md) for other exporter settings.
 
+Prometheus scraping is a separate opt-in: add `-e SERVICEBUSLITE_PROMETHEUS_ENABLED=true`
+and scrape the mapped administration port. The endpoint uses the same request checks;
+publish it on host loopback or a trusted network only.
+
 For collector-free troubleshooting, add `-e SERVICEBUSLITE_OPERATION_LOGS=true` to the
 `docker run` command and read compact, redacted JSON operation lines with
 `docker logs -f servicebus-lite`. This works with OTLP disabled and is off by default.

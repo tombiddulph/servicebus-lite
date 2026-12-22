@@ -6,7 +6,8 @@ Each chart has a latest/peak summary and a **Show samples** table. Bars use the 
 of the observation, with the newest on the right. A short baseline mark means zero;
 a blank interval has no known value. Select an entity to open its filtered messages.
 `?instance=<guid>` selects a particular live entity. All assets are local.
-[OTLP export](telemetry.md) stays independently opt-in.
+[OTLP export](telemetry.md) and the optional [Prometheus scrape endpoint](telemetry.md#optional-prometheus-scrape-endpoint)
+stay independently opt-in.
 
 ## Reading a series
 

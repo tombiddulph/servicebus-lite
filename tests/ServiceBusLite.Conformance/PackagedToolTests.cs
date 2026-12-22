@@ -27,6 +27,7 @@ public sealed class PackagedToolTests
             await CheckFailure("SERVICEBUSLITE_AMQP_PORT", "0", "1 to 65535");
             await CheckFailure("SERVICEBUSLITE_ADMIN_PORT", "65536", "1 to 65535");
             await CheckFailure("SERVICEBUSLITE_UI_ENABLED", "secret", "true or false");
+            await CheckFailure("SERVICEBUSLITE_PROMETHEUS_ENABLED", "secret", "true or false");
             await CheckFailure("SERVICEBUSLITE_AMQP_PORT", "secret", "1 to 65535");
             await CheckFailure("SERVICEBUSLITE_AMQP_PORT", adminPort.ToString(), "different");
             await CheckFailure("SERVICEBUSLITE_CONFIG_PATH", "secret.json", "readable");
@@ -35,6 +36,8 @@ public sealed class PackagedToolTests
             const string database = "first broker.db";
             var first = Broker(tool, directory.FullName, amqp, adminPort);
             first.Environment["SERVICEBUSLITE_METADATA_PATH"] = database;
+            first.Environment["SERVICEBUSLITE_PROMETHEUS_ENABLED"] = "true";
+            first.Environment["SERVICEBUSLITE_OTEL_ENABLED"] = "false";
             var second = Broker(tool, directory.FullName, otherAmqp, otherAdminPort);
             second.Environment["SERVICEBUSLITE_UI_ENABLED"] = "false";
             File.Copy(Path.Combine(AppContext.BaseDirectory, "Config.json"), Path.Combine(directory.FullName, "test config.json"));
@@ -44,6 +47,8 @@ public sealed class PackagedToolTests
             using var http = new HttpClient();
             using var disabled = await http.GetAsync($"http://127.0.0.1:{otherAdminPort}/$explorer/", ct);
             Assert.Equal(HttpStatusCode.NotFound, disabled.StatusCode);
+            using var disabledMetrics = await http.GetAsync($"http://127.0.0.1:{otherAdminPort}/metrics", ct);
+            Assert.Equal(HttpStatusCode.NotFound, disabledMetrics.StatusCode);
             var otherAdmin = new ServiceBusAdministrationClient(ConnectionString(otherAdminPort));
             Assert.True((await otherAdmin.TopicExistsAsync("events", ct)).Value);
             using (var original = new Child(first))
@@ -56,6 +61,13 @@ public sealed class PackagedToolTests
                 using var asset = await http.GetAsync(new Uri(explorer, script.Groups[1].Value), ct);
                 asset.EnsureSuccessStatusCode();
                 Assert.Contains("javascript", asset.Content.Headers.ContentType?.MediaType);
+                using var metrics = await http.GetAsync($"http://127.0.0.1:{adminPort}/metrics", ct);
+                Assert.Equal(HttpStatusCode.OK, metrics.StatusCode);
+                Assert.Equal("text/plain", metrics.Content.Headers.ContentType?.MediaType);
+                var metricsText = await metrics.Content.ReadAsStringAsync(ct);
+                Assert.Contains("# TYPE servicebuslite_operations_total counter", metricsText);
+                Assert.Contains("# TYPE servicebuslite_operation_duration_seconds histogram", metricsText);
+                Assert.Contains("# TYPE servicebuslite_dlq_depth gauge", metricsText);
                 var admin = new ServiceBusAdministrationClient(ConnectionString(adminPort));
                 await admin.CreateQueueAsync("durable", ct);
                 Assert.False((await otherAdmin.QueueExistsAsync("durable", ct)).Value);

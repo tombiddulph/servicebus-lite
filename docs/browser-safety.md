@@ -1,6 +1,6 @@
 # Local browser trust boundary
 
-Kestrel serves `/health`, Atom XML and optional Explorer and [JSON command](management-api.md) routes. Explorer can create and delete entities, receive, settle and remove messages. Use it only where every process that can reach the broker is trusted.
+Kestrel serves `/health`, Atom XML, optional `/metrics` Prometheus text and optional Explorer and [JSON command](management-api.md) routes. Explorer can create and delete entities, receive, settle and remove messages. Use it only where every process that can reach the broker is trusted.
 
 An unrelated page can submit a form, open a socket, frame Explorer or change its DNS answer to loopback. A producer can send markup that later appears in the inspector. Protect broker state, message contents and lock tokens. **Host and Origin checks do not authenticate clients.** Local processes and reachable peers can forge headers and use the SDK directly. Use synthetic data only; keep the plaintext listeners on trusted, isolated networks.
 
@@ -11,8 +11,9 @@ An unrelated page can submit a form, open a socket, frame Explorer or change its
 | Standalone executable or tool, loopback bind | Explorer on | `SERVICEBUSLITE_UI_ENABLED=false` disables it |
 | Wildcard bind, including `SERVICEBUSLITE_CONTAINER_BIND=true` | Explorer off | Require `SERVICEBUSLITE_UI_ENABLED=true` and warn about exposure |
 | Admin-only host without a management service | Off | Never register Explorer routes |
+| Prometheus `/metrics` scrape | Off | `SERVICEBUSLITE_PROMETHEUS_ENABLED=true` enables only `/metrics`; its request checks still apply |
 
-Off removes the shell, deep links, assets, JSON, negotiation and hub together. Keep `/health`, AMQP and SDK administration available in both modes. Never infer opt-in from a port mapping, forwarded header or dashboard link.
+Off removes the shell, deep links, assets, JSON, negotiation and hub together. Keep `/health`, AMQP and SDK administration available in both modes. Never infer opt-in from a port mapping, forwarded header or dashboard link. When disabled, `/metrics` remains an ordinary queue route so a queue named `metrics` still works.
 
 ## Request checks
 

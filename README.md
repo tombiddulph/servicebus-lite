@@ -25,6 +25,8 @@ Storage is in memory by default. Set `SERVICEBUSLITE_METADATA_PATH` to a SQLite 
 
 [OpenTelemetry](docs/telemetry.md) is off by default. Set `SERVICEBUSLITE_OTEL_ENABLED=true` to export traces and metrics to an OTLP collector. Set `OTEL_EXPORTER_OTLP_ENDPOINT` to choose the endpoint. For redacted JSON operation lines on stdout without a collector, set `SERVICEBUSLITE_OPERATION_LOGS=true`; see [operation logs](docs/telemetry.md#operation-logs).
 
+Set `SERVICEBUSLITE_PROMETHEUS_ENABLED=true` to enable Prometheus scraping at `/metrics` independently of OTLP export.
+
 ## Why build this?
 
 The official Azure Service Bus emulator is a useful development tool, but it imposes quotas that get in the way of realistic tests and it does not persist state across restarts. `servicebus-lite` aims to be a drop-in local endpoint for day-to-day development that:
