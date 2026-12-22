@@ -39,9 +39,25 @@ and `api` and `worker` to be running. `WaitFor` gates both apps on broker
 readiness. Copy the **api** HTTP base URL from `describe`. Aspire assigns host
 ports each run; use the current dashboard's links even if a previous tab is open.
 
+## Troubleshoot restore errors
+
+If NuGet reports `NU1301` for `samples/Aspire/obj/feed`, the local hosting
+package hasn't been built yet. This can happen when a dependency scanner
+restores every project in a fresh checkout. From the repository root, run:
+
+```bash
+dotnet pack src/ServiceBusLite.Aspire.Hosting -c Release -o samples/Aspire/obj/feed
+dotnet restore samples/Aspire/AppHost/AppHost.csproj
+```
+
+In CI, run the pack step before scanning the AppHost. An empty feed directory
+won't supply the package. Keep the source mapping in `NuGet.Config` so the
+sample uses the hosting library built from this checkout.
+
 ## Trigger one failure
 
-In the same terminal, paste the URL when prompted:
+In the terminal where you started Aspire, from `samples/Aspire`, paste the
+URL when prompted:
 
 ```bash
 read -rp 'API URL: ' api
