@@ -1560,9 +1560,12 @@ def verify_staging(staging: Path, repo: Path, expected_commit: str | None = None
     return diagnostics
 
 
-# Only the reviewed, manual, login-only job may request OIDC. Review any
-# action update or other change before refreshing this normalized UTF-8 hash.
-NUGET_LOGIN_SHA256 = "d68a5ca474882e0f693a0d6725b5c7c1bcdd77c9ac6578e7c73f33696798fecf"
+# Only reviewed, manual authentication checks may access registry credentials.
+# Review action updates and other changes before refreshing these UTF-8 hashes.
+LOGIN_WORKFLOW_SHA256 = {
+    "nuget.yml": "d68a5ca474882e0f693a0d6725b5c7c1bcdd77c9ac6578e7c73f33696798fecf",
+    "registries.yml": "fc3c94ca63d920c5010aaa6a7fddca5f36e024ca8505e4ece55be19c36035e28",
+}
 
 
 def check_workflows(repo: Path) -> list[str]:
@@ -1575,10 +1578,10 @@ def check_workflows(repo: Path) -> list[str]:
         return [diagnostic("workflow-missing", "no workflow files found")]
     for path in files:
         raw = path.read_text(encoding="utf-8")
-        if path.name == "nuget.yml":
-            if hashlib.sha256(raw.encode("utf-8")).hexdigest() == NUGET_LOGIN_SHA256:
+        if path.name in LOGIN_WORKFLOW_SHA256:
+            if hashlib.sha256(raw.encode("utf-8")).hexdigest() == LOGIN_WORKFLOW_SHA256[path.name]:
                 continue
-            diagnostics.append(diagnostic("workflow-unreviewed", "Review changes to the NuGet login workflow"))
+            diagnostics.append(diagnostic("workflow-unreviewed", f"Review changes to {path.name}"))
         lines = [line for line in raw.splitlines() if not line.lstrip().startswith("#")]
         text = "\n".join(lines)
         lower = text.lower()

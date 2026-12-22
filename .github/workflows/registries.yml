@@ -1,0 +1,51 @@
+name: Verify registry access
+
+on:
+  workflow_dispatch:
+    inputs:
+      registry:
+        description: Destination to authenticate without uploading
+        required: true
+        type: choice
+        options: [github-packages, ghcr, dockerhub]
+
+permissions: {}
+
+jobs:
+  github:
+    if: github.repository_id == '1507281708' && github.ref == 'refs/heads/main' && github.actor_id == '16706554' && (inputs.registry == 'ghcr' || inputs.registry == 'github-packages')
+    environment: ${{ inputs.registry }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      packages: read
+    steps:
+      - name: Read the GitHub NuGet service index
+        if: inputs.registry == 'github-packages'
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          curl --fail --silent --show-error --user "$GITHUB_ACTOR:$TOKEN" \
+            https://nuget.pkg.github.com/tombiddulph/index.json |
+            jq -e '.resources | length > 0' >/dev/null
+        shell: bash
+      - name: Authenticate to GitHub Container Registry
+        if: inputs.registry == 'ghcr'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+  dockerhub:
+    if: github.repository_id == '1507281708' && github.ref == 'refs/heads/main' && github.actor_id == '16706554' && inputs.registry == 'dockerhub'
+    environment: dockerhub
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Authenticate to Docker Hub
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}

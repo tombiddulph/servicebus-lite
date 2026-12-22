@@ -21,20 +21,12 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Check pre-installed .NET 11 SDK
-        id: dotnet-check
-        shell: bash
-        run: |
-          if command -v dotnet >/dev/null 2>&1 && dotnet --list-sdks | grep -q '^11\.0\.'; then
-            echo "installed=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "installed=false" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Install .NET 11 if needed
+      - name: Match the SDK used for the container and bundled notices
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
-        if: steps.dotnet-check.outputs.installed != 'true'
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/dotnet
         with:
-          dotnet-version: 11.0.x
+          dotnet-version: 11.0.101
       - name: Restore .NET dependencies
         id: restore
         run: bash .github/scripts/restore-dotnet.sh

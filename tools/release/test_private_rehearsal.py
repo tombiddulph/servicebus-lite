@@ -22,6 +22,17 @@ SPEC.loader.exec_module(rehearsal)
 
 
 class LoginWorkflowTests(unittest.TestCase):
+    def test_registry_workflow_cannot_silently_gain_write_access(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            path = repo / ".github/workflows/registries.yml"
+            path.parent.mkdir(parents=True)
+            raw = (rehearsal.ROOT / ".github/workflows/registries.yml").read_text(encoding="utf-8")
+            path.write_text(raw, encoding="utf-8")
+            self.assertEqual([], rehearsal.check_workflows(repo))
+            path.write_text(raw.replace("packages: read", "packages: write"), encoding="utf-8")
+            self.assertTrue(rehearsal.has_diagnostic(rehearsal.check_workflows(repo), "workflow-unreviewed"))
+
     def test_only_reviewed_login_workflow_may_request_oidc(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp)

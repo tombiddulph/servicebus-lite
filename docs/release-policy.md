@@ -146,6 +146,29 @@ It performs no checkout, build or upload. The temporary key expires after
 one hour. Successful authentication does not prove package ownership or
 authorize a release. Adding a promotion step requires separate review.
 
+## Registry mirrors
+
+Use **Verify registry access** on `main` for one destination at a time.
+Require owner review in each environment and disable administrator bypass.
+
+| Environment | Destination | Authentication check |
+|---|---|---|
+| `github-packages` | Both NuGet packages at `https://nuget.pkg.github.com/tombiddulph/index.json` | Read the service index with the job token. |
+| `ghcr` | `ghcr.io/tombiddulph/servicebus-lite` | Sign in with the job token. |
+| `dockerhub` | `docker.io/<namespace>/servicebus-lite` | Use environment variable `DOCKERHUB_USERNAME` and environment secret `DOCKERHUB_TOKEN`. |
+
+GitHub registry checks request only `packages: read`. For a personal Docker Hub
+account, use a short-lived read-only token for verification. Enter it directly
+in GitHub environment settings. Never commit credentials or send them in chat.
+For a Docker Team or Business organization, review an
+[OIDC connection](https://docs.docker.com/security/authentication/oidc-connections/)
+before changing the workflow. These checks do not verify write access.
+
+Review and approve each mirror separately before enabling any uploads.
+The three artifact approvals below do not grant permission for additional
+registries. Record the exact namespace, package ID or image digest, visibility
+and approval for each destination in the private release record.
+
 ## Separate approvals and manual promotion
 
 Each destination has its own approval file supplied by the release owner outside
