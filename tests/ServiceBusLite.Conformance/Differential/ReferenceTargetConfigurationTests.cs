@@ -24,6 +24,58 @@ public sealed class ReferenceTargetConfigurationTests
     }
 
     [Fact]
+    public void Long_run_flags_alone_never_enable_reference_discovery_or_authorize_a_target()
+    {
+        var environment = new Dictionary<string, string?>
+        {
+            ["SERVICEBUS_DIFFERENTIAL_LONG_LOCAL"] = "YES",
+            [ReferenceTargetEnvironment.LongSessionVariable] = "YES"
+        };
+        Assert.False(ReferenceTargetEnvironment.IsAnyOptInVariableSet(Get(environment)));
+        Assert.Throws<ReferenceTargetConfigurationException>(
+            () => ReferenceTargetEnvironment.Load(Get(environment), longSession: true));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("yes")]
+    [InlineData("NO")]
+    public void Long_reference_session_requires_separate_exact_consent(string? consent)
+    {
+        foreach (var environment in new[] { AzureEnvironment(), EmulatorEnvironment() })
+        {
+            environment["SERVICEBUS_DIFFERENTIAL_LONG_LOCAL"] = "YES";
+            environment[ReferenceTargetEnvironment.LongSessionVariable] = consent;
+            var error = Assert.Throws<ReferenceTargetConfigurationException>(
+                () => ReferenceTargetEnvironment.Load(Get(environment), longSession: true));
+            Assert.Contains(ReferenceTargetEnvironment.LongSessionVariable, error.Message);
+            Assert.DoesNotContain(Secret, error.Message);
+        }
+    }
+
+    [Fact]
+    public void Long_reference_session_only_extends_its_own_validated_timeout_and_keeps_target_guards()
+    {
+        foreach (var environment in new[] { AzureEnvironment(), EmulatorEnvironment() })
+        {
+            environment[ReferenceTargetEnvironment.LongSessionVariable] = "YES";
+            environment[ReferenceTargetEnvironment.TimeoutVariable] = "120";
+            Assert.Equal(TimeSpan.FromSeconds(120), ReferenceTargetEnvironment.Load(Get(environment)).ScenarioTimeout);
+            Assert.Equal(TimeSpan.FromSeconds(425),
+                ReferenceTargetEnvironment.Load(Get(environment), longSession: true).ScenarioTimeout);
+
+            environment[ReferenceTargetEnvironment.TimeoutVariable] = "121";
+            Assert.Throws<ReferenceTargetConfigurationException>(
+                () => ReferenceTargetEnvironment.Load(Get(environment), longSession: true));
+            environment.Remove(ReferenceTargetEnvironment.TimeoutVariable);
+            environment.Remove("SERVICEBUS_AZURE_REFERENCE_ALLOW_DEDICATED_TARGET");
+            environment.Remove("SERVICEBUS_EMULATOR_REFERENCE_ALLOW_DEDICATED_TARGET");
+            Assert.Throws<ReferenceTargetConfigurationException>(
+                () => ReferenceTargetEnvironment.Load(Get(environment), longSession: true));
+        }
+    }
+
+    [Fact]
     public void Any_partial_opt_in_variable_is_detected_for_refusal_instead_of_silent_skip()
     {
         var environment = new Dictionary<string, string?>

@@ -9,6 +9,20 @@ public sealed class ReferenceDifferentialTests
     [ReferenceConformanceFact]
     [Trait("Category", "DifferentialConformance")]
     [Trait("Target", "Reference")]
+    [Trait("Scenario", "SessionProcessor")]
+    public Task Session_processor_renews_and_completes_on_reference_target() =>
+        ReferenceScenarioRunner.RunAsync("SessionProcessor", SessionProcessorScenario.ShortAsync);
+
+    [ReferenceConformanceFact(longSession: true)]
+    [Trait("Category", "DifferentialConformance")]
+    [Trait("Target", "Reference")]
+    [Trait("Scenario", "LongSessionProcessor")]
+    public Task Session_processor_completes_after_five_minutes_on_reference_target() =>
+        ReferenceScenarioRunner.RunAsync("LongSessionProcessor", SessionProcessorScenario.LongAsync, longSession: true);
+
+    [ReferenceConformanceFact]
+    [Trait("Category", "DifferentialConformance")]
+    [Trait("Target", "Reference")]
     [Trait("Scenario", "LockExpiryRenewal")]
     public Task Lock_expiry_and_renewal_on_reference_target() =>
         ReferenceScenarioRunner.RunAsync("LockExpiryRenewal", DifferentialScenarios.LockExpiryAndRenewalAsync);
@@ -69,12 +83,13 @@ internal static class ReferenceScenarioRunner
 {
     public static async Task RunAsync(
         string scenario,
-        Func<DifferentialTarget, CancellationToken, Task> run)
+        Func<DifferentialTarget, CancellationToken, Task> run,
+        bool longSession = false)
     {
         ReferenceTargetConfiguration configuration;
         try
         {
-            configuration = ReferenceTargetEnvironment.Load();
+            configuration = ReferenceTargetEnvironment.Load(longSession: longSession);
         }
         catch (ReferenceTargetConfigurationException exception)
         {

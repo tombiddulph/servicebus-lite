@@ -13,6 +13,29 @@ public sealed class QueueLifecycleLocalDifferentialTests
     [InlineData(true)]
     [Trait("Category", "DifferentialConformance")]
     [Trait("Target", "Local")]
+    [Trait("Scenario", "SessionProcessor")]
+    public Task Session_processor_renews_and_completes(bool durable) =>
+        RunAsync(durable, SessionProcessorScenario.ShortAsync);
+
+    [LongLocalSessionFact]
+    [Trait("Category", "DifferentialConformance")]
+    [Trait("Target", "Local")]
+    [Trait("Scenario", "LongSessionProcessor")]
+    public Task Session_processor_completes_after_five_minutes_on_both_stores() =>
+        Task.WhenAll(RunLongAsync(false), RunLongAsync(true));
+
+    private static async Task RunLongAsync(bool durable)
+    {
+        using var timeout = new CancellationTokenSource(SessionProcessorScenario.LongDelay + TimeSpan.FromSeconds(30));
+        await using var target = await DifferentialTarget.StartLocalAsync(durable, timeout.Token);
+        await SessionProcessorScenario.LongAsync(target, timeout.Token);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    [Trait("Category", "DifferentialConformance")]
+    [Trait("Target", "Local")]
     [Trait("Scenario", "LockExpiryRenewal")]
     public Task Lock_expiry_and_renewal_on_local_broker(bool durable) =>
         RunAsync(durable, DifferentialScenarios.LockExpiryAndRenewalAsync);

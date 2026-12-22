@@ -23,6 +23,7 @@ public static class ReferenceTargetEnvironment
 {
     public const string TargetVariable = "SERVICEBUS_DIFFERENTIAL_TARGET";
     public const string TimeoutVariable = "SERVICEBUS_DIFFERENTIAL_TIMEOUT_SECONDS";
+    public const string LongSessionVariable = "SERVICEBUS_DIFFERENTIAL_LONG_REFERENCE";
 
     public static readonly string[] OptInVariables =
     [
@@ -54,9 +55,14 @@ public static class ReferenceTargetEnvironment
         };
     }
 
-    public static ReferenceTargetConfiguration Load(Func<string, string?>? getEnvironment = null)
+    public static ReferenceTargetConfiguration Load(
+        Func<string, string?>? getEnvironment = null, bool longSession = false)
     {
         getEnvironment ??= Environment.GetEnvironmentVariable;
+        if (longSession && !IsYes(getEnvironment(LongSessionVariable)))
+            throw new ReferenceTargetConfigurationException(
+                $"Set {LongSessionVariable}=YES to authorize a five-minute reference session handler.");
+
         var kind = getEnvironment(TargetVariable) switch
         {
             "MicrosoftEmulator" => ReferenceTargetKind.MicrosoftEmulator,
@@ -65,6 +71,8 @@ public static class ReferenceTargetEnvironment
                 $"{TargetVariable} must be set to MicrosoftEmulator or Azure for an explicitly authorized dedicated target.")
         };
         var timeout = ReadTimeout(getEnvironment(TimeoutVariable));
+        if (longSession)
+            timeout += SessionProcessorScenario.LongDelay;
         return kind == ReferenceTargetKind.MicrosoftEmulator
             ? LoadEmulator(getEnvironment, timeout)
             : LoadAzure(getEnvironment, timeout);
@@ -202,6 +210,12 @@ public static class ReferenceTargetEnvironment
 
 public sealed class ReferenceConformanceFactAttribute : FactAttribute
 {
+    public ReferenceConformanceFactAttribute(bool longSession) : this()
+    {
+        if (longSession && Environment.GetEnvironmentVariable(ReferenceTargetEnvironment.LongSessionVariable) != "YES")
+            Skip = $"Set {ReferenceTargetEnvironment.LongSessionVariable}=YES in addition to the reference target opt-in.";
+    }
+
     public ReferenceConformanceFactAttribute() : this(0, null)
     {
     }
