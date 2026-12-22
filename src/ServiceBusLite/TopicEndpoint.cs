@@ -48,7 +48,7 @@ public sealed class TopicEndpoint : IMessageProcessor
         _scheduled = scheduled;
         _sync = sync;
         _name = config.Name;
-        _fallbackClock = subscriptions.Values.FirstOrDefault()?.Clock ?? TimeProvider.System;
+        _fallbackClock = scheduled?.Clock ?? subscriptions.Values.FirstOrDefault()?.Clock ?? TimeProvider.System;
         (_requiresDuplicateDetection, _duplicateWindow) = DuplicateSettings(config);
         _host = host;
         _subscriptions = BuildSubscriptions(config, subscriptions, sqlOptions);
