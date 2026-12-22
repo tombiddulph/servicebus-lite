@@ -1,6 +1,6 @@
 # Local management UI and Service Bus Explorer
 
-**Product specification v0.1 · in development.** The [delivery plan](#delivery-plan) uses issue numbers from the original private tracker (`#73`).
+**Product specification v0.1 · in development.** The [delivery plan](#delivery-plan) lists the planned deliverables and acceptance checks.
 
 ## Available now
 
@@ -158,7 +158,7 @@ Follow the [browser trust boundary](browser-safety.md) and [Docker host publishi
 
 ## Delivery plan
 
-Each workflow has an independent acceptance check. The epics below break them into implementation issues.
+Each workflow has an independent acceptance check. The implementation areas below group the work.
 
 | Step | Deliverable | Acceptance check |
 |---|---|---|
@@ -177,12 +177,12 @@ Each workflow has an independent acceptance check. The epics below break them in
 
 **ASP-01:** orchestrate a local broker with Aspire 17 on .NET 11. Supply deferred AMQP and admin connections for each consumer, wait for `/health`, and link to the browser via its allocated address. Verify two isolated AppHosts, optional SQLite storage, and a publish model free of development credentials. The container resource can ship separately from the UI. Tool-based launch and Azure resource substitution require independent validation.
 
-### Implementation epics
+### Implementation areas
 
-- Contracts `#74`, broker access `#75`, workspace `#76`.
-- Administration `#77`, Explorer `#78`, messaging `#79`, dead letters `#80`.
-- History `#81`, metrics `#82`, developer tools `#83`.
-- Aspire `#84`, packaging `#85`, sample `#86`, quality `#87`, release `#88`.
+- Contracts, broker access, workspace.
+- Administration, Explorer, messaging, dead letters.
+- History, metrics, developer tools.
+- Aspire, packaging, sample, quality, release.
 
 ### Deferred work
 

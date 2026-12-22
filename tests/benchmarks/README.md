@@ -1,4 +1,4 @@
-# Broker startup and working-set benchmark (#180)
+# Broker startup and working-set benchmark
 
 [Harness](startup.cs) is an **opt-in** .NET 11 file-based app for measuring local broker startup, first AMQP use, CPU, memory and teardown. It is not part of normal CI, does not build or publish the broker, does not pull images, and does not accept third-party license terms. It launches only the native/tool executable or local Docker image you supply, uses dynamic loopback ports, and removes only the temporary directories, containers and volumes it creates.
 
@@ -90,7 +90,7 @@ For a `.dll` broker path (native publish or tool DLL), `--broker` launches it th
 
 ## Local raw summary figures
 
-Observed **2026-12-22** on a shared Debian GNU/Linux 13 (trixie) host, Linux 7.0.14-30-pve x86_64, AMD Ryzen 7 H 255 (6 logical CPUs visible), 32 GiB RAM, .NET SDK 11.0.101, runtime 11.0.1, using an existing local Release publish output (32,288-byte apphost) prepared before this benchmark from the working tree at `bcfc2bc` (not rebuilt by this change). Five samples per case, `--idle-ms 1000`, `--ui off`, sequential launches. Other work shared the host, so these are exploratory evidence and show high variance; they are not a fixed-machine baseline.
+Observed **2026-12-22** on a shared Debian GNU/Linux 13 (trixie) host, Linux 7.0.14-30-pve x86_64, AMD Ryzen 7 H 255 (6 logical CPUs visible), 32 GiB RAM, .NET SDK 11.0.101, runtime 11.0.1, using an existing local Release publish output (32,288-byte apphost) prepared before this benchmark from the working tree (not rebuilt for this benchmark). Five samples per case, `--idle-ms 1000`, `--ui off`, sequential launches. Other work shared the host, so these are exploratory evidence and show high variance; they are not a fixed-machine baseline.
 
 | Case | Phase | Health ms median / p95 | First AMQP ms median / p95 | Process RSS idle / peak MiB (median) | Process PSS MiB (median) | CPU s median | Teardown ms median / p95 | SQLite bytes |
 |---|---|---:|---:|---:|---:|---:|---:|---:|

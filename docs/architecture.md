@@ -86,4 +86,4 @@ In SQLite mode use WAL, short transactions and indexed availability and deadline
 - Unit tests per component
 - Conformance suite using the official .NET SDK first, then Python/JavaScript
 - `dotnet format` / analyzers clean
-- Each issue has acceptance criteria; issues in the MVP milestone map to test cases
+- Each acceptance criterion maps to test cases in the MVP scope

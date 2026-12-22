@@ -1,4 +1,4 @@
-# Isolated reset fixture (#186)
+# Isolated reset fixture
 
 Test-only fixture for replacing a private broker generation with a fresh one. This project is separate from the solution test projects and changes no broker source or management API; see [docs/private-reset.md](../../docs/private-reset.md) for the full safety contract, state scope and limitations.
 

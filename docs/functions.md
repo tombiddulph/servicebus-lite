@@ -1,4 +1,4 @@
-# Azure Functions isolated Docker probe (private issue `#182`)
+# Azure Functions isolated Docker probe
 
 A repeatable check for the real Azure Functions isolated host and Service Bus
 trigger against `servicebus-lite`. It exists because the vendor emulator fails

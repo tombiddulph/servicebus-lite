@@ -1,4 +1,4 @@
-# Private generation reset for isolated test fixtures (private issue `#186`)
+# Private generation reset for isolated test fixtures
 
 **Test-fixture proposal only.** Reset is not a broker API, management API route, SDK call, CLI flag or Explorer action. It is implemented by the opt-in fixture in [`tests/isolated-reset/`](../tests/isolated-reset/README.md). It changes no broker source, leaves ordinary management and purge behaviour untouched, and never adopts or deletes unrelated user data.
 
@@ -107,4 +107,4 @@ Use private-generation reset only when the fixture must switch endpoints/store w
 - Ordinary administration, management API and purge code are neither changed nor relaxed. Development credentials remain unverified as before; use synthetic data only.
 - Verified on Linux with .NET 11. The fixture refuses non-empty/foreign roots and unknown files in owned directories instead of deleting them, so an interrupted external modification may require manual inspection of a private temp root.
 
-Upstream context: [Microsoft emulator issue 103](https://github.com/Azure/azure-service-bus-emulator-installer/issues/103), [repeatable scenarios](test-scenarios.md) (private issues `#134` and `#186`).
+Upstream context: [Microsoft emulator issue 103](https://github.com/Azure/azure-service-bus-emulator-installer/issues/103), [repeatable scenarios](test-scenarios.md).

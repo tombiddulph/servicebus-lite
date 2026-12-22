@@ -24,8 +24,8 @@ also checks a short lock with renewal enabled and a competing receiver.
 ## Headless verification · 2026-12-22
 
 Windows 11 Pro (build 26300), Chromium headless shell 161.0.8219.4,
-Playwright .NET 1.66.1, Release build from private commit `c9c1993` with the working changes
-for private issue `#143`. No screen reader was running. All 18 cases in the subset above
+Playwright .NET 1.66.1, Release build from the working tree with the accessibility changes.
+No screen reader was running. All 18 cases in the subset above
 passed, including keyboard send, inspection and settlement, both cancellation
 paths and a pending receive interrupted by closing the hub socket. After
 reconnect the draft retained focus, the SDK received the next message with

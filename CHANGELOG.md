@@ -5,26 +5,26 @@ released versions. Each version heading is `## [<version>] - <date>` (or `Unrele
 and uses the categories `Added`, `Changed`, `Fixed`, `Security`, `Compatibility`,
 `Upgrade notes` and `Documentation`. See [release policy](docs/release-policy.md).
 Unreleased entries describe work merged on `main`; a published release is created
-only after the approvals described in the policy and #147.
+only after the approvals described in the policy.
 
 ## [Unreleased]
 
 ### Added
 
-- Exclusive sessions, local transactions, duplicate detection and ordered forwarding (#15–18). See [scope](docs/scope.md#available-post-mvp-features) for supported combinations.
-- Optional AMQP TLS and SAS policy validation, Prometheus scraping and redacted operation logs (#19, #20, #189).
-- Java and Go SDK checks, MassTransit and Functions probes, Testcontainers fixtures and private reset (#181–186).
+- Exclusive sessions, local transactions, duplicate detection and ordered forwarding. See [scope](docs/scope.md#available-post-mvp-features) for supported combinations.
+- Optional AMQP TLS and SAS policy validation, Prometheus scraping and redacted operation logs.
+- Java and Go SDK checks, MassTransit and Functions probes, Testcontainers fixtures and private reset.
 
-- Private offline release rehearsal and artifact verification in `tools/release/private_rehearsal.py`, covering version consistency, checksums, inventories, generated notice coverage, provenance, release notes, workflow publication safety, new-only `0700` staging path guards (existing/symlink/repository paths rejected without deletion), NuGet signature verification and negative verification cases (#192).
-- Version policy, release decision criteria, rollback procedure, upgrade notes and draft preview release notes (#192).
+- Private offline release rehearsal and artifact verification in `tools/release/private_rehearsal.py`, covering version consistency, checksums, inventories, generated notice coverage, provenance, release notes, workflow publication safety, new-only `0700` staging path guards (existing/symlink/repository paths rejected without deletion), NuGet signature verification and negative verification cases.
+- Version policy, release decision criteria, rollback procedure, upgrade notes and draft preview release notes.
 
 ### Fixed
 
-- Administration pagination and entity suspension (#175–177), receiver drain and session window handling (#219, #221), and JavaScript SASL handoff (#215).
+- Administration pagination and entity suspension, receiver drain and session window handling, and JavaScript SASL handoff.
 
 ### Documentation
 
-- Document separate release-owner approvals and manual promotion for the .NET tool, Aspire NuGet package and OCI image (#192).
+- Document separate release-owner approvals and manual promotion for the .NET tool, Aspire NuGet package and OCI image.
 
 ## [0.1.0-preview.1] - Unreleased
 
@@ -32,8 +32,8 @@ only after the approvals described in the policy and #147.
 
 - Local Azure Service Bus emulator with queues, topics, subscriptions, rules, batches, scheduling, deferred messages, dead-lettering and SQLite persistence.
 - Offline Explorer, OTLP diagnostics, .NET tool packaging, Aspire 17 integration and Docker image build.
-- Local release checks for the .NET tool, Aspire NuGet package and OCI image from one commit (#147, #152).
-- Private release rehearsal, version policy, changelog and draft release notes (#192).
+- Local release checks for the .NET tool, Aspire NuGet package and OCI image from one commit.
+- Private release rehearsal, version policy, changelog and draft release notes.
 
 ### Compatibility
 

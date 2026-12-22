@@ -1,10 +1,10 @@
 # Explorer performance with a 100,000-message backlog
 
-[Benchmark source](../tests/ServiceBusLite.UI.Tests/ManagementPerformance.cs) · Private issue `#145`. All commit IDs below refer to the original private repository.
+[Benchmark source](../tests/ServiceBusLite.UI.Tests/ManagementPerformance.cs).
 
 ## Local baseline · 2026-12-21
 
-Windows 11 Pro 10.0.26300, i7-13700KF (16 cores / 24 logical processors), 64 GiB RAM, Samsung 980 PRO SSD. .NET SDK 11.0.101, runtime 11.0.1, Chromium 161.0.8219.4. Release build from the working tree based on `fb7c791`, including in-progress management changes. Concurrent builds and tests shared the machine. Treat the figures as exploratory; the fixed phase order, CPU scheduling, GC, browser polling and disk activity can all affect the comparisons.
+Windows 11 Pro 10.0.26300, i7-13700KF (16 cores / 24 logical processors), 64 GiB RAM, Samsung 980 PRO SSD. .NET SDK 11.0.101, runtime 11.0.1, Chromium 161.0.8219.4. Release build from the working tree, including in-progress management changes. Concurrent builds and tests shared the machine. Treat the figures as exploratory; the fixed phase order, CPU scheduling, GC, browser polling and disk activity can all affect the comparisons.
 
 All six runs passed the functional checks. Keep the proposed local targets: first interactive load under 2 s, entity with 100 rows under 500 ms, detail under 200 ms. The first two observations and the detail p95s were within target in every run. First load, initial selection and cancellation each have one observation per run, shown as min–max in milliseconds.
 
@@ -43,7 +43,7 @@ The broker now maintains counts on transitions, uses the sequence index for exac
 and skips deadline scans until work might be due. Deep pages still walk earlier keys.
 
 One sequential run per store on the same machine, with the queue changes in progress
-before the final lock-release TTL fix in `dd8f005`. Other development work shared the
+before the final lock-release TTL fix. Other development work shared the
 machine. Times in ms; warm values show the higher p95 of browsing with metadata capture
 off and on. All three original latency targets held.
 
@@ -75,7 +75,7 @@ Both stores completed another 110 pairs with the disconnected circuit retained.
 After expiry, managed memory was below the warm baseline and within 2.5 MiB of cold.
 The test cannot separate circuit disposal from other caches shrinking during the wait.
 
-**Repeat on `5ec82d0`** (isolated source snapshot, one process at a time, memory / SQLite):
+**Repeat on an isolated source snapshot** (one process at a time, memory / SQLite):
 interactive 547 / 678 ms, first 100 rows 99 / 112 ms, worst detail p95 46 / 49 ms.
 Idle throughput was 6,480 / 138 pairs/s, browsing 5,600 / 121 and browsing with
 metadata capture 5,398 / 135. Search again returned a continuation before cancellation.
@@ -127,7 +127,7 @@ The first two cycles disconnect explicitly. In the third, take the browser conte
 
 After each cycle report time from disconnect initiation through cleanup, the closed heap and its change from the **same** warm disconnected heap. Require zero active circuits and at most **4 MiB** of additional managed memory after collection. This is a local regression budget for cumulative growth over three cycles, allowing for runtime caches and history changes. Smaller leaks, longer sessions and recovery to the cold pre-UI heap remain outside this check.
 
-**Scaled harness check · 2026-12-22.** One 11,000-message run per store, using the updated harness with `c9c1993`, .NET 11.0.1 and Chromium 161.0.8219.4. The two test processes ran concurrently, so use these observations only to verify the workflow. All six reconnects succeeded. Both stores completed 40 pairs after the offline close with one circuit still retained, then reached zero circuits without stopping the server.
+**Scaled harness check · 2026-12-22.** One 11,000-message run per store, using the updated harness, .NET 11.0.1 and Chromium 161.0.8219.4. The two test processes ran concurrently, so use these observations only to verify the workflow. All six reconnects succeeded. Both stores completed 40 pairs after the offline close with one circuit still retained, then reached zero circuits without stopping the server.
 
 | Store | Warm heap (MiB) | After cycles 1 / 2 (MiB) | Offline, retained (MiB) | After expiry (MiB) | Time to zero |
 |---|---:|---:|---:|---:|---:|

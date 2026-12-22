@@ -23,7 +23,7 @@ The SDK's `Azure-Messaging-ServiceBus` events supply operation names and `Azure-
 
 Observed on 2026-12-21 on Microsoft emulator 2.0.1 with SQL Server 2022. These excerpts omit repetitive link lifecycle events and transfers.
 
-### HTTP administration on port 5300 (private issue `#9`)
+### HTTP administration on port 5300
 
 ```text
 HTTP CreateQueue
@@ -43,7 +43,7 @@ HTTP DeleteQueue / GetQueue (after delete)
 
 The GET after deletion returned HTTP 200 in this run. The SDK's [queue response parser](https://github.com/Azure/azure-sdk-for-net/blob/Azure.Messaging.ServiceBus_7.21.0/sdk/servicebus/Azure.Messaging.ServiceBus/src/Administration/QueuePropertiesExtensions.cs) can produce `MessagingEntityNotFound` from a successful HTTP response without a usable queue entry. The trace excludes the XML.
 
-### AMQP messaging on port 5672 (private issue `#12`)
+### AMQP messaging on port 5672
 
 ```text
   ServiceBus RequestAuthorizationStart

@@ -494,7 +494,7 @@ app creates entities on startup, configure an administration connection to
 `sb://messaging:5300` and set `SERVICEBUSLITE_ADMIN_ALIAS=messaging`. Wait for
 `/health` before expecting the trigger to connect. `AzureWebJobsStorage` is
 still required by the Functions host and must point to a storage emulator, not
-to `servicebus-lite`. See the [bridged Functions probe](functions.md) (private issue `#182`).
+to `servicebus-lite`. See the [bridged Functions probe](functions.md).
 
 ### Logs without a container shell
 

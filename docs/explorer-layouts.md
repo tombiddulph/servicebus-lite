@@ -1,23 +1,21 @@
 # Explorer workspace layouts
 
-Two proposals for `#156` (all numbers refer to the original private tracker)
-show the same synthetic `orders` queue with sequence 42 selected. The desktop
+Two proposals show the same synthetic `orders` queue with sequence 42 selected. The desktop
 sketches include the send dialog; the underlying queue stays inactive until it closes.
 
 ## Observations and targets
 
 At 1440×950 the original page used 1088px of width and the Messages section
-started at y=746px. With the first styling and layout changes in `#166`, the page
+started at y=746px. With the first styling and layout changes, the page
 uses 1376px and Messages starts at y=422px. At 1366×768 the first row ends
 near y=690px. These Chromium measurements used `orders`, the default density,
 the receiver closed and nine synthetic messages for the row check. At 320px
 the page and send dialog fit horizontally, but the directory still pushes
-Messages below the fold. Collapsible navigation is tracked in `#157`.
+Messages below the fold. Collapsible navigation remains a planned improvement.
 
 ## Selected layout
 
-The interactive comparison for `#153`
-selected a VS Code-inspired version of A: a resizable directory, entity tabs,
+The interactive comparison selected a VS Code-inspired version of A: a resizable directory, entity tabs,
 the inspector below the grid and a tabbed send drawer. The local development
 warning stays visible below the workspace. At 320px the sidebar toggles over
 the workspace and the message table scrolls horizontally within its pane.

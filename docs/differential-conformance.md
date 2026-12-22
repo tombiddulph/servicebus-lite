@@ -109,9 +109,9 @@ The pinned SDK is `Azure.Messaging.ServiceBus` **7.21.0** (see [`ServiceBusLite.
 
 Known expected deviations and pending prerequisites:
 
-| Area | Expected difference / condition | Tracking |
+| Area | Expected difference / condition | Reference |
 |---|---|---|
-| TTL dead-letter reason | Azure documents `TTLExpiredException`; `servicebus-lite` emits `MessageTimeToLiveExpired`. The matcher requires the documented reason per target (and accepts either on the Microsoft emulator until recorded). | Azure contract and local deviation recorded in private issues `#188` and `#174` |
+| TTL dead-letter reason | Azure documents `TTLExpiredException`; `servicebus-lite` emits `MessageTimeToLiveExpired`. The matcher requires the documented reason per target (and accepts either on the Microsoft emulator until recorded). | Azure contract and local deviation recorded in this repository |
 | Subscription updates on Microsoft emulator | Updating a populated subscription can stop further peeks/receives on that subscription. The reference `SubscriptionUpdates` scenario is skipped for `MicrosoftEmulator` with this linked issue; local and Azure still run it. | [Microsoft emulator issue #161](https://github.com/Azure/azure-service-bus-emulator-installer/issues/161) |
 | DLQ settlement on Microsoft emulator | An intermittent emulator link drop can surface `MessageLockLost` while settling a DLQ delivery. Treat that observed failure as a known emulator deviation, not a new broker difference. | [Microsoft emulator issue #157](https://github.com/Azure/azure-service-bus-emulator-installer/issues/157) |
 | Long-running session handler on Microsoft emulator | An idle receiver link may drop during a handler longer than five minutes despite SDK renewal. The opt-in test still requires successful settlement and reports processor failures. Check the failure against the linked issue before attributing it to the local broker. | [Microsoft emulator issue #142](https://github.com/Azure/azure-service-bus-emulator-installer/issues/142) |
