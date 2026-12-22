@@ -586,7 +586,7 @@ def notice_file_names(entries: list[str]) -> list[str]:
     return sorted(p for p in entries if NOTICE_NAME_RE.match(Path(p).name))
 
 
-def inspect_image_tar(path: Path) -> dict:
+def inspect_image_tar(path: Path, *, manifest_desc: dict | None = None) -> dict:
     archive_entries = []
 
     def read_member(archive: tarfile.TarFile, name: str) -> bytes:
@@ -612,24 +612,22 @@ def inspect_image_tar(path: Path) -> dict:
         config_meta = None
         layers: list[str] = []
         image_format = "unknown"
-        if "manifest.json" in names:
+        if "manifest.json" in names and manifest_desc is None:
             image_format = "docker-save"
             manifest = json.loads(read_member(outer, "manifest.json"))
-            if not manifest:
-                raise CheckError("manifest.json is empty")
+            if len(manifest) != 1:
+                raise CheckError("Expected one image in the single-platform rehearsal")
             item = manifest[0]
             config_meta = json.loads(read_member(outer, item["Config"]))
             layers = [str(x) for x in item.get("Layers", [])]
         elif "index.json" in names:
             image_format = "oci-layout"
             index = json.loads(read_member(outer, "index.json"))
-            manifest_desc = None
-            for desc in index.get("manifests", []):
-                if "manifest" in desc.get("mediaType", ""):
-                    manifest_desc = desc
-                    break
             if manifest_desc is None:
-                raise CheckError("OCI index has no image manifest")
+                descriptors = index.get("manifests", [])
+                if len(descriptors) != 1 or "manifest" not in descriptors[0].get("mediaType", ""):
+                    raise CheckError("Expected one image manifest in the single-platform rehearsal")
+                manifest_desc = descriptors[0]
             manifest_blob = "blobs/sha256/" + manifest_desc["digest"].split(":", 1)[1]
             manifest = json.loads(read_member(outer, manifest_blob))
             config_desc = manifest["config"]
@@ -757,13 +755,15 @@ def inspect_image_tar(path: Path) -> dict:
         "layers": layer_inventory,
         "appNoticePaths": app_notice_paths,
         "appNoticeFiles": app_notice_files,
+        "appFileHashes": {k: v["sha256"] for k, v in final_entries.items() if v["type"] == "file"},
     }
 
 
-def inspect_image(path: Path, expected_version: str, repo: Path | None = None) -> tuple[dict, list[str]]:
+def inspect_image(path: Path, expected_version: str, repo: Path | None = None,
+                  *, manifest_desc: dict | None = None) -> tuple[dict, list[str]]:
     diagnostics: list[str] = []
     repo = Path(repo) if repo is not None else ROOT
-    image = inspect_image_tar(path)
+    image = inspect_image_tar(path, manifest_desc=manifest_desc)
     labels = image["labels"]
     if labels.get("org.opencontainers.image.version") != expected_version:
         diagnostics.append(

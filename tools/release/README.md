@@ -78,6 +78,31 @@ After reviewing changes to its triggers, permissions, environment, action
 pin and steps, refresh the corresponding `LOGIN_WORKFLOW_SHA256` entry in `private_rehearsal.py` using
 the SHA-256 of the UTF-8 file with LF line endings.
 
+## Multi-platform container rehearsal
+
+From a clean checkout, use Buildx with an OCI exporter (the containerd image
+store or a docker-container builder). This separate online build can download
+digest-pinned Microsoft base images and restore dependencies. It writes only
+to a new private directory outside the checkout. It does not load or push tags.
+
+```sh
+stage="$HOME/servicebus-lite-multi-$(git rev-parse HEAD)"
+python3 tools/release/multiarch.py build "$stage"
+python3 tools/release/multiarch.py verify "$stage"
+```
+
+The native SDK publishes one portable application including both SQLite
+runtimes. Buildx supplies each target's ASP.NET runtime without emulation.
+`multiarch.json` records the local tar checksum, the distribution index digest
+and the two Linux manifest digests. Retain this report separately. The build
+omits Buildx attestation manifests so that the index contains exactly two
+images. Inspect both on native runners before promotion. Archive inspection
+alone cannot establish runtime behavior or distribution rights.
+
+This supplement is outside the single-platform rehearsal gate. Obtain separate
+approval for the index, both manifests and each registry. Use the same version
+tag and index for Docker Hub and GHCR; verify both registry digests afterwards.
+
 ## Private staging layout
 
 - `artifacts/`: `ServiceBusLite.<version>.nupkg`,
