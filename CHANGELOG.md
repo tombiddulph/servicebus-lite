@@ -10,8 +10,12 @@ Unreleased entries describe work merged on `main`; published releases follow
 - Exclusive sessions, local transactions, duplicate detection, and ordered
   auto-forwarding. See [docs/scope.md](docs/scope.md#supported-features) for
   supported combinations.
-- Optional AMQP TLS and SAS policy validation, Prometheus scraping, and redacted
+- Optional AMQP TLS and SAS policy validation, opt-in HTTPS administration
+  (`SERVICEBUSLITE_ADMIN_HTTPS_PEM`), Prometheus scraping, and redacted
   operation logs.
+- `ServiceBusLite.Testing` for isolated in-process .NET integration tests with
+  dynamic loopback ports and deterministic manual broker time (`InitialTime` and
+  `AdvanceTime`).
 - Java and Go SDK suites, MassTransit and Azure Functions probes, Testcontainers
   fixtures, and private reset support.
 - Automated offline release rehearsal and artefact verification in

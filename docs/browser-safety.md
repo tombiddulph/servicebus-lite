@@ -28,7 +28,7 @@ Disabling Explorer removes the shell, deep links, static assets, JSON API, Signa
 ## Mapped endpoints
 
 - **[Docker](docker.md):** Publish AMQP and admin ports on host loopback only. With `-p 127.0.0.1:15300:5300`, Explorer accepts `Host: 127.0.0.1:15300` with `Origin: http://127.0.0.1:15300` based on the validated external authority (never reconstructing origin from the container's internal port). `0.0.0.0`, container DNS names, and `host.docker.internal` are rejected as browser hosts.
-- **Aspire:** [`.WithManagementUi()`](aspire-dashboard.md) sets `SERVICEBUSLITE_UI_ORIGIN` to `http://localhost:<allocated-port>` and exposes a dashboard link. Only that exact host and port are accepted; the dashboard origin, sibling AppHost ports, and SDK-only container aliases are rejected. Outside Aspire, `SERVICEBUSLITE_UI_ORIGIN` accepts `http://localhost:<port>` or `http://127.0.0.1:<port>`.
+- **Aspire:** [`.WithManagementUi()`](aspire-dashboard.md) sets `SERVICEBUSLITE_UI_ORIGIN` to `http://localhost:<allocated-port>` and exposes a dashboard link. Only that exact host and port are accepted; the dashboard origin, sibling AppHost ports, and SDK-only container aliases are rejected. Outside Aspire, `SERVICEBUSLITE_UI_ORIGIN` accepts `http://localhost:<port>` or `http://127.0.0.1:<port>` (or `https://` with matching scheme when [HTTPS administration](https.md) is enabled).
 
 ## Verification
 

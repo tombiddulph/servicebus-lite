@@ -27,13 +27,14 @@ Use `host.ConnectionString` and `host.AdministrationConnectionString` for
 application configuration. Clients belong to the caller: dispose them before
 the host. Each host accepts placeholder credentials; use synthetic data only.
 
-- Omit `InitialTime` for the system clock. With a starting instant, broker UTC
-  stays frozen between calls to `AdvanceTime`. Use `host.UtcNow` for schedules.
-  Advances are nonnegative and process due messages, TTLs, and lock deadlines.
-  Duplicate detection uses the same clock. SDK timeouts, automatic client
-  renewals, transport timers and application code still run on wall time.
-  Advance between awaited operations. A jump evaluates deadlines at its end;
-  it does not replay intermediate client or processor activity.
+- Omit `InitialTime` for the system clock (calling `AdvanceTime` without
+  `InitialTime` throws `InvalidOperationException`). With a starting instant,
+  broker UTC stays frozen between calls to `AdvanceTime`. Use `host.UtcNow` for
+  schedules. Advances must be non-negative and process due messages, TTLs, and
+  lock deadlines. Duplicate detection uses the same clock. SDK timeouts,
+  automatic client renewals, transport timers, and application code still run on
+  wall time. Advance between awaited operations. A jump evaluates deadlines at
+  its end; it does not replay intermediate client or processor activity.
 - Set `ConfigurationPath` to seed from a local Config.json. Conflicting seed
   warnings fail startup. Set `DatabasePath` to a private SQLite file to retain
   messages across host disposal. The caller owns the file and any sidecars.

@@ -16,9 +16,9 @@ persistence and local developer tooling.
 | Duplicate detection | Per-queue and per-topic `MessageId` window | Shared across sessions ([details](duplicate-detection.md)) |
 | Transactions | Local AMQP `TransactionScope` | Bounded atomic sends and settlements on one connection, including cross-entity and topic fan-out ([details](compatibility.md#transactions)) |
 | Auto-forwarding | Local `ForwardTo` and `ForwardDeadLetteredMessagesTo` | Ordered chains from queues and subscriptions to local queues and topics ([details](compatibility.md#local-auto-forwarding)) |
-| Administration | `Config.json` + HTTP administration (`5300`) | Create/get/update/delete/list queues, topics, subscriptions, and rules |
+| Administration | `Config.json` + HTTP/HTTPS administration (`5300`) | Create/get/update/delete/list queues, topics, subscriptions, and rules; [opt-in HTTPS](https.md) via `SERVICEBUSLITE_ADMIN_HTTPS_PEM` |
 | Persistence | In-memory (default) and SQLite | Messages, locks, schedules, dead letters, sessions, duplicate history, and dynamic topology survive restarts in SQLite mode |
-| Packaging & tools | Local Docker image, .NET tool, [Explorer](management-ui.md), [Aspire hosting](../src/ServiceBusLite.Aspire.Hosting/README.md) | Offline Explorer and `/$explorer/api/v1` JSON API |
+| Packaging & tools | Local Docker image, .NET tool, [Explorer](management-ui.md), [Aspire hosting](../src/ServiceBusLite.Aspire.Hosting/README.md), [ServiceBusLite.Testing](testing.md) | Offline Explorer, `/$explorer/api/v1` JSON API, and in-process .NET test host with optional manual broker time |
 | Diagnostics | `/health`, [operation logs, OTLP, and Prometheus](telemetry.md) | All telemetry exports are opt-in and independent |
 
 See the [compatibility matrix](compatibility.md#sdks) for tested SDK versions

@@ -82,9 +82,9 @@ Java 7.19.2 also requires the default HTTPS port. The table above covers HTTP.
 ## Local TLS and SAS validation
 
 Opt-in `amqps` (TLS 1.2/1.3) and HMAC-SHA256 SAS policy validation are available
-for the AMQP listener while HTTP administration remains plaintext. See
-[docs/tls-and-sas.md](tls-and-sas.md) for environment variables, policy format,
-fail-closed rules, and limitations.
+for the AMQP listener; opt-in [HTTPS administration](https.md) is configured
+separately. See [docs/tls-and-sas.md](tls-and-sas.md) for environment
+variables, policy format, fail-closed rules, and limitations.
 
 ## Sessions
 

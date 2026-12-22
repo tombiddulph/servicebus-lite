@@ -19,10 +19,11 @@ guarantees.
 
 - **AMQP (`127.0.0.1:5672`):** plaintext by default. TLS and SAS validation are
   off, and development credentials are accepted without checking them.
-- **HTTP administration (`127.0.0.1:5300`):** plaintext and unauthenticated even
-  when AMQP TLS/SAS is enabled. Anyone who can reach it can change or delete
-  data. Set `SERVICEBUSLITE_UI_ENABLED=false` to disable Explorer and its JSON
-  API.
+- **HTTP administration (`127.0.0.1:5300`):** plaintext by default and always
+  unauthenticated, even when AMQP TLS/SAS or opt-in
+  [HTTPS administration](docs/https.md) (`SERVICEBUSLITE_ADMIN_HTTPS_PEM`) is
+  enabled. Anyone who can reach it can change or delete data. Set
+  `SERVICEBUSLITE_UI_ENABLED=false` to disable Explorer and its JSON API.
 - **Network exposure:** keep host ports bound to loopback, including when
   [using Docker](docs/docker.md). Avoid tunnels or port forwarding to other
   machines.
