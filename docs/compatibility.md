@@ -31,6 +31,7 @@ a subset or requires a workaround. **Unverified** = no passing run recorded.
 | [JavaScript 7.10.0](../tests/javascript/package.json) | Partial: [send, peek-lock, complete](../tests/javascript/smoke.js) | Partial: [queue CRUD and pagination](../tests/javascript/smoke.js); topic/rule admin unverified. |
 | Java 21, `azure-messaging-servicebus` 7.19.2 | Tested: [live suite](../tests/java/README.md) (send, receive, peek, settlement, DLQ metadata, SQL routing) | Unsupported: client hardcodes `https://{host}` and drops custom port. |
 | Go 1.27.5, `azservicebus` 1.11.0 | Partial: [loopback suite](../tests/go/suite_test.go) (settlement, DLQ metadata, SQL routing); missing entities return raw AMQP errors | Unsupported: client requires HTTPS. |
+| Rust 1.100.1, `azure_messaging_servicebus` 0.22.0 (Git `da945e0`) | Partial: [AMQPS probe](../tests/rust/README.md) on 5671 covers body, properties, peek-lock, abandon/redelivery, complete and dead-letter inspection. Close the first connection before opening the DLQ receiver. | Unverified; uses the broker’s startup queue. |
 
 **Java 7.19.2 notes:** the broker preserves unsigned AMQP message-ID types on
 management responses, echoes settlement outcome types, and accepts both

@@ -2,7 +2,7 @@
 
 **Test** runs automatically on PRs and pushes to `main` across fresh `ubuntu-24.04` VMs: Release build (`-warnaserror`), solution tests, and installed-tool Python, JavaScript, Java, and Go SDK checks (ports `5672`/`5300`).
 
-**Integration** runs manually from Actions (pick a single lane, `all`, or `arm64`). Run the same lanes locally from the repository root via [`tests/integration.cs`](../../tests/integration.cs) (install Chromium's OS dependencies separately outside Actions):
+**Integration** runs manually from Actions (pick a single lane, `all`, or `arm64`). Run the lanes locally from the repository root using the commands below (install Chromium's OS dependencies separately outside Actions):
 
 | Lane | Command | Scope |
 | --- | --- | --- |
@@ -10,6 +10,7 @@
 | `oci` | `dotnet run --file tests/integration.cs -c Release -- oci` | Docker persistence, packaging, version coherence, and offline Explorer on/off checks. |
 | `aspire` | `dotnet run --file tests/integration.cs -c Release -- aspire` | Packed Aspire library, isolated AppHosts, readiness, tool, and SDK checks (no skips). |
 | `masstransit` | `dotnet run --file tests/integration.cs -c Release -- masstransit` | `MassTransit.Azure.ServiceBus.Core` 8.5.13 probe on ports `15671`/`15301` with local overrides and restart checks. |
+| `rust` | `bash tests/rust/run.sh` | [Rust SDK probe](../../tests/rust/README.md) over AMQPS on ports `5671`/`15302` using a temporary certificate. |
 
 All lanes use synthetic fixtures, ephemeral loopback ports, and per-run storage, clean up containers/volumes on failure, use no external credentials, upload no logs/traces/screenshots, and never publish artefacts.
 
