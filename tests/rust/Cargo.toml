@@ -1,0 +1,12 @@
+[package]
+name = "servicebus-lite-rust-probe"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+async-trait = "0.1"
+azure_core = { version = "1.1", default-features = false }
+# The Service Bus AMQP client is not yet published to crates.io.
+azure_messaging_servicebus = { git = "https://github.com/Azure/azure-sdk-for-rust.git", rev = "da945e06fc9716314091db83eb0c7d1695339b32" }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
