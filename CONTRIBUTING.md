@@ -1,0 +1,62 @@
+# Contributing to servicebus-lite
+
+For suspected vulnerabilities, follow the [private reporting instructions](SECURITY.md).
+For other changes, search existing issues first. Discuss substantial changes
+before implementation and check the [project scope](docs/scope.md) and
+[tested SDK scenarios](docs/compatibility.md).
+
+## Reproduce safely
+
+Use a disposable local instance with synthetic messages, entity names and
+credentials. Keep the default loopback bindings. AMQP accepts unchecked
+credentials by default, and HTTP administration is unauthenticated. Never
+point a reproduction at a live namespace. Share a minimal example you wrote
+for the report; leave out real configuration, logs, captures and databases.
+
+Follow the [clean-room policy](docs/architecture.md#clean-room-policy).
+Cite public specifications, documentation or open-source SDK code for protocol
+changes. Describe observed behavior in your own words. Exclude proprietary
+artifacts, decompiled code and private tracker links.
+
+## Test from the repository root
+
+Install a stable .NET 11 SDK compatible with [global.json](global.json).
+Run the solution tests, including .NET SDK conformance:
+
+```sh
+dotnet test -c Release
+```
+
+For a focused broker test run during development:
+
+```sh
+dotnet test tests/ServiceBusLite.Tests -c Release
+```
+
+The solution run covers neither browser tests nor other languages’ SDK suites.
+Check the [test workflow](.github/workflows/test.yml) for relevant additional
+checks. Add a regression test for a bug fix and update documentation for
+user-visible changes.
+
+## Sign commits and protect your email
+
+Copy your GitHub-provided noreply address from **Settings → Emails**.
+Configure a [commit signing key](https://docs.github.com/en/authentication/managing-commit-signature-verification/signing-commits)
+and register the public key with GitHub. In your clone, replace the placeholder
+below with your own address before committing:
+
+```sh
+git config --local user.email 'YOUR_GITHUB_NOREPLY_ADDRESS'
+git var GIT_AUTHOR_IDENT
+git var GIT_COMMITTER_IDENT
+git commit -S -m "Describe the change"
+git log -1 --show-signature --format=fuller
+```
+
+Check both identities and the signature on every commit before pushing.
+SSH signature verification locally requires a configured `gpg.ssh.allowedSignersFile`.
+Confirm that GitHub marks the commits **Verified**. Signing publishes commit
+metadata, so also check trailers for personal email addresses.
+
+Keep each pull request focused. Explain the behavior change, tests run,
+remaining limits and any impact on local safety defaults.
