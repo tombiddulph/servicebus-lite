@@ -48,8 +48,6 @@ internal static class TopicMetadataOptionsMapper
         if (properties.DefaultMessageTimeToLive is { } ttl && ttl <= TimeSpan.Zero ||
             properties.DuplicateDetectionHistoryTimeWindow is { } window && window <= TimeSpan.Zero)
             throw new FormatException("Topic durations must be positive.");
-        if (properties.RequiresDuplicateDetection == true)
-            throw new FormatException("Duplicate detection is not supported.");
 
         return new TopicMetadata(
             name,

@@ -128,8 +128,9 @@ public sealed partial class AmqpHost
                 if (request.ScheduledFor is not null && ScheduledEnqueueTime(message) <= DateTimeOffset.UtcNow)
                     throw new ManagementException(ManagementError.InvalidRequest, "Schedule must be in the future.");
                 var sequences = Commit(() => MessageQueue.EnqueueBatch(pending));
+                var sequence = sequences.Length > 0 && sequences[0] > 0 ? sequences[0] : (long?)null;
                 return new SendResult(message.Properties.MessageId,
-                    destination.Kind == EntityKind.Queue || request.ScheduledFor is not null ? sequences[0] : null);
+                    destination.Kind == EntityKind.Queue || request.ScheduledFor is not null ? sequence : null);
             });
             operation?.Succeed();
             return Task.FromResult(result);

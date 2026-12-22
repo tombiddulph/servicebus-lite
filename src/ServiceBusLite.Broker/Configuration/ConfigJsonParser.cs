@@ -83,7 +83,7 @@ public static class ConfigJsonParser
         var result = new QueueProperties(
             OptionalBoolean(properties, "DeadLetteringOnMessageExpiration", $"{path}.Properties"),
             OptionalDuration(properties, "DefaultMessageTimeToLive", $"{path}.Properties", mustBePositive: true),
-            OptionalDuration(properties, "DuplicateDetectionHistoryTimeWindow", $"{path}.Properties"),
+            OptionalDuration(properties, "DuplicateDetectionHistoryTimeWindow", $"{path}.Properties", mustBePositive: true),
             OptionalDuration(properties, "LockDuration", $"{path}.Properties", mustBePositive: true),
             OptionalInteger(properties, "MaxDeliveryCount", $"{path}.Properties"),
             OptionalBoolean(properties, "RequiresDuplicateDetection", $"{path}.Properties"),
@@ -92,7 +92,6 @@ public static class ConfigJsonParser
             OptionalString(properties, "ForwardTo", $"{path}.Properties"),
             OptionalStatus(properties, "Status", $"{path}.Properties", MessagingStatusParser.ParseQueue));
 
-        RejectEnabled(result.RequiresDuplicateDetection, $"{path}.Properties.RequiresDuplicateDetection");
         RejectEnabled(result.RequiresSession, $"{path}.Properties.RequiresSession");
         RejectForwarding(result.ForwardDeadLetteredMessagesTo, $"{path}.Properties.ForwardDeadLetteredMessagesTo");
         RejectForwarding(result.ForwardTo, $"{path}.Properties.ForwardTo");
@@ -109,10 +108,9 @@ public static class ConfigJsonParser
             "DefaultMessageTimeToLive", "DuplicateDetectionHistoryTimeWindow", "RequiresDuplicateDetection", "Status");
         var topicProperties = new TopicProperties(
             OptionalDuration(properties, "DefaultMessageTimeToLive", $"{path}.Properties", mustBePositive: true),
-            OptionalDuration(properties, "DuplicateDetectionHistoryTimeWindow", $"{path}.Properties"),
+            OptionalDuration(properties, "DuplicateDetectionHistoryTimeWindow", $"{path}.Properties", mustBePositive: true),
             OptionalBoolean(properties, "RequiresDuplicateDetection", $"{path}.Properties"),
             OptionalStatus(properties, "Status", $"{path}.Properties", MessagingStatusParser.ParseTopic));
-        RejectEnabled(topicProperties.RequiresDuplicateDetection, $"{path}.Properties.RequiresDuplicateDetection");
 
         var subscriptions = ReadArray(obj, "Subscriptions", path, (subscription, subscriptionPath) =>
             ParseSubscription(subscription, subscriptionPath, sqlOptions));

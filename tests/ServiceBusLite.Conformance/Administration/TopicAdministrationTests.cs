@@ -51,4 +51,28 @@ public sealed class TopicAdministrationTests
             () => admin.GetTopicAsync(topicName, timeout.Token));
         Assert.Equal(ServiceBusFailureReason.MessagingEntityNotFound, missing.Reason);
     }
+
+    [Fact]
+    public async Task Official_client_round_trips_topic_duplicate_detection_metadata()
+    {
+        await using var server = await QueueAdministrationServer.StartAsync();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var admin = new ServiceBusAdministrationClient(
+            $"Endpoint=sb://127.0.0.1:{server.Port};SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;",
+            new ServiceBusAdministrationClientOptions
+            {
+                Retry = { MaxRetries = 0, NetworkTimeout = TimeSpan.FromSeconds(10) }
+            });
+        var created = await admin.CreateTopicAsync(new CreateTopicOptions("duplicate-events")
+        {
+            RequiresDuplicateDetection = true,
+            DuplicateDetectionHistoryTimeWindow = TimeSpan.FromSeconds(30)
+        }, timeout.Token);
+        Assert.True(created.Value.RequiresDuplicateDetection);
+        Assert.Equal(TimeSpan.FromSeconds(30), created.Value.DuplicateDetectionHistoryTimeWindow);
+
+        var fetched = await admin.GetTopicAsync("duplicate-events", timeout.Token);
+        Assert.True(fetched.Value.RequiresDuplicateDetection);
+        Assert.Equal(TimeSpan.FromSeconds(30), fetched.Value.DuplicateDetectionHistoryTimeWindow);
+    }
 }

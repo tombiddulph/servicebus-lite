@@ -1,0 +1,37 @@
+namespace ServiceBusLite.Broker;
+
+/// <summary>Process-local duplicate history used by in-memory queues and standalone topics.</summary>
+internal sealed class DuplicateHistory
+{
+    private readonly Dictionary<string, DateTimeOffset> _entries = new(StringComparer.Ordinal);
+    private int _writes;
+
+    public bool TryAccept(string key, string messageId, DateTimeOffset now, DateTimeOffset expiresAt)
+    {
+        var composite = key + "\0" + messageId;
+        if (_entries.TryGetValue(composite, out var existing) && existing > now)
+            return false;
+
+        _entries[composite] = expiresAt;
+        if (_entries.Count > 1024 && (++_writes & 63) == 0)
+        {
+            foreach (var expired in _entries.Where(pair => pair.Value <= now).Select(pair => pair.Key).ToArray())
+                _entries.Remove(expired);
+        }
+        return true;
+    }
+
+    public void Clear() => _entries.Clear();
+}
+
+/// <summary>Settings and in-memory history shared by a batch of related sends.</summary>
+internal sealed record DuplicateDetectionContext(DuplicateHistory History, string Key, TimeSpan Window);
+
+/// <summary>One atomic duplicate-history probe evaluated inside a storage transaction.</summary>
+internal sealed record DuplicateProbe(string Key, string MessageId, DateTimeOffset Now, DateTimeOffset ExpiresAt);
+
+/// <summary>A message row gated by an earlier probe in the same batch.</summary>
+internal sealed record StoreBatchInsert(string Queue, PersistedMessage Message, int? ProbeIndex);
+
+/// <summary>Per-insert sequence numbers (zero when a probe rejected the row) and probe outcomes.</summary>
+internal sealed record StoreBatchResult(long[] Sequences, bool[] Accepted);

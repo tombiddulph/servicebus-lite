@@ -55,7 +55,9 @@ public sealed class Message
     // Transient inputs, never cloned into a queue entry or persisted.
     internal string? PublishTopic { get; init; }
     internal string? CopyRule { get; init; }
+    internal bool TopicCopy { get; init; }
     internal byte[]? DiagnosticBody { get; init; }
+    internal DuplicateDetectionContext? DuplicateDetection { get; init; }
 
     // Set by the dead-letter path so the DLQ can surface the reason.
     internal string? DeadLetterReason { get; set; }
@@ -119,6 +121,12 @@ public sealed class QueueOptions
 
     /// <summary>Move TTL-expired messages to the dead-letter queue instead of dropping them.</summary>
     public bool DeadLetterOnExpiration { get; init; }
+
+    /// <summary>Drop sends whose MessageId was accepted within the duplicate detection window.</summary>
+    public bool RequiresDuplicateDetection { get; init; }
+
+    /// <summary>How long accepted MessageIds are remembered when duplicate detection is enabled.</summary>
+    public TimeSpan DuplicateDetectionHistoryTimeWindow { get; init; } = TimeSpan.FromMinutes(10);
 }
 
 /// <summary>
@@ -157,6 +165,7 @@ public sealed partial class MessageQueue : IDisposable
     private MessageQueue? _deadLetterQueue;
     private bool _disposed;
     private readonly int[] _stateCounts = new int[4];
+    private readonly DuplicateHistory _duplicateHistory = new();
     // Removing an entry can leave an early deadline. At worst we scan once before the next event.
     private DateTimeOffset _nextDue = DateTimeOffset.MaxValue;
 
@@ -209,6 +218,8 @@ public sealed partial class MessageQueue : IDisposable
 
     public string Name { get; }
     internal Guid InstanceId { get; } = Guid.NewGuid();
+    internal TimeProvider Clock => _time;
+    internal DuplicateHistory DuplicateHistory => _duplicateHistory;
 
     /// <summary>Optional broker-lifetime history shared by related queues and their dead letters.</summary>
     public DiagnosticHistory? History { get; init; }
@@ -241,6 +252,8 @@ public sealed partial class MessageQueue : IDisposable
             throw new ArgumentOutOfRangeException(nameof(options), "Lock duration must be positive.");
         if (options.DefaultTimeToLive <= TimeSpan.Zero)
             throw new ArgumentOutOfRangeException(nameof(options), "Default TTL must be positive.");
+        if (options.DuplicateDetectionHistoryTimeWindow <= TimeSpan.Zero)
+            throw new ArgumentOutOfRangeException(nameof(options), "Duplicate detection window must be positive.");
         return options;
     }
 
@@ -286,7 +299,9 @@ public sealed partial class MessageQueue : IDisposable
             ThrowIfDisposed();
             var now = _time.GetUtcNow();
             var entry = NewEntry(message, now, null);
-            entry.SequenceNumber = AllocateSequence(entry);
+            if (!TryAllocateSequence(entry, message, now, out var sequence))
+                return 0;
+            entry.SequenceNumber = sequence;
             TrackAdd(entry);
             Record(entry, Published, body: message.DiagnosticBody);
             return entry.SequenceNumber;
@@ -300,9 +315,12 @@ public sealed partial class MessageQueue : IDisposable
         lock (_sync)
         {
             ThrowIfDisposed();
+            var now = _time.GetUtcNow();
             var entry = NewEntry(message, scheduledFor, scheduledFor);
             entry.State = MessageState.Scheduled;
-            entry.SequenceNumber = AllocateSequence(entry);
+            if (!TryAllocateSequence(entry, message, now, out var sequence))
+                return 0;
+            entry.SequenceNumber = sequence;
             TrackAdd(entry);
             Record(entry, Scheduled, body: message.DiagnosticBody);
             return entry.SequenceNumber;
@@ -331,8 +349,12 @@ public sealed partial class MessageQueue : IDisposable
         lock (first._sync)
         {
             var entries = new Entry?[batch.Count];
-            var persisted = first._store is null ? null : new List<(string, PersistedMessage)>(batch.Count);
+            var probes = new List<(DuplicateDetectionContext Context, DuplicateProbe Probe)>();
+            var markerProbes = new int?[batch.Count];
+            var itemProbes = new int?[batch.Count];
             var count = 0;
+            var inTopicGroup = false;
+            int? topicProbe = null;
             for (var index = 0; index < batch.Count; index++)
             {
                 var (queue, message, scheduledFor) = batch[index];
@@ -340,31 +362,118 @@ public sealed partial class MessageQueue : IDisposable
                     throw new InvalidOperationException("A durable batch must share one store.");
                 queue.ThrowIfDisposed();
                 if (message.PublishTopic is not null)
+                {
+                    inTopicGroup = true;
+                    topicProbe = null;
+                    if (consumed is null && message.DuplicateDetection is { } context &&
+                        message.MessageId is { } markerId)
+                    {
+                        topicProbe = probes.Count;
+                        markerProbes[index] = topicProbe;
+                        var markerNow = queue._time.GetUtcNow();
+                        probes.Add((context, new DuplicateProbe(context.Key, markerId, markerNow,
+                            AddDuration(markerNow, context.Window))));
+                    }
                     continue;
-                var entry = queue.NewEntry(message, scheduledFor ?? queue._time.GetUtcNow(), scheduledFor);
+                }
+
+                var now = queue._time.GetUtcNow();
+                var entry = queue.NewEntry(message, scheduledFor ?? now, scheduledFor);
                 entry.State = scheduledFor.HasValue ? MessageState.Scheduled : MessageState.Active;
                 entries[index] = entry;
-                persisted?.Add((queue._storageKey, ToPersisted(entry)));
                 count++;
+                if (consumed is not null)
+                    continue;
+                if (inTopicGroup && message.TopicCopy)
+                {
+                    itemProbes[index] = topicProbe;
+                    continue;
+                }
+                inTopicGroup = false;
+                topicProbe = null;
+
+                var itemContext = message.DuplicateDetection ?? (queue.Options.RequiresDuplicateDetection && !queue.IsDeadLetterQueue
+                    ? new DuplicateDetectionContext(queue._duplicateHistory, queue._storageKey,
+                        queue.Options.DuplicateDetectionHistoryTimeWindow)
+                    : null);
+                if (itemContext is not null && message.MessageId is { } messageId)
+                {
+                    var probeIndex = probes.Count;
+                    itemProbes[index] = probeIndex;
+                    probes.Add((itemContext, new DuplicateProbe(itemContext.Key, messageId, now,
+                        AddDuration(now, itemContext.Window))));
+                }
             }
 
-            var sequences = first._store is null || count == 0 && consumed is null
-                ? new long[count]
-                : first._store.InsertBatch(persisted!, consumed is null ? null : (first._storageKey, consumed.SequenceNumber));
-            if (consumed is not null)
-                first.TrackRemove(consumed.SequenceNumber);
-            var row = 0;
+            List<StoreBatchInsert>? persisted = null;
+            int?[]? insertRows = null;
+            if (first._store is not null)
+            {
+                persisted = new List<StoreBatchInsert>(count);
+                insertRows = new int?[batch.Count];
+                for (var index = 0; index < batch.Count; index++)
+                {
+                    if (entries[index] is not { } entry)
+                        continue;
+                    insertRows[index] = persisted.Count;
+                    persisted.Add(new StoreBatchInsert(batch[index].Queue._storageKey, ToPersisted(entry), itemProbes[index]));
+                }
+            }
+
+            StoreBatchResult? write = null;
+            if (first._store is not null && (persisted!.Count > 0 || probes.Count > 0 || consumed is not null))
+            {
+                write = first._store.InsertBatch(
+                    probes.Select(item => item.Probe).ToArray(),
+                    persisted!,
+                    consumed is null ? null : (first._storageKey, consumed.SequenceNumber));
+            }
+
+            var accepted = new bool[probes.Count];
+            if (probes.Count > 0)
+            {
+                if (write is not null)
+                {
+                    accepted = write.Accepted;
+                }
+                else
+                {
+                    for (var index = 0; index < probes.Count; index++)
+                    {
+                        var (context, probe) = probes[index];
+                        accepted[index] = context.History.TryAccept(context.Key, probe.MessageId, probe.Now, probe.ExpiresAt);
+                    }
+                }
+            }
+
+            var dropped = new bool[batch.Count];
             for (var index = 0; index < batch.Count; index++)
             {
+                if (markerProbes[index] is { } markerProbe && !accepted[markerProbe])
+                    dropped[index] = true;
                 if (entries[index] is not { } entry)
                     continue;
+                if (itemProbes[index] is { } probe && !accepted[probe])
+                {
+                    dropped[index] = true;
+                    continue;
+                }
                 var queue = batch[index].Queue;
-                if (first._store is null)
-                    sequences[row] = ++queue._sequence;
-                entry.SequenceNumber = sequences[row++];
+                var sequence = first._store is null
+                    ? ++queue._sequence
+                    : write!.Sequences[insertRows![index]!.Value];
+                entry.SequenceNumber = sequence;
                 queue.TrackAdd(entry);
-                queue._sequence = entry.SequenceNumber;
+                queue._sequence = Math.Max(queue._sequence, sequence);
             }
+
+            if (consumed is not null)
+                first.TrackRemove(consumed.SequenceNumber);
+            var sequences = new long[count];
+            var row = 0;
+            for (var index = 0; index < batch.Count; index++)
+                if (entries[index] is not null)
+                    sequences[row++] = dropped[index] ? 0 : entries[index]!.SequenceNumber;
 
             if (first.History is { } history)
             {
@@ -379,6 +488,8 @@ public sealed partial class MessageQueue : IDisposable
 
                 for (var index = 0; index < batch.Count; index++)
                 {
+                    if (dropped[index])
+                        continue;
                     var (queue, message, due) = batch[index];
                     if (message.PublishTopic is { } topic)
                     {
@@ -933,15 +1044,38 @@ public sealed partial class MessageQueue : IDisposable
     private static DateTimeOffset AddDuration(DateTimeOffset start, TimeSpan duration) =>
         duration >= DateTimeOffset.MaxValue - start ? DateTimeOffset.MaxValue : start.ToUniversalTime() + duration;
 
-    private long AllocateSequence(Entry entry)
+    private bool TryAllocateSequence(Entry entry, Message message, DateTimeOffset now, out long sequence)
     {
+        sequence = 0;
+        var context = DuplicateContext();
+        var messageId = message.MessageId;
+        var tracking = context is not null && messageId is not null;
         if (_store is null)
-            return ++_sequence;
+        {
+            if (tracking &&
+                !context!.History.TryAccept(context.Key, messageId!, now, AddDuration(now, context.Window)))
+                return false;
+            sequence = ++_sequence;
+            return true;
+        }
 
-        var sequence = _store.Insert(_storageKey, ToPersisted(entry));
+        var probe = tracking
+            ? new DuplicateProbe(context!.Key, messageId!, now, AddDuration(now, context.Window))
+            : null;
+        sequence = probe is null
+            ? _store.Insert(_storageKey, ToPersisted(entry))
+            : _store.Insert(_storageKey, ToPersisted(entry), probe);
+        if (sequence == 0)
+            return false;
         _sequence = Math.Max(_sequence, sequence);
-        return sequence;
+        return true;
     }
+
+    private DuplicateDetectionContext? DuplicateContext() =>
+        Options.RequiresDuplicateDetection && !IsDeadLetterQueue
+            ? new DuplicateDetectionContext(_duplicateHistory, _storageKey,
+                Options.DuplicateDetectionHistoryTimeWindow)
+            : null;
 
     /// <summary>Persists an in-place change before mutating the live entry, so a failed write leaves memory untouched.</summary>
     private void CommitUpdate(Entry entry, MessageState state, int deliveryCount, string? lockToken, DateTimeOffset? lockedUntil)
@@ -999,12 +1133,14 @@ public sealed partial class MessageQueue : IDisposable
             _sequence = 0;
             Array.Clear(_stateCounts);
             _nextDue = DateTimeOffset.MaxValue;
+            _duplicateHistory.Clear();
             if (_deadLetterQueue is not null)
             {
                 _deadLetterQueue._messages.Clear();
                 _deadLetterQueue._sequence = 0;
                 Array.Clear(_deadLetterQueue._stateCounts);
                 _deadLetterQueue._nextDue = DateTimeOffset.MaxValue;
+                _deadLetterQueue._duplicateHistory.Clear();
             }
         }
     }
@@ -1028,6 +1164,8 @@ public sealed partial class MessageQueue : IDisposable
             if (!commitDeletion())
                 return false;
             RecordRemovals();
+            _duplicateHistory.Clear();
+            _deadLetterQueue?._duplicateHistory.Clear();
             Dispose();
             return true;
         }

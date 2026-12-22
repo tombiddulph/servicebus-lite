@@ -89,6 +89,76 @@ public sealed class TopicEndpointTests
     }
 
     [Fact]
+    public void Standalone_topic_deduplicates_message_ids_before_fan_out()
+    {
+        var config = ConfigJsonParser.Parse("""
+            {"UserConfig":{"Namespaces":[{"Name":"ns","Topics":[{"Name":"events",
+              "Properties":{"RequiresDuplicateDetection":true,"DuplicateDetectionHistoryTimeWindow":"PT5M"},
+              "Subscriptions":[{"Name":"first"},{"Name":"second"}]}]}]}}
+            """).Topics[0];
+        var first = new MessageQueue("first");
+        var second = new MessageQueue("second");
+        var endpoint = new TopicEndpoint(config, new Dictionary<string, MessageQueue>
+        {
+            ["first"] = first,
+            ["second"] = second
+        });
+
+        foreach (var id in new[] { "dup", "dup", "other" })
+        {
+            var message = new AmqpMessage
+            {
+                BodySection = new Data { Binary = "x"u8.ToArray() },
+                Properties = new Properties()
+            };
+            message.Properties.SetMessageId(id);
+            endpoint.ProcessMessage(message);
+        }
+
+        Assert.Equal(["dup", "other"], first.Peek().Select(message => message.MessageId));
+        Assert.Equal(["dup", "other"], second.Peek().Select(message => message.MessageId));
+    }
+
+    [Fact]
+    public void Standalone_topic_failed_routing_does_not_record_message_id()
+    {
+        var config = ConfigJsonParser.Parse("""
+            {"UserConfig":{"Namespaces":[{"Name":"ns","Topics":[{"Name":"events",
+              "Properties":{"RequiresDuplicateDetection":true,"DuplicateDetectionHistoryTimeWindow":"PT5M"},
+              "Subscriptions":[{"Name":"all"}]}]}]}}
+            """).Topics[0];
+        var subscription = new MessageQueue("all");
+        var endpoint = new TopicEndpoint(config, new Dictionary<string, MessageQueue>
+        {
+            ["all"] = subscription
+        });
+
+        var failed = new AmqpMessage
+        {
+            BodySection = new Data { Binary = "failed"u8.ToArray() },
+            Properties = new Properties(),
+            ApplicationProperties = new ApplicationProperties()
+        };
+        failed.Properties.SetMessageId("retry-id");
+        failed.ApplicationProperties.Map[new Symbol("not-a-string-key")] = "value";
+        Assert.Throws<InvalidCastException>(() => endpoint.ProcessMessage(failed));
+
+        var valid = new AmqpMessage
+        {
+            BodySection = new Data { Binary = "accepted"u8.ToArray() },
+            Properties = new Properties()
+        };
+        valid.Properties.SetMessageId("retry-id");
+        endpoint.ProcessMessage(valid);
+
+        var message = Assert.Single(subscription.Peek());
+        Assert.Equal("retry-id", message.MessageId);
+        using var decoded = AmqpMessage.Decode(new ByteBuffer(
+            message.Payload, 0, message.Payload.Length, message.Payload.Length));
+        Assert.Equal("accepted"u8.ToArray(), Assert.IsType<Data>(decoded.BodySection).Binary);
+    }
+
+    [Fact]
     public void Rejects_unknown_filter_configuration_before_endpoint_creation()
     {
         var topic = new TopicConfiguration(

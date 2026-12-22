@@ -13,6 +13,7 @@ Target: match the **documented feature surface of the official Azure Service Bus
 | Rules | Correlation filters | Match system and application properties |
 | Rules | SQL filter and action expressions | Supported subset documented in code; unsupported syntax returns a clear error |
 | Message features | TTL, dead-letter on expiration, max delivery count, scheduled messages + cancel | |
+| Message features | [Duplicate detection](duplicate-detection.md) | Optional per-queue and per-topic MessageId windows |
 | Admin | Config file (`Config.json` compatible shape) | Entities declared at startup; no practical entity-count cap |
 | Admin | Official administration client over HTTP (default port 5300) | Create/get/update/delete queues, topics, subscriptions and rules; list entities |
 | Packaging | Docker image | Publish local ports on loopback |
@@ -25,7 +26,6 @@ Target: match the **documented feature surface of the official Azure Service Bus
 - [Local management UI, diagnostics and Aspire hosting](management-ui.md) for a single development namespace
 - Sessions (ordered, stateful message processing)
 - Transactions
-- Duplicate detection
 - Auto-forwarding / forwarding rules
 - Advanced prefetch tuning
 - TLS and real SAS token validation

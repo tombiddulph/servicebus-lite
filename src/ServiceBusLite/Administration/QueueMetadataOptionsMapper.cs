@@ -35,9 +35,13 @@ internal static class QueueMetadataOptionsMapper
             LockDuration = Duration(root, "LockDuration") ?? defaults.LockDuration,
             MaxDeliveryCount = Integer(root, "MaxDeliveryCount") ?? defaults.MaxDeliveryCount,
             DeadLetterOnExpiration = Boolean(root, "DeadLetteringOnMessageExpiration") ?? defaults.DeadLetterOnExpiration,
+            RequiresDuplicateDetection = Boolean(root, "RequiresDuplicateDetection") ?? defaults.RequiresDuplicateDetection,
+            DuplicateDetectionHistoryTimeWindow = Duration(root, "DuplicateDetectionHistoryTimeWindow") ??
+                defaults.DuplicateDetectionHistoryTimeWindow,
             Status = Status(root)
         };
-        if (options.LockDuration <= TimeSpan.Zero || options.DefaultTimeToLive <= TimeSpan.Zero || options.MaxDeliveryCount <= 0)
+        if (options.LockDuration <= TimeSpan.Zero || options.DefaultTimeToLive <= TimeSpan.Zero ||
+            options.MaxDeliveryCount <= 0 || options.DuplicateDetectionHistoryTimeWindow <= TimeSpan.Zero)
             throw new FormatException("Queue durations and maximum delivery count must be positive.");
         return options;
     }

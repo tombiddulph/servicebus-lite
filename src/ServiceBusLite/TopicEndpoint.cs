@@ -17,6 +17,10 @@ public sealed class TopicEndpoint : IMessageProcessor
     private readonly MessageQueue? _scheduled;
     private readonly object _sync;
     private readonly string _name;
+    private readonly DuplicateHistory _duplicateHistory = new();
+    private readonly TimeProvider _fallbackClock;
+    private bool _requiresDuplicateDetection;
+    private TimeSpan _duplicateWindow;
     private bool _deleted;
 
     public int Credit => 100;
@@ -40,8 +44,25 @@ public sealed class TopicEndpoint : IMessageProcessor
         _name = config.Name;
         _scheduled = scheduled;
         _sync = sync;
+        _name = config.Name;
+        _fallbackClock = subscriptions.Values.FirstOrDefault()?.Clock ?? TimeProvider.System;
+        (_requiresDuplicateDetection, _duplicateWindow) = DuplicateSettings(config);
         _subscriptions = BuildSubscriptions(config, subscriptions, sqlOptions);
     }
+
+    private static (bool Required, TimeSpan Window) DuplicateSettings(TopicConfiguration config)
+    {
+        var window = config.Properties.DuplicateDetectionHistoryTimeWindow ?? TimeSpan.FromMinutes(10);
+        if (window <= TimeSpan.Zero)
+            throw new ArgumentOutOfRangeException(nameof(config), "Duplicate detection window must be positive.");
+        return (config.Properties.RequiresDuplicateDetection == true, window);
+    }
+
+    private DuplicateDetectionContext? DuplicateContext() =>
+        _requiresDuplicateDetection
+            ? new DuplicateDetectionContext(_scheduled?.DuplicateHistory ?? _duplicateHistory,
+                (_scheduled?.Name ?? _name).ToUpperInvariant(), _duplicateWindow)
+            : null;
 
     internal void UpdateConfiguration(
         TopicConfiguration config,
@@ -50,11 +71,13 @@ public sealed class TopicEndpoint : IMessageProcessor
         SqlOptions sqlOptions)
     {
         var routes = BuildSubscriptions(config, subscriptions, sqlOptions);
+        var duplicate = DuplicateSettings(config);
         lock (_sync)
         {
             // Keep the old routes and queues usable if the metadata transaction fails.
             commit();
             _subscriptions = routes;
+            (_requiresDuplicateDetection, _duplicateWindow) = duplicate;
         }
     }
 
@@ -64,6 +87,44 @@ public sealed class TopicEndpoint : IMessageProcessor
         {
             _deleted = true;
             _subscriptions = [];
+            _duplicateHistory.Clear();
+            _scheduled?.DuplicateHistory.Clear();
+        }
+    }
+
+    private sealed record PendingDuplicate(int Start, int Count, DuplicateDetectionContext Context,
+        string MessageId, DateTimeOffset Now);
+
+    private void PrepareStandalone(AmqpMessage message,
+        List<(MessageQueue Queue, BrokerMessage Message, DateTimeOffset? ScheduledFor)> prepared,
+        List<PendingDuplicate>? duplicates)
+    {
+        var start = prepared.Count;
+        PrepareSend(message, prepared);
+        if (duplicates is null || DuplicateContext() is not { } context)
+            return;
+        var messageId = StringIdentifier(message.Properties?.GetMessageId());
+        if (messageId is not null)
+            duplicates.Add(new(start, prepared.Count - start, context, messageId, _fallbackClock.GetUtcNow()));
+    }
+
+    private static void ApplyStandaloneDuplicates(
+        List<(MessageQueue Queue, BrokerMessage Message, DateTimeOffset? ScheduledFor)> prepared,
+        IReadOnlyList<PendingDuplicate> duplicates)
+    {
+        var removed = 0;
+        foreach (var duplicate in duplicates)
+        {
+            var expiresAt = duplicate.Context.Window >= DateTimeOffset.MaxValue - duplicate.Now
+                ? DateTimeOffset.MaxValue
+                : duplicate.Now + duplicate.Context.Window;
+            if (duplicate.Context.History.TryAccept(duplicate.Context.Key, duplicate.MessageId,
+                    duplicate.Now, expiresAt))
+                continue;
+            if (duplicate.Count == 0)
+                continue;
+            prepared.RemoveRange(duplicate.Start - removed, duplicate.Count);
+            removed += duplicate.Count;
         }
     }
 
@@ -105,8 +166,11 @@ public sealed class TopicEndpoint : IMessageProcessor
                 var messages = BatchDecoder.Decode(messageContext.Message);
                 operation?.StartTrace(batch: messages);
                 var prepared = new List<(MessageQueue Queue, BrokerMessage Message, DateTimeOffset? ScheduledFor)>();
+                var duplicates = _scheduled is null ? new List<PendingDuplicate>() : null;
                 foreach (var message in messages)
-                    PrepareSend(message, prepared);
+                    PrepareStandalone(message, prepared, duplicates);
+                if (duplicates is not null)
+                    ApplyStandaloneDuplicates(prepared, duplicates);
                 MessageQueue.EnqueueBatch(prepared);
             }
             catch (AmqpException ex) when (ex.Error.Condition == AmqpHost.SizeExceeded ||
@@ -147,7 +211,10 @@ public sealed class TopicEndpoint : IMessageProcessor
                 throw new AmqpException(ErrorCode.NotFound, "Topic has been deleted.");
 
             var prepared = new List<(MessageQueue Queue, BrokerMessage Message, DateTimeOffset? ScheduledFor)>();
-            PrepareSend(message, prepared);
+            var duplicates = _scheduled is null ? new List<PendingDuplicate>() : null;
+            PrepareStandalone(message, prepared, duplicates);
+            if (duplicates is not null)
+                ApplyStandaloneDuplicates(prepared, duplicates);
             MessageQueue.EnqueueBatch(prepared);
         }
     }
@@ -159,10 +226,13 @@ public sealed class TopicEndpoint : IMessageProcessor
             throw new AmqpException(AmqpHost.DisabledError());
         var encoded = AmqpHost.EncodeSend(message);
         var capture = _scheduled?.History is { CaptureBodies: true };
+        var duplicate = DuplicateContext();
+        var messageId = StringIdentifier(message.Properties?.GetMessageId());
         if (_scheduled is not null && AmqpHost.ScheduledEnqueueTime(message) is { } due)
         {
             ReadProperties(message);
-            prepared.Add((_scheduled, AmqpHost.StoredEnvelope(message, encoded, captureBody: capture), due));
+            prepared.Add((_scheduled, AmqpHost.StoredEnvelope(message, encoded, captureBody: capture,
+                duplicateDetection: duplicate), due));
             return;
         }
         var body = capture ? ManagementEnvelope.CapturedBody(message) : null;
@@ -172,8 +242,9 @@ public sealed class TopicEndpoint : IMessageProcessor
             {
                 PublishTopic = topic,
                 DiagnosticBody = body,
-                MessageId = StringIdentifier(message.Properties?.GetMessageId()),
-                CorrelationId = StringIdentifier(message.Properties?.GetCorrelationId())
+                MessageId = messageId,
+                CorrelationId = StringIdentifier(message.Properties?.GetCorrelationId()),
+                DuplicateDetection = duplicate
             }, null));
         PrepareRoutes(message, encoded, prepared, body);
     }
@@ -203,6 +274,7 @@ public sealed class TopicEndpoint : IMessageProcessor
                 {
                     Payload = Encode(copy),
                     CopyRule = rules[index],
+                    TopicCopy = true,
                     DiagnosticBody = body,
                     MessageId = StringProperty(routed.SystemProperties, "MessageId"),
                     ContentType = StringProperty(routed.SystemProperties, "ContentType"),

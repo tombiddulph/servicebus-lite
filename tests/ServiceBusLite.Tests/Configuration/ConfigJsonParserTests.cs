@@ -118,9 +118,28 @@ public sealed class ConfigJsonParserTests
         Assert.Empty(result.Topics);
     }
 
+    [Fact]
+    public void ParsesEnabledDuplicateDetectionForQueuesAndTopics()
+    {
+        var queued = ConfigJsonParser.Parse("""
+            {"UserConfig":{"Namespaces":[{"Name":"local","Queues":[
+              {"Name":"q","Properties":{"RequiresDuplicateDetection":true,"DuplicateDetectionHistoryTimeWindow":"PT20S"}}
+            ]}]}}
+            """).Queues.Single().Properties;
+        Assert.True(queued.RequiresDuplicateDetection);
+        Assert.Equal(TimeSpan.FromSeconds(20), queued.DuplicateDetectionHistoryTimeWindow);
+
+        var topic = ConfigJsonParser.Parse("""
+            {"UserConfig":{"Namespaces":[{"Name":"local","Topics":[
+              {"Name":"t","Properties":{"RequiresDuplicateDetection":true,"DuplicateDetectionHistoryTimeWindow":"PT30S"}}
+            ]}]}}
+            """).Topics.Single().Properties;
+        Assert.True(topic.RequiresDuplicateDetection);
+        Assert.Equal(TimeSpan.FromSeconds(30), topic.DuplicateDetectionHistoryTimeWindow);
+    }
+
     [Theory]
     [InlineData("\"RequiresSession\":true", "RequiresSession")]
-    [InlineData("\"RequiresDuplicateDetection\":true", "RequiresDuplicateDetection")]
     [InlineData("\"ForwardTo\":\"other\"", "ForwardTo")]
     public void RejectsUnsupportedEnabledQueueFeatures(string property, string errorPath)
     {
@@ -146,6 +165,8 @@ public sealed class ConfigJsonParserTests
     [InlineData("""{"UserConfig":{"Namespaces":[{"Name":"ns","Queues":[{"Name":"q","Properties":{"DefaultMessageTimeToLive":"PT0S"}}]}]}}""", "DefaultMessageTimeToLive")]
     [InlineData("""{"UserConfig":{"Namespaces":[{"Name":"ns","Queues":[{"Name":"q","Properties":{"LockDuration":"PT0S"}}]}]}}""", "LockDuration")]
     [InlineData("""{"UserConfig":{"Namespaces":[{"Name":"ns","Topics":[{"Name":"t","Properties":{"DefaultMessageTimeToLive":"PT0S"}}]}]}}""", "DefaultMessageTimeToLive")]
+    [InlineData("""{"UserConfig":{"Namespaces":[{"Name":"ns","Queues":[{"Name":"q","Properties":{"DuplicateDetectionHistoryTimeWindow":"PT0S"}}]}]}}""", "DuplicateDetectionHistoryTimeWindow")]
+    [InlineData("""{"UserConfig":{"Namespaces":[{"Name":"ns","Topics":[{"Name":"t","Properties":{"DuplicateDetectionHistoryTimeWindow":"PT0S"}}]}]}}""", "DuplicateDetectionHistoryTimeWindow")]
     [InlineData("""{"UserConfig":{"Namespaces":[{"Name":"ns","Topics":[{"Name":"t","Subscriptions":[{"Name":"s","Properties":{"DefaultMessageTimeToLive":"PT0S"}}]}]}]}}""", "DefaultMessageTimeToLive")]
     [InlineData("""{"UserConfig":{"Namespaces":[{"Name":"ns","Topics":[{"Name":"t","Subscriptions":[{"Name":"s","Properties":{"LockDuration":"PT0S"}}]}]}]}}""", "LockDuration")]
     public void RejectsZeroTtlAndLockDurations(string json, string durationName)

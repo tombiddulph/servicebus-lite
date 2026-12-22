@@ -100,7 +100,7 @@ public sealed partial class AmqpHost : IDisposable
             subscriptions.Add(sub.Name, queue);
         }
 
-        var scheduled = CreateQueue($"{topic.Name}/$scheduled", new() { Status = topic.Properties.Status }, topicName: topic.Name);
+        var scheduled = CreateQueue($"{topic.Name}/$scheduled", GetTopicScheduledOptions(topic), topicName: topic.Name);
         var publisher = new TopicEndpoint(topic, subscriptions, _queueSync, scheduled, _sqlOptions);
         var runtime = new TopicRuntime(topic, publisher, subscriptions, scheduled, configurationOwned);
         var address = "/" + topic.Name.ToUpperInvariant();
@@ -157,7 +157,7 @@ public sealed partial class AmqpHost : IDisposable
             throw;
         }
 
-        existing.Scheduled.UpdateOptions(new() { Status = topic.Configuration.Properties.Status });
+        existing.Scheduled.UpdateOptions(GetTopicScheduledOptions(topic.Configuration));
         foreach (var subscription in topic.Configuration.Subscriptions)
             if (existing.Subscriptions.TryGetValue(subscription.Name, out var queue))
                 _queues[queue.Name].UpdateOptions(GetSubscriptionQueueOptions(topic.Configuration, subscription));
@@ -165,6 +165,13 @@ public sealed partial class AmqpHost : IDisposable
             DeleteSubscriptionQueue(removed.Value.Name);
         _topics[topic.Name] = existing with { Configuration = topic.Configuration, Subscriptions = subscriptions };
     }
+
+    private static Broker.QueueOptions GetTopicScheduledOptions(Broker.Configuration.TopicConfiguration topic) => new()
+    {
+        Status = topic.Properties.Status,
+        RequiresDuplicateDetection = topic.Properties.RequiresDuplicateDetection == true,
+        DuplicateDetectionHistoryTimeWindow = topic.Properties.DuplicateDetectionHistoryTimeWindow ?? TimeSpan.FromMinutes(10)
+    };
 
     private static Broker.QueueOptions GetSubscriptionQueueOptions(
         Broker.Configuration.TopicConfiguration topic,
@@ -442,7 +449,7 @@ public sealed partial class AmqpHost : IDisposable
         };
 
     internal static Broker.Message StoredEnvelope(Message message, byte[] payload, TimeSpan? ttl = null,
-        bool captureBody = false) => new()
+        bool captureBody = false, Broker.DuplicateDetectionContext? duplicateDetection = null) => new()
         {
             Payload = payload,
             DiagnosticBody = captureBody ? ManagementEnvelope.CapturedBody(message) : null,
@@ -450,7 +457,8 @@ public sealed partial class AmqpHost : IDisposable
             MessageId = TopicEndpoint.StringIdentifier(message.Properties?.GetMessageId()),
             CorrelationId = TopicEndpoint.StringIdentifier(message.Properties?.GetCorrelationId()),
             Subject = message.Properties?.Subject,
-            ContentType = message.Properties?.ContentType?.ToString()
+            ContentType = message.Properties?.ContentType?.ToString(),
+            DuplicateDetection = duplicateDetection
         };
 
     internal const int MaxMessageSize = 256 * 1024;

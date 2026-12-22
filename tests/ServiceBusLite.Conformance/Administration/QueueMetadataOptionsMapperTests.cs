@@ -31,6 +31,8 @@ public sealed class QueueMetadataOptionsMapperTests
               <LockDuration>PT45S</LockDuration>
               <MaxDeliveryCount>3</MaxDeliveryCount>
               <DeadLetteringOnMessageExpiration>true</DeadLetteringOnMessageExpiration>
+              <RequiresDuplicateDetection>true</RequiresDuplicateDetection>
+              <DuplicateDetectionHistoryTimeWindow>PT30S</DuplicateDetectionHistoryTimeWindow>
             </QueueDescription>
             """);
 
@@ -38,6 +40,21 @@ public sealed class QueueMetadataOptionsMapperTests
         Assert.Equal(TimeSpan.FromSeconds(45), options.LockDuration);
         Assert.Equal(3, options.MaxDeliveryCount);
         Assert.True(options.DeadLetterOnExpiration);
+        Assert.True(options.RequiresDuplicateDetection);
+        Assert.Equal(TimeSpan.FromSeconds(30), options.DuplicateDetectionHistoryTimeWindow);
+    }
+
+    [Fact]
+    public void Enabled_duplicate_detection_without_a_window_uses_the_default()
+    {
+        var options = QueueMetadataOptionsMapper.Parse($"""
+            <QueueDescription xmlns="{ServiceBusNamespace}">
+              <RequiresDuplicateDetection>true</RequiresDuplicateDetection>
+            </QueueDescription>
+            """);
+
+        Assert.True(options.RequiresDuplicateDetection);
+        Assert.Equal(TimeSpan.FromMinutes(10), options.DuplicateDetectionHistoryTimeWindow);
     }
 
     [Fact]

@@ -64,6 +64,16 @@ internal sealed class SqliteQueueStore : IDisposable
 
         CREATE INDEX IF NOT EXISTS ix_queue_messages_state
             ON queue_messages (queue_name, state);
+
+        CREATE TABLE IF NOT EXISTS duplicate_history (
+            entity_name TEXT NOT NULL,
+            message_id TEXT NOT NULL,
+            expires_at INTEGER NOT NULL,
+            PRIMARY KEY (entity_name, message_id)
+        ) WITHOUT ROWID;
+
+        CREATE INDEX IF NOT EXISTS ix_duplicate_history_expires
+            ON duplicate_history (expires_at);
         """;
 
     private readonly object _gate = new();
@@ -103,12 +113,14 @@ internal sealed class SqliteQueueStore : IDisposable
         command.ExecuteNonQuery();
     }
 
-    /// <summary>Inserts a new row, allocating the next sequence number, and returns it.</summary>
-    public long Insert(string queueName, PersistedMessage message)
+    /// <summary>Inserts a new row, allocating the next sequence number. Returns zero when a duplicate probe rejects it.</summary>
+    public long Insert(string queueName, PersistedMessage message, DuplicateProbe? duplicate = null)
     {
         lock (_gate)
         {
             using var transaction = _connection.BeginTransaction();
+            if (duplicate is not null && !AcceptProbe(duplicate, transaction))
+                return 0;
             var sequence = AllocateSequence(queueName, transaction);
             InsertRow(transaction, queueName, sequence, message);
             transaction.Commit();
@@ -231,7 +243,7 @@ internal sealed class SqliteQueueStore : IDisposable
         }
     }
 
-    public long[] InsertBatch(IReadOnlyList<(string Queue, PersistedMessage Message)> messages,
+    public StoreBatchResult InsertBatch(IReadOnlyList<DuplicateProbe> probes, IReadOnlyList<StoreBatchInsert> messages,
         (string Queue, long Sequence)? consumed = null)
     {
         lock (_gate)
@@ -247,16 +259,61 @@ internal sealed class SqliteQueueStore : IDisposable
                 if (delete.ExecuteNonQuery() != 1)
                     throw new InvalidOperationException("The scheduled message is no longer stored.");
             }
+            var accepted = new bool[probes.Count];
+            for (var index = 0; index < probes.Count; index++)
+                accepted[index] = AcceptProbe(probes[index], transaction);
+
             var sequences = new long[messages.Count];
             for (var index = 0; index < messages.Count; index++)
             {
-                var (queue, message) = messages[index];
-                sequences[index] = AllocateSequence(queue, transaction);
-                InsertRow(transaction, queue, sequences[index], message);
+                var item = messages[index];
+                if (item.ProbeIndex is { } probe && !accepted[probe])
+                    continue;
+                sequences[index] = AllocateSequence(item.Queue, transaction);
+                InsertRow(transaction, item.Queue, sequences[index], item.Message);
             }
             transaction.Commit();
-            return sequences;
+            return new StoreBatchResult(sequences, accepted);
         }
+    }
+
+    private bool AcceptProbe(DuplicateProbe probe, SqliteTransaction transaction)
+    {
+        using (var find = _connection.CreateCommand())
+        {
+            find.Transaction = transaction;
+            find.CommandText = """
+                SELECT expires_at FROM duplicate_history
+                WHERE entity_name = $key AND message_id = $message_id;
+                """;
+            find.Parameters.AddWithValue("$key", probe.Key);
+            find.Parameters.AddWithValue("$message_id", probe.MessageId);
+            var existing = find.ExecuteScalar();
+            if (existing is long expiresAt && expiresAt > probe.Now.UtcTicks)
+                return false;
+        }
+
+        using (var prune = _connection.CreateCommand())
+        {
+            prune.Transaction = transaction;
+            prune.CommandText = "DELETE FROM duplicate_history WHERE expires_at <= $now;";
+            prune.Parameters.AddWithValue("$now", probe.Now.UtcTicks);
+            prune.ExecuteNonQuery();
+        }
+        using (var record = _connection.CreateCommand())
+        {
+            record.Transaction = transaction;
+            record.CommandText = """
+                INSERT INTO duplicate_history (entity_name, message_id, expires_at)
+                VALUES ($key, $message_id, $expires_at)
+                ON CONFLICT(entity_name, message_id) DO UPDATE SET expires_at = excluded.expires_at;
+                """;
+            record.Parameters.AddWithValue("$key", probe.Key);
+            record.Parameters.AddWithValue("$message_id", probe.MessageId);
+            record.Parameters.AddWithValue("$expires_at", probe.ExpiresAt.UtcTicks);
+            record.ExecuteNonQuery();
+        }
+        return true;
     }
 
     internal static void DeleteAll(SqliteTransaction transaction, string queueName, string deadLetterQueue)
@@ -266,6 +323,7 @@ internal sealed class SqliteQueueStore : IDisposable
         command.CommandText = """
             DELETE FROM queue_messages WHERE queue_name IN ($queue, $dead_letters);
             DELETE FROM queue_sequences WHERE queue_name IN ($queue, $dead_letters);
+            DELETE FROM duplicate_history WHERE entity_name IN ($queue, $dead_letters);
             """;
         command.Parameters.AddWithValue("$queue", queueName);
         command.Parameters.AddWithValue("$dead_letters", deadLetterQueue);
