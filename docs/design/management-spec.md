@@ -5,8 +5,8 @@ Contributor design reference for the local Explorer UI ([management-ui.md](../ma
 ## Architecture and hosting
 
 - **Clean-room UI:** Uses the Azure portal Service Bus Explorer as a functional reference for message workflows alongside entity/rule administration, implemented with original markup and styling under the [clean-room policy](architecture.md#clean-room-policy).
-- **Blazor hosting:** Runs as [.NET 11 Blazor Interactive Server with native HTML controls](adr-blazor-hosting.md) inside the existing Kestrel administration host. All scripts and styles ship offline in the publish output, .NET tool package, and container image (no CDN).
-- **Route isolation and opt-in:** Mounted under the reserved `/$explorer` prefix so assets, UI routes, the Blazor hub, and `/api/v1` stay separate from `/health`, SDK Atom XML routes, and any queue named `explorer`. Enabled by default on loopback (`SERVICEBUSLITE_UI_ENABLED=false` disables the branch); disabled by default on wildcard binds including [Docker](../docker.md) (`SERVICEBUSLITE_UI_ENABLED=true` opts in).
+- **Blazor hosting:** A [separate managed host](adr-native-aot.md) runs .NET 11 Blazor Interactive Server with native HTML controls. Its publish output includes all scripts and styles for offline use.
+- **Route isolation and opt-in:** Explorer serves assets, the Blazor hub and `/api/v1` under `/$explorer` on its own loopback port. The broker owns Atom administration and opens the local channel only when `SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED=true`.
 - **Trust boundary:** Follow [browser-safety.md](../browser-safety.md) for loopback host validation, exact origin checks, JSON antiforgery proof, disabled CORS, CSP/no-store headers, inert content rendering, and redaction of bodies and lock tokens from URLs, logs, telemetry, and browser storage.
 - **Configuration ownership:** Topics, subscriptions, and rules declared in `Config.json` are read-only for administration while still allowing messaging. Seeded queues remain editable; deleting a startup-configured queue can recreate it empty on restart. The broker never writes back to `Config.json`.
 

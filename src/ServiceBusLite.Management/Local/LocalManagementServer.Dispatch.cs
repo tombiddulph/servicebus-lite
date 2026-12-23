@@ -80,8 +80,9 @@ public sealed partial class LocalManagementServer
     {
         var key = LocalPayload.DecodeRequired(payload, LocalManagementJsonContext.Default.MessageKey);
         LocalValidation.Validate(key);
-        return LocalPayload.Encode(await _reader.GetMessageAsync(key, cancellationToken).ConfigureAwait(false),
-            LocalManagementJsonContext.Default.MessageDetail);
+        var detail = await _reader.GetMessageAsync(key, cancellationToken).ConfigureAwait(false);
+        return LocalPayload.Encode(new LocalMessageDetail(detail, detail.PublicationId),
+            LocalManagementJsonContext.Default.LocalMessageDetail);
     }
 
     private async Task<JsonElement?> SearchMessagesAsync(JsonElement? payload, CancellationToken cancellationToken)

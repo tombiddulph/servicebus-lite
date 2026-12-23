@@ -406,11 +406,24 @@ internal sealed partial class NativeManagementEndpoint : NativeEndpointHook, IDi
     // Callers hold _gate so per-connection ordering and link membership are stable.
     private static void Pump(ConnectionState state)
     {
-        if (state.Pending.Count == 0)
+        // A pre-settled reply may synchronously re-enter OnCredit.
+        if (state.Pending.Count == 0 || state.Pumping)
         {
             return;
         }
+        state.Pumping = true;
+        try
+        {
+            SendPending(state);
+        }
+        finally
+        {
+            state.Pumping = false;
+        }
+    }
 
+    private static void SendPending(ConnectionState state)
+    {
         HashSet<long>? blocked = null;
         LinkedListNode<PendingResponse>? node = state.Pending.First;
         while (node is not null)
@@ -423,7 +436,7 @@ internal sealed partial class NativeManagementEndpoint : NativeEndpointHook, IDi
             {
                 if (TrySendResponse(responseLink.Handle, pending.Payload))
                 {
-                    state.Pending.Remove(node);
+                    node.List?.Remove(node);
                 }
                 else
                 {
@@ -590,6 +603,7 @@ internal sealed partial class NativeManagementEndpoint : NativeEndpointHook, IDi
         public Dictionary<long, LinkRegistration> RequestLinks { get; } = [];
         public List<LinkRegistration> ResponseLinks { get; } = [];
         public LinkedList<PendingResponse> Pending { get; } = new();
+        public bool Pumping { get; set; }
         public int Executing { get; set; }
     }
 }

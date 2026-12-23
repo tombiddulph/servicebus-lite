@@ -1,5 +1,9 @@
 # ADR: Explorer hosting and controls
 
+**Historical decision:** [Native AOT broker and separate Explorer](adr-native-aot.md)
+supersedes the shared listener and packaging described below. The choice of
+Interactive Server and native controls still applies.
+
 ## Decision
 
 Host Service Bus Explorer using **.NET 11 Interactive Server** on the existing Kestrel administration listener, packaged as a Razor Class Library (`ServiceBusLite.Explorer`) with **native HTML and Blazor controls**.

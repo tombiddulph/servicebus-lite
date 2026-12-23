@@ -346,14 +346,23 @@ internal sealed class NativeCbsEndpoint : NativeEndpointHook, IDisposable
     // Callers hold _gate so per-connection ordering and link membership are stable.
     private static void Pump(ConnectionState state)
     {
-        while (state.Pending.Count > 0)
+        // Settled sends can report completion inline, re-entering OnCredit
+        // before TrySendResponse returns. Only the outer pump owns the head.
+        if (state.Pumping)
         {
-            if (!TrySendResponse(state, state.Pending.Peek()))
+            return;
+        }
+        state.Pumping = true;
+        try
+        {
+            while (state.Pending.TryPeek(out var payload) && TrySendResponse(state, payload))
             {
-                return;
+                state.Pending.TryDequeue(out _);
             }
-
-            state.Pending.Dequeue();
+        }
+        finally
+        {
+            state.Pumping = false;
         }
     }
 
@@ -464,5 +473,6 @@ internal sealed class NativeCbsEndpoint : NativeEndpointHook, IDisposable
         public Dictionary<long, NativeLinkHandle> RequestLinks { get; } = [];
         public List<NativeLinkHandle> ResponseLinks { get; } = [];
         public Queue<byte[]> Pending { get; } = new();
+        public bool Pumping { get; set; }
     }
 }

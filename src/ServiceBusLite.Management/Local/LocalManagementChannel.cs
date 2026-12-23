@@ -108,10 +108,38 @@ public sealed record LocalManagementClientOptions
 
 internal sealed record LocalEndpointDescriptor(int ProtocolVersion, Guid ServerId, string Capability);
 
+// Publication identity is private to the Explorer, never part of the HTTP DTO.
+internal sealed record LocalMessageDetail(MessageDetail Detail, Guid? PublicationId);
+
+// EntityId is a structured key. Keep the complete identity on the wire.
+internal sealed class MetricEntitiesConverter : JsonConverter<IReadOnlyDictionary<EntityId, LocalMetricSample>>
+{
+    public override IReadOnlyDictionary<EntityId, LocalMetricSample> Read(ref Utf8JsonReader reader,
+        Type typeToConvert, JsonSerializerOptions options)
+    {
+        var entries = JsonSerializer.Deserialize(ref reader, LocalManagementJsonContext.Default.MetricEntries)
+            ?? throw new JsonException();
+        var result = new Dictionary<EntityId, LocalMetricSample>();
+        foreach (var entry in entries)
+        {
+            if (!result.TryAdd(entry.Key, entry.Value))
+            {
+                throw new JsonException("Duplicate metric entity.");
+            }
+        }
+        return result;
+    }
+
+    public override void Write(Utf8JsonWriter writer, IReadOnlyDictionary<EntityId, LocalMetricSample> value,
+        JsonSerializerOptions options) =>
+        JsonSerializer.Serialize(writer, [.. value], LocalManagementJsonContext.Default.MetricEntries);
+}
+
 /// <summary>Bounded message export returned over the local channel.</summary>
 public sealed record LocalManagementExport(byte[] Json, IReadOnlyList<long> StaleSequences);
 
 [JsonSourceGenerationOptions(JsonSerializerDefaults.Web,
+    Converters = [typeof(MetricEntitiesConverter)],
     RespectNullableAnnotations = true,
     RespectRequiredConstructorParameters = true,
     AllowDuplicateProperties = false,
@@ -131,6 +159,8 @@ public sealed record LocalManagementExport(byte[] Json, IReadOnlyList<long> Stal
 [JsonSerializable(typeof(MessageSummary))]
 [JsonSerializable(typeof(MessagePage))]
 [JsonSerializable(typeof(MessageDetail))]
+[JsonSerializable(typeof(LocalMessageDetail))]
+[JsonSerializable(typeof(KeyValuePair<EntityId, LocalMetricSample>[]), TypeInfoPropertyName = "MetricEntries")]
 [JsonSerializable(typeof(MessageSearchQuery))]
 [JsonSerializable(typeof(MessageSearchPage))]
 [JsonSerializable(typeof(LocalMetricsRequest))]

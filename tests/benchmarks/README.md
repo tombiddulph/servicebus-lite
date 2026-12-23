@@ -11,7 +11,7 @@
 | `entities-memory` | In-memory | Generated 100-queue config (`orders` + `bench-001`…`bench-099`) | `--samples` |
 | `entities-sqlite-reopen` | SQLite | Generated 100-queue config | 1 first-run `setup`, then `--samples` reopens of the same database |
 
-`sqlite` and `entities` are aliases for `sqlite-reopen` and `entities-memory`. Every launch checks HTTP `/health` and completes one send/receive/complete round trip on `orders`; 100-queue cases also verify all 100 queues via the .NET administration SDK. Explorer defaults to off (`--ui off`; pass `--ui on` to enable).
+`sqlite` and `entities` are aliases for `sqlite-reopen` and `entities-memory`. Every launch checks HTTP `/health` and completes one send/receive/complete round trip on `orders`; 100-queue cases also verify all 100 queues via the .NET administration SDK. Leave `--ui off` for the headless broker. `--ui on` is for historical builds with an in-process Explorer.
 
 ## Queue throughput benchmark
 

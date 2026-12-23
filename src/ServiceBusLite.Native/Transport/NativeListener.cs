@@ -509,7 +509,8 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
     {
         ArgumentNullException.ThrowIfNull(session);
         ArgumentNullException.ThrowIfNull(settings);
-        if (string.IsNullOrWhiteSpace(settings.LinkName))
+        // ATTACH requires a string, but an empty string is a legal link name.
+        if (settings.LinkName is null)
         {
             throw new AmqpException(AmqpErrorCode.InvalidField, "The link name is required.");
         }

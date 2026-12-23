@@ -1,5 +1,9 @@
 # servicebus-lite
 
+> **Unreleased:** The Native AOT broker and separate Explorer described here
+> are available from this source tree. Published `0.1.0-preview.2` packages
+> and images predate the split. Use the source instructions below for this version.
+
 [![Test](https://github.com/tombiddulph/servicebus-lite/actions/workflows/test.yml/badge.svg)](https://github.com/tombiddulph/servicebus-lite/actions/workflows/test.yml)
 [![Docs](https://github.com/tombiddulph/servicebus-lite/actions/workflows/docs.yml/badge.svg)](https://github.com/tombiddulph/servicebus-lite/actions/workflows/docs.yml)
 [![Release](https://img.shields.io/github/v/release/tombiddulph/servicebus-lite?include_prereleases&label=release)](https://github.com/tombiddulph/servicebus-lite/releases)

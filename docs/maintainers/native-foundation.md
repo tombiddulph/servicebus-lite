@@ -43,17 +43,12 @@ Native ARM64 execution still requires the dedicated runner.
 
 ## Executable boundary
 
-The initial `ServiceBusLite.Native` target is a development check. A successful
-foundation health response means the initialization checks ran. It does not
-mean AMQP clients can connect. Do not package this target, route clients to it
-or use it as the released image's readiness probe. Keep the default tool,
-embedded host and Dockerfile on the known working build until cutover.
-
-The target grows into the headless broker. Put transport code in a single
-place that the managed and native entry points can both use. The existing
-listener is the baseline to replace; never start two listeners for comparison
-in one host. Keep the reference observations tied to `fee79f6`. Independently
-run clients against a fresh process with disposable synthetic data.
+`ServiceBusLite.Native` starts the headless broker by default. `--foundation-smoke`
+checks initialization only. `--listener-smoke` configures isolated protocol
+fixtures. Use [the restart probe](../../tests/native/README.md) to exercise
+normal startup, SQLite ownership and separate Explorer processes together.
+The tool and embedded package share the production messaging implementation.
+Keep the reference observations tied to `fee79f6`.
 
 | Owner | Input | Output and lifetime |
 | --- | --- | --- |

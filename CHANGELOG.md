@@ -7,10 +7,19 @@ Unreleased entries describe work merged on `main`; published releases follow
 
 ### Changed
 
-- The container image now publishes target-architecture, framework-dependent
-  ReadyToRun assemblies. This reduces startup CPU and first-AMQP latency and
-  selects only the target RID's native SQLite asset; see the
-  [R2R/Native AOT report](docs/maintainers/startup-packaging.md).
+- The headless container now runs a .NET 11 Native AOT broker. The managed
+  tool and embedded host share its Microsoft.Azure.Amqp implementation.
+- Explorer and its JSON API run in a separate managed process on port 5301.
+  The broker still serves health and Atom administration on port 5300.
+
+### Upgrade notes
+
+- Remove `SERVICEBUSLITE_UI_ENABLED=true`. To use Explorer, start the broker
+  with `SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED=true` and launch the
+  [Explorer host](docs/management-ui.md) as the same local user. A host
+  Explorer cannot connect across a Docker container boundary.
+- Stop the previous broker and back up SQLite data before upgrading. The
+  broker needs permission to create a `.lock` file beside the database.
 
 ## [0.1.0-preview.2] - 2026-12-23
 

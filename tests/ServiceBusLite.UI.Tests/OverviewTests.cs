@@ -53,7 +53,7 @@ public sealed class OverviewTests(ITestOutputHelper output)
             await Expect(page.GetByLabel("Subqueue")).ToHaveValueAsync("DeadLetter");
             await Expect(page.GetByText("bad order")).ToBeVisibleAsync();
             await Link("Connection").ClickAsync();
-            await Expect(page.Locator("main")).ToContainTextAsync($"Endpoint=sb://{new Uri(page.Url).Authority};");
+            await Expect(page.Locator("main")).ToContainTextAsync($"Endpoint=sb://{broker.AdministrationEndpoint.Authority};");
             await Expect(page.Locator("main")).ToContainTextAsync($"127.0.0.1:{broker.AmqpPort}");
             await Expect(page.Locator("main")).Not.ToContainTextAsync(broker.DataDirectory);
         });

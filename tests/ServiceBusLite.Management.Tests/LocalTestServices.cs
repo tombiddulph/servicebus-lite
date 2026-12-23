@@ -78,8 +78,9 @@ internal sealed class LocalTestServices : IManagementReader, IMessageSender, IRe
     public Task<MessagePage> ListMessagesAsync(MessageQuery query, CancellationToken cancellationToken) =>
         Examples.ListMessagesAsync(query, cancellationToken);
 
-    public Task<MessageDetail> GetMessageAsync(MessageKey key, CancellationToken cancellationToken) =>
-        Examples.GetMessageAsync(key, cancellationToken);
+    public Guid PublicationId { get; } = Guid.NewGuid();
+    public async Task<MessageDetail> GetMessageAsync(MessageKey key, CancellationToken cancellationToken) =>
+        (await Examples.GetMessageAsync(key, cancellationToken)) with { PublicationId = PublicationId };
 
     public async Task<SendResult> SendAsync(SendRequest request, CancellationToken cancellationToken)
     {
@@ -152,12 +153,13 @@ internal sealed class LocalTestServices : IManagementReader, IMessageSender, IRe
             gate.Wait(TimeSpan.FromSeconds(5));
         }
 
-        return new(windowMinutes, 1,
-        [
-            new LocalMetricSample(ManagementExamples.Now,
-                new MetricRates(1, 2, 3, 4, 5, 6, 7, 8, 9, 10),
-                new MetricGauges(Active: 1, MainDepth: 2))
-        ]);
+        var sample = new LocalMetricSample(ManagementExamples.Now,
+            new MetricRates(1, 2, 3, 4, 5, 6, 7, 8, 9, 10),
+            new MetricGauges(Active: 1, MainDepth: 2));
+        return new(windowMinutes, 1, [sample with
+        {
+            Entities = new Dictionary<EntityId, LocalMetricSample> { [ManagementExamples.Orders] = sample }
+        }]);
     }
 
     public IReadOnlyList<ConfigurationTarget> ListDefinitions() => Definitions;

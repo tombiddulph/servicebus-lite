@@ -101,6 +101,8 @@ public sealed class LocalManagementChannelTests
 
         var detail = await client.GetMessageAsync(new MessageKey(Orders, Subqueue.Main, hugeSequence), default);
         Assert.Equal(hugeSequence, detail.Summary.Key.SequenceNumber);
+        Assert.Equal(services.PublicationId, detail.PublicationId);
+        Assert.DoesNotContain("PublicationId", JsonSerializer.Serialize(detail), StringComparison.OrdinalIgnoreCase);
         Assert.Equal("""{"orderId":97}""", System.Text.Encoding.UTF8.GetString(detail.Body.Span));
 
         var search = await client.SearchMessagesAsync(new MessageSearchQuery(Orders, Subject: "created"), 0, default);
@@ -184,6 +186,7 @@ public sealed class LocalManagementChannelTests
         Assert.Equal("all", Assert.Single(routing.Subscriptions).Name);
 
         var metrics = ((IMetricReader)client).GetMetrics(15);
+        Assert.Equal(1, Assert.Single(metrics.Samples).Entities![Orders].Gauges.Active);
         Assert.Equal(15, metrics.WindowMinutes);
         Assert.Equal(15, services.MetricsWindow);
         Assert.Equal(1, Assert.Single(metrics.Samples).Gauges.Active);

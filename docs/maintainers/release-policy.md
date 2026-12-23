@@ -9,7 +9,11 @@ All four distribution artefacts share one Semantic Versioning 2.0.0 version buil
 - .NET tool package `ServiceBusLite` (`PackageVersion`)
 - Aspire NuGet package `ServiceBusLite.Aspire.Hosting` (`PackageVersion`)
 - Embedded host NuGet package `ServiceBusLite.Testing` (`PackageVersion`)
-- OCI image `servicebus-lite` (`org.opencontainers.image.version` label)
+- Headless Native AOT OCI image `servicebus-lite` (`org.opencontainers.image.version` label)
+
+Rehearsal also validates the separate managed Explorer publish directory.
+Explorer has no approved registry destination. Keep it out of all four
+artefacts until a separate distribution decision is recorded.
 
 Do not version these artefacts independently. Pre-1.0 releases use `0.MINOR.PATCH` and previews use `0.MINOR.PATCH-preview.N` (starting at `0.1.0-preview.1`). Breaking changes may increment `MINOR` with an explicit **Upgrade notes** entry; patches carry compatible fixes; new candidates increment the preview number. Build metadata is never used to distinguish published artefacts. Promoting to a stable release requires a separate recorded release-owner decision.
 
@@ -43,7 +47,7 @@ For staging directory guards, offline build boundaries, and the optional offline
 Every release note must include current upgrade guidance and compatibility notes:
 
 - **Upgrade notes:** Stop the broker before moving or backing up SQLite databases (keep `.db` and WAL sidecars together). Pin matching tool, Aspire package, and image digest versions. Use fresh storage or restore a backup across schema changes.
-- **Known compatibility differences:** Plaintext AMQP/TCP on loopback by default (optional local TLS/SAS; HTTP administration unauthenticated; no WebSockets), opt-in container Explorer with host/origin checks, documented SQL filter/action limits, no fixed quota ceilings, opt-in SQLite durability, and best-effort Java/Go coverage. See [compatibility.md](../compatibility.md) for the verified matrix, sessions, transactions, duplicate detection, and forwarding limits.
+- **Known compatibility differences:** Plaintext AMQP/TCP on loopback by default (optional local TLS/SAS; HTTP administration unauthenticated; no WebSockets), separate same-user Explorer with host/origin checks, documented SQL filter/action limits, no fixed quota ceilings, opt-in SQLite durability, and best-effort Java/Go coverage. See [compatibility.md](../compatibility.md) for the verified matrix, sessions, transactions, duplicate detection, and forwarding limits.
 
 ## Rollback procedure
 

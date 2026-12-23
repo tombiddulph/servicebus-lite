@@ -1,6 +1,5 @@
 using System.Net;
 using System.Net.Sockets;
-using System.Reflection;
 using Azure.Messaging.ServiceBus;
 using Microsoft.Playwright;
 using ServiceBusLite.Administration;
@@ -42,6 +41,7 @@ internal sealed record BrowserBroker(
             await using var management = await StartManagementAsync(reader, store);
             await using var administration = await NativeAdministrationServer.StartAsync(store, isReady: () => host.IsReady,
                 prometheusEnabled: false);
+            host.LocalAdministration = administration.Endpoint;
             await using var explorer = await StartExplorerAsync(management);
             output.WriteLine($"Storage: {(sqlite ? "SQLite" : "memory")}; AMQP: 127.0.0.1:{port}; " +
                 $"HTTP: {administration.Endpoint}; Explorer: {explorer.Endpoint}");
@@ -89,10 +89,10 @@ internal sealed record BrowserBroker(
             MetricReader = reader as IMetricReader,
             ActivityReader = reader as IActivityReader,
             ActivityCapture = reader as IActivityCapture,
-            EntityManager = reader as IEntityManager ?? NativeService<IEntityManager>(store, "EntityManager"),
-            RuleManager = reader as IRuleManager ?? NativeService<IRuleManager>(store, "RuleManager"),
+            EntityManager = reader as IEntityManager ?? (store is null ? null : new EntityManager(store)),
+            RuleManager = reader as IRuleManager ?? (store is null ? null : new RuleManager(store)),
             ConfigurationPreview = reader as IConfigurationPreview ??
-                NativeService<IConfigurationPreview>(store, "ConfigurationPreview")
+                (store is null ? null : new ConfigurationPreview(store))
         };
         return LocalManagementServer.StartAsync(options);
     }
@@ -108,22 +108,6 @@ internal sealed record BrowserBroker(
                 RequestTimeout = TimeSpan.FromSeconds(45)
             }
         });
-
-    // The Native host wires these internal adapters in Program.OpenChannelAsync. Reuse the
-    // production implementations here without exposing them publicly or duplicating management logic.
-    private static T? NativeService<T>(QueueMetadataStore? store, string name) where T : class
-    {
-        if (store is null)
-        {
-            return null;
-        }
-
-        var type = typeof(AmqpHost).Assembly.GetType($"ServiceBusLite.Administration.{name}", throwOnError: true)!;
-        var constructor = type.GetConstructors(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
-            .Single(candidate => candidate.GetParameters() is [{ ParameterType: var parameterType }] &&
-                parameterType == typeof(QueueMetadataStore));
-        return (T)constructor.Invoke([store]);
-    }
 
     private static string Connection(int port) =>
         $"Endpoint=sb://127.0.0.1:{port};SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;";

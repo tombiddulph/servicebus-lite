@@ -120,6 +120,10 @@ public class ServiceBusLiteTopologyTests
         await File.WriteAllTextAsync(path, source, ct);
         try
         {
+            if (!OperatingSystem.IsWindows())
+            {
+                File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.GroupRead | UnixFileMode.OtherRead);
+            }
             var builder = CreateBuilder();
             var bus = builder.AddServiceBusLite("generated").WithImageTag(Tag);
             bus.AddQueue("orders", 3, TimeSpan.FromMinutes(1), TimeSpan.FromHours(1), true);

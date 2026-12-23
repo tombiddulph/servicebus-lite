@@ -25,10 +25,13 @@ public sealed partial class LocalManagementClient : IMessageSender, IRedrive, IR
             LocalPayload.Encode(query, LocalManagementJsonContext.Default.MessageQuery),
             LocalManagementJsonContext.Default.MessagePage, cancellationToken);
 
-    public Task<MessageDetail> GetMessageAsync(MessageKey key, CancellationToken cancellationToken) =>
-        InvokeAsync(LocalOperation.GetMessage,
+    public async Task<MessageDetail> GetMessageAsync(MessageKey key, CancellationToken cancellationToken)
+    {
+        var response = await InvokeAsync(LocalOperation.GetMessage,
             LocalPayload.Encode(key, LocalManagementJsonContext.Default.MessageKey),
-            LocalManagementJsonContext.Default.MessageDetail, cancellationToken);
+            LocalManagementJsonContext.Default.LocalMessageDetail, cancellationToken).ConfigureAwait(false);
+        return response.Detail with { PublicationId = response.PublicationId };
+    }
 
     public Task<MessageSearchPage> SearchMessagesAsync(MessageSearchQuery query, long fromSequence,
         CancellationToken cancellationToken) =>
