@@ -1,7 +1,11 @@
 using System.Globalization;
-using System.Net.Sockets;
-using System.Runtime.InteropServices;
+using System.Net;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
 using Microsoft.Data.Sqlite;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 
 namespace ServiceBusLite.Native;
 
@@ -27,10 +31,6 @@ internal static class Program
         {
             return Fail($"Usage: ServiceBusLite.Native {FoundationSmokeArgument}", 2);
         }
-
-        using CancellationTokenSource shutdown = new();
-        using PosixSignalRegistration? sigterm = RegisterSignal(PosixSignal.SIGTERM, shutdown);
-        using PosixSignalRegistration? sigint = RegisterSignal(PosixSignal.SIGINT, shutdown);
 
         NativeConfiguration configuration;
         try
@@ -64,17 +64,26 @@ internal static class Program
             }
         }
 
-        if (shutdown.IsCancellationRequested)
+        var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions
         {
-            return 0;
-        }
-
-        using HealthServer health = new(configuration.AdminPort);
+            ContentRootPath = AppContext.BaseDirectory
+        });
+        // Do not inherit additional endpoints or HTTP diagnostics from the environment.
+        builder.Configuration.Sources.Clear();
+        builder.Logging.ClearProviders();
+        builder.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, configuration.AdminPort));
+        await using var health = builder.Build();
+        health.MapGet("/health", (RequestDelegate)(context =>
+        {
+            context.Response.ContentType = "application/json";
+            context.Response.Headers.CacheControl = "no-store";
+            return context.Response.WriteAsync("""{"status":"foundation"}""", context.RequestAborted);
+        }));
         try
         {
-            health.Start();
+            await health.StartAsync().ConfigureAwait(false);
         }
-        catch (SocketException ex)
+        catch (IOException ex)
         {
             return Fail($"Cannot bind HTTP health listener on 127.0.0.1:{configuration.AdminPort}: {ex.Message}", 1);
         }
@@ -84,15 +93,7 @@ internal static class Program
             $"AMQP port {configuration.AmqpPort} is validated but not listening.");
         Console.Out.Flush();
 
-        try
-        {
-            await Task.Delay(Timeout.InfiniteTimeSpan, shutdown.Token).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException)
-        {
-        }
-
-        health.Stop();
+        await health.WaitForShutdownAsync().ConfigureAwait(false);
         return 0;
     }
 
@@ -185,20 +186,6 @@ internal static class Program
             throw new InvalidOperationException(
                 "Set SERVICEBUSLITE_METADATA_PATH to a writable SQLite file in an existing writable directory, or unset it.", ex);
         }
-    }
-
-    private static PosixSignalRegistration? RegisterSignal(PosixSignal signal, CancellationTokenSource shutdown)
-    {
-        if (OperatingSystem.IsWindows())
-        {
-            return null;
-        }
-
-        return PosixSignalRegistration.Create(signal, context =>
-        {
-            context.Cancel = true;
-            shutdown.Cancel();
-        });
     }
 
     private static int Fail(string message, int exitCode)

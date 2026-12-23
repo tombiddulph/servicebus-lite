@@ -48,13 +48,16 @@ internal sealed class FoundationDatabase : IDisposable
                 "Set SERVICEBUSLITE_METADATA_PATH to a writable SQLite file in an existing writable directory.");
         }
 
-        if (File.Exists(fullPath))
+        if (File.Exists(fullPath) || File.Exists(fullPath + "-wal") ||
+            File.Exists(fullPath + "-shm") || File.Exists(fullPath + "-journal"))
         {
             // Never touch pre-existing data. Use a fresh sibling file and remove it on exit.
             string sibling = System.IO.Path.Combine(parent, $".servicebus-lite-foundation-{Guid.NewGuid():N}.db");
             return new FoundationDatabase(sibling, deleteFile: true, directoryToDelete: null);
         }
 
+        // Reserve the new name exclusively before allowing SQLite to open it.
+        using var reservation = File.Open(fullPath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
         return new FoundationDatabase(fullPath, deleteFile: false, directoryToDelete: null);
     }
 

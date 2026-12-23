@@ -17,8 +17,9 @@
     <EnableSingleFileAnalyzer>true</EnableSingleFileAnalyzer>
   </PropertyGroup>
   <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <ProjectReference Include="../ServiceBusLite.Broker/ServiceBusLite.Broker.csproj" />
     <ProjectReference Include="../ServiceBusLite.Management/ServiceBusLite.Management.csproj" />
-    <PackageReference Include="Microsoft.Azure.Amqp" Version="2.7.5" />
+    <PackageReference Include="Microsoft.Azure.Amqp" Version="[2.7.5]" />
   </ItemGroup>
 </Project>
