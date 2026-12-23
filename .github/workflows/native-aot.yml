@@ -1,0 +1,106 @@
+name: Native AOT
+
+on:
+  pull_request:
+    branches: ['feature/native-aot', main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-aot-${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  select:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    outputs:
+      run: ${{ steps.select.outputs.run }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - run: python3 -m unittest discover -s .github/scripts -p 'test_native_changes.py'
+      - name: Select Native AOT checks
+        id: select
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.event.pull_request.base.ref || '' }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || '' }}
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT_NAME" == "workflow_dispatch" || "$BASE_REF" == "feature/native-aot" ]]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            echo "Native AOT checks: enabled (event=$EVENT_NAME base=${BASE_REF:-none})"
+            exit 0
+          fi
+          if [[ "$EVENT_NAME" != "pull_request" || "$BASE_REF" != "main" ]]; then
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "Native AOT checks: disabled (event=$EVENT_NAME base=${BASE_REF:-none})"
+            exit 0
+          fi
+          # Compare the tested merge tree with its first parent.
+          test "$(git rev-parse HEAD^1)" = "$BASE_SHA"
+          git diff --no-renames --name-only -z "$BASE_SHA" HEAD |
+            python3 .github/scripts/native_changes.py \
+              --project src/ServiceBusLite.Native/ServiceBusLite.Native.csproj |
+            tee -a "$GITHUB_OUTPUT"
+
+  native-aot:
+    name: Native AOT (${{ matrix.rid }})
+    needs: select
+    if: needs.select.outputs.run == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - rid: linux-x64
+            arch: amd64
+            runner: ubuntu-24.04
+          - rid: linux-arm64
+            arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install .NET 11
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/dotnet
+        with:
+          dotnet-version: 11.0.101
+      - name: Verify pinned SDK and install native toolchain
+        run: |
+          test "$(dotnet --version)" = "11.0.101"
+          uname -srm
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang zlib1g-dev
+          clang --version | head -n 1
+          ld --version | head -n 1
+      - name: Verify native architecture and toolchain
+        run: |
+          dotnet run --file tests/architecture/guard.cs -c Release -- \
+            --require-arch "${{ matrix.arch }}" --no-docker --require-toolchain
+      - name: Test architecture guard
+        run: bash .github/scripts/test-architecture-guard.sh
+      - name: Verify strict publish rejects incompatible fixture
+        run: bash .github/scripts/test-native-aot-gate.sh
+      - name: Strict Native AOT publish, artifact validation and external smoke
+        run: |
+          bash .github/scripts/native-aot.sh gate \
+            --rid "${{ matrix.rid }}" \
+            --output "$RUNNER_TEMP/native-aot/${{ matrix.rid }}"
+      - name: Verify published native artifacts against host architecture
+        run: |
+          dotnet run --file tests/architecture/guard.cs -c Release -- \
+            --require-arch "${{ matrix.arch }}" --no-docker --require-toolchain \
+            --native-publish "$RUNNER_TEMP/native-aot/${{ matrix.rid }}"

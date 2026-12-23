@@ -23,6 +23,18 @@ The job summary shows test totals, failures and the 20 slowest tests. Only the s
 
 All lanes use synthetic fixtures, loopback ports and per-run storage, clean up containers/volumes on failure, use no external credentials, upload no logs/traces/screenshots, and never publish artefacts.
 
-## Architecture guard
+## Native AOT checks
 
-Run `bash .github/scripts/test-architecture-guard.sh` to verify [`tests/architecture/guard.cs`](../../tests/architecture/guard.cs) accepts native runs and rejects architecture mismatches using stubbed `uname` and `docker`. See [native ARM64 verification](../../docs/maintainers/arm64.md).
+**Native AOT** is read-only and runs on pull requests targeting `feature/native-aot`, relevant pull requests targeting `main`, and manual dispatch. It publishes and launches the strict executable natively on `ubuntu-24.04` (`linux-x64`) and `ubuntu-24.04-arm` (`linux-arm64`) with SDK `11.0.101`, `clang`, `zlib1g-dev`, and validates the ELF executable and `libe_sqlite3.so`.
+
+Run the strict gate locally on a native runner:
+
+```sh
+bash .github/scripts/native-aot.sh gate --rid linux-x64 --output /tmp/servicebus-lite-native
+bash .github/scripts/native-aot.sh publish --rid linux-x64 --output /tmp/servicebus-lite-native
+bash .github/scripts/native-aot.sh launch --foundation /tmp/servicebus-lite-native/ServiceBusLite.Native
+```
+
+`publish` passes `PublishAot=true`, `PublishTrimmed=true`, `TreatWarningsAsErrors=true`, `IlcTreatWarningsAsErrors=true`, `TrimmerSingleWarn=false`, `EnableTrimAnalyzer=true`, `EnableAotAnalyzer=true`, and `-warnaserror`; it rejects managed runtime files and validates the target ELF architecture and `libe_sqlite3.so`. `launch` validates the published directory and invokes `python3 tests/native/driver.py --foundation <absolute path>`. `gate` runs both. `publish` works inside `sbl-aot-sdk:local`; `launch` requires Python 3 on a native runner.
+
+`bash .github/scripts/test-native-aot-gate.sh` publishes [`AotIncompatible`](../../tests/architecture/fixtures/AotIncompatible/AotIncompatible.csproj) and requires strict publish to fail with actual `IL2026`/`IL3050` diagnostics and no artifact. `bash .github/scripts/test-architecture-guard.sh` also verifies architecture checks for native publish directories, ELF architecture, `libe_sqlite3`, self-contained payloads, and the native toolchain. See [native ARM64 verification](../../docs/maintainers/arm64.md).
