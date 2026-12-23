@@ -33,10 +33,8 @@ public static class ServiceBusLiteDataVolumeExtensions
             }
         }
 
-        // The image's flock holds the directory lock across exec, including across separate AppHosts.
+        // The broker takes an exclusive file lock on the configured SQLite path at startup.
         return builder.WithVolume(name, "/data")
-            .WithEnvironment("SERVICEBUSLITE_METADATA_PATH", "/data/broker.db")
-            .WithEntrypoint("flock")
-            .WithArgs("--nonblock", "--no-fork", "--verbose", "/data", "dotnet", "ServiceBusLite.dll");
+            .WithEnvironment("SERVICEBUSLITE_METADATA_PATH", "/data/broker.db");
     }
 }

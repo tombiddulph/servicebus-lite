@@ -6,7 +6,7 @@ namespace Aspire.Hosting;
 public static class ServiceBusLiteResourceBuilderExtensions
 {
     /// <summary>
-    /// Adds a run-only emulator using the locally built servicebus-lite:local image.
+    /// Adds a run-only headless native broker using the locally built servicebus-lite:local image.
     /// Aspire allocates both host ports and polls /health.
     /// </summary>
     /// <param name="builder">The AppHost builder.</param>

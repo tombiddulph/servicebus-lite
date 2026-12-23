@@ -31,6 +31,7 @@ public class ServiceBusLiteResourceTests
         var environment = await EnvironmentFor(bus);
         Assert.Equal("true", environment["SERVICEBUSLITE_CONTAINER_BIND"]);
         Assert.Equal("messaging", environment["SERVICEBUSLITE_ADMIN_ALIAS"]);
+        Assert.DoesNotContain(environment.Keys, key => key.Contains("_UI_", StringComparison.Ordinal));
         Assert.Single(bus.Annotations.OfType<HealthCheckAnnotation>());
         Assert.Equal(5672, bus.AmqpEndpoint.TargetPort);
         Assert.Equal(5300, bus.HttpEndpoint.TargetPort);
@@ -90,14 +91,15 @@ public class ServiceBusLiteResourceTests
         var env = await EnvironmentFor(consumer.Resource);
         var origin = $"http://localhost:{bus.Resource.HttpEndpoint.Port}";
         using var http = new HttpClient { BaseAddress = new Uri(origin) };
-        using var explorer = await http.GetAsync("/$explorer/", ct);
-        explorer.EnsureSuccessStatusCode();
-        Assert.Contains("Namespace overview", await explorer.Content.ReadAsStringAsync(ct));
-        http.DefaultRequestHeaders.Add("Origin", origin);
-        using var hub = await http.PostAsync("/$explorer/_blazor/negotiate?negotiateVersion=1", null, ct);
-        hub.EnsureSuccessStatusCode();
-        http.DefaultRequestHeaders.Host = $"127.0.0.1:{bus.Resource.HttpEndpoint.Port}";
-        Assert.False((await http.GetAsync("/$explorer/", ct)).IsSuccessStatusCode);
+        using var health = await http.GetAsync("/health", ct);
+        health.EnsureSuccessStatusCode();
+        using var browserWrite = new HttpRequestMessage(HttpMethod.Put, "/queues/smoke")
+        {
+            Content = new StringContent("<QueueDescription />")
+        };
+        browserWrite.Headers.Add("Origin", origin);
+        using var rejected = await http.SendAsync(browserWrite, ct);
+        Assert.Equal(System.Net.HttpStatusCode.Forbidden, rejected.StatusCode);
 
         var admin = new ServiceBusAdministrationClient(env["MESSAGING_ADMIN_CONNECTION_STRING"]);
         const string queue = "smoke";
