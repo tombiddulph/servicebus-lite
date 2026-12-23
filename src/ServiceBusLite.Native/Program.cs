@@ -11,6 +11,7 @@ using ServiceBusLite.Broker;
 using ServiceBusLite.Broker.Configuration;
 using ServiceBusLite.Broker.Filters;
 using ServiceBusLite.Native.Administration;
+using ServiceBusLite.Management.Local;
 using ServiceBusLite.Security;
 
 namespace ServiceBusLite.Native;
@@ -147,6 +148,7 @@ public static class Program
             {
                 return Fail("Run Explorer separately from the headless broker.", 1);
             }
+            var localManagement = ReadFlag("SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED");
             using var security = LocalSecurityLoader.Load(Environment.GetEnvironmentVariable);
             if (amqp == admin || security?.Identity?.Port == amqp || security?.Identity?.Port == admin)
             {
@@ -192,6 +194,9 @@ public static class Program
                 },
                 httpsCertificatePath: Environment.GetEnvironmentVariable("SERVICEBUSLITE_ADMIN_HTTPS_PEM")).ConfigureAwait(false);
             host.Start();
+            await using var channel = localManagement
+                ? await OpenChannelAsync(host, config is not null).ConfigureAwait(false)
+                : null;
             Console.WriteLine($"AMQP ready on {(container ? "0.0.0.0" : "127.0.0.1")}:{amqp}. Administration port: {admin}.");
             Console.Error.WriteLine(host.IsSasValidationEnabled || identity is not null
                 ? "AMQP authorization enabled. Administration remains unauthenticated."
@@ -212,6 +217,22 @@ public static class Program
         {
             return Fail("Failed to start the broker. Check listener ports, configuration, certificates and file access.", 1);
         }
+    }
+
+    private static Task<LocalManagementServer> OpenChannelAsync(AmqpHost host, bool configured)
+    {
+        var reader = (NativeReader)host.CreateManagementReader(configured);
+        return LocalManagementServer.StartAsync(new LocalManagementServerOptions
+        {
+            Enabled = true,
+            Reader = reader,
+            Sender = reader,
+            Receiver = reader,
+            Removal = reader,
+            MetricReader = reader,
+            ActivityReader = reader,
+            ActivityCapture = reader
+        });
     }
 
     private static bool ReadFlag(string name) => Environment.GetEnvironmentVariable(name) is { } value &&

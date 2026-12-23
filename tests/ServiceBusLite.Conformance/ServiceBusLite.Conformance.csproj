@@ -19,7 +19,10 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="../../src/ServiceBusLite/ServiceBusLite.csproj" />
+    <ProjectReference Include="../../src/ServiceBusLite.Native/ServiceBusLite.Native.csproj" />
+    <Using Include="ServiceBusLite.Native.Administration.NativeAdministrationServer" Alias="QueueAdministrationServer" />
+    <!-- Independent wire client for low-level protocol tests. -->
+    <PackageReference Include="AMQPNetLite" Version="2.5.5" PrivateAssets="all" />
     <ProjectReference Include="../../src/ServiceBusLite.Testing/ServiceBusLite.Testing.csproj" />
     <None Include="../../samples/Config.json" Link="Config.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>

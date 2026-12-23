@@ -3,8 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using ServiceBusLite.Security;
 using Xunit;
-using ConnectionAuthorizations = ServiceBusLite.Security.ConnectionAuthorizations<object>;
-using LocalAuthorizer = ServiceBusLite.Security.LocalAuthorizer<object>;
+using ConnectionAuthorizations = ServiceBusLite.Native.Security.ConnectionAuthorizations<object>;
 
 namespace ServiceBusLite.Conformance;
 
@@ -160,15 +159,15 @@ public sealed class AuthorizationBoundaryTests
         var expires = Start.AddSeconds(45);
         var clock = new ControllableTimeProvider(Start);
         var connection = NewConnection();
-        var authorizer = new LocalAuthorizer(new ConnectionAuthorizations(), clock);
-        authorizer.Authorizations.AddGrant(connection, new SasGrant("orders", SasRights.Listen, expires));
+        var authorizer = new ConnectionAuthorizations();
+        authorizer.AddGrant(connection, new SasGrant("orders", SasRights.Listen, expires));
 
         clock.Now = expires.AddTicks(-1);
-        Assert.True(authorizer.IsAuthorized(connection, "orders/$deadletterqueue", SasRights.Listen));
+        Assert.True(authorizer.IsAuthorized(connection, "orders/$deadletterqueue", SasRights.Listen, clock.GetUtcNow()));
 
         clock.Now = expires;
-        Assert.False(authorizer.IsAuthorized(connection, "orders/$deadletterqueue", SasRights.Listen));
-        Assert.False(authorizer.IsAuthorized(null, "orders", SasRights.Listen));
+        Assert.False(authorizer.IsAuthorized(connection, "orders/$deadletterqueue", SasRights.Listen, clock.GetUtcNow()));
+        Assert.False(authorizer.IsAuthorized(null, "orders", SasRights.Listen, clock.GetUtcNow()));
     }
 
     [Fact]

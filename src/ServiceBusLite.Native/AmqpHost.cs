@@ -38,6 +38,9 @@ public sealed class AmqpHost : IDisposable
     internal NativeEntityRegistry Registry => _queues.Registry;
     internal NativeListenerSnapshot Snapshot() => _listener.GetSnapshot();
     public Diagnostics.AmqpSnapshot GetAmqpSnapshot() => _listener.GetClientSnapshot();
+    internal Broker.Diagnostics.DiagnosticHistory History => DiagnosticsSource.History;
+    public Management.IManagementReader CreateManagementReader(bool? configFile = null) =>
+        new NativeReader(this, Store, _clock, configFile);
 
     public AmqpHost(int port, QueueMetadataStore? store = null, bool listenOnAllInterfaces = false,
         SqlOptions? sqlOptions = null, LocalSecurityOptions? security = null, TimeProvider? timeProvider = null)
@@ -73,11 +76,15 @@ public sealed class AmqpHost : IDisposable
                 Grants = _grants, TimeProvider = _clock, Registry = Registry, MessageStore = _queues.Storage,
                 Routing = new NativeTransactionRoutingHooks
                 {
-                    ResolveTarget = address => Registry.TryGet(address, out var target) ? target.RootQueue : null,
-                    CollectTargets = (_, targets) => Routing.ExpandTransactionForwardingTargets(targets)
+                    ResolveTarget = address => Registry.TryGet(address, out var target) && target.CanSend ? target.RootQueue : null,
+                    CollectTargets = (queue, targets) =>
+                    {
+                        targets.Add(queue);
+                        Routing.ExpandTransactionForwardingTargets(targets);
+                    }
                 }
             });
-            _delivery = new QueueDeliveryHook(_sessions);
+            _delivery = new QueueDeliveryHook(_sessions) { Transactions = _transactions, Routing = Routing };
             _management = new NativeManagementEndpoint(Registry, AuthorizeManagement, _sessions.ResolveSessionOwner);
             _listener = new NativeListener(new NativeListenerOptions
             {

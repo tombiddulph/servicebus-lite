@@ -12,6 +12,7 @@ internal sealed class NativeGrants
 {
     private readonly Lock _gate = new();
     private readonly Dictionary<long, ConnectionState> _connections = [];
+    private readonly ConnectionAuthorizations<ConnectionState> _authorizations = new();
     private readonly Func<string?, string?, string?, DateTimeOffset, SasTokenValidation> _validate;
 
     internal NativeGrants(LocalSecurityOptions options)
@@ -102,7 +103,7 @@ internal sealed class NativeGrants
                 return NativeCbsTokenValidation.Rejected;
             }
 
-            state.Add(grant);
+            _authorizations.AddGrant(state, grant);
         }
 
         return NativeCbsTokenValidation.Accepted;
@@ -114,11 +115,36 @@ internal sealed class NativeGrants
         lock (_gate)
         {
             return _connections.TryGetValue(connectionId, out ConnectionState? state) &&
-                state.IsAuthorized(address, required, now);
+                _authorizations.IsAuthorized(state, address, required, now);
         }
     }
 
-    private sealed class ConnectionState
+    private sealed class ConnectionState;
+}
+
+internal sealed class ConnectionAuthorizations<TConnection> where TConnection : class
+{
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<TConnection, Grants> _grants = [];
+
+    internal void AddGrant(TConnection connection, SasGrant grant)
+    {
+        ArgumentNullException.ThrowIfNull(grant);
+        lock (_grants)
+        {
+            _grants.GetValue(connection, static _ => new Grants()).Add(grant);
+        }
+    }
+
+    internal bool IsAuthorized(TConnection? connection, string address, SasRights required, DateTimeOffset now)
+    {
+        lock (_grants)
+        {
+            return connection is not null && _grants.TryGetValue(connection, out var grants) &&
+                grants.IsAuthorized(address, required, now);
+        }
+    }
+
+    private sealed class Grants
     {
         private readonly List<SasGrant> _grants = [];
 
