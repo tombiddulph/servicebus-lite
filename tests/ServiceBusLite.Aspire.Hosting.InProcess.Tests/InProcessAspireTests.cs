@@ -61,7 +61,7 @@ public class InProcessAspireTests
         Assert.Contains("loopback-only", error.Message);
     }
 
-    [Fact]
+    [DcpFact]
     public async Task End_to_end_messaging_topic_routing_and_waitfor_readiness_without_docker()
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(45));
@@ -158,7 +158,7 @@ public class InProcessAspireTests
         Assert.Null(await priorityReceiver.ReceiveMessageAsync(TimeSpan.FromMilliseconds(150), ct));
     }
 
-    [Fact]
+    [DcpFact]
     public async Task Virtual_clock_advances_scheduled_delivery_deterministically()
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
@@ -199,7 +199,7 @@ public class InProcessAspireTests
         Assert.Equal(start.AddHours(2).AddMinutes(1), bus.Resource.UtcNow);
     }
 
-    [Fact]
+    [DcpFact]
     public async Task Dashboard_commands_snapshots_logs_and_fast_reset_work_end_to_end()
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(45));
@@ -337,7 +337,7 @@ public class InProcessAspireTests
         Assert.Contains(orderLogs, l => l.Contains("orders", StringComparison.OrdinalIgnoreCase));
     }
 
-    [Fact]
+    [DcpFact]
     public async Task WithConfigFile_seeds_topology_and_concurrent_apphosts_isolate_state()
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
@@ -376,16 +376,101 @@ public class InProcessAspireTests
         }
     }
 
+    [Fact]
+    public async Task InProcess_runtime_supports_virtual_time_reset_and_commands_without_dcp()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var ct = deadline.Token;
+        var startTime = new DateTimeOffset(2026, 6, 1, 12, 0, 0, TimeSpan.Zero);
+        var resource = new ServiceBusLiteInProcessResource("messaging", initialTime: startTime, databasePath: null);
+        const string configJson = """{"UserConfig":{"Namespaces":[{"Name":"messaging","Queues":[{"Name":"orders"}]}]}}""";
+
+        await using var runtime = await InProcessBrokerRuntime.StartAsync(
+            configJson, databasePath: null, resource.Clock, enableManagementUi: false, _ => { }, ct);
+        resource.AttachRuntime(runtime);
+        try
+        {
+            var connectionString = $"Endpoint=sb://127.0.0.1:{runtime.AmqpPort};SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;";
+            await using var client = new ServiceBusClient(connectionString);
+            await using var sender = client.CreateSender("orders");
+            await using var receiver = client.CreateReceiver("orders");
+
+            // Schedule +2h, verify unavailable before advancing virtual time, then receive immediately after.
+            await sender.ScheduleMessageAsync(new ServiceBusMessage("future"), startTime.AddHours(2), ct);
+            Assert.Null(await receiver.ReceiveMessageAsync(TimeSpan.FromMilliseconds(200), ct));
+            resource.AdvanceTime(TimeSpan.FromHours(2));
+            await ReceiveAndCompleteAsync(receiver, "future", ct);
+
+            // Dead-letter a message and redrive via dashboard command handler.
+            await sender.SendMessageAsync(new ServiceBusMessage("poison"), ct);
+            var poison = await receiver.ReceiveMessageAsync(TimeSpan.FromSeconds(5), ct);
+            Assert.NotNull(poison);
+            await receiver.DeadLetterMessageAsync(poison, "TestReason", "desc", ct);
+
+            var redrive = await ServiceBusLiteInProcessDashboardCoordinator.ExecuteRedriveDeadLettersAsync(
+                resource, ServiceBusLite.Management.EntityKind.Queue, "orders", null, ct);
+            Assert.True(redrive.Success, redrive.Message);
+            await ReceiveAndCompleteAsync(receiver, "poison", ct);
+
+            // Pause receives, confirm disabled, resume, and verify ResetStateAsync clears messages.
+            var pause = await ServiceBusLiteInProcessDashboardCoordinator.ExecuteSetReceiveStatusAsync(
+                resource, ServiceBusLite.Management.EntityKind.Queue, "orders", null,
+                ServiceBusLite.Broker.Configuration.MessagingStatus.ReceiveDisabled, ct);
+            Assert.True(pause.Success, pause.Message);
+
+            var resume = await ServiceBusLiteInProcessDashboardCoordinator.ExecuteSetReceiveStatusAsync(
+                resource, ServiceBusLite.Management.EntityKind.Queue, "orders", null,
+                ServiceBusLite.Broker.Configuration.MessagingStatus.Active, ct);
+            Assert.True(resume.Success, resume.Message);
+
+            await sender.SendMessageAsync(new ServiceBusMessage("before-reset"), ct);
+            await resource.ResetStateAsync(ct);
+            Assert.Null(await receiver.ReceiveMessageAsync(TimeSpan.FromMilliseconds(200), ct));
+        }
+        finally
+        {
+            resource.DetachRuntime(runtime);
+        }
+    }
+
+    [Fact]
+    public async Task InProcess_runtime_with_management_ui_runs_concurrent_isolated_explorers_without_dcp()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var ct = deadline.Token;
+        const string configA = """{"UserConfig":{"Namespaces":[{"Name":"bus-a","Queues":[{"Name":"orders-a"}]}]}}""";
+        const string configB = """{"UserConfig":{"Namespaces":[{"Name":"bus-b","Queues":[{"Name":"orders-b"}]}]}}""";
+
+        await using var runtimeA = await InProcessBrokerRuntime.StartAsync(
+            configA, databasePath: null, TimeProvider.System, enableManagementUi: true, _ => { }, ct);
+        await using var runtimeB = await InProcessBrokerRuntime.StartAsync(
+            configB, databasePath: null, TimeProvider.System, enableManagementUi: true, _ => { }, ct);
+
+        Assert.NotNull(runtimeA.ExplorerEndpoint);
+        Assert.NotNull(runtimeB.ExplorerEndpoint);
+        Assert.NotEqual(runtimeA.ExplorerEndpoint, runtimeB.ExplorerEndpoint);
+
+        using var httpA = new HttpClient { BaseAddress = runtimeA.ExplorerEndpoint };
+        using var httpB = new HttpClient { BaseAddress = runtimeB.ExplorerEndpoint };
+        Assert.Equal(HttpStatusCode.OK, (await httpA.GetAsync("/health", ct)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await httpA.GetAsync("/$explorer/", ct)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await httpB.GetAsync("/health", ct)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await httpB.GetAsync("/$explorer/", ct)).StatusCode);
+    }
+
     internal static IDistributedApplicationBuilder CreateBuilder()
     {
         var builder = DistributedApplication.CreateBuilder(new DistributedApplicationOptions { DisableDashboard = true });
-        var (cliPath, dashboardPath) = ResolveAspirePaths();
-        builder.Configuration["DcpPublisher:CliPath"] ??= cliPath;
-        builder.Configuration["DcpPublisher:DashboardPath"] ??= dashboardPath;
+        if (TryResolveAspirePaths(out var cliPath, out var dashboardPath))
+        {
+            builder.Configuration["DcpPublisher:CliPath"] ??= cliPath;
+            builder.Configuration["DcpPublisher:DashboardPath"] ??= dashboardPath;
+        }
+
         return builder;
     }
 
-    private static (string CliPath, string DashboardPath) ResolveAspirePaths()
+    internal static bool TryResolveAspirePaths(out string cliPath, out string dashboardPath)
     {
         var exeName = OperatingSystem.IsWindows() ? "dcp.exe" : "dcp";
         if (Environment.GetEnvironmentVariable("ASPIRE_DCP_PATH") is { Length: > 0 } envDcp)
@@ -393,8 +478,9 @@ public class InProcessAspireTests
             var candidate = File.Exists(envDcp) ? envDcp : Path.Combine(envDcp, exeName);
             if (File.Exists(candidate))
             {
-                var dash = Environment.GetEnvironmentVariable("ASPIRE_DASHBOARD_PATH") ?? AppContext.BaseDirectory;
-                return (candidate, dash);
+                cliPath = candidate;
+                dashboardPath = Environment.GetEnvironmentVariable("ASPIRE_DASHBOARD_PATH") ?? AppContext.BaseDirectory;
+                return true;
             }
         }
 
@@ -417,14 +503,28 @@ public class InProcessAspireTests
             {
                 var dcpDir = Path.GetDirectoryName(match)!;
                 var bundleParent = Directory.GetParent(dcpDir)?.FullName;
-                var dashDir = bundleParent is not null && Directory.Exists(Path.Combine(bundleParent, "dashboard"))
+                cliPath = match;
+                dashboardPath = bundleParent is not null && Directory.Exists(Path.Combine(bundleParent, "dashboard"))
                     ? Path.Combine(bundleParent, "dashboard")
                     : AppContext.BaseDirectory;
-                return (match, dashDir);
+                return true;
             }
         }
 
-        return (exeName, AppContext.BaseDirectory);
+        cliPath = string.Empty;
+        dashboardPath = AppContext.BaseDirectory;
+        return false;
+    }
+
+    internal sealed class DcpFactAttribute : FactAttribute
+    {
+        public DcpFactAttribute()
+        {
+            if (!TryResolveAspirePaths(out _, out _))
+            {
+                Skip = "Aspire DCP CLI is not installed. Set ASPIRE_DCP_PATH or run 'aspire setup' to run full DistributedApplication startup tests.";
+            }
+        }
     }
 
     private static async Task<ServiceBusReceivedMessage> ReceiveAndCompleteAsync(
@@ -445,7 +545,7 @@ public class InProcessAspireTests
 [Collection("LocalManagement")]
 public class InProcessExplorerTests
 {
-    [Fact]
+    [InProcessAspireTests.DcpFact]
     public async Task WithManagementUi_starts_ExplorerHostServer_and_exposes_clickable_links()
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(45));
