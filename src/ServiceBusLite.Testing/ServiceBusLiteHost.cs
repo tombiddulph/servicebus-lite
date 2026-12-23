@@ -4,6 +4,7 @@ using Azure.Messaging.ServiceBus;
 using Azure.Messaging.ServiceBus.Administration;
 using ServiceBusLite.Administration;
 using ServiceBusLite.Broker.Configuration;
+using ServiceBusLite.Native.Administration;
 
 namespace ServiceBusLite.Testing;
 
@@ -18,11 +19,11 @@ public sealed class ServiceBusLiteOptions
 public sealed class ServiceBusLiteHost : IAsyncDisposable
 {
     private readonly AmqpHost _broker;
-    private readonly QueueAdministrationServer _server;
+    private readonly NativeAdministrationServer _server;
     private readonly TimeProvider _clock;
     private int _disposed;
 
-    private ServiceBusLiteHost(AmqpHost broker, int port, QueueAdministrationServer server, TimeProvider clock)
+    private ServiceBusLiteHost(AmqpHost broker, int port, NativeAdministrationServer server, TimeProvider clock)
     {
         _broker = broker;
         _server = server;
@@ -53,7 +54,7 @@ public sealed class ServiceBusLiteHost : IAsyncDisposable
                 store.SeedQueues(config, message => throw new InvalidOperationException(message));
             }
 
-            // AMQPNetLite requires an explicit port. Retry if another process wins the bind.
+            // The loopback listener requires an explicit port. Retry if another process wins the bind.
             for (var attempt = 0; ; attempt++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -77,7 +78,7 @@ public sealed class ServiceBusLiteHost : IAsyncDisposable
 
                 try
                 {
-                    var server = await QueueAdministrationServer.StartAsync(store, cancellationToken,
+                    var server = await NativeAdministrationServer.StartAsync(store, cancellationToken,
                         isReady: () => broker.IsReady, prometheusEnabled: false);
                     return new ServiceBusLiteHost(broker, port, server, clock);
                 }

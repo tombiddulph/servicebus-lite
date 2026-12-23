@@ -842,8 +842,8 @@ public sealed class ManagementEndpointTests
             Assert.IsType<Accepted>(await SendRequestAsync(requestLink, sessions));
             (AmqpEnvelope sessionsResponse, _) = await ReceiveResponseAsync(responseLink);
             AssertStatus(sessionsResponse, 200);
-            List<object?> ids = Assert.IsType<List<object?>>(GetMapValue(Body(sessionsResponse), "sessions-ids"));
-            Assert.Equal(["owned-session"], ids.Select(id => Assert.IsType<string>(id)));
+            AmqpArray ids = Assert.IsType<AmqpArray>(GetMapValue(Body(sessionsResponse), "sessions-ids"));
+            Assert.Equal(["owned-session"], ids.Items.Select(id => Assert.IsType<string>(id)));
 
             using var renewLock = CreateRequest(
                 Map(("lock-tokens", new List<Guid>())),
@@ -1070,8 +1070,17 @@ public sealed class ManagementEndpointTests
     private static List<AmqpMap> Messages(AmqpEnvelope response) =>
         [.. Assert.IsType<List<object?>>(GetMapValue(Body(response), "messages")).Select(item => Assert.IsType<AmqpMap>(item))];
 
-    private static List<object?> Values(AmqpEnvelope response, string key) =>
-        Assert.IsType<List<object?>>(GetMapValue(Body(response), key));
+    private static IReadOnlyList<object?> Values(AmqpEnvelope response, string key)
+    {
+        object? value = GetMapValue(Body(response), key);
+        return value switch
+        {
+            List<object?> list => list,
+            AmqpArray array => array,
+            var other => throw new InvalidOperationException(
+                $"Expected a list or array, got {other?.GetType().Name ?? "null"}."),
+        };
+    }
 
     private static byte[] MessageBytes(AmqpMap entry) =>
         Assert.IsType<byte[]>(GetMapValue(entry, "message"));

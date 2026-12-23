@@ -22,6 +22,11 @@ internal sealed partial class NativeManagementEndpoint
     private const string GetSessionStateOperation = "com.microsoft:get-session-state";
     private const string SetSessionStateOperation = "com.microsoft:set-session-state";
     private const string GetMessageSessionsOperation = "com.microsoft:get-message-sessions";
+    // The managed endpoints return typed arrays for these fields; the SDK
+    // decodes them as AMQP arrays, not as heterogeneous lists.
+    private const byte LongFormatCode = 0x81;
+    private const byte TimestampFormatCode = 0x83;
+    private const byte String32FormatCode = 0xb1;
 
     private byte[] ProcessRequest(
         LinkRegistration registration,
@@ -330,7 +335,7 @@ internal sealed partial class NativeManagementEndpoint
         }
 
         long[] sequences = MessageQueue.EnqueueBatch(pending);
-        return MapOf(new KeyValuePair<string, object?>("sequence-numbers", sequences));
+        return MapOf(new KeyValuePair<string, object?>("sequence-numbers", TypedArray(LongFormatCode, sequences)));
     }
 
     private static DateTimeOffset? ReadScheduledEnqueueTime(AmqpEnvelope envelope)
@@ -383,7 +388,8 @@ internal sealed partial class NativeManagementEndpoint
             expirations.Add(expiration.UtcDateTime);
         }
 
-        return MapOf(new KeyValuePair<string, object?>("expirations", expirations.ToArray()));
+        return MapOf(new KeyValuePair<string, object?>(
+            "expirations", TypedArray(TimestampFormatCode, expirations.ToArray())));
     }
 
     private static AmqpMap UpdateDisposition(
@@ -531,7 +537,8 @@ internal sealed partial class NativeManagementEndpoint
         int top = ReadInt32(body, "top");
         IReadOnlyList<string> ids = queue.GetMessageSessions(lastUpdated, skip, top);
         string[] result = [.. ids];
-        return MapOf(new KeyValuePair<string, object?>("sessions-ids", result));
+        return MapOf(new KeyValuePair<string, object?>(
+            "sessions-ids", TypedArray(String32FormatCode, result)));
     }
 
     private static AmqpMap Disabled(Dictionary<string, object?> properties)
@@ -620,6 +627,17 @@ internal sealed partial class NativeManagementEndpoint
         }
 
         return map;
+    }
+
+    private static AmqpArray TypedArray<T>(byte formatCode, IReadOnlyList<T> values)
+    {
+        var items = new object?[values.Count];
+        for (int index = 0; index < values.Count; index++)
+        {
+            items[index] = values[index];
+        }
+
+        return new AmqpArray(formatCode, null, items);
     }
 
     private static bool IsInvalidRequestException(Exception exception) =>

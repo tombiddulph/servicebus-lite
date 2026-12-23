@@ -17,9 +17,9 @@
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <!-- The host is distributed separately as a dotnet tool, not a library dependency. -->
-    <ProjectReference Include="../ServiceBusLite/ServiceBusLite.csproj" PrivateAssets="all" />
+    <ProjectReference Include="../ServiceBusLite.Native/ServiceBusLite.Native.csproj" PrivateAssets="all" />
     <PackageReference Include="Azure.Messaging.ServiceBus" Version="7.21.0" />
-    <PackageReference Include="AMQPNetLite" Version="2.5.5" />
+    <PackageReference Include="Microsoft.Azure.Amqp" Version="[2.7.5]" />
     <PackageReference Include="Microsoft.Data.Sqlite" Version="11.0.1" />
     <PackageReference Include="OpenTelemetry.Exporter.OpenTelemetryProtocol" Version="1.22.0" />
     <None Include="../../docs/testing.md" Pack="true" PackagePath="README.md" />
@@ -27,7 +27,7 @@
   </ItemGroup>
   <Target Name="IncludeHostAssemblies" DependsOnTargets="Build">
     <ItemGroup>
-      <BuildOutputInPackage Include="$(TargetDir)ServiceBusLite.dll;$(TargetDir)ServiceBusLite.Broker.dll;$(TargetDir)ServiceBusLite.Management.dll;$(TargetDir)ServiceBusLite.Explorer.dll" />
+      <BuildOutputInPackage Include="$(TargetDir)ServiceBusLite.Native.dll;$(TargetDir)ServiceBusLite.Broker.dll;$(TargetDir)ServiceBusLite.Management.dll" />
     </ItemGroup>
   </Target>
 </Project>
