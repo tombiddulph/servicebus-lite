@@ -67,7 +67,7 @@ public sealed class AmqpHost : IDisposable
             Store = store;
             _queues = new NativeQueues(store, _clock);
             DiagnosticsSource = new NativeDiagnostics(Registry, Snapshot, Registry.History, isReady: () => IsReady,
-                databasePath: store.DatabasePath, timeProvider: _clock, listenForOperations: true);
+                databasePath: store.DatabasePath, timeProvider: _clock, listenForOperations: false);
             _cbs = _grants is null ? NativeCbsEndpoint.CreateUnsecuredLoopback(_clock)
                 : new NativeCbsEndpoint(_grants.Validate, _clock);
             _sessions = new NativeSessions(Registry, _clock, () => IsReady);

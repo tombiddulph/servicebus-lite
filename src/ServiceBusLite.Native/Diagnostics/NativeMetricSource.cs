@@ -16,6 +16,7 @@ internal sealed class NativeMetricSource
 {
     private const int MaxHistoryPages = 40;
     private const int HistoryPageSize = 256;
+    private const string Subscription = "/Subscriptions/";
     private const string DeadLetters = "/$deadletterqueue";
     private static readonly MessageTotals Zero = new(0, 0, 0, 0, 0, 0, 0);
 
@@ -61,21 +62,37 @@ internal sealed class NativeMetricSource
         Dictionary<string, Counter> entities = [with(StringComparer.OrdinalIgnoreCase)];
         var selected = new List<(NativeEntityBinding Binding, Counter Counter)>(
             Math.Min(bindings.Count, _maxEntities));
-        foreach (NativeEntityBinding binding in bindings)
+        void Include(NativeEntityBinding binding)
         {
             if (selected.Count == _maxEntities)
             {
-                break;
+                return;
             }
 
             string path = binding.EntityName;
-            var id = new EntityId(EntityKind.Queue, path, binding.RootQueue.InstanceId);
+            EntityId id = EntityIdFor(binding);
             Counter counter = _entities.TryGetValue(path, out Counter? existing) && existing.Id == id
                 ? existing
                 : new Counter(id);
             counter.Links = 0;
             entities[path] = counter;
             selected.Add((binding, counter));
+        }
+
+        // Keep queues and subscriptions ahead of topics, matching the managed metric source.
+        foreach (NativeEntityBinding binding in bindings)
+        {
+            if (binding.RootQueue.TopicName is null)
+            {
+                Include(binding);
+            }
+        }
+        foreach (NativeEntityBinding binding in bindings)
+        {
+            if (binding.RootQueue.TopicName is not null)
+            {
+                Include(binding);
+            }
         }
 
         bool truncated = selected.Count != bindings.Count;
@@ -97,38 +114,51 @@ internal sealed class NativeMetricSource
 
             snapshotTruncated = snapshot is not null &&
                 (snapshot.Connections.Count > NativeDiagnosticsLimits.MaxConnections ||
-                 snapshot.Sessions.Count > NativeDiagnosticsLimits.MaxSessions ||
-                 snapshot.Links.Count > NativeDiagnosticsLimits.MaxLinks);
+                 snapshot.Sessions.Count > NativeDiagnosticsLimits.MaxSessions);
         }
 
         bool knownLinks = snapshot is not null && !snapshotTruncated;
         int dataLinks = 0;
         if (snapshot is not null)
         {
-            foreach (NativeLinkInfo link in snapshot.Links.Take(NativeDiagnosticsLimits.MaxLinks))
+            foreach (NativeLinkInfo link in snapshot.Links)
             {
                 if (link.Kind is not (NativeLinkKind.Entity or NativeLinkKind.Session))
                 {
                     continue;
                 }
 
+                if (dataLinks == NativeDiagnosticsLimits.MaxLinks)
+                {
+                    snapshotTruncated = true;
+                    break;
+                }
+
                 dataLinks++;
                 if (link.EntityPath is null)
                 {
                     knownLinks = false;
-                    continue;
-                }
-
-                if (entities.TryGetValue(MainPath(link.EntityPath), out Counter? counter))
-                {
-                    counter.Links++;
                 }
             }
 
-            if (snapshot.Links.Count > NativeDiagnosticsLimits.MaxLinks)
+            if (snapshotTruncated)
             {
-                dataLinks = snapshot.Links.Take(NativeDiagnosticsLimits.MaxLinks)
-                    .Count(link => link.Kind is NativeLinkKind.Entity or NativeLinkKind.Session);
+                knownLinks = false;
+            }
+            else if (knownLinks)
+            {
+                foreach (NativeLinkInfo link in snapshot.Links)
+                {
+                    if (link.Kind is not (NativeLinkKind.Entity or NativeLinkKind.Session))
+                    {
+                        continue;
+                    }
+
+                    if (entities.TryGetValue(MainPath(link.EntityPath!), out Counter? counter))
+                    {
+                        counter.Links++;
+                    }
+                }
             }
         }
 
@@ -226,6 +256,11 @@ internal sealed class NativeMetricSource
                 if (_entities.TryGetValue(MainPath(item.EntityPath), out Counter? entity))
                 {
                     entity.Totals = Count(entity.Totals, item.Kind);
+                    if (item.Kind == Copied && entity.Id.Topic is { } topic &&
+                        _entities.TryGetValue(topic, out Counter? parent))
+                    {
+                        parent.Totals = Count(parent.Totals, Copied);
+                    }
                 }
             }
 
@@ -258,6 +293,21 @@ internal sealed class NativeMetricSource
         DeadLettered => totals with { DeadLettered = totals.DeadLettered + 1 },
         _ => totals
     };
+
+    private static EntityId EntityIdFor(NativeEntityBinding binding)
+    {
+        string path = binding.EntityName;
+        if (binding.RootQueue.TopicName is not null)
+        {
+            return new EntityId(EntityKind.Topic, path, binding.RootQueue.InstanceId);
+        }
+
+        int split = binding.AllowSend ? -1 : path.LastIndexOf(Subscription, StringComparison.OrdinalIgnoreCase);
+        return split < 0
+            ? new EntityId(EntityKind.Queue, path, binding.RootQueue.InstanceId)
+            : new EntityId(EntityKind.Subscription, path[(split + Subscription.Length)..],
+                binding.RootQueue.InstanceId, path[..split]);
+    }
 
     private static string MainPath(string path) => path.EndsWith(DeadLetters, StringComparison.OrdinalIgnoreCase)
         ? path[..^DeadLetters.Length] : path;
