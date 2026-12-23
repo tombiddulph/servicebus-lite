@@ -83,7 +83,22 @@ Repeating the five-launch benchmark with both settings yielded:
 | SQLite reopen, 100 queues | 43.3 ms | 63.3 ms | 64.3 ms | 44.32 MiB |
 
 Use the [archive check](../../tests/native/README.md) on each native host.
-Windows and Apple Silicon archives are experimental pending on-device checks.
+
+### Windows x64 archive check
+
+The maintainer ran the `bb404e6` source archive on Windows 10.0.26300
+(`win-x64`, .NET 11.0.1). The extracted broker passed SDK delivery, typed
+properties, settlement, management operations, error mapping, readiness,
+process cleanup and invalid port rejection. Windows cleanup uses forced
+termination; this check does not establish graceful shutdown.
+
+| Executable | SQLite DLL | Compressed ZIP |
+| ---: | ---: | ---: |
+| 20,147,200 bytes | 1,972,224 bytes | 10,398,706 bytes |
+
+Reported ZIP SHA-256: `13a0aecce65fec687889870fa0bc8a5f0a5c8da3ad8fbac5550be9cb1c8cadf2`.
+This identifies the locally built archive only. Windows ARM64 and Apple
+Silicon still require separate native checks.
 
 ## Reproduce the foundation gate
 
