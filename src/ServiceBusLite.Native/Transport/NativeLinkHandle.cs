@@ -70,8 +70,7 @@ internal sealed class NativeLinkHandle
     public CancellationToken Closed => _closed;
     public SettleMode SettleType => _link.Settings.SettleType;
     public bool CanDeliver => IsOpen && IsAuthorized &&
-        (Entity is not { } entity ||
-            (_registry.IsCurrent(entity) && entity.CanReceive && !entity.RequiresSession));
+        (Entity is not { } entity || IsReceivable(entity));
 
     public int UnsettledCount
     {
@@ -92,7 +91,7 @@ internal sealed class NativeLinkHandle
             throw new InvalidOperationException("The local link is not a sender.");
         }
 
-        if (!IsAuthorized || (Entity is { } entity && (!_registry.IsCurrent(entity) || !entity.CanReceive)))
+        if (!IsAuthorized || (Entity is { } entity && !IsReceivable(entity)))
         {
             return false;
         }
@@ -351,6 +350,10 @@ internal sealed class NativeLinkHandle
             _inbound.Clear();
         }
     }
+
+    private bool IsReceivable(NativeEntityBinding entity) =>
+        _registry.IsCurrent(entity) && entity.CanReceive &&
+        (entity.RequiresSession ? Kind == NativeLinkKind.Session : Kind != NativeLinkKind.Session);
 
     private ReceivingAmqpLink ReceivingLink() =>
         _link as ReceivingAmqpLink ??
