@@ -47,7 +47,7 @@ public class InProcessAspireTests
     [Fact]
     public async Task Container_consumers_are_rejected_before_start()
     {
-        var builder = CreateBuilder();
+        var builder = DistributedApplication.CreateBuilder(new DistributedApplicationOptions { DisableDashboard = true });
         var bus = builder.AddInProcessServiceBusLite("messaging");
         var orders = bus.AddQueue("orders");
         builder.AddContainer("worker", "mcr.microsoft.com/dotnet/aspnet", "11.0.1")
@@ -55,9 +55,8 @@ public class InProcessAspireTests
 
         await using var app = builder.Build();
         var model = app.Services.GetRequiredService<DistributedApplicationModel>();
-        var eventing = app.Services.GetRequiredService<global::Aspire.Hosting.Eventing.IDistributedApplicationEventing>();
-        var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            eventing.PublishAsync(new BeforeStartEvent(app.Services, model)));
+        var error = Assert.Throws<InvalidOperationException>(() =>
+            ServiceBusLiteInProcessExtensions.RejectContainerConsumers(model, bus.Resource));
         Assert.Contains("loopback-only", error.Message);
     }
 

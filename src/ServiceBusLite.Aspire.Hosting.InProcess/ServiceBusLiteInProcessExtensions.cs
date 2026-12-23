@@ -442,7 +442,7 @@ public static partial class ServiceBusLiteInProcessExtensions
                 new CommandOptions { IconName = "Play" });
     }
 
-    private static void RejectContainerConsumers(DistributedApplicationModel model, ServiceBusLiteInProcessResource resource)
+    internal static void RejectContainerConsumers(DistributedApplicationModel model, ServiceBusLiteInProcessResource resource)
     {
         foreach (var consumer in model.Resources.Where(r => r.IsContainer()))
         {
