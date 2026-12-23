@@ -3,6 +3,7 @@
 @implements IAsyncDisposable
 @inject IMessageSender Sender
 @inject IManagementReader Reader
+@inject IServiceProvider Services
 @inject IJSRuntime JS
 
 <dialog class="composer" aria-label="Message composer" @ref="dialog">
@@ -174,7 +175,7 @@
                     {
                         <div class="fields preview-actions">
                             <button @onclick="() => RunAsync(Operation.PreviewBatch)">Preview batch</button>
-                            @if (Destination.Kind == EntityKind.Topic && Sender is IRoutingPreview)
+                            @if (Destination.Kind == EntityKind.Topic && ExplorerServices.Supports<IRoutingPreview>(Services, Sender))
                             {
                                 <button @onclick="() => RunAsync(Operation.Simulate)">Preview routing</button>
                             }
@@ -491,7 +492,7 @@
                 case Operation.Simulate:
                 case Operation.ReviewMove:
                     if (destination.Kind == EntityKind.Topic)
-                        preview = ((IRoutingPreview)Sender).Preview(request, lifetime.Token);
+                        preview = ExplorerServices.Require<IRoutingPreview>(Services, Sender).Preview(request, lifetime.Token);
                     sample = request;
                     if (operation == Operation.ReviewMove && preview is not null) activeTab = PreviewTab;
                     break;
@@ -536,7 +537,8 @@
         error = null;
         try
         {
-            var result = await ((IRedrive)Sender).RedriveAsync(new(Source!.Summary.Key, sample, confirmation), lifetime.Token);
+            var result = await ExplorerServices.Require<IRedrive>(Services, Sender)
+                .RedriveAsync(new(Source!.Summary.Key, sample, confirmation), lifetime.Token);
             review = true;
             status = $"Moved to {Target.Name}. New ID: {result.MessageId}.";
         }
