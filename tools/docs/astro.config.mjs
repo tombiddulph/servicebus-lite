@@ -100,6 +100,7 @@ export default defineConfig({
             { label: 'Reference traces', slug: 'maintainers/reference-traces' },
             { label: 'Explorer accessibility', slug: 'maintainers/explorer-accessibility' },
             { label: 'Management performance', slug: 'maintainers/management-performance' },
+            { label: 'Startup packaging (R2R & AOT)', slug: 'maintainers/startup-packaging' },
             {
               label: 'Release notes',
               items: [

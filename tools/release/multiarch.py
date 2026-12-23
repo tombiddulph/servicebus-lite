@@ -14,6 +14,25 @@ import private_rehearsal as release
 INDEX = "application/vnd.oci.image.index.v1+json"
 MANIFEST = "application/vnd.oci.image.manifest.v1+json"
 RIDS = {"amd64": "linux-x64", "arm64": "linux-arm64"}
+ARCH_SPECIFIC_APP_FILES = {
+    "app/libe_sqlite3.so",
+    "app/ServiceBusLite.deps.json",
+    "app/ServiceBusLite.staticwebassets.endpoints.json",
+}
+
+
+def architecture_independent_app_files(files):
+    """Return app payload entries that must match across CPU architectures.
+
+    ReadyToRun assemblies, the target RID deps file, the native SQLite library and
+    static-web-asset endpoint timestamps are architecture or build specific.
+    """
+    return {
+        path: digest
+        for path, digest in files.items()
+        if path not in ARCH_SPECIFIC_APP_FILES
+        and not (path.startswith("app/") and "/" not in path[4:] and path.endswith(".dll"))
+    }
 
 
 def platforms(index):
@@ -67,11 +86,13 @@ def verify(path, commit, version):
                 or image["user"] != "1654" or image["entrypoint"] != ["dotnet", "ServiceBusLite.dll"]):
             raise release.CheckError(f"Incorrect runtime configuration for {arch}")
         files = image["appFileHashes"]
+        shared = architecture_independent_app_files(files)
         if ("app/ServiceBusLite.dll" not in files
-                or f"app/runtimes/{RIDS[arch]}/native/libe_sqlite3.so" not in files
-                or (payload is not None and payload != files)):
+                or "app/libe_sqlite3.so" not in files
+                or any(path.startswith("app/runtimes/") for path in files)
+                or (payload is not None and (payload[0] != frozenset(files) or payload[1] != shared))):
             raise release.CheckError(f"Missing or inconsistent application files for {arch}")
-        payload = files
+        payload = (frozenset(files), shared)
     return {
         "commit": commit, "version": version, "archiveSha256": release.sha256_file(path),
         "index": root["digest"], "manifests": {f"linux/{a}": d["digest"] for a, d in images.items()},
