@@ -1,0 +1,16 @@
+{
+  "name": "servicebus-lite-docs",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node sync-docs.mjs && astro dev",
+    "build": "node sync-docs.mjs && astro build",
+    "test": "node --test sync-docs.test.mjs",
+    "preview": "astro preview"
+  },
+  "devDependencies": {
+    "@astrojs/markdown-remark": "7.4.0",
+    "@astrojs/starlight": "0.43.4",
+    "astro": "7.5.3"
+  }
+}

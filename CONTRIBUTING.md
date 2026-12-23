@@ -43,6 +43,20 @@ check the [test workflow](.github/workflows/test.yml) for additional checks. Add
 a regression test for every bug fix and update documentation for user-visible
 changes.
 
+## Preview the documentation
+
+Edit guides in `docs/` and the Astro Starlight site in `tools/docs/`. With
+Node.js 24 installed, run these commands from the repository root:
+
+```sh
+npm ci --prefix tools/docs --ignore-scripts
+npm run build --prefix tools/docs
+npm run preview --prefix tools/docs
+```
+
+Open `/servicebus-lite/` on the local server. Rebuild after editing to refresh
+the preview and its search index.
+
 ## Sign commits and verify before pushing
 
 Copy your GitHub noreply address from **Settings → Emails**, configure a

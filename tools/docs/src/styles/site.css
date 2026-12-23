@@ -1,0 +1,57 @@
+:root {
+  --sl-font: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --sl-font-mono: ui-monospace, "Cascadia Code", Consolas, monospace;
+  --sl-content-width: 49rem;
+  --sl-color-accent-low: #102f4e;
+  --sl-color-accent: #39afff;
+  --sl-color-accent-high: #85ceff;
+  --sl-color-gray-1: #e9f0fa;
+  --sl-color-gray-2: #c3d1e2;
+  --sl-color-gray-3: #93a7bf;
+  --sl-color-gray-4: #50627b;
+  --sl-color-gray-5: #23354b;
+  --sl-color-gray-6: #101d2f;
+  --sl-color-black: #091322;
+}
+
+:root[data-theme="light"] {
+  --sl-color-accent-low: #dfefff;
+  --sl-color-accent: #075ea5;
+  --sl-color-accent-high: #103d68;
+  --sl-color-white: #112239;
+  --sl-color-gray-1: #1d3048;
+  --sl-color-gray-2: #354862;
+  --sl-color-gray-3: #50627b;
+  --sl-color-gray-4: #8396ae;
+  --sl-color-gray-5: #c5d4e6;
+  --sl-color-gray-6: #e6eef7;
+  --sl-color-gray-7: #f6f9fd;
+  --sl-color-black: #fff;
+}
+
+.site-title {
+  gap: 0.55rem;
+  font-size: 1.2rem;
+  font-weight: 700;
+  letter-spacing: -0.035em;
+  color: var(--sl-color-white);
+}
+
+.site-title::before {
+  content: "";
+  flex: none;
+  width: 1.5rem;
+  height: 1.5rem;
+  background: var(--sl-color-text-accent);
+  mask: url("/favicon.svg") center / contain no-repeat;
+}
+
+main :is(h1, h2, h3) {
+  letter-spacing: -0.03em;
+  text-wrap: balance;
+}
+
+.sl-markdown-content img {
+  border: 1px solid var(--sl-color-hairline-light);
+  border-radius: 0.6rem;
+}

@@ -1,0 +1,1506 @@
+---
+import { Image } from 'astro:assets';
+import StarlightPage from '@astrojs/starlight/components/StarlightPage.astro';
+import { Code, Icon, TabItem, Tabs } from '@astrojs/starlight/components';
+import explorerOrders from '../../../../docs/images/explorer-orders.png';
+
+const base = import.meta.env.BASE_URL.endsWith('/')
+  ? import.meta.env.BASE_URL
+  : `${import.meta.env.BASE_URL}/`;
+const href = (path: string) => `${base}${path.replace(/^\/+/, '')}`;
+const repoUrl = 'https://github.com/tombiddulph/servicebus-lite';
+
+const dotnetStart = [
+  'git clone https://github.com/tombiddulph/servicebus-lite.git',
+  'cd servicebus-lite',
+  'dotnet run --project src/ServiceBusLite',
+].join('\n');
+const dotnetHealth = 'curl -fsS http://127.0.0.1:5300/health';
+const dockerBuild = [
+  'git clone https://github.com/tombiddulph/servicebus-lite.git',
+  'cd servicebus-lite',
+  'docker build -t servicebus-lite:local .',
+].join('\n');
+const dockerRun = [
+  'docker run --rm --pull=never --name servicebus-lite \\',
+  '  -e SERVICEBUSLITE_CONTAINER_BIND=true \\',
+  '  -e SERVICEBUSLITE_UI_ENABLED=true \\',
+  '  -p 127.0.0.1:15672:5672 -p 127.0.0.1:15300:5300 \\',
+  '  servicebus-lite:local',
+].join('\n');
+
+const features = [
+  {
+    icon: 'puzzle',
+    title: 'Official SDK support',
+    description:
+      'Connect over AMQP 1.0 with .NET, Python, JavaScript, Java, Go, or Rust using standard development emulator connection strings.',
+    linkLabel: 'SDK compatibility',
+    href: 'compatibility/',
+  },
+  {
+    icon: 'window',
+    title: 'Offline Explorer',
+    description:
+      'Peek, send, settle, preview topic routing, and recover dead letters in a built-in UI served entirely by the broker.',
+    linkLabel: 'Explorer guide',
+    href: 'management-ui/',
+  },
+  {
+    icon: 'database',
+    title: 'In-memory or SQLite',
+    description:
+      'Reset instantly with in-memory storage, or keep entities, rules, messages, schedules, and dead letters across restarts.',
+    linkLabel: 'Getting started',
+    href: 'getting-started/',
+  },
+  {
+    icon: 'approve-check-circle',
+    title: 'No fixed entity quotas',
+    description:
+      'Run one local namespace without fixed caps on queues, topics, subscriptions, filters, or concurrent connections.',
+    linkLabel: 'Scope & guarantees',
+    href: 'scope/',
+  },
+  {
+    icon: 'code-branch',
+    title: 'Filters & delivery semantics',
+    description:
+      'SQL filters and actions, duplicate detection, scheduled and deferred messages, and dead-letter recovery when you need them.',
+    linkLabel: 'Filters & rules',
+    href: 'filters/',
+  },
+  {
+    icon: 'rocket',
+    title: 'Host it your way',
+    description:
+      'Use the container, install the .NET tool, wire it into Aspire, or run isolated in-process brokers with ServiceBusLite.Testing.',
+    linkLabel: 'Testing & hosting',
+    href: 'testing/',
+  },
+] as const;
+
+const moreGuides = [
+  { label: 'Migration guide', href: 'migration/' },
+  { label: 'Diagnostic workflows', href: 'diagnostic-workflows/' },
+  { label: 'Local JSON API', href: 'management-api/' },
+  { label: 'Telemetry', href: 'telemetry/' },
+  { label: '.NET tool', href: 'dotnet-tool/' },
+  { label: 'Aspire hosting', href: 'aspire-tool/' },
+  { label: 'Azure Functions', href: 'functions/' },
+] as const;
+---
+
+<StarlightPage
+  frontmatter={{
+    title: 'Azure Service Bus, running locally.',
+    description:
+      'A lightweight, clean-room Azure Service Bus emulator for local development and testing. Official SDKs, in-memory or SQLite storage, and a built-in offline Explorer.',
+    template: 'splash',
+    hero: {
+      title: 'Azure Service Bus,<br>running locally.',
+      tagline:
+        'A lightweight, clean-room emulator for local development and testing. Connect official Azure Service Bus SDKs, choose in-memory or SQLite storage, and inspect every message in a built-in offline Explorer — no cloud subscription or SQL Server.',
+      actions: [
+        {
+          text: 'Get started',
+          link: href('getting-started/'),
+          variant: 'primary',
+          icon: 'right-arrow',
+          attrs: { class: 'home-btn home-btn-primary' },
+        },
+        {
+          text: 'GitHub',
+          link: repoUrl,
+          variant: 'secondary',
+          icon: 'github',
+          attrs: { class: 'home-btn home-btn-secondary' },
+        },
+      ],
+    },
+  }}
+>
+  <div class="home">
+    <div class="hero-visual">
+      <div class="wrap">
+        <ul class="chips" aria-label="Highlights">
+          <li>AMQP 1.0</li>
+          <li>Official SDKs</li>
+          <li>In-memory or SQLite</li>
+          <li>Offline Explorer</li>
+        </ul>
+
+        <figure class="shot">
+          <div class="shot-frame">
+            <div class="shot-window">
+              <div class="shot-bar" aria-hidden="true">
+                <span class="shot-dots">
+                  <span></span><span></span><span></span>
+                </span>
+                <span class="shot-address">127.0.0.1:5300/$explorer/</span>
+                <span class="shot-label">Service Bus Lite · Explorer</span>
+              </div>
+              <Image
+                src={explorerOrders}
+                alt="Service Bus Lite Explorer showing the orders queue, three active messages, and the selected JSON body for message demo-1002."
+                widths={[720, 1080, 1440]}
+                sizes="(min-width: 72rem) 1072px, calc(100vw - 2.5rem)"
+                quality={88}
+                loading="eager"
+                fetchpriority="high"
+                class="shot-img"
+              />
+            </div>
+          </div>
+          <figcaption>
+            <span class="caption-dot" aria-hidden="true"></span>
+            <span><strong>Explorer</strong> — peek, send, settle, and recover messages locally, with no CDN assets.</span>
+          </figcaption>
+        </figure>
+      </div>
+    </div>
+
+    <section class="quick" aria-labelledby="quick-start-title">
+      <div class="wrap">
+        <div class="quick-card">
+          <header class="section-head">
+            <p class="eyebrow">Quick start</p>
+            <h2 id="quick-start-title">From clone to first message.</h2>
+            <p class="section-lede">
+              Run from source with the .NET 11 SDK, or build the container locally. Both start with a
+              default <code>orders</code> queue; the Docker example publishes only to loopback.
+            </p>
+          </header>
+
+          <div class="quick-grid">
+            <div class="quick-code">
+              <Tabs>
+                <TabItem label=".NET" icon="seti:c-sharp">
+                  <p class="tab-note">Requires the .NET 11 SDK. Clone the repository, then start the broker.</p>
+                  <p class="step-label"><span class="step-num">1</span>Clone and start the broker</p>
+                  <Code code={dotnetStart} lang="sh" />
+                  <p class="step-label"><span class="step-num">2</span>Check readiness</p>
+                  <Code code={dotnetHealth} lang="sh" />
+                  <p class="code-hint">
+                    Open <code>http://127.0.0.1:5300/$explorer/</code>, then follow the
+                    <a href={href('getting-started/')}>getting started guide</a> to send and receive
+                    with the .NET SDK.
+                  </p>
+                </TabItem>
+                <TabItem label="Docker" icon="seti:docker">
+                  <p class="tab-note">
+                    No public image yet — build locally from a fresh clone. Explorer is opt-in on
+                    container binds, so the run command enables it.
+                  </p>
+                  <p class="step-label"><span class="step-num">1</span>Clone and build the image</p>
+                  <Code code={dockerBuild} lang="sh" />
+                  <p class="step-label"><span class="step-num">2</span>Run the container</p>
+                  <Code code={dockerRun} lang="sh" />
+                  <p class="code-hint">
+                    Open <code>http://127.0.0.1:15300/$explorer/</code> for Explorer. AMQP is mapped to
+                    host port <code>15672</code> and HTTP administration to <code>15300</code>; see the
+                    <a href={href('docker/')}>Docker guide</a> for persistence and configuration.
+                  </p>
+                </TabItem>
+              </Tabs>
+            </div>
+
+            <aside class="endpoints" aria-labelledby="endpoints-title">
+              <p class="mini-label">After startup</p>
+              <h3 id="endpoints-title">Local endpoints</h3>
+              <dl>
+                <div>
+                  <dt>AMQP</dt>
+                  <dd><code>127.0.0.1:5672</code></dd>
+                </div>
+                <div>
+                  <dt>HTTP admin</dt>
+                  <dd><code>127.0.0.1:5300</code></dd>
+                </div>
+                <div>
+                  <dt>Explorer</dt>
+                  <dd><code>/$explorer/</code></dd>
+                </div>
+                <div>
+                  <dt>Default queue</dt>
+                  <dd><code>orders</code></dd>
+                </div>
+              </dl>
+              <p class="aside-note">
+                The Docker example publishes host ports <code>15672</code> and <code>15300</code> to
+                loopback.
+              </p>
+              <div class="aside-links">
+                <a href={href('getting-started/')}>Getting started <Icon name="right-arrow" /></a>
+                <a href={href('docker/')}>Docker guide <Icon name="right-arrow" /></a>
+                <a href={href('dotnet-tool/')}>.NET tool <Icon name="right-arrow" /></a>
+              </div>
+            </aside>
+          </div>
+
+          <p class="preview-note">
+            <Icon name="information" size="1.1rem" />
+            <span>
+              <strong>Development preview.</strong> By default AMQP and HTTP bind to loopback without
+              credential validation. Use synthetic data only on a trusted machine.
+              <a href={`${repoUrl}/blob/main/SECURITY.md`}>Security notes</a>
+            </span>
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <section class="features" aria-labelledby="features-title">
+      <div class="wrap">
+        <header class="section-head">
+          <p class="eyebrow">Built for local development</p>
+          <h2 id="features-title">Real Service Bus behavior, sized for your machine.</h2>
+          <p class="section-lede">
+            One process, official AMQP clients, optional SQLite persistence, and an offline Explorer
+            for the messages moving through it.
+          </p>
+        </header>
+
+        <div class="feature-grid">
+          {features.map((feature) => (
+            <a class="feature-card" href={href(feature.href)}>
+              <span class="feature-icon" aria-hidden="true">
+                <Icon name={feature.icon} />
+              </span>
+              <h3>{feature.title}</h3>
+              <p>{feature.description}</p>
+              <span class="feature-link">
+                {feature.linkLabel} <Icon name="right-arrow" />
+              </span>
+            </a>
+          ))}
+        </div>
+
+        <nav class="more-guides" aria-label="More documentation">
+          <span class="more-label">More guides</span>
+          <ul>
+            {moreGuides.map((guide) => (
+              <li><a href={href(guide.href)}>{guide.label}</a></li>
+            ))}
+          </ul>
+        </nav>
+      </div>
+    </section>
+
+    <footer class="site-footer">
+      <div class="wrap footer-inner">
+        <div class="footer-top">
+          <div class="footer-brand">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M2 7 12 2l10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5"></path>
+            </svg>
+            <span>servicebus-lite</span>
+          </div>
+          <nav class="footer-nav" aria-label="Project links">
+            <a href={href('getting-started/')}>Getting started</a>
+            <a href={href('management-ui/')}>Explorer guide</a>
+            <a href={repoUrl}>GitHub</a>
+            <a href={`${repoUrl}/issues`}>Issues</a>
+            <a href={`${repoUrl}/blob/main/LICENSE`}>Apache-2.0</a>
+          </nav>
+        </div>
+        <p class="footer-note">
+          Development preview · Use synthetic data on a trusted local machine. Independent project,
+          not affiliated with or endorsed by Microsoft.
+        </p>
+      </div>
+    </footer>
+  </div>
+</StarlightPage>
+
+<style>
+  :global(html:has(.home)) {
+    --home-max: 72rem;
+    --home-gutter: clamp(1.25rem, 4vw, 2.5rem);
+    --home-bg: #060e1b;
+    --home-bg-soft: #0a1628;
+    --home-surface: #0d1a2d;
+    --home-surface-2: #12233a;
+    --home-border: rgba(132, 178, 230, 0.16);
+    --home-border-strong: rgba(132, 196, 255, 0.3);
+    --home-text: #f0f6ff;
+    --home-text-2: #c3d1e2;
+    --home-text-3: #93a7bf;
+    --home-azure: #60a5fa;
+    --home-cyan: #38bdf8;
+    --home-teal: #2dd4bf;
+    --home-link: #7dd3fc;
+    --home-focus: #7dd3fc;
+    --home-h1: linear-gradient(100deg, #ffffff 0%, #dbeafe 32%, #7dd3fc 66%, #5eead4 100%);
+    --home-glow-1: rgba(37, 99, 235, 0.3);
+    --home-glow-2: rgba(20, 184, 166, 0.2);
+    --home-grid-line: rgba(125, 190, 255, 0.07);
+    --home-card-glow: rgba(56, 189, 248, 0.09);
+    --home-card-shadow: 0 30px 70px -42px rgba(0, 8, 22, 0.9);
+    --home-chip-bg: rgba(13, 26, 45, 0.72);
+    --home-code-bg: #071120;
+    --home-code-border: rgba(132, 178, 230, 0.18);
+    --home-inline-bg: rgba(125, 190, 255, 0.09);
+    --home-window-bg: #0b1729;
+    --home-window-bar: #0f1f35;
+    --home-frame-gradient: linear-gradient(
+      135deg,
+      rgba(125, 211, 252, 0.62),
+      rgba(56, 189, 248, 0.2) 34%,
+      rgba(45, 212, 191, 0.42) 66%,
+      rgba(148, 163, 184, 0.08)
+    );
+    --home-shot-glow: rgba(56, 189, 248, 0.24);
+    --home-shot-shadow: 0 38px 90px -34px rgba(0, 8, 22, 0.95), 0 10px 30px -18px rgba(2, 12, 30, 0.8);
+    --home-button-from: #2563eb;
+    --home-button-to: #0e7490;
+    --home-button-border: rgba(125, 211, 252, 0.46);
+    --home-button-shadow: 0 16px 38px -14px rgba(34, 211, 238, 0.6), inset 0 1px 0 rgba(255, 255, 255, 0.2);
+    --home-tab-active-bg: #142741;
+    --home-footer-bg: #050c17;
+  }
+
+  :global(html[data-theme='light']:has(.home)) {
+    --home-bg: #f5f9ff;
+    --home-bg-soft: #ffffff;
+    --home-surface: #ffffff;
+    --home-surface-2: #f1f7fe;
+    --home-border: rgba(15, 76, 129, 0.14);
+    --home-border-strong: rgba(15, 76, 129, 0.24);
+    --home-text: #102138;
+    --home-text-2: #354963;
+    --home-text-3: #526680;
+    --home-azure: #0b5cad;
+    --home-cyan: #0b6f8f;
+    --home-teal: #0f6b61;
+    --home-link: #075ea5;
+    --home-focus: #0369a1;
+    --home-h1: linear-gradient(100deg, #0b1d36 0%, #144a86 34%, #0369a1 68%, #0f766e 100%);
+    --home-glow-1: rgba(59, 130, 246, 0.14);
+    --home-glow-2: rgba(20, 184, 166, 0.12);
+    --home-grid-line: rgba(15, 76, 129, 0.07);
+    --home-card-glow: rgba(3, 105, 161, 0.06);
+    --home-card-shadow: 0 28px 60px -38px rgba(15, 60, 110, 0.32);
+    --home-chip-bg: rgba(255, 255, 255, 0.78);
+    --home-code-bg: #f8fbff;
+    --home-code-border: rgba(15, 76, 129, 0.16);
+    --home-inline-bg: rgba(15, 76, 129, 0.07);
+    --home-window-bg: #ffffff;
+    --home-window-bar: #eef5fd;
+    --home-frame-gradient: linear-gradient(
+      135deg,
+      rgba(29, 78, 216, 0.36),
+      rgba(3, 105, 161, 0.16) 34%,
+      rgba(15, 118, 110, 0.3) 68%,
+      rgba(100, 116, 139, 0.08)
+    );
+    --home-shot-glow: rgba(14, 116, 144, 0.16);
+    --home-shot-shadow: 0 36px 80px -36px rgba(15, 60, 110, 0.36), 0 10px 26px -18px rgba(15, 60, 110, 0.22);
+    --home-button-from: #1d4ed8;
+    --home-button-to: #0e7490;
+    --home-button-border: rgba(14, 116, 144, 0.24);
+    --home-button-shadow: 0 16px 32px -14px rgba(14, 116, 144, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.18);
+    --home-tab-active-bg: #e7f2fd;
+    --home-footer-bg: #eef5fd;
+  }
+
+  :global(html:has(.home)),
+  :global(body:has(.home)) {
+    background-color: var(--home-bg);
+  }
+
+  :global(main:has(.home)) {
+    position: relative;
+    isolation: isolate;
+    overflow: hidden;
+    padding-bottom: 0;
+    color: var(--home-text);
+    background:
+      radial-gradient(58rem 34rem at 12% -6rem, var(--home-glow-1), transparent 68%),
+      radial-gradient(50rem 32rem at 90% 0rem, var(--home-glow-2), transparent 70%),
+      linear-gradient(180deg, var(--home-bg-soft) 0%, var(--home-bg) 44%, var(--home-bg) 100%);
+  }
+
+  :global(main:has(.home)::before) {
+    content: '';
+    position: absolute;
+    inset: 0 0 auto;
+    height: 46rem;
+    z-index: 0;
+    pointer-events: none;
+    background-image:
+      linear-gradient(var(--home-grid-line) 1px, transparent 1px),
+      linear-gradient(90deg, var(--home-grid-line) 1px, transparent 1px);
+    background-size: 64px 64px;
+    -webkit-mask-image: radial-gradient(ellipse 82% 78% at 50% 0%, #000 18%, transparent 80%);
+    mask-image: radial-gradient(ellipse 82% 78% at 50% 0%, #000 18%, transparent 80%);
+  }
+
+  :global(main:has(.home) > .content-panel) {
+    position: relative;
+    z-index: 1;
+    padding: 0;
+  }
+
+  :global(main:has(.home) > .content-panel > .sl-container) {
+    max-width: none;
+  }
+
+  :global(main:has(.home) > .content-panel > .sl-container > * + *) {
+    margin-top: 0;
+  }
+
+  :global(main:has(.home) > .content-panel > .sl-container > footer) {
+    display: none;
+  }
+
+  /* Starlight hero, restyled as the page's full-width opening statement. */
+  :global(main:has(.home) .hero) {
+    display: block;
+    max-width: var(--home-max);
+    margin-inline: auto;
+    padding: clamp(3.5rem, 8vw, 6.5rem) var(--home-gutter) 0;
+    text-align: center;
+  }
+
+  :global(main:has(.home) .hero .stack) {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: clamp(1.25rem, 2.4vw, 1.75rem);
+    text-align: center;
+  }
+
+  :global(main:has(.home) .hero .copy) {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: clamp(1rem, 2vw, 1.35rem);
+  }
+
+  :global(main:has(.home) .hero h1) {
+    max-width: 100%;
+    margin: 0;
+    padding-bottom: 0.08em;
+    color: transparent;
+    background-image: var(--home-h1);
+    -webkit-background-clip: text;
+    background-clip: text;
+    -webkit-text-fill-color: transparent;
+    font-size: clamp(2.2rem, 6.4vw, 5.25rem);
+    font-weight: 650;
+    letter-spacing: -0.045em;
+    line-height: 1.03;
+    text-wrap: balance;
+  }
+
+  :global(main:has(.home) .hero .tagline) {
+    max-width: 62ch;
+    margin: 0 auto;
+    color: var(--home-text-2);
+    font-size: clamp(1.02rem, 1.4vw, 1.2rem);
+    letter-spacing: 0;
+    line-height: 1.65;
+  }
+
+  :global(main:has(.home) .hero .actions) {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 0.75rem;
+    margin-top: 0.15rem;
+  }
+
+  :global(main:has(.home) .hero .sl-link-button.home-btn) {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.55rem;
+    min-height: 2.95rem;
+    padding: 0.82rem 1.25rem;
+    border: 1px solid transparent;
+    border-radius: 0.8rem;
+    font-size: 0.95rem;
+    font-weight: 600;
+    letter-spacing: -0.005em;
+    line-height: 1.1;
+    text-decoration: none;
+    transition:
+      transform 0.18s ease,
+      background-color 0.18s ease,
+      border-color 0.18s ease,
+      box-shadow 0.18s ease,
+      color 0.18s ease;
+  }
+
+  :global(main:has(.home) .hero .sl-link-button.home-btn svg) {
+    flex: none;
+    width: 1.1rem;
+    height: 1.1rem;
+    transition: transform 0.18s ease;
+  }
+
+  :global(main:has(.home) .hero .sl-link-button.home-btn-primary) {
+    color: #ffffff;
+    background-image: linear-gradient(135deg, var(--home-button-from), var(--home-button-to));
+    border-color: var(--home-button-border);
+    box-shadow: var(--home-button-shadow);
+  }
+
+  :global(main:has(.home) .hero .sl-link-button.home-btn-primary:hover) {
+    color: #ffffff;
+    transform: translateY(-1px);
+    box-shadow:
+      0 20px 42px -14px rgba(34, 211, 238, 0.7),
+      inset 0 1px 0 rgba(255, 255, 255, 0.24);
+  }
+
+  :global(main:has(.home) .hero .sl-link-button.home-btn-primary:hover svg) {
+    transform: translateX(2px);
+  }
+
+  :global(main:has(.home) .hero .sl-link-button.home-btn-secondary) {
+    color: var(--home-text);
+    background-color: var(--home-chip-bg);
+    border-color: var(--home-border-strong);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  }
+
+  :global(main:has(.home) .hero .sl-link-button.home-btn-secondary:hover) {
+    color: var(--home-text);
+    background-color: var(--home-surface-2);
+    border-color: var(--home-azure);
+    transform: translateY(-1px);
+  }
+
+  :global(main:has(.home) .hero .sl-link-button.home-btn:active) {
+    transform: translateY(0);
+  }
+
+  .home {
+    position: relative;
+    isolation: isolate;
+  }
+
+  .wrap {
+    box-sizing: border-box;
+    width: 100%;
+    max-width: var(--home-max);
+    margin-inline: auto;
+    padding-inline: var(--home-gutter);
+  }
+
+  .home a:focus-visible,
+  .home :global(a:focus-visible),
+  .home :global(button:focus-visible) {
+    outline: 2px solid var(--home-focus);
+    outline-offset: 3px;
+  }
+
+  :global(main:has(.home) .hero .sl-link-button.home-btn:focus-visible) {
+    outline: 2px solid var(--home-focus);
+    outline-offset: 3px;
+  }
+
+  .home :not(pre) > code {
+    margin: 0;
+    padding: 0.12rem 0.38rem;
+    border: 1px solid var(--home-border);
+    border-radius: 0.35rem;
+    background-color: var(--home-inline-bg);
+    color: var(--home-text);
+    font-family: var(--sl-font-mono, ui-monospace, 'Cascadia Code', Consolas, monospace);
+    font-size: 0.86em;
+    line-height: inherit;
+  }
+
+  .hero-visual {
+    margin: 0;
+    padding-top: clamp(1.9rem, 3.8vw, 2.65rem);
+    padding-bottom: clamp(3.25rem, 6.5vw, 5rem);
+  }
+
+  .chips {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 0.5rem;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .chips li {
+    --dot: var(--home-azure);
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    margin: 0;
+    padding: 0.38rem 0.78rem;
+    border: 1px solid var(--home-border);
+    border-radius: 999px;
+    background-color: var(--home-chip-bg);
+    color: var(--home-text-2);
+    font-size: 0.78rem;
+    font-weight: 500;
+    line-height: 1.2;
+    white-space: nowrap;
+    backdrop-filter: blur(8px);
+  }
+
+  .chips li::before {
+    content: '';
+    flex: none;
+    width: 0.4rem;
+    height: 0.4rem;
+    border-radius: 50%;
+    background-color: var(--dot);
+    box-shadow: 0 0 10px var(--dot);
+  }
+
+  .chips li:nth-child(2) {
+    --dot: var(--home-cyan);
+  }
+
+  .chips li:nth-child(3) {
+    --dot: var(--home-teal);
+  }
+
+  .chips li:nth-child(4) {
+    --dot: var(--home-azure);
+  }
+
+  .shot {
+    position: relative;
+    margin: clamp(1.75rem, 3.5vw, 2.5rem) 0 0;
+  }
+
+  .shot::before {
+    content: '';
+    position: absolute;
+    inset: 18% 7% -6%;
+    z-index: -1;
+    border-radius: 50%;
+    background: radial-gradient(closest-side, var(--home-shot-glow), transparent 78%);
+    filter: blur(46px);
+    pointer-events: none;
+  }
+
+  .shot-frame {
+    padding: 1px;
+    border-radius: 1.15rem;
+    background: var(--home-frame-gradient);
+    box-shadow: var(--home-shot-shadow);
+  }
+
+  .shot-window {
+    overflow: hidden;
+    border-radius: calc(1.15rem - 1px);
+    background-color: var(--home-window-bg);
+  }
+
+  .shot-bar {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 0.75rem;
+    padding: 0.62rem 0.9rem;
+    border-bottom: 1px solid var(--home-border);
+    background-color: var(--home-window-bar);
+  }
+
+  .shot-dots {
+    display: inline-flex;
+    gap: 0.38rem;
+  }
+
+  .shot-dots span {
+    width: 0.55rem;
+    height: 0.55rem;
+    border-radius: 50%;
+    background-color: var(--home-teal);
+    opacity: 0.8;
+  }
+
+  .shot-dots span:nth-child(2) {
+    background-color: var(--home-cyan);
+    opacity: 0.7;
+  }
+
+  .shot-dots span:nth-child(3) {
+    background-color: var(--home-text-3);
+    opacity: 0.45;
+  }
+
+  .shot-address {
+    justify-self: center;
+    display: inline-flex;
+    align-items: center;
+    max-width: 100%;
+    padding: 0.22rem 0.7rem;
+    overflow: hidden;
+    border: 1px solid var(--home-border);
+    border-radius: 0.45rem;
+    background-color: var(--home-window-bg);
+    color: var(--home-text-3);
+    font-family: var(--sl-font-mono, ui-monospace, 'Cascadia Code', Consolas, monospace);
+    font-size: 0.72rem;
+    line-height: 1.35;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .shot-label {
+    justify-self: end;
+    color: var(--home-text-3);
+    font-size: 0.72rem;
+    letter-spacing: 0.02em;
+    white-space: nowrap;
+  }
+
+  .shot .shot-img {
+    display: block;
+    width: 100%;
+    height: auto;
+    border: 0;
+    border-radius: 0;
+  }
+
+  .shot figcaption {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.55rem;
+    margin-top: 1rem;
+    color: var(--home-text-3);
+    font-size: 0.8rem;
+    line-height: 1.5;
+    text-align: center;
+  }
+
+  .shot figcaption strong {
+    color: var(--home-text-2);
+    font-weight: 600;
+  }
+
+  .caption-dot {
+    flex: none;
+    width: 0.45rem;
+    height: 0.45rem;
+    border-radius: 50%;
+    background-color: var(--home-teal);
+    box-shadow: 0 0 10px var(--home-teal);
+  }
+
+  .quick {
+    margin: 0;
+    padding-bottom: clamp(3.75rem, 7vw, 5.75rem);
+  }
+
+  .quick-card {
+    position: relative;
+    overflow: hidden;
+    padding: clamp(1.35rem, 3.5vw, 3rem);
+    border: 1px solid var(--home-border);
+    border-radius: 1.5rem;
+    background:
+      radial-gradient(42rem 22rem at 100% 0%, var(--home-card-glow), transparent 72%),
+      var(--home-surface);
+    box-shadow: var(--home-card-shadow);
+  }
+
+  .quick-card::before {
+    content: '';
+    position: absolute;
+    inset: 0 0 auto;
+    height: 1px;
+    background: linear-gradient(90deg, transparent, var(--home-cyan), var(--home-teal), transparent);
+    opacity: 0.55;
+    pointer-events: none;
+  }
+
+  .section-head {
+    max-width: 44rem;
+  }
+
+  .eyebrow {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    margin: 0 0 0.75rem;
+    color: var(--home-cyan);
+    font-family: var(--sl-font-mono, ui-monospace, 'Cascadia Code', Consolas, monospace);
+    font-size: 0.72rem;
+    font-weight: 600;
+    letter-spacing: 0.12em;
+    line-height: 1.3;
+    text-transform: uppercase;
+  }
+
+  .eyebrow::before {
+    content: '';
+    flex: none;
+    width: 1.25rem;
+    height: 1px;
+    background-color: currentColor;
+    opacity: 0.65;
+  }
+
+  .section-head h2 {
+    margin: 0;
+    color: var(--home-text);
+    font-size: clamp(1.7rem, 3.2vw, 2.5rem);
+    font-weight: 650;
+    letter-spacing: -0.035em;
+    line-height: 1.12;
+    text-wrap: balance;
+  }
+
+  .section-lede {
+    max-width: 58ch;
+    margin: 0.85rem 0 0;
+    color: var(--home-text-2);
+    font-size: clamp(0.95rem, 1.2vw, 1.04rem);
+    line-height: 1.65;
+  }
+
+  .quick-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1.55fr) minmax(15rem, 0.8fr);
+    gap: clamp(1.1rem, 2.6vw, 2rem);
+    align-items: start;
+    margin-top: clamp(1.65rem, 3vw, 2.25rem);
+  }
+
+  .quick-code {
+    min-width: 0;
+  }
+
+  .quick-code :global(starlight-tabs) {
+    display: block;
+  }
+
+  .quick-code :global(.tablist-wrapper) {
+    margin: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .quick-code :global(.tablist-wrapper::-webkit-scrollbar) {
+    display: none;
+  }
+
+  .quick-code :global([role='tablist']) {
+    display: flex;
+    gap: 0.35rem;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    list-style: none;
+  }
+
+  .quick-code :global(.tab) {
+    display: flex;
+    margin: 0;
+  }
+
+  .quick-code :global(.tab > [role='tab']) {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    padding: 0.52rem 0.85rem;
+    border: 1px solid transparent;
+    border-radius: 0.65rem;
+    background-color: transparent;
+    box-shadow: none;
+    color: var(--home-text-3);
+    font-size: 0.86rem;
+    font-weight: 600;
+    letter-spacing: 0;
+    line-height: 1.2;
+    text-decoration: none;
+    white-space: nowrap;
+    transition:
+      color 0.16s ease,
+      background-color 0.16s ease,
+      border-color 0.16s ease;
+  }
+
+  .quick-code :global(.tab > [role='tab']:hover) {
+    color: var(--home-text);
+    background-color: var(--home-surface-2);
+  }
+
+  .quick-code :global(.tab > [role='tab'][aria-selected='true']) {
+    color: var(--home-text);
+    background-color: var(--home-tab-active-bg);
+    border-color: var(--home-border-strong);
+    box-shadow: inset 0 -2px 0 var(--home-cyan);
+  }
+
+  .quick-code :global(.tab > [role='tab'] svg) {
+    flex: none;
+    width: 1.05rem;
+    height: 1.05rem;
+    opacity: 0.85;
+  }
+
+  .quick-code :global(.tab > [role='tab']:focus-visible) {
+    outline: 2px solid var(--home-focus);
+    outline-offset: 2px;
+  }
+
+  .quick-code :global([role='tabpanel']) {
+    margin-top: 0.9rem;
+    padding: 0;
+    border-radius: 0.8rem;
+  }
+
+  .quick-code :global([role='tabpanel']:focus-visible) {
+    outline: 2px solid var(--home-focus);
+    outline-offset: 4px;
+  }
+
+  .tab-note {
+    margin: 0 0 1rem;
+    color: var(--home-text-3);
+    font-size: 0.86rem;
+    line-height: 1.6;
+  }
+
+  .step-label {
+    display: flex;
+    align-items: center;
+    gap: 0.55rem;
+    margin: 1.1rem 0 0.5rem;
+    color: var(--home-text-2);
+    font-size: 0.78rem;
+    font-weight: 600;
+    letter-spacing: 0.01em;
+    line-height: 1.3;
+  }
+
+  .tab-note + .step-label {
+    margin-top: 0;
+  }
+
+  .step-num {
+    display: inline-grid;
+    place-items: center;
+    flex: none;
+    width: 1.25rem;
+    height: 1.25rem;
+    border: 1px solid var(--home-border-strong);
+    border-radius: 50%;
+    background-color: var(--home-inline-bg);
+    color: var(--home-link);
+    font-family: var(--sl-font-mono, ui-monospace, 'Cascadia Code', Consolas, monospace);
+    font-size: 0.68rem;
+    font-weight: 700;
+    line-height: 1;
+  }
+
+  .quick-code :global(.expressive-code) {
+    margin: 0;
+  }
+
+  .quick-code :global(.expressive-code figure.frame) {
+    --code-background: var(--home-code-bg);
+    margin: 0;
+    overflow: hidden;
+    border: 1px solid var(--home-code-border);
+    border-radius: 0.85rem;
+    background-color: var(--home-code-bg);
+    box-shadow: none;
+  }
+
+  .quick-code :global(.expressive-code pre) {
+    margin: 0;
+    border: 0;
+    border-radius: 0;
+  }
+
+  .code-hint {
+    margin: 0.95rem 0 0;
+    color: var(--home-text-3);
+    font-size: 0.82rem;
+    line-height: 1.6;
+  }
+
+  .code-hint a {
+    color: var(--home-link);
+    text-decoration: underline;
+    text-decoration-color: color-mix(in srgb, var(--home-link) 45%, transparent);
+    text-underline-offset: 0.18em;
+  }
+
+  .code-hint a:hover {
+    color: var(--home-text);
+  }
+
+  .endpoints {
+    padding: clamp(1.05rem, 2.2vw, 1.45rem);
+    border: 1px solid var(--home-border);
+    border-radius: 1rem;
+    background-color: var(--home-surface-2);
+  }
+
+  .mini-label {
+    margin: 0;
+    color: var(--home-text-3);
+    font-family: var(--sl-font-mono, ui-monospace, 'Cascadia Code', Consolas, monospace);
+    font-size: 0.68rem;
+    font-weight: 600;
+    letter-spacing: 0.12em;
+    line-height: 1.3;
+    text-transform: uppercase;
+  }
+
+  .endpoints h3 {
+    margin: 0.35rem 0 0.95rem;
+    color: var(--home-text);
+    font-size: 1.05rem;
+    font-weight: 650;
+    letter-spacing: -0.02em;
+    line-height: 1.25;
+  }
+
+  .endpoints dl {
+    display: grid;
+    gap: 0.55rem;
+    margin: 0;
+  }
+
+  .endpoints dl > div {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0.25rem 0.75rem;
+    padding-bottom: 0.55rem;
+    border-bottom: 1px dashed var(--home-border);
+  }
+
+  .endpoints dl > div:last-child {
+    padding-bottom: 0;
+    border-bottom: 0;
+  }
+
+  .endpoints dt {
+    margin: 0;
+    color: var(--home-text-3);
+    font-size: 0.8rem;
+    line-height: 1.4;
+  }
+
+  .endpoints dd {
+    margin: 0;
+    color: var(--home-text-2);
+    font-size: 0.78rem;
+    line-height: 1.4;
+    text-align: right;
+  }
+
+  .endpoints dd code {
+    white-space: nowrap;
+  }
+
+  .aside-note {
+    margin: 0.95rem 0 0;
+    color: var(--home-text-3);
+    font-size: 0.8rem;
+    line-height: 1.58;
+  }
+
+  .aside-links {
+    display: flex;
+    flex-direction: column;
+    gap: 0.15rem;
+    margin-top: 1rem;
+    padding-top: 0.85rem;
+    border-top: 1px solid var(--home-border);
+  }
+
+  .aside-links a {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.6rem;
+    padding: 0.32rem 0;
+    color: var(--home-link);
+    font-size: 0.84rem;
+    font-weight: 600;
+    line-height: 1.35;
+    text-decoration: none;
+    transition: color 0.16s ease;
+  }
+
+  .aside-links a:hover {
+    color: var(--home-text);
+  }
+
+  .aside-links a :global(svg) {
+    flex: none;
+    width: 0.95rem;
+    height: 0.95rem;
+    transition: transform 0.16s ease;
+  }
+
+  .aside-links a:hover :global(svg) {
+    transform: translateX(2px);
+  }
+
+  .preview-note {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.6rem;
+    margin: clamp(1.25rem, 2.4vw, 1.75rem) 0 0;
+    padding-top: 1rem;
+    border-top: 1px solid var(--home-border);
+    color: var(--home-text-3);
+    font-size: 0.82rem;
+    line-height: 1.6;
+  }
+
+  .preview-note > :global(svg) {
+    flex: none;
+    width: 1.05rem;
+    height: 1.05rem;
+    margin-top: 0.2rem;
+    color: var(--home-teal);
+  }
+
+  .preview-note strong {
+    color: var(--home-text-2);
+    font-weight: 600;
+  }
+
+  .preview-note a {
+    color: var(--home-link);
+    text-decoration: underline;
+    text-decoration-color: color-mix(in srgb, var(--home-link) 45%, transparent);
+    text-underline-offset: 0.18em;
+  }
+
+  .preview-note a:hover {
+    color: var(--home-text);
+  }
+
+  .features {
+    margin: 0;
+    padding-bottom: clamp(3.75rem, 7vw, 5.75rem);
+  }
+
+  .feature-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 1rem;
+    margin-top: clamp(1.75rem, 3.2vw, 2.5rem);
+  }
+
+  .feature-card {
+    --card-accent: var(--home-azure);
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: 0.6rem;
+    min-height: 100%;
+    padding: 1.4rem 1.35rem 1.2rem;
+    border: 1px solid var(--home-border);
+    border-radius: 1.05rem;
+    background-color: var(--home-surface);
+    color: var(--home-text);
+    text-decoration: none;
+    transition:
+      transform 0.18s ease,
+      border-color 0.18s ease,
+      box-shadow 0.18s ease,
+      background-color 0.18s ease;
+  }
+
+  .feature-card:nth-child(3n + 1) {
+    --card-accent: var(--home-azure);
+  }
+
+  .feature-card:nth-child(3n + 2) {
+    --card-accent: var(--home-cyan);
+  }
+
+  .feature-card:nth-child(3n) {
+    --card-accent: var(--home-teal);
+  }
+
+  .feature-card::before {
+    content: '';
+    position: absolute;
+    inset: 0 1.25rem auto;
+    height: 1px;
+    background: linear-gradient(90deg, transparent, var(--card-accent), transparent);
+    opacity: 0.55;
+    pointer-events: none;
+  }
+
+  .feature-card:hover {
+    transform: translateY(-2px);
+    border-color: color-mix(in srgb, var(--card-accent) 42%, var(--home-border));
+    background-color: color-mix(in srgb, var(--card-accent) 5%, var(--home-surface));
+    box-shadow: 0 20px 42px -28px color-mix(in srgb, var(--card-accent) 60%, transparent);
+  }
+
+  .feature-icon {
+    display: inline-grid;
+    place-items: center;
+    width: 2.3rem;
+    height: 2.3rem;
+    border: 1px solid color-mix(in srgb, var(--card-accent) 30%, transparent);
+    border-radius: 0.65rem;
+    background-color: color-mix(in srgb, var(--card-accent) 11%, transparent);
+    color: var(--card-accent);
+  }
+
+  .feature-icon :global(svg) {
+    width: 1.15rem;
+    height: 1.15rem;
+  }
+
+  .feature-card h3 {
+    margin: 0.15rem 0 0;
+    color: var(--home-text);
+    font-size: 1.06rem;
+    font-weight: 650;
+    letter-spacing: -0.02em;
+    line-height: 1.3;
+  }
+
+  .feature-card p {
+    flex: 1;
+    margin: 0;
+    color: var(--home-text-2);
+    font-size: 0.87rem;
+    line-height: 1.64;
+  }
+
+  .feature-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    margin-top: 0.35rem;
+    color: var(--card-accent);
+    font-size: 0.82rem;
+    font-weight: 600;
+    line-height: 1.3;
+  }
+
+  .feature-link :global(svg) {
+    width: 0.95rem;
+    height: 0.95rem;
+    transition: transform 0.16s ease;
+  }
+
+  .feature-card:hover .feature-link :global(svg) {
+    transform: translateX(2px);
+  }
+
+  .more-guides {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem 0.75rem;
+    margin-top: 1.5rem;
+    padding-top: 1.25rem;
+    border-top: 1px solid var(--home-border);
+  }
+
+  .more-label {
+    margin-right: 0.15rem;
+    color: var(--home-text-3);
+    font-family: var(--sl-font-mono, ui-monospace, 'Cascadia Code', Consolas, monospace);
+    font-size: 0.68rem;
+    font-weight: 600;
+    letter-spacing: 0.12em;
+    line-height: 1.4;
+    text-transform: uppercase;
+  }
+
+  .more-guides ul {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.25rem 0.35rem;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .more-guides li {
+    margin: 0;
+  }
+
+  .more-guides a {
+    display: inline-block;
+    padding: 0.28rem 0.55rem;
+    border-radius: 0.45rem;
+    color: var(--home-text-2);
+    font-size: 0.82rem;
+    line-height: 1.4;
+    text-decoration: none;
+    transition:
+      color 0.16s ease,
+      background-color 0.16s ease;
+  }
+
+  .more-guides a:hover {
+    background-color: var(--home-surface-2);
+    color: var(--home-text);
+  }
+
+  .site-footer {
+    margin: 0;
+    border-top: 1px solid var(--home-border);
+    background-color: var(--home-footer-bg);
+    color: var(--home-text-3);
+  }
+
+  .footer-inner {
+    padding-top: clamp(1.5rem, 3vw, 2.25rem);
+    padding-bottom: clamp(1.5rem, 3vw, 2.25rem);
+  }
+
+  .footer-top {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem 2rem;
+  }
+
+  .footer-brand {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.55rem;
+    color: var(--home-text);
+    font-size: 0.98rem;
+    font-weight: 700;
+    letter-spacing: -0.03em;
+    line-height: 1.2;
+  }
+
+  .footer-brand :global(svg) {
+    flex: none;
+    width: 1.15rem;
+    height: 1.15rem;
+    color: var(--home-cyan);
+  }
+
+  .footer-nav {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.35rem 1.15rem;
+  }
+
+  .footer-nav a {
+    color: var(--home-text-2);
+    font-size: 0.82rem;
+    line-height: 1.4;
+    text-decoration: none;
+    transition: color 0.16s ease;
+  }
+
+  .footer-nav a:hover {
+    color: var(--home-text);
+  }
+
+  .footer-note {
+    max-width: 78ch;
+    margin: 1rem 0 0;
+    color: var(--home-text-3);
+    font-size: 0.77rem;
+    line-height: 1.6;
+  }
+
+  @media (max-width: 62rem) {
+    .feature-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+
+  @media (max-width: 56rem) {
+    .quick-grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+
+  @media (max-width: 44rem) {
+    .feature-grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .quick-card {
+      border-radius: 1.2rem;
+    }
+  }
+
+  @media (max-width: 40rem) {
+    .shot-bar {
+      grid-template-columns: auto minmax(0, 1fr);
+    }
+
+    .shot-label {
+      display: none;
+    }
+
+    .shot-address {
+      justify-self: end;
+      padding-inline: 0.55rem;
+      font-size: 0.68rem;
+    }
+
+    .shot figcaption {
+      font-size: 0.76rem;
+    }
+  }
+
+  @media (max-width: 30rem) {
+    .chips li {
+      padding: 0.34rem 0.65rem;
+      font-size: 0.73rem;
+    }
+
+    .feature-card {
+      padding: 1.25rem 1.15rem 1.1rem;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    :global(main:has(.home) .hero .sl-link-button.home-btn),
+    :global(main:has(.home) .hero .sl-link-button.home-btn:hover),
+    :global(main:has(.home) .hero .sl-link-button.home-btn:active),
+    .feature-card,
+    .feature-card:hover {
+      transform: none;
+      transition: none;
+    }
+
+    :global(main:has(.home) .hero .sl-link-button.home-btn svg),
+    .feature-link :global(svg),
+    .aside-links a :global(svg) {
+      transition: none;
+    }
+  }
+
+  @media (forced-colors: active) {
+    :global(main:has(.home) .hero h1) {
+      color: CanvasText;
+      background-image: none;
+      -webkit-text-fill-color: CanvasText;
+    }
+
+    .quick-card,
+    .feature-card,
+    .shot-frame,
+    .endpoints {
+      border-color: CanvasText;
+    }
+  }
+</style>
