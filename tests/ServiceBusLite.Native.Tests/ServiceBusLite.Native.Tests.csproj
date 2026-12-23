@@ -12,4 +12,7 @@
     <PackageReference Include="xunit.runner.visualstudio" Version="3.1.5" PrivateAssets="all" />
     <ProjectReference Include="../../src/ServiceBusLite.Native/ServiceBusLite.Native.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <None Include="../native-baseline/corpus/legacy-corpus.json" Link="legacy-corpus.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
 </Project>

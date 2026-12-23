@@ -60,6 +60,8 @@ internal ref struct AmqpDecoder
     private static readonly DateTime Epoch = new(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc);
     private static readonly long MaxDateTimeMilliseconds =
         (long)(DateTime.MaxValue - Epoch).TotalMilliseconds;
+    private static readonly long MinDateTimeMilliseconds =
+        (long)(DateTime.MinValue - Epoch).TotalMilliseconds;
 
     private readonly ReadOnlySpan<byte> _data;
     private int _position;
@@ -370,9 +372,9 @@ internal ref struct AmqpDecoder
     private DateTime ReadTimestamp()
     {
         long milliseconds = unchecked((long)ReadUInt64());
-        if (milliseconds < 0)
+        if (milliseconds <= MinDateTimeMilliseconds)
         {
-            milliseconds = 0;
+            return DateTime.MinValue;
         }
         else if (milliseconds >= MaxDateTimeMilliseconds)
         {
