@@ -2,7 +2,7 @@
 
 `ServiceBusLite` is a local Azure Service Bus emulator for development and
 testing, packaged as a .NET tool. It runs as a single process with in-memory or
-SQLite storage and includes an offline Explorer, with no Azure subscription or
+SQLite storage and supports a separate offline Explorer, with no Azure subscription or
 SQL Server required. This independent project is not affiliated with or endorsed
 by Microsoft.
 
@@ -48,7 +48,7 @@ The broker starts on loopback with a default `orders` queue:
 
 - **AMQP (`ServiceBusClient`)**: `127.0.0.1:5672`
 - **HTTP administration & `/health` (`ServiceBusAdministrationClient`)**: `127.0.0.1:5300`
-- **Explorer**: `http://127.0.0.1:5300/$explorer/` (WebSockets required; disable with `SERVICEBUSLITE_UI_ENABLED=false`)
+- **Optional Explorer**: set `SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED=true` on the broker and run the separate Explorer host under the same OS user. Its default address is `http://127.0.0.1:5301/$explorer/`.
 
 Messaging connection string:
 
