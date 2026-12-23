@@ -13,249 +13,200 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    outputs:
+      dotnet: ${{ steps.select.outputs.dotnet }}
+      pack: ${{ steps.select.outputs.pack }}
+      java: ${{ steps.select.outputs.java }}
+      python: ${{ steps.select.outputs.python }}
+      javascript: ${{ steps.select.outputs.javascript }}
+      go: ${{ steps.select.outputs.go }}
+      rust: ${{ steps.select.outputs.rust }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - run: python3 -m unittest discover -s .github/scripts -p 'test_ci_changes.py'
+      # Compare the tested merge tree with its first parent. Pushes always run all checks.
+      - name: Select PR checks
+        if: github.event_name == 'pull_request'
+        id: select
+        shell: bash
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          test "$(git rev-parse HEAD^1)" = "$BASE"
+          git diff --no-renames --name-only -z "$BASE" HEAD |
+            python3 .github/scripts/ci_changes.py | tee -a "$GITHUB_OUTPUT"
+
+  # Only an explicit false can skip a required check. Surface selector failures
+  # through dotnet and packaging failures through each selected SDK check.
   dotnet:
+    needs: changes
+    if: "!cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.dotnet != 'false')"
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - name: Check out source
+      - if: needs.changes.result != 'success'
+        run: exit 1
+      - &checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Match the SDK used for the container and bundled notices
+      - &dotnet
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         env:
           DOTNET_INSTALL_DIR: ${{ runner.temp }}/dotnet
         with:
           dotnet-version: 11.0.101
-      - name: Restore .NET dependencies
-        id: restore
-        run: bash .github/scripts/restore-dotnet.sh
+      - run: bash .github/scripts/restore-dotnet.sh
       - name: Verify bundled notices against restored dependencies
         run: |
           python3 tools/release/generate_notices.py --check \
             --assets src/ServiceBusLite/obj/project.assets.json \
             --packages "${NUGET_PACKAGES:-$HOME/.nuget/packages}"
-      - name: Build Release with warnings as errors
-        id: build
-        run: dotnet build --no-restore -c Release -warnaserror
-      - name: Test architecture guard
-        id: architecture-guard
-        run: bash .github/scripts/test-architecture-guard.sh
-      - name: Test release approval checks with synthetic records
-        run: python3 -m unittest discover -s tools/release -p 'test_*.py'
-      - name: Test OCI copy safeguards with a synthetic registry
-        run: bash tools/release/test_copy_image.sh
-      - name: Run .NET unit and SDK conformance tests
-        id: tests
-        run: bash .github/scripts/test-dotnet.sh
-      - name: Check synthetic managed identity without external networking
-        id: identity
-        run: bash tests/identity/run.sh docker
-      - name: Summarize .NET checks
-        if: ${{ !cancelled() }}
-        run: |
-          cat >> "$GITHUB_STEP_SUMMARY" <<'EOF'
-          ### .NET checks
+      - run: dotnet build --no-restore -c Release -warnaserror
+      - run: bash .github/scripts/test-architecture-guard.sh
+      - run: python3 -m unittest discover -s tools/release -p 'test_*.py'
+      - run: bash tools/release/test_copy_image.sh
+      - run: bash .github/scripts/test-dotnet.sh
+      - run: bash tests/identity/run.sh docker
 
-          | Check | Result |
-          | --- | --- |
-          | Restore packages | ${{ steps.restore.outcome || 'skipped' }} |
-          | Release build | ${{ steps.build.outcome || 'skipped' }} |
-          | Architecture guard checks | ${{ steps.architecture-guard.outcome || 'skipped' }} |
-          | Unit and SDK conformance tests | ${{ steps.tests.outcome || 'skipped' }} |
-          | Isolated managed identity probe | ${{ steps.identity.outcome || 'skipped' }} |
-          EOF
+  pack:
+    needs: changes
+    if: needs.changes.outputs.pack != 'false'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - *checkout
+      - *dotnet
+      - run: bash .github/scripts/restore-dotnet.sh src/ServiceBusLite/ServiceBusLite.csproj
+      - run: dotnet pack src/ServiceBusLite/ServiceBusLite.csproj --no-restore -c Release -warnaserror -o "$RUNNER_TEMP/feed"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload
+        with:
+          name: broker-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/feed/ServiceBusLite.*.nupkg
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
 
   java-sdk:
     name: Java SDK live suite
+    needs: [changes, pack]
+    if: "!cancelled() && needs.changes.outputs.java != 'false'"
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - name: Check out source
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - *checkout
+      - &require-package
+        name: Require successful packaging
+        env:
+          ARTIFACT: ${{ needs.pack.result == 'success' && needs.pack.outputs.artifact || '' }}
+        run: test -n "$ARTIFACT"
+      - *dotnet
+      - &download
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          persist-credentials: false
-      - name: Check pre-installed .NET 11 SDK
-        id: dotnet-check
-        shell: bash
-        run: |
-          if command -v dotnet >/dev/null 2>&1 && dotnet --list-sdks | grep -q '^11\.0\.'; then
-            echo "installed=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "installed=false" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Install .NET 11 if needed
-        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
-        if: steps.dotnet-check.outputs.installed != 'true'
-        with:
-          dotnet-version: 11.0.x
-      - name: Restore broker .NET dependencies
-        run: bash .github/scripts/restore-dotnet.sh src/ServiceBusLite/ServiceBusLite.csproj
-      - name: Pack the servicebus-lite .NET tool
-        id: pack-tool
-        run: dotnet pack src/ServiceBusLite/ServiceBusLite.csproj --no-restore -c Release -warnaserror -o "$RUNNER_TEMP/servicebus-lite-feed"
-      - name: Install the tool from the local package
-        id: install-tool
+          artifact-ids: ${{ needs.pack.outputs.artifact }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/servicebus-lite-feed
+      - &install
+        name: Install local package
         run: |
           version=$(dotnet msbuild src/ServiceBusLite/ServiceBusLite.csproj -getProperty:PackageVersion)
           NUGET_PACKAGES="$RUNNER_TEMP/tool-packages" dotnet tool install ServiceBusLite --version "$version" \
             --source "$RUNNER_TEMP/servicebus-lite-feed" --tool-path "$RUNNER_TEMP/servicebus-lite-tool"
-      - name: Set up pinned Java 21 toolchain
-        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+          echo "SERVICEBUSLITE_BROKER=$RUNNER_TEMP/servicebus-lite-tool/servicebus-lite" >> "$GITHUB_ENV"
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: '21.0.13'
+          cache: ${{ (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && 'maven' || '' }}
+          cache-dependency-path: tests/java/pom.xml
       - name: Run Java SDK live suite
-        id: Java
         env:
-          SERVICEBUSLITE_BROKER: ${{ runner.temp }}/servicebus-lite-tool/servicebus-lite
           MAVEN_ARGS: -ntp -C -s tests/java/ci-settings.xml
         run: bash tests/java/run-live.sh
-      - name: Summarize Java SDK checks
-        if: ${{ !cancelled() }}
-        run: |
-          cat >> "$GITHUB_STEP_SUMMARY" <<'EOF'
-          ### Java SDK live suite
 
-          | Check | Result |
-          | --- | --- |
-          | Pack .NET tool | ${{ steps.pack-tool.outcome || 'skipped' }} |
-          | Install .NET tool | ${{ steps.install-tool.outcome || 'skipped' }} |
-          | Run Java live suite | ${{ steps.Java.outcome || 'skipped' }} |
-
-          Pinned toolchain: Temurin 21.0.13, Maven 3.9.11 via SHA-512 verified wrapper, `com.azure:azure-messaging-servicebus` 7.19.2.
-          Evidence and recorded Java limitations: `tests/java/README.md` and `docs/compatibility.md`.
-          EOF
-
-  polyglot-smoke:
-    name: ${{ matrix.sdk }} SDK smoke
-    strategy:
-      fail-fast: false
-      matrix:
-        sdk: [Python, JavaScript]
+  python-sdk:
+    name: Python SDK smoke
+    needs: [changes, pack]
+    if: "!cancelled() && needs.changes.outputs.python != 'false'"
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - name: Check out source
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Check pre-installed .NET 11 SDK
-        id: dotnet-check
-        shell: bash
-        run: |
-          if command -v dotnet >/dev/null 2>&1 && dotnet --list-sdks | grep -q '^11\.0\.'; then
-            echo "installed=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "installed=false" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Install .NET 11 if needed
-        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
-        if: steps.dotnet-check.outputs.installed != 'true'
-        with:
-          dotnet-version: 11.0.x
-      - name: Restore broker .NET dependencies
-        run: bash .github/scripts/restore-dotnet.sh src/ServiceBusLite/ServiceBusLite.csproj
-      - name: Pack the servicebus-lite .NET tool
-        id: pack-tool
-        run: dotnet pack src/ServiceBusLite/ServiceBusLite.csproj --no-restore -c Release -warnaserror -o "$RUNNER_TEMP/servicebus-lite-feed"
-      - name: Install the tool from the local package
-        id: install-tool
-        run: |
-          version=$(dotnet msbuild src/ServiceBusLite/ServiceBusLite.csproj -getProperty:PackageVersion)
-          NUGET_PACKAGES="$RUNNER_TEMP/tool-packages" dotnet tool install ServiceBusLite --version "$version" \
-            --source "$RUNNER_TEMP/servicebus-lite-feed" --tool-path "$RUNNER_TEMP/servicebus-lite-tool"
-      - name: Prepare Python dependencies
-        if: matrix.sdk == 'Python'
-        id: Python-deps
-        shell: bash
-        run: |
-          set -Eeuo pipefail
+      - *checkout
+      - *require-package
+      - *dotnet
+      - *download
+      - *install
+      - run: |
           python3 -m venv "$RUNNER_TEMP/python-venv"
           "$RUNNER_TEMP/python-venv/bin/pip" install -r tests/python/requirements.txt
-          echo "python=$RUNNER_TEMP/python-venv/bin/python" >> "$GITHUB_OUTPUT"
-      - name: Prepare JavaScript dependencies
-        if: matrix.sdk == 'JavaScript'
-        id: JavaScript-deps
-        run: npm ci --prefix tests/javascript --ignore-scripts --no-audit --no-fund
-      - name: Run Python SDK smoke test
-        if: matrix.sdk == 'Python'
-        id: Python
-        env:
-          SMOKE_PYTHON: ${{ steps.Python-deps.outputs.python }}
-        run: bash .github/scripts/sdk-smoke.sh Python "$SMOKE_PYTHON" tests/python/smoke_test.py
-      - name: Run JavaScript SDK smoke test
-        id: JavaScript
-        if: matrix.sdk == 'JavaScript'
-        run: bash .github/scripts/sdk-smoke.sh JavaScript npm --prefix tests/javascript run smoke
-      - name: Summarize SDK smoke checks
-        if: ${{ !cancelled() }}
-        run: |
-          cat >> "$GITHUB_STEP_SUMMARY" <<'EOF'
-          ### ${{ matrix.sdk }} SDK smoke checks
+      - run: bash .github/scripts/sdk-smoke.sh Python "$RUNNER_TEMP/python-venv/bin/python" tests/python/smoke_test.py
 
-          | Check | Result |
-          | --- | --- |
-          | Pack .NET tool | ${{ steps.pack-tool.outcome || 'skipped' }} |
-          | Install .NET tool | ${{ steps.install-tool.outcome || 'skipped' }} |
-          | Prepare dependencies | ${{ steps[format('{0}-deps', matrix.sdk)].outcome || 'skipped' }} |
-          | Run smoke test | ${{ steps[matrix.sdk].outcome || 'skipped' }} |
-          EOF
+  javascript-sdk:
+    name: JavaScript SDK smoke
+    needs: [changes, pack]
+    if: "!cancelled() && needs.changes.outputs.javascript != 'false'"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - *checkout
+      - *require-package
+      - *dotnet
+      - *download
+      - *install
+      - run: npm ci --prefix tests/javascript --ignore-scripts --no-audit --no-fund
+      - run: bash .github/scripts/sdk-smoke.sh JavaScript npm --prefix tests/javascript run smoke
 
   go-sdk:
     name: Go SDK smoke
+    needs: [changes, pack]
+    if: "!cancelled() && needs.changes.outputs.go != 'false'"
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - name: Check out source
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Check pre-installed .NET 11 SDK
-        id: dotnet-check
-        shell: bash
-        run: |
-          if command -v dotnet >/dev/null 2>&1 && dotnet --list-sdks | grep -q '^11\.0\.'; then
-            echo "installed=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "installed=false" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Install .NET 11 if needed
-        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
-        if: steps.dotnet-check.outputs.installed != 'true'
-        with:
-          dotnet-version: 11.0.x
-      - name: Set up pinned Go toolchain
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      - *checkout
+      - *require-package
+      - *dotnet
+      - *download
+      - *install
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: tests/go/go.mod
-          # Avoid sharing build and module caches with fork workflows.
           cache: false
-      - name: Restore broker .NET dependencies
-        run: bash .github/scripts/restore-dotnet.sh src/ServiceBusLite/ServiceBusLite.csproj
-      - name: Pack the servicebus-lite .NET tool
-        id: pack-tool
-        run: dotnet pack src/ServiceBusLite/ServiceBusLite.csproj --no-restore -c Release -warnaserror -o "$RUNNER_TEMP/servicebus-lite-feed"
-      - name: Install the tool from the local package
-        id: install-tool
-        run: |
-          version=$(dotnet msbuild src/ServiceBusLite/ServiceBusLite.csproj -getProperty:PackageVersion)
-          NUGET_PACKAGES="$RUNNER_TEMP/tool-packages" dotnet tool install ServiceBusLite --version "$version" \
-            --source "$RUNNER_TEMP/servicebus-lite-feed" --tool-path "$RUNNER_TEMP/servicebus-lite-tool"
-      - name: Run Go SDK smoke test
-        id: Go
-        env:
-          SERVICEBUSLITE_BROKER: ${{ runner.temp }}/servicebus-lite-tool/servicebus-lite
-        run: bash tests/go/ci-smoke.sh "$SERVICEBUSLITE_BROKER"
-      - name: Summarize Go SDK smoke checks
-        if: ${{ !cancelled() }}
-        run: |
-          cat >> "$GITHUB_STEP_SUMMARY" <<'EOF'
-          ### Go SDK smoke checks
+      - run: bash tests/go/ci-smoke.sh "$SERVICEBUSLITE_BROKER"
 
-          | Check | Result |
-          | --- | --- |
-          | Pack .NET tool | ${{ steps.pack-tool.outcome || 'skipped' }} |
-          | Install .NET tool | ${{ steps.install-tool.outcome || 'skipped' }} |
-          | Run smoke test | ${{ steps.Go.outcome || 'skipped' }} |
-          EOF
+  rust-sdk:
+    name: Rust SDK smoke
+    needs: [changes, pack]
+    if: "!cancelled() && needs.changes.outputs.rust != 'false'"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.1
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - *checkout
+      - *require-package
+      - *dotnet
+      - *download
+      - *install
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            tests/rust/target
+          key: rust-${{ runner.os }}-${{ runner.arch }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('tests/rust/Cargo.lock', 'tests/rust/Cargo.toml') }}
+      - run: bash tests/rust/run.sh
