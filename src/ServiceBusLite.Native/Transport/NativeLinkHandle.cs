@@ -179,12 +179,8 @@ internal sealed class NativeLinkHandle
 
     public void AcceptMessage(AmqpMessage message, bool batchable = false)
     {
-        ReceivingAmqpLink link = ReceivingLink();
-        link.AcceptMessage(message, batchable);
-        if (link.Settings.SettleType != SettleMode.SettleOnDispose)
-        {
-            CompleteInbound(message);
-        }
+        ReceivingLink().AcceptMessage(message, settled: true, batchable);
+        CompleteInbound(message);
     }
 
     public void RejectMessage(AmqpMessage message, Exception exception) =>
@@ -283,7 +279,7 @@ internal sealed class NativeLinkHandle
             switch (result.Outcome)
             {
                 case NativeInboundOutcome.Accept:
-                    link.AcceptMessage(message, result.Batchable);
+                    link.AcceptMessage(message, settled: true, result.Batchable);
                     break;
                 case NativeInboundOutcome.Reject:
                     link.DisposeMessage(
