@@ -1,0 +1,109 @@
+site_name: servicebus-lite
+site_description: A lightweight, clean-room Azure Service Bus emulator for local development and testing.
+site_url: https://tombiddulph.github.io/servicebus-lite/
+repo_name: tombiddulph/servicebus-lite
+repo_url: https://github.com/tombiddulph/servicebus-lite
+edit_uri: edit/main/docs/
+copyright: Licensed under the Apache License, Version 2.0.
+
+theme:
+  name: material
+  language: en
+  palette:
+    - media: "(prefers-color-scheme)"
+      toggle:
+        icon: material/brightness-auto
+        name: Switch to light mode
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: indigo
+      accent: blue
+      toggle:
+        icon: material/brightness-7
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: indigo
+      accent: blue
+      toggle:
+        icon: material/brightness-4
+        name: Switch to system preference
+  features:
+    - navigation.tabs
+    - navigation.sections
+    - navigation.top
+    - navigation.indexes
+    - search.suggest
+    - search.highlight
+    - content.code.copy
+    - content.action.view
+
+plugins:
+  - search
+
+hooks:
+  - tools/docs/hooks.py
+
+markdown_extensions:
+  - admonition
+  - pymdownx.details
+  - pymdownx.superfences
+  - pymdownx.highlight:
+      anchor_linenums: true
+  - pymdownx.inlinehilite
+  - pymdownx.tabbed:
+      alternate_style: true
+  - tables
+  - toc:
+      permalink: true
+
+nav:
+  - Home: index.md
+  - Guides:
+      - SDK compatibility: compatibility.md
+      - Migration & troubleshooting: migration.md
+      - Project scope: scope.md
+      - Roadmap: roadmap.md
+      - Broker features:
+          - Filters & SQL rules: filters.md
+          - Duplicate detection: duplicate-detection.md
+          - Local TLS & SAS: tls-and-sas.md
+          - HTTPS administration: https.md
+          - Synthetic managed identity: managed-identity.md
+          - Telemetry & diagnostics: telemetry.md
+  - Explorer & API:
+      - Explorer guide: management-ui.md
+      - Diagnostic workflows: diagnostic-workflows.md
+      - Local JSON API: management-api.md
+      - Browser safety: browser-safety.md
+  - Hosting:
+      - In-process testing: testing.md
+      - .NET tool: dotnet-tool.md
+      - Docker: docker.md
+      - Azure Functions: functions.md
+      - Aspire:
+          - Aspire tool hosting: aspire-tool.md
+          - Aspire topology: aspire-topology.md
+          - Aspire dashboard: aspire-dashboard.md
+          - Aspire exports: aspire-exports.md
+  - Design:
+      - Architecture: design/architecture.md
+      - Message lifecycle: design/message-lifecycle.md
+      - Management specification: design/management-spec.md
+      - "ADR: Blazor hosting": design/adr-blazor-hosting.md
+      - "ADR: Explorer layout": design/adr-explorer-layout.md
+      - Private generation reset: design/private-reset.md
+      - Proposals:
+          - Aspire Azure adapter: design/proposals/aspire-azure.md
+          - Test scenarios: design/proposals/test-scenarios.md
+  - Maintainers:
+      - Native ARM64 verification: maintainers/arm64.md
+      - Release policy: maintainers/release-policy.md
+      - Release runbook: maintainers/release-runbook.md
+      - Differential conformance: maintainers/differential-conformance.md
+      - Reference traces: maintainers/reference-traces.md
+      - Explorer accessibility: maintainers/explorer-accessibility.md
+      - Management performance: maintainers/management-performance.md
+      - Release notes:
+          - 0.1.0-preview.1: release-notes/0.1.0-preview.1.md
+          - 0.1.0-preview.1 (GitHub): release-notes/0.1.0-preview.1.github.md
