@@ -48,16 +48,16 @@ public class InProcessAspireTests
     public async Task Container_consumers_are_rejected_before_start()
     {
         var builder = CreateBuilder();
-        // Provide a placeholder DCP path so BuiltInDistributedApplicationEventSubscriptionHandlers
-        // allows BeforeStartEvent hooks to run even when DCP binaries are not bundled in the test process.
-        builder.Configuration["DcpPublisher:CliPath"] = "dcp";
         var bus = builder.AddInProcessServiceBusLite("messaging");
         var orders = bus.AddQueue("orders");
         builder.AddContainer("worker", "mcr.microsoft.com/dotnet/aspnet", "11.0.1")
             .WithReference(orders);
 
         await using var app = builder.Build();
-        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => app.StartAsync());
+        var model = app.Services.GetRequiredService<DistributedApplicationModel>();
+        var eventing = app.Services.GetRequiredService<global::Aspire.Hosting.Eventing.IDistributedApplicationEventing>();
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            eventing.PublishAsync(new BeforeStartEvent(app.Services, model)));
         Assert.Contains("loopback-only", error.Message);
     }
 
