@@ -8,6 +8,7 @@ namespace ServiceBusLite.Native.Transport;
 internal sealed record NativeListenerOptions
 {
     public int Port { get; init; } = 5672;
+    public bool ListenOnAllInterfaces { get; init; }
     public int MaxConcurrentConnections { get; init; }
     public int MaxLinksPerSession { get; init; }
     public int MaxMessageSize { get; init; } = 256 * 1024;

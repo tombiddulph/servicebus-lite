@@ -6,12 +6,11 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using ServiceBusLite.Administration;
 using ServiceBusLite.Broker;
 using ServiceBusLite.Broker.Configuration;
-using ServiceBusLite.Native.Security;
-using ServiceBusLite.Native.Management;
-using ServiceBusLite.Native.QueueDelivery;
-using ServiceBusLite.Native.Transport;
+using ServiceBusLite.Broker.Filters;
+using ServiceBusLite.Native.Administration;
 using ServiceBusLite.Security;
 
 namespace ServiceBusLite.Native;
@@ -30,9 +29,13 @@ internal static class Program
 
     public static async Task<int> Main(string[] args)
     {
+        if (args.Length == 0)
+        {
+            return await RunBrokerAsync().ConfigureAwait(false);
+        }
         if (args.Length != 1 || args[0] is not (FoundationSmokeArgument or ListenerSmokeArgument))
         {
-            return Fail($"Usage: ServiceBusLite.Native {FoundationSmokeArgument} | {ListenerSmokeArgument}", 2);
+            return Fail($"Usage: ServiceBusLite.Native [{FoundationSmokeArgument} | {ListenerSmokeArgument}]", 2);
         }
         var listen = args[0] == ListenerSmokeArgument;
 
@@ -75,25 +78,16 @@ internal static class Program
             }
         }
 
-        using var active = listen ? new MessageQueue("native-smoke") : null;
-        using var disabled = listen ? new MessageQueue("disabled", new QueueOptions { Status = MessagingStatus.Disabled }) : null;
-        var registry = new NativeEntityRegistry();
-        var grants = credentials?.Policies is not null ? new NativeGrants(credentials) : null;
-        using var cbs = !listen ? null : grants is null
-            ? NativeCbsEndpoint.CreateUnsecuredLoopback()
-            : new NativeCbsEndpoint(grants.Validate);
-        using var delivery = new QueueDeliveryHook();
-        using var management = new NativeManagementEndpoint(registry, (id, entity, operation) =>
-            grants is null || grants.IsAuthorized(id, entity, RequiredRight(operation), DateTimeOffset.UtcNow));
-        using var listener = listen ? new NativeListener(new NativeListenerOptions
+        using var metadata = listen ? new QueueMetadataStore() : null;
+        if (metadata is not null)
         {
-            Port = configuration.AmqpPort,
-            TlsCertificate = credentials?.TlsCertificate,
-        }, registry, new NativeListenerHooks { Delivery = delivery, Management = management, Cbs = cbs, Grants = grants }) : null;
+            metadata.TryAdd(new QueueMetadata("native-smoke", AmqpHost.DefaultQueueXml));
+            metadata.TryAdd(new QueueMetadata("disabled",
+                """<QueueDescription xmlns="http://schemas.microsoft.com/netservices/2010/10/servicebus/connect"><Status>Disabled</Status></QueueDescription>"""));
+        }
+        using var listener = listen ? new AmqpHost(configuration.AmqpPort, metadata, security: credentials) : null;
         if (listener is not null)
         {
-            registry.Register(active!.Name, active);
-            registry.Register(disabled!.Name, disabled);
             try
             {
                 listener.Start();
@@ -137,15 +131,85 @@ internal static class Program
         return 0;
     }
 
-    internal static SasRights RequiredRight(string operation) => operation switch
+    private static async Task<int> RunBrokerAsync()
     {
-        "com.microsoft:schedule-message" or "com.microsoft:cancel-scheduled-message" => SasRights.Send,
-        "com.microsoft:peek-message" or "com.microsoft:receive-by-sequence-number" or
-            "com.microsoft:renew-lock" or "com.microsoft:update-disposition" or
-            "com.microsoft:renew-session-lock" or "com.microsoft:get-session-state" or
-            "com.microsoft:set-session-state" or "com.microsoft:get-message-sessions" => SasRights.Listen,
-        _ => SasRights.Manage
-    };
+        try
+        {
+            var amqp = ReadPort("SERVICEBUSLITE_AMQP_PORT", 5672);
+            var admin = ReadPort("SERVICEBUSLITE_ADMIN_PORT", 5300);
+            var container = ReadFlag("SERVICEBUSLITE_CONTAINER_BIND");
+            var alias = Environment.GetEnvironmentVariable("SERVICEBUSLITE_ADMIN_ALIAS");
+            if (alias is not null && (!container || Uri.CheckHostName(alias) != UriHostNameType.Dns))
+            {
+                return Fail("SERVICEBUSLITE_ADMIN_ALIAS requires a DNS name and SERVICEBUSLITE_CONTAINER_BIND=true.", 1);
+            }
+            if (ReadFlag("SERVICEBUSLITE_UI_ENABLED"))
+            {
+                return Fail("Run Explorer separately from the headless broker.", 1);
+            }
+            using var security = LocalSecurityLoader.Load(Environment.GetEnvironmentVariable);
+            if (amqp == admin || security?.Identity?.Port == amqp || security?.Identity?.Port == admin)
+            {
+                return Fail("AMQP, administration and identity ports must be distinct.", 1);
+            }
+            if (security?.Identity is not null && container)
+            {
+                return Fail("Synthetic identity requires loopback binding.", 1);
+            }
+            var sql = SqlOptions.FromEnvironment(Environment.GetEnvironmentVariable);
+            var durability = Environment.GetEnvironmentVariable("SERVICEBUSLITE_SQLITE_SYNCHRONOUS")?.Trim().ToUpperInvariant() switch
+            {
+                null or "NORMAL" => SqliteSynchronousMode.Normal,
+                "FULL" => SqliteSynchronousMode.Full,
+                _ => throw new InvalidOperationException("SERVICEBUSLITE_SQLITE_SYNCHRONOUS must be NORMAL or FULL.")
+            };
+            var path = Environment.GetEnvironmentVariable("SERVICEBUSLITE_METADATA_PATH");
+            if (path is not null && string.IsNullOrWhiteSpace(path))
+            {
+                return Fail("Set SERVICEBUSLITE_METADATA_PATH to a SQLite file or unset it.", 1);
+            }
+            var config = Environment.GetEnvironmentVariable("SERVICEBUSLITE_CONFIG_PATH") is { } configPath
+                ? ConfigJsonParser.Parse(await File.ReadAllTextAsync(configPath).ConfigureAwait(false), sql)
+                : null;
+            using var store = new QueueMetadataStore(path, sql, durability);
+            if (config is not null)
+            {
+                store.SeedQueues(config, Console.Error.WriteLine);
+            }
+            else
+            {
+                store.TryAdd(new QueueMetadata("orders", AmqpHost.DefaultQueueXml));
+            }
+            using var host = new AmqpHost(amqp, store, container, security: security);
+            await using var identity = security?.Identity is { } provider ? await provider.StartAsync().ConfigureAwait(false) : null;
+            await using var server = await NativeAdministrationServer.StartAsync(store, port: admin,
+                isReady: () => host.IsReady, listenOnAllInterfaces: container, adminAlias: alias,
+                httpsCertificatePath: Environment.GetEnvironmentVariable("SERVICEBUSLITE_ADMIN_HTTPS_PEM")).ConfigureAwait(false);
+            host.Start();
+            Console.WriteLine($"AMQP ready on {(container ? "0.0.0.0" : "127.0.0.1")}:{amqp}. Administration port: {admin}.");
+            Console.Error.WriteLine(host.IsSasValidationEnabled || identity is not null
+                ? "AMQP authorization enabled. Administration remains unauthenticated."
+                : "Development credentials are accepted without validation. Use synthetic data only.");
+            await server.WaitForShutdownAsync().ConfigureAwait(false);
+            return 0;
+        }
+        catch (Exception ex) when (ex is LocalSecurityConfigurationException or InvalidOperationException)
+        {
+            return Fail(ex.Message, 1);
+        }
+        catch (SqliteException ex)
+        {
+            return Fail($"SQLite error {ex.SqliteErrorCode}. Check SERVICEBUSLITE_METADATA_PATH.", 1);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ConfigurationParseException or
+            ArgumentException or NotSupportedException or System.Net.Sockets.SocketException or Microsoft.Azure.Amqp.AmqpException)
+        {
+            return Fail("Failed to start the broker. Check listener ports, configuration, certificates and file access.", 1);
+        }
+    }
+
+    private static bool ReadFlag(string name) => Environment.GetEnvironmentVariable(name) is { } value &&
+        (bool.TryParse(value, out var enabled) ? enabled : throw new InvalidOperationException($"Set {name} to true or false."));
 
     private static NativeConfiguration ReadConfiguration()
     {

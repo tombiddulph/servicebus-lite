@@ -86,7 +86,7 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
 
         var tcpSettings = new TcpTransportSettings
         {
-            Host = "127.0.0.1",
+            Host = options.ListenOnAllInterfaces ? "0.0.0.0" : "127.0.0.1",
             Port = options.Port,
         };
         TransportListener transportListener;
