@@ -888,7 +888,7 @@ static Dictionary<string, string> ExpectedLabels(string root, string? version = 
 
 static string ReadVersion(string root)
 {
-    var project = File.ReadAllText(Path.Combine(root, "src", "ServiceBusLite", "ServiceBusLite.csproj"));
+    var project = File.ReadAllText(Path.Combine(root, "src", "ServiceBusLite.Tool", "ServiceBusLite.Tool.csproj"));
     var match = Regex.Match(project, "<PackageVersion>(?<version>[^<]+)</PackageVersion>");
     Require(match.Success, "PackageVersion was not found.");
     return match.Groups["version"].Value.Trim();

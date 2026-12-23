@@ -6,7 +6,7 @@ using Azure.Messaging.ServiceBus;
 using Azure.Messaging.ServiceBus.Administration;
 
 var name = $"servicebus-lite-smoke-{Guid.NewGuid():N}";
-var version = XDocument.Load("src/ServiceBusLite/ServiceBusLite.csproj").Descendants("PackageVersion").Single().Value;
+var version = XDocument.Load("src/ServiceBusLite.Tool/ServiceBusLite.Tool.csproj").Descendants("PackageVersion").Single().Value;
 var image = $"{name}:{version}";
 var config = Path.GetFullPath("samples/Config.json");
 using var http = new HttpClient();

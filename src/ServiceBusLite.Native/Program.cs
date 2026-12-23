@@ -235,6 +235,8 @@ public static class Program
             Enabled = true,
             Reader = reader,
             Sender = reader,
+            Redrive = reader,
+            RoutingPreview = reader,
             Receiver = reader,
             Removal = reader,
             EntityManager = new EntityManager(host.Store),

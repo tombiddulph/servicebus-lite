@@ -27,6 +27,7 @@ public sealed class IsolatedResetFixture : IAsyncDisposable
         "ownership.json",
         "config.json",
         "broker.db",
+        "broker.db.lock",
         "broker.db-wal",
         "broker.db-shm",
         "broker.db-journal"

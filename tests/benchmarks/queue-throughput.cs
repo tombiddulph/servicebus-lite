@@ -1,5 +1,5 @@
 #:package Azure.Messaging.ServiceBus@7.21.0
-#:project ../../src/ServiceBusLite/ServiceBusLite.csproj
+#:project ../../src/ServiceBusLite.Native/ServiceBusLite.Native.csproj
 #:project ../../src/ServiceBusLite.Management/ServiceBusLite.Management.csproj
 #:property PublishAot=false
 #:property Nullable=enable
@@ -11,6 +11,7 @@ using System.Net.Sockets;
 using Azure.Messaging.ServiceBus;
 using ServiceBusLite;
 using ServiceBusLite.Administration;
+using QueueAdministrationServer = ServiceBusLite.Native.Administration.NativeAdministrationServer;
 
 return await QueueBenchmarkApplication.RunAsync(args);
 
