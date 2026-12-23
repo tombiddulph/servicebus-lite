@@ -99,6 +99,151 @@ public sealed class SqliteQueueStoreTests : IDisposable
     }
 
     [Fact]
+    public void Durable_payloads_are_isolated_and_round_trip_across_restart()
+    {
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        var original = Enumerable.Range(0, 250 * 1024).Select(index => (byte)(index % 251)).ToArray();
+        var input = original.ToArray();
+        var propertyBytes = new byte[] { 4, 5, 6 };
+        long sequence;
+        using (var queue = new MessageQueue("orders", DatabasePath, options: null, clock))
+        {
+            sequence = queue.Enqueue(new Message
+            {
+                Payload = input,
+                MessageId = "large",
+                UserProperties = new Dictionary<string, object?>
+                {
+                    ["text"] = "hello",
+                    ["bytes"] = propertyBytes,
+                },
+            });
+            input[0] ^= 0xff;
+            propertyBytes[0] = 99;
+
+            var peeked = Assert.Single(queue.Peek());
+            Assert.Equal(original, peeked.Payload);
+            Assert.Equal("hello", peeked.UserProperties["text"]);
+            Assert.Equal(new byte[] { 4, 5, 6 }, (byte[])peeked.UserProperties["bytes"]!);
+            peeked.Payload[0] ^= 0xff;
+            ((byte[])peeked.UserProperties["bytes"]!)[0] = 99;
+            Assert.Equal(original, Assert.Single(queue.Peek()).Payload);
+
+            var locked = queue.Receive(ReceiveMode.PeekLock)!;
+            Assert.Equal(sequence, locked.SequenceNumber);
+            locked.Payload[1] ^= 0xff;
+            Assert.Equal(SettlementResult.Success, queue.Abandon(locked.LockToken!));
+            Assert.Equal(original, Assert.Single(queue.Peek()).Payload);
+
+            var deferred = queue.Receive(ReceiveMode.PeekLock)!;
+            Assert.Equal(SettlementResult.Success, queue.Defer(deferred.LockToken!));
+            var retrieved = queue.RetrieveDeferred(sequence, ReceiveMode.PeekLock)!;
+            retrieved.Payload[2] ^= 0xff;
+            Assert.Equal(SettlementResult.Success, queue.Abandon(retrieved.LockToken!));
+            Assert.Equal(original, Assert.Single(queue.Peek()).Payload);
+        }
+
+        using (var reopened = new MessageQueue("orders", DatabasePath, options: null, clock))
+        {
+            var peeked = Assert.Single(reopened.Peek());
+            Assert.Equal(original, peeked.Payload);
+            Assert.Equal("hello", peeked.UserProperties["text"]);
+            Assert.Equal(new byte[] { 4, 5, 6 }, (byte[])peeked.UserProperties["bytes"]!);
+            peeked.Payload[0] ^= 0xff;
+
+            var locked = reopened.Receive(ReceiveMode.PeekLock)!;
+            Assert.Equal(sequence, locked.SequenceNumber);
+            Assert.Equal(original, locked.Payload);
+            locked.Payload[3] ^= 0xff;
+            Assert.Equal(SettlementResult.Success, reopened.Abandon(locked.LockToken!));
+        }
+
+        using (var final = new MessageQueue("orders", DatabasePath, options: null, clock))
+        {
+            var received = final.Receive(ReceiveMode.ReceiveAndDelete)!;
+            Assert.Equal(sequence, received.SequenceNumber);
+            Assert.Equal(original, received.Payload);
+        }
+
+        using (var empty = new MessageQueue("orders", DatabasePath, options: null, clock))
+        {
+            Assert.Equal(0, empty.Count);
+        }
+    }
+
+    [Fact]
+    public void Lifecycle_updates_after_restart_preserve_loaded_payload_without_copying_it()
+    {
+        const int payloadSize = 256 * 1024;
+        const int cycles = 4;
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        var original = Enumerable.Range(0, payloadSize).Select(index => (byte)(index % 239)).ToArray();
+        using (var queue = new MessageQueue("orders", DatabasePath, options: null, clock))
+        {
+            queue.Enqueue(new Message
+            {
+                Payload = original,
+                MessageId = "large",
+                UserProperties = new Dictionary<string, object?> { ["text"] = "value" },
+            });
+        }
+
+        using (var queue = new MessageQueue("orders", DatabasePath, options: null, clock))
+        {
+            using var database = new SqliteConnection(new SqliteConnectionStringBuilder
+            {
+                DataSource = DatabasePath,
+                Pooling = false
+            }.ToString());
+            database.Open();
+            using (var trigger = database.CreateCommand())
+            {
+                trigger.CommandText = """
+                    CREATE TRIGGER lifecycle_only BEFORE UPDATE OF
+                        payload, message_id, content_type, correlation_id, subject, partition_key,
+                        session_id, time_to_live_ticks, user_properties, enqueued_at, expires_at,
+                        scheduled_for, dead_letter_reason, dead_letter_description
+                    ON queue_messages
+                    BEGIN SELECT RAISE(ABORT, 'lifecycle update touched immutable columns'); END;
+                    """;
+                trigger.ExecuteNonQuery();
+            }
+
+            var warmup = queue.Receive(ReceiveMode.PeekLock)!;
+            Assert.Equal(SettlementResult.Success, queue.Abandon(warmup.LockToken!));
+            var allocatedBefore = GC.GetAllocatedBytesForCurrentThread();
+            var result = SettlementResult.Success;
+            for (var index = 0; index < cycles; index++)
+            {
+                var delivery = queue.Receive(ReceiveMode.PeekLock)!;
+                result = queue.Abandon(delivery.LockToken!);
+            }
+            var allocated = GC.GetAllocatedBytesForCurrentThread() - allocatedBefore;
+            Assert.Equal(SettlementResult.Success, result);
+            Assert.True(allocated < cycles * (payloadSize + 128 * 1024),
+                $"Receive/abandon allocated {allocated} bytes for {cycles} cycles of a {payloadSize}-byte payload.");
+
+            var deferredSource = queue.Receive(ReceiveMode.PeekLock)!;
+            Assert.Equal(SettlementResult.Success, queue.Defer(deferredSource.LockToken!));
+            var deferred = queue.RetrieveDeferred(deferredSource.SequenceNumber, ReceiveMode.PeekLock)!;
+            Assert.Equal(SettlementResult.Success, queue.Abandon(deferred.LockToken!));
+        }
+
+        using (var reopened = new MessageQueue("orders", DatabasePath, options: null, clock))
+        {
+            var peeked = Assert.Single(reopened.Peek());
+            Assert.Equal(original, peeked.Payload);
+            Assert.Equal("value", peeked.UserProperties["text"]);
+            var received = reopened.Receive(ReceiveMode.PeekLock)!;
+            Assert.Equal(original, received.Payload);
+            Assert.Equal(SettlementResult.Success, reopened.Complete(received.LockToken!));
+        }
+
+        using var empty = new MessageQueue("orders", DatabasePath, options: null, clock);
+        Assert.Equal(0, empty.Count);
+    }
+
+    [Fact]
     public void Session_lifecycle_batch_updates_do_not_rewrite_payload_or_properties()
     {
         var clock = new FakeTimeProvider(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
