@@ -1,15 +1,21 @@
 # Aspire CLI discovery and TypeScript AppHosts
 
-Install `ServiceBusLite.Aspire.Hosting` (`0.1.0-preview.2`) from a trusted
-local feed for C# or TypeScript Aspire AppHosts. The package ships both
-`net11.0` (C#) and `net10.0` (TypeScript restore) assemblies; see
+Install `ServiceBusLite.Aspire.Hosting` (`0.1.0-preview.2`) from NuGet.org (or
+a trusted local feed) for C# or TypeScript Aspire AppHosts. The package ships
+both `net11.0` (C#) and `net10.0` (TypeScript restore) assemblies; see
 [compatibility](compatibility.md) for tested SDK, Aspire CLI and
 Node/TypeScript versions.
 
-## Configure a local feed
+## Install from NuGet.org or a local feed
 
-Pack the hosting package and build `servicebus-lite:local` first (see
-[Docker](docker.md) and the [Aspire sample](../samples/Aspire/README.md)).
+To use the published package from NuGet.org with Aspire CLI 17.0.2, run
+`aspire add ServiceBusLite.Aspire.Hosting --version 0.1.0-preview.2 --non-interactive`
+and chain `.WithImage("ghcr.io/tombiddulph/servicebus-lite", "0.1.0-preview.2").WithImagePullPolicy(ImagePullPolicy.Missing)`
+on `AddServiceBusLite`.
+
+To test an unpublished local build instead, pack the hosting package and build
+`servicebus-lite:local` first (see [Docker](docker.md) and the
+[Aspire sample](../samples/Aspire/README.md)):
 
 - **C# AppHost**: Copy [samples/Aspire/NuGet.Config](../samples/Aspire/NuGet.Config)
   (which maps `ServiceBusLite.Aspire.Hosting` to the local feed) into your

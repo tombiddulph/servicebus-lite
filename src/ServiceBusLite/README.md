@@ -6,13 +6,27 @@ SQLite storage and includes an offline Explorer, with no Azure subscription or
 SQL Server required. This independent project is not affiliated with or endorsed
 by Microsoft.
 
-**Preview version:** `0.1.0-preview.2` (install from a trusted local feed).
+**Preview version:** `0.1.0-preview.2` on NuGet.org.
 
 ## Install and quick start
 
 Requires the .NET 11 SDK (which includes the .NET 11 and ASP.NET Core 11 shared
-runtimes). Copy `ServiceBusLite.0.1.0-preview.2.nupkg` to a trusted local
-folder and install the exact version into a private tool directory:
+runtimes).
+
+Run in one command with `dnx`:
+
+```sh
+dnx ServiceBusLite@0.1.0-preview.2
+```
+
+Or install globally:
+
+```sh
+dotnet tool install -g ServiceBusLite --version 0.1.0-preview.2
+servicebus-lite
+```
+
+To install into a private local tool directory from an offline feed instead:
 
 ```sh
 dotnet tool install ServiceBusLite --version 0.1.0-preview.2 \
@@ -20,7 +34,7 @@ dotnet tool install ServiceBusLite --version 0.1.0-preview.2 \
 "./local tools/servicebus-lite"
 ```
 
-In PowerShell, launch with `& ".\local tools\servicebus-lite.exe"`.
+In PowerShell, launch a `--tool-path` install with `& ".\local tools\servicebus-lite.exe"`.
 
 Check readiness (returns HTTP 200 and `{"ready":true}` once AMQP is ready):
 
@@ -58,7 +72,7 @@ ports (`1`–`65535`):
 
 ```sh
 SERVICEBUSLITE_AMQP_PORT=15672 SERVICEBUSLITE_ADMIN_PORT=15300 \
-  SERVICEBUSLITE_METADATA_PATH="second broker.db" "./local tools/servicebus-lite"
+  SERVICEBUSLITE_METADATA_PATH="second broker.db" servicebus-lite
 ```
 
 ## Local safety

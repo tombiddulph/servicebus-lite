@@ -2,8 +2,9 @@
 
 Declare queues, topics, subscriptions, rules and SQLite persistence from a .NET
 11 Aspire 17.0.2 AppHost (see the
-[Aspire hosting hub](../src/ServiceBusLite.Aspire.Hosting/README.md)). Build
-`servicebus-lite:local` first.
+[Aspire hosting hub](../src/ServiceBusLite.Aspire.Hosting/README.md)). Chain
+`.WithImage("ghcr.io/tombiddulph/servicebus-lite", "0.1.0-preview.2").WithImagePullPolicy(ImagePullPolicy.Missing)`
+to pull the published preview image, or build `servicebus-lite:local` first.
 
 ```csharp
 using Aspire.Hosting;

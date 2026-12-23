@@ -1,8 +1,15 @@
 # servicebus-lite
 
+[![Test](https://github.com/tombiddulph/servicebus-lite/actions/workflows/test.yml/badge.svg)](https://github.com/tombiddulph/servicebus-lite/actions/workflows/test.yml)
+[![Docs](https://github.com/tombiddulph/servicebus-lite/actions/workflows/docs.yml/badge.svg)](https://github.com/tombiddulph/servicebus-lite/actions/workflows/docs.yml)
+[![Release](https://img.shields.io/github/v/release/tombiddulph/servicebus-lite?include_prereleases&label=release)](https://github.com/tombiddulph/servicebus-lite/releases)
+[![NuGet](https://img.shields.io/nuget/vpre/ServiceBusLite?label=nuget)](https://www.nuget.org/packages/ServiceBusLite)
+[![Docker Hub](https://img.shields.io/docker/v/tombiddulph/servicebus-lite?sort=semver&label=docker)](https://hub.docker.com/r/tombiddulph/servicebus-lite)
+[![License](https://img.shields.io/github/license/tombiddulph/servicebus-lite)](LICENSE)
+
 A lightweight, clean-room Azure Service Bus emulator for local development and testing. Run a single process with in-memory or SQLite storage, connect with official Azure Service Bus SDKs, and inspect traffic in the built-in offline Explorer — with no Azure subscription, SQL Server, or fixed entity quotas.
 
-- **Drop-in official SDK support:** works over AMQP 1.0 TCP with .NET, Python, JavaScript, Java, and Go using standard `UseDevelopmentEmulator=true` connection strings.
+- **Drop-in official SDK support:** works over AMQP 1.0 TCP with .NET, Python, JavaScript, Java, Go, and Rust using standard `UseDevelopmentEmulator=true` connection strings.
 - **No artificial quotas:** one local namespace with no fixed caps on queues, topics, subscriptions, filters, or concurrent connections.
 - **Optional persistence:** run in memory for fast resets or point at a SQLite file to keep entities, rules, messages, schedules, and dead letters across restarts.
 - **Offline Explorer & API:** browse, send, settle, preview topic routing, and recover dead letters locally with zero CDN assets.
@@ -14,9 +21,36 @@ A lightweight, clean-room Azure Service Bus emulator for local development and t
 
 ## Quick start
 
-Requires a stable [.NET 11 SDK](global.json) compatible with `global.json` (no Azure account or external database needed).
+Start the broker using the published `0.1.0-preview.2` .NET tool or container image (no Azure account or external database needed).
 
 ### 1. Start the broker
+
+**Option A — .NET tool (NuGet.org, requires the [.NET 11 SDK](global.json)):**
+
+```sh
+dnx ServiceBusLite@0.1.0-preview.2
+```
+
+Or install globally:
+
+```sh
+dotnet tool install -g ServiceBusLite --version 0.1.0-preview.2
+servicebus-lite
+```
+
+**Option B — Docker (Linux AMD64 and ARM64):**
+
+```sh
+docker run --rm --name servicebus-lite \
+  -e SERVICEBUSLITE_CONTAINER_BIND=true \
+  -e SERVICEBUSLITE_UI_ENABLED=true \
+  -p 127.0.0.1:5672:5672 -p 127.0.0.1:5300:5300 \
+  ghcr.io/tombiddulph/servicebus-lite:0.1.0-preview.2
+```
+
+Also mirrored on Docker Hub as `tombiddulph/servicebus-lite:0.1.0-preview.2`. Omit `-e SERVICEBUSLITE_UI_ENABLED=true` to run without Explorer.
+
+**Option C — From source:**
 
 ```sh
 dotnet run --project src/ServiceBusLite
@@ -81,14 +115,16 @@ Received demo-1001: {"orderId":"demo-1001","quantity":2,"status":"created"}
 
 The same connection string works across all [tested SDKs](docs/compatibility.md#sdks). For HTTP administration clients, use `Endpoint=sb://localhost:5300;`.
 
-## Other ways to run
+## Published packages and ways to run
 
-| Mode | Best for | Guide |
-|---|---|---|
-| **In-process test host** | Fast, isolated .NET integration tests with dynamic loopback ports and optional virtual time | [ServiceBusLite.Testing](docs/testing.md) |
-| **Aspire hosting** | Wiring the broker into a local Aspire AppHost and dashboard | [Aspire hosting](src/ServiceBusLite.Aspire.Hosting/README.md) · [Orders sample](samples/Aspire/README.md) |
-| **Local container** | Containerised local development and CI (no public image yet) | [Docker guide](docs/docker.md) |
-| **Local .NET tool** | Running `servicebus-lite` globally from a local NuGet feed | [.NET tool guide](docs/dotnet-tool.md) |
+| Mode | Package / image (`0.1.0-preview.2`) | Best for | Guide |
+|---|---|---|---|
+| **.NET tool** | `ServiceBusLite` on NuGet.org (`dnx ServiceBusLite@0.1.0-preview.2`) | Running locally without Docker | [.NET tool guide](docs/dotnet-tool.md) |
+| **Docker container** | `ghcr.io/tombiddulph/servicebus-lite:0.1.0-preview.2` · `tombiddulph/servicebus-lite:0.1.0-preview.2` | Linux AMD64/ARM64 local dev and CI | [Docker guide](docs/docker.md) |
+| **In-process test host** | `ServiceBusLite.Testing` on NuGet.org | Fast, isolated .NET integration tests with dynamic ports and virtual time | [ServiceBusLite.Testing](docs/testing.md) |
+| **Aspire hosting** | `ServiceBusLite.Aspire.Hosting` on NuGet.org | Wiring the broker into a local Aspire AppHost and dashboard | [Aspire hosting](src/ServiceBusLite.Aspire.Hosting/README.md) · [Orders sample](samples/Aspire/README.md) |
+
+Checksum manifests (`SHA256SUMS`, `multiarch.json`) are attached to each [GitHub release](https://github.com/tombiddulph/servicebus-lite/releases).
 
 ## Built-in Explorer
 
@@ -136,7 +172,7 @@ Browse the hosted documentation site at [tombiddulph.github.io/servicebus-lite](
 |---|---|
 | **Compatibility & migration** | [Compatibility matrix](docs/compatibility.md#sdks) · [Migration guide](docs/migration.md) · [Scope](docs/scope.md) · [Roadmap](docs/roadmap.md) |
 | **Explorer & API** | [Explorer guide](docs/management-ui.md) · [Diagnostic workflows](docs/diagnostic-workflows.md) · [Local JSON API](docs/management-api.md) · [Browser safety](docs/browser-safety.md) |
-| **Broker features** | [Filters](docs/filters.md) · [Duplicate detection](docs/duplicate-detection.md) · [Local TLS and SAS](docs/tls-and-sas.md) · [HTTPS administration](docs/https.md) · [Telemetry](docs/telemetry.md) |
+| **Broker features** | [Filters](docs/filters.md) · [Duplicate detection](docs/duplicate-detection.md) · [Local TLS and SAS](docs/tls-and-sas.md) · [HTTPS administration](docs/https.md) · [Synthetic managed identity](docs/managed-identity.md) · [Telemetry](docs/telemetry.md) |
 | **Hosting & frameworks** | [In-process testing](docs/testing.md) · [Docker](docs/docker.md) · [.NET tool](docs/dotnet-tool.md) · [Aspire hosting](src/ServiceBusLite.Aspire.Hosting/README.md) · [Azure Functions](docs/functions.md) |
 
 ## Contributing, security, and licence

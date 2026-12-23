@@ -15,9 +15,36 @@ A lightweight, clean-room Azure Service Bus emulator for local development and t
 
 ## Quick start
 
-Requires a stable [.NET 11 SDK](../global.json) compatible with `global.json` (no Azure account or external database needed).
+Start the broker using the published `0.1.0-preview.2` .NET tool or container image (no Azure account or external database needed).
 
 ### 1. Start the broker
+
+**Option A — .NET tool (NuGet.org, requires the [.NET 11 SDK](../global.json)):**
+
+```sh
+dnx ServiceBusLite@0.1.0-preview.2
+```
+
+Or install globally:
+
+```sh
+dotnet tool install -g ServiceBusLite --version 0.1.0-preview.2
+servicebus-lite
+```
+
+**Option B — Docker (Linux AMD64 and ARM64):**
+
+```sh
+docker run --rm --name servicebus-lite \
+  -e SERVICEBUSLITE_CONTAINER_BIND=true \
+  -e SERVICEBUSLITE_UI_ENABLED=true \
+  -p 127.0.0.1:5672:5672 -p 127.0.0.1:5300:5300 \
+  ghcr.io/tombiddulph/servicebus-lite:0.1.0-preview.2
+```
+
+Also mirrored on Docker Hub as `tombiddulph/servicebus-lite:0.1.0-preview.2`. Omit `-e SERVICEBUSLITE_UI_ENABLED=true` to run without Explorer.
+
+**Option C — From source:**
 
 ```sh
 dotnet run --project src/ServiceBusLite
@@ -81,6 +108,17 @@ Received demo-1001: {"orderId":"demo-1001","quantity":2,"status":"created"}
 ```
 
 The same connection string works across all [tested SDKs](compatibility.md#sdks). For HTTP administration clients, use `Endpoint=sb://localhost:5300;`.
+
+## Published packages and images
+
+All prebuilt artefacts for `0.1.0-preview.2` are published from the same commit (checksum manifests are on the [GitHub release](https://github.com/tombiddulph/servicebus-lite/releases)):
+
+| Artefact | Where to get it | Guide |
+| --- | --- | --- |
+| **.NET tool** | `dnx ServiceBusLite@0.1.0-preview.2` · `dotnet tool install -g ServiceBusLite --version 0.1.0-preview.2` | [.NET tool](dotnet-tool.md) |
+| **Docker image** | `ghcr.io/tombiddulph/servicebus-lite:0.1.0-preview.2` · `tombiddulph/servicebus-lite:0.1.0-preview.2` | [Docker](docker.md) |
+| **In-process test host** | `dotnet add package ServiceBusLite.Testing --version 0.1.0-preview.2` | [In-process testing](testing.md) |
+| **Aspire hosting** | `dotnet add package ServiceBusLite.Aspire.Hosting --version 0.1.0-preview.2` | [Aspire hosting](../src/ServiceBusLite.Aspire.Hosting/README.md) |
 
 ## Documentation map
 
