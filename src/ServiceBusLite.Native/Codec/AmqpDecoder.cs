@@ -57,11 +57,8 @@ internal ref struct AmqpDecoder
     private const byte Array32 = 0xf0;
 
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
-    private static readonly DateTime Epoch = new(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc);
-    private static readonly long MaxDateTimeMilliseconds =
-        (long)(DateTime.MaxValue - Epoch).TotalMilliseconds;
-    private static readonly long MinDateTimeMilliseconds =
-        (long)(DateTime.MinValue - Epoch).TotalMilliseconds;
+    private static readonly long MaxDateTimeMilliseconds = DateTimeOffset.MaxValue.ToUnixTimeMilliseconds();
+    private static readonly long MinDateTimeMilliseconds = DateTimeOffset.MinValue.ToUnixTimeMilliseconds();
 
     private readonly ReadOnlySpan<byte> _data;
     private int _position;
@@ -372,16 +369,8 @@ internal ref struct AmqpDecoder
     private DateTime ReadTimestamp()
     {
         long milliseconds = unchecked((long)ReadUInt64());
-        if (milliseconds <= MinDateTimeMilliseconds)
-        {
-            return DateTime.MinValue;
-        }
-        else if (milliseconds >= MaxDateTimeMilliseconds)
-        {
-            return DateTime.MaxValue;
-        }
-
-        return Epoch.AddMilliseconds(milliseconds);
+        return DateTimeOffset.FromUnixTimeMilliseconds(
+            Math.Clamp(milliseconds, MinDateTimeMilliseconds, MaxDateTimeMilliseconds)).UtcDateTime;
     }
 
     private Guid ReadUuid()

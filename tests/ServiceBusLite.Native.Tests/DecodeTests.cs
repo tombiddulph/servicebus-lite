@@ -10,6 +10,21 @@ public sealed class DecodeTests
 {
     private static readonly DateTime Timestamp = new(2026, 3, 2, 12, 34, 56, DateTimeKind.Utc);
 
+    [Theory]
+    [InlineData(long.MinValue, -62135596800000L)]
+    [InlineData(-62135596800000L, -62135596800000L)]
+    [InlineData(-1L, -1L)]
+    [InlineData(253402300799999L, 253402300799999L)]
+    [InlineData(long.MaxValue, 253402300799999L)]
+    public void Signed_timestamp_preserves_utc_millisecond_precision(long wireValue, long expected)
+    {
+        byte[] wire = [0, 0x53, 0x77, 0x83, 0, 0, 0, 0, 0, 0, 0, 0];
+        System.Buffers.Binary.BinaryPrimitives.WriteInt64BigEndian(wire.AsSpan(4), wireValue);
+        var timestamp = Assert.IsType<DateTime>(AmqpMessageCodec.DecodeEnvelope(wire).Body.Value);
+        Assert.Equal(DateTimeKind.Utc, timestamp.Kind);
+        Assert.Equal(DateTimeOffset.FromUnixTimeMilliseconds(expected).UtcDateTime, timestamp);
+    }
+
     [Fact]
     public void Decodes_handwritten_data_message_and_owns_exact_canonical_bytes()
     {
