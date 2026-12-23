@@ -18,13 +18,20 @@ NOTICES = ("LICENSE", "THIRD-PARTY-NOTICES.md")
 HOST = "ServiceBusLite.Explorer.Host"
 
 
+def release_rids(version):
+    # Only the first stable release defers the Apple silicon download.
+    if version == "0.1.0":
+        return tuple(rid for rid in RIDS if rid != "osx-arm64")
+    return RIDS
+
+
 def native_name(version, rid):
     suffix = ".zip" if rid.startswith("win-") else ".tar.gz"
     return f"servicebus-lite-{version}-{rid}{suffix}"
 
 
 def names(version):
-    return (*(native_name(version, rid) for rid in RIDS), f"servicebus-lite-{version}-explorer.zip")
+    return (*(native_name(version, rid) for rid in release_rids(version)), f"servicebus-lite-{version}-explorer.zip")
 
 
 def check_native(path, version, rid):
@@ -184,7 +191,7 @@ def smoke(broker, explorer):
 
 
 def stage(temp, assets, version):
-    for rid in RIDS:
+    for rid in release_rids(version):
         collect_native(temp / "native" / f"candidate-{rid}", assets, version, rid)
     explorer = assets / names(version)[-1]
     package_explorer(temp / "rehearsal/publish-explorer-host", explorer, version)

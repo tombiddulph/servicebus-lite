@@ -17,11 +17,19 @@ def api(path):
     return json.loads(subprocess.check_output(["gh", "api", "repos/tombiddulph/servicebus-lite/" + path]))
 
 
-def check_ci(commit):
+def native_matrix(version):
+    runners = {
+        "linux-x64": "ubuntu-24.04", "linux-arm64": "ubuntu-24.04-arm",
+        "win-x64": "windows-2025", "win-arm64": "windows-11-arm", "osx-arm64": "macos-26",
+    }
+    return {"include": [{"rid": rid, "runner": runners[rid]} for rid in downloads.release_rids(version)]}
+
+
+def check_ci(commit, version):
     if api("commits/main")["sha"] != commit:
         raise release.CheckError("Candidate is no longer main")
     required = {
-        ("native-aot.yml", "push"): {f"Native AOT ({rid})" for rid in downloads.RIDS},
+        ("native-aot.yml", "push"): {f"Native AOT ({rid})" for rid in downloads.release_rids(version)},
         ("test.yml", "push"): {"dotnet", "Java SDK live suite", "Python SDK smoke",
                                "JavaScript SDK smoke", "Go SDK smoke", "Rust SDK smoke"},
         ("integration.yml", "workflow_dispatch"): {
@@ -37,8 +45,14 @@ def check_ci(commit):
         for run in runs["workflow_runs"]:
             if run["head_repository"]["id"] != 1507281708 or run["head_sha"] != commit:
                 continue
-            for job in api(f"actions/runs/{run['id']}/jobs?filter=latest&per_page=100")["jobs"]:
-                results.setdefault(job["name"], run["conclusion"] == job["conclusion"] == "success")
+            jobs = api(f"actions/runs/{run['id']}/jobs?filter=latest&per_page=100")["jobs"]
+            run_ok = run["conclusion"] == "success"
+            if not run_ok and workflow == "native-aot.yml" and "Native AOT (osx-arm64)" not in expected:
+                # macOS can keep the aggregate run pending or fail it. Require
+                # every other job in this same push to have already succeeded.
+                run_ok = {j["name"] for j in jobs if j["conclusion"] != "success"} == {"Native AOT (osx-arm64)"}
+            for job in jobs:
+                results.setdefault(job["name"], run_ok and job["conclusion"] == "success")
             # Push matrices must qualify in one run. Integration is dispatched
             # separately for each architecture and may span multiple runs.
             if event == "push" or expected <= results.keys():
@@ -114,7 +128,7 @@ def verify(directory, version, commit, expected):
     sums = directory / "SHA256SUMS"
     if release.sha256_file(sums) != expected or sums.read_bytes() != checksums(directory, version).encode():
         raise release.CheckError("Release checksums do not match the build job")
-    for rid in downloads.RIDS:
+    for rid in downloads.release_rids(version):
         downloads.check_native(directory / downloads.native_name(version, rid), version, rid)
     downloads.check_explorer(directory / f"servicebus-lite-{version}-explorer.zip", version)
     report = multiarch.verify(directory / f"servicebus-lite-{version}.multi.oci.tar", commit, version,
@@ -179,10 +193,13 @@ def main():
             print(f"## {version} at `{commit}`\n\nSHA256SUMS digest: `{digest}`\n\n"
                   f"```\n{(temp / 'assets/SHA256SUMS').read_text()}```", file=summary)
         return
-    check_ci(commit)
+    check_ci(commit, version)
     tag = f"v{version}"
     if any(ref["ref"] == f"refs/tags/{tag}" for ref in api(f"git/matching-refs/tags/{tag}")):
         raise release.CheckError("Release tag already exists")
+    if operation == "preflight":
+        with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+            print(f"matrix={json.dumps(native_matrix(version))}", file=output)
     if inputs["mode"] == "recover":
         artifact = recovery_artifact(inputs["original_run"], version, commit)
         if operation == "preflight":

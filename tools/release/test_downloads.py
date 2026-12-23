@@ -161,8 +161,8 @@ class DownloadTests(unittest.TestCase):
                 path.write_bytes(b"fixture")
         return folder
 
-    def test_all_six_downloads_and_extracted_smoke(self):
-        for rid in d.RIDS:
+    def test_four_broker_downloads_and_extracted_explorer_smoke(self):
+        for rid in ("linux-x64", "linux-arm64", "win-x64", "win-arm64"):
             self.native(rid, crlf_notices=rid.startswith("win-"))
         folder = self.explorer()
         # Precompressed static assets matching verified uncompressed files are allowed.

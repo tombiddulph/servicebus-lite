@@ -44,6 +44,7 @@ jobs:
   preflight:
     outputs:
       artifact: ${{ steps.check.outputs.artifact }}
+      matrix: ${{ steps.check.outputs.matrix }}
     if: inputs.mode != 'login' && github.repository_id == '1507281708' && github.ref == 'refs/heads/main' && github.actor_id == '16706554' && github.run_attempt == '1'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -80,13 +81,7 @@ jobs:
       contents: read
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - { rid: linux-x64, runner: ubuntu-24.04 }
-          - { rid: linux-arm64, runner: ubuntu-24.04-arm }
-          - { rid: osx-arm64, runner: macos-26 }
-          - { rid: win-x64, runner: windows-2025 }
-          - { rid: win-arm64, runner: windows-11-arm }
+      matrix: ${{ fromJSON(needs.preflight.outputs.matrix) }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     steps:

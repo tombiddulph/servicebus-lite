@@ -56,8 +56,9 @@ From [GitHub Releases](https://github.com/tombiddulph/servicebus-lite/releases),
 | Platform | RID | Archive | Run after extraction |
 |---|---|---|---|
 | Windows | `win-x64`, `win-arm64` | `servicebus-lite-{version}-{rid}.zip` | `.\ServiceBusLite.Native.exe` |
-| macOS (Apple silicon) | `osx-arm64` | `servicebus-lite-{version}-{rid}.tar.gz` | `./ServiceBusLite.Native` |
 | Linux | `linux-x64`, `linux-arm64` | `servicebus-lite-{version}-{rid}.tar.gz` | `./ServiceBusLite.Native` |
+
+On macOS, use the .NET tool or Docker. Version `0.1.0` has no standalone macOS archive.
 
 Compare the archive's SHA-256 digest (`Get-FileHash` on Windows, `shasum -a 256` on macOS or `sha256sum` on Linux) with `SHA256SUMS` from the same release. Extract the entire archive into a fresh directory and run from there. Keep the bundled SQLite library beside the executable, even for in-memory use.
 
