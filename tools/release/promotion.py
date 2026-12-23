@@ -18,6 +18,10 @@ def api(path):
 def check_ci(commit):
     if api("commits/main")["sha"] != commit:
         raise release.CheckError("Candidate is no longer main")
+    check_results(commit)
+
+
+def check_results(commit):
     required = {
         ("test.yml", "push"): {"dotnet", "Java SDK live suite", "Python SDK smoke",
                                "JavaScript SDK smoke", "Go SDK smoke", "Rust SDK smoke"},

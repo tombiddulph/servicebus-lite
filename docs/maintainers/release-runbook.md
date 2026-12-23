@@ -34,6 +34,17 @@ The owner dispatches [Preview release](../../.github/workflows/nuget.yml) from `
 5. **Publish GitHub prerelease:** After all uploads succeed, verify registry visibility and consumer installs, confirm immutable releases are still enabled, and approve `github-release`. This creates `v<version>` at the tested SHA, uploads packages, multi-platform archive, index report, licence, notices, release notes, and `SHA256SUMS`, verifies GitHub asset digests, publishes a non-latest prerelease, and checks the `immutable` flag.
 6. **Handle failures conservatively:** Never auto-retry or overwrite published versions. Inspect destinations, tags, and drafts, preserve evidence, and cut a new version for fixes.
 
+### One-time preview.2 recovery
+
+The `recover-preview-2` mode is limited to [run 51306439420](https://github.com/tombiddulph/servicebus-lite/actions/runs/51306439420)
+and its original nine files. Dispatch from `main` with `0.1.0-preview.2` and the
+owner confirmation. Review the `nuget` deployment first. Only the missing
+Testing package can be pushed; an identical package already on NuGet.org is
+accepted. Wait for NuGet.org to serve that version before approving
+`github-release`. The release tag targets `7543a678f31f7ec29083811d3ed3c2c583419f43`.
+No other registry jobs run. If the original job starts, inspect both runs before
+continuing. Remove this mode after the immutable release is verified.
+
 ## Release verification checklist
 
 ### Preview.2 inventory
