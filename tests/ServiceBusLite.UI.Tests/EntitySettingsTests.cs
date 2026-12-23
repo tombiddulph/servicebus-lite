@@ -20,7 +20,7 @@ public sealed class EntitySettingsTests(ITestOutputHelper output)
         {
             var page = broker.Page;
             var panel = await OpenAsync(page);
-            var admin = Admin(page);
+            var admin = Admin(broker);
             for (var n = 0; n < 20; n++)
             {
                 await admin.CreateQueueAsync($"test-{n:00}");
@@ -74,7 +74,7 @@ public sealed class EntitySettingsTests(ITestOutputHelper output)
         {
             var page = broker.Page;
             var panel = await OpenAsync(page);
-            var admin = Admin(page);
+            var admin = Admin(broker);
             await using var sender = broker.Client.CreateSender("orders");
             await sender.SendMessageAsync(new ServiceBusMessage("before suspension"));
             await Link(page, "orders").PressAsync("Enter");
@@ -107,7 +107,7 @@ public sealed class EntitySettingsTests(ITestOutputHelper output)
         {
             var page = broker.Page;
             var panel = await OpenAsync(page);
-            var admin = Admin(page);
+            var admin = Admin(broker);
             await Link(page, "orders").PressAsync("Enter");
             await ManageAsync(page);
             await Expect(panel).ToContainTextAsync("empty on restart");
@@ -143,7 +143,7 @@ public sealed class EntitySettingsTests(ITestOutputHelper output)
         {
             var page = broker.Page;
             var panel = await OpenAsync(page);
-            var admin = Admin(page);
+            var admin = Admin(broker);
             await using var sender = broker.Client.CreateSender("orders");
             await sender.SendMessageAsync(new ServiceBusMessage("original"));
             await Link(page, "orders").ClickAsync();
@@ -212,7 +212,7 @@ public sealed class EntitySettingsTests(ITestOutputHelper output)
             await Link(page, "inbox").ClickAsync();
             await ManageAsync(page);
             await Expect(page.GetByRole(AriaRole.Heading, new() { Name = "local / inbox" })).ToBeVisibleAsync();
-            var admin = Admin(page);
+            var admin = Admin(broker);
             Assert.Equal(5, (await admin.GetSubscriptionAsync("local", "inbox")).Value.MaxDeliveryCount);
             await Button(panel, "Duplicate definition").ClickAsync();
             await panel.GetByLabel("Subscription name").FillAsync("second");
@@ -249,6 +249,6 @@ public sealed class EntitySettingsTests(ITestOutputHelper output)
     private static ILocator Link(IPage page, string name) =>
         page.GetByRole(AriaRole.Link, new() { Name = name, Exact = true });
 
-    private static ServiceBusAdministrationClient Admin(IPage page) =>
-        new($"Endpoint=sb://{new Uri(page.Url).Authority};SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;");
+    private static ServiceBusAdministrationClient Admin(BrowserBroker broker) =>
+        new(broker.AdministrationConnectionString);
 }

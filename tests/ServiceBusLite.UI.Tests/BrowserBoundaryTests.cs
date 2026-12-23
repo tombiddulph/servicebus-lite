@@ -1,5 +1,5 @@
 using Azure.Messaging.ServiceBus;
-using ServiceBusLite.Administration;
+using ServiceBusLite.Native.Administration;
 using Xunit;
 using Xunit.Abstractions;
 
@@ -27,7 +27,8 @@ public sealed class BrowserBoundaryTests(ITestOutputHelper output)
                     return JSON.stringify({ body, requestToken });
                 }
                 """, api.AbsoluteUri);
-            await using var second = await QueueAdministrationServer.StartAsync(isReady: () => true);
+            await using var second = await NativeAdministrationServer.StartAsync(isReady: () => true,
+                prometheusEnabled: false);
             await page.GotoAsync(new Uri(second.Endpoint, "/health").AbsoluteUri);
             var blocked = await page.EvaluateAsync<bool[]>("""
                 async ([api, input]) => {

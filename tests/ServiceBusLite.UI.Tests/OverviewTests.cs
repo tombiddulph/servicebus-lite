@@ -1,7 +1,6 @@
 using System.Globalization;
 using Azure.Messaging.ServiceBus;
 using Microsoft.Playwright;
-using ServiceBusLite.Administration;
 using ServiceBusLite.Management;
 using Xunit;
 using Xunit.Abstractions;
@@ -60,41 +59,40 @@ public sealed class OverviewTests(ITestOutputHelper output)
         });
 
     [Fact]
-    public async Task RefreshCancelsStaleReadsKeepsFocusAndReportsSafeErrors()
+    public Task RefreshCancelsStaleReadsKeepsFocusAndReportsSafeErrors()
     {
         var reader = new TestReader();
-        await using var server = await QueueAdministrationServer.StartAsync(reader: reader);
-        using var playwright = await Playwright.CreateAsync();
-        await using var browser = await playwright.Chromium.LaunchAsync();
-        var page = await browser.NewPageAsync();
-        await page.OpenExplorerAsync(new Uri(server.Endpoint, "/$explorer/").AbsoluteUri);
-        var refresh = page.GetByRole(AriaRole.Button, new() { Name = "Refresh", Exact = true });
-        await Expect(page.GetByRole(AriaRole.Status)).ToContainTextAsync("Not ready");
-        await Expect(refresh).ToBeEnabledAsync();
-        reader.Ready = true;
-        await refresh.ClickAsync();
-        await Expect(page.GetByText("No queues or topics yet.")).ToBeVisibleAsync();
-        await Expect(refresh).ToBeFocusedAsync();
+        return BrowserBroker.RunWithReaderAsync(output, reader, async (page, endpoint) =>
+        {
+            await page.OpenExplorerAsync(new Uri(endpoint, "/$explorer/").AbsoluteUri);
+            var refresh = page.GetByRole(AriaRole.Button, new() { Name = "Refresh", Exact = true });
+            await Expect(page.GetByRole(AriaRole.Status)).ToContainTextAsync("Not ready");
+            await Expect(refresh).ToBeEnabledAsync();
+            reader.Ready = true;
+            await refresh.ClickAsync();
+            await Expect(page.GetByText("No queues or topics yet.")).ToBeVisibleAsync();
+            await Expect(refresh).ToBeFocusedAsync();
 
-        reader.Pause = true;
-        await refresh.ClickAsync();
-        await Expect(page.GetByRole(AriaRole.Region, new() { Name = "Broker information" }))
-            .ToHaveAttributeAsync("aria-busy", "true");
-        await Expect(page.GetByText("Refreshing…")).ToBeVisibleAsync();
-        await Expect(page.GetByRole(AriaRole.Status)).Not.ToContainTextAsync("Last refresh");
-        reader.Pause = false;
-        reader.QueueCount = 25;
-        await refresh.ClickAsync();
-        await reader.Cancelled.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        await Expect(page.GetByText("Page totals")).ToBeVisibleAsync();
-        await Expect(page.GetByText("queue-25", new() { Exact = true })).ToHaveCountAsync(0);
-        await page.GetByRole(AriaRole.Button, new() { Name = "Next page" }).ClickAsync();
-        await Expect(page.GetByText("queue-25", new() { Exact = true })).ToBeVisibleAsync();
-        reader.Fail = true;
-        await refresh.ClickAsync();
-        await Expect(page.GetByRole(AriaRole.Alert)).ToContainTextAsync("Refresh failed");
-        await Expect(page.Locator("main")).Not.ToContainTextAsync("private-path");
-        await Expect(page.GetByText("queue-25", new() { Exact = true })).ToBeVisibleAsync();
+            reader.Pause = true;
+            await refresh.ClickAsync();
+            await Expect(page.GetByRole(AriaRole.Region, new() { Name = "Broker information" }))
+                .ToHaveAttributeAsync("aria-busy", "true");
+            await Expect(page.GetByText("Refreshing…")).ToBeVisibleAsync();
+            await Expect(page.GetByRole(AriaRole.Status)).Not.ToContainTextAsync("Last refresh");
+            reader.Pause = false;
+            reader.QueueCount = 25;
+            await refresh.ClickAsync();
+            await reader.Cancelled.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await Expect(page.GetByText("Page totals")).ToBeVisibleAsync();
+            await Expect(page.GetByText("queue-25", new() { Exact = true })).ToHaveCountAsync(0);
+            await page.GetByRole(AriaRole.Button, new() { Name = "Next page" }).ClickAsync();
+            await Expect(page.GetByText("queue-25", new() { Exact = true })).ToBeVisibleAsync();
+            reader.Fail = true;
+            await refresh.ClickAsync();
+            await Expect(page.GetByRole(AriaRole.Alert)).ToContainTextAsync("Refresh failed");
+            await Expect(page.Locator("main")).Not.ToContainTextAsync("private-path");
+            await Expect(page.GetByText("queue-25", new() { Exact = true })).ToBeVisibleAsync();
+        });
     }
 
     private sealed class TestReader : IManagementReader
@@ -124,7 +122,8 @@ public sealed class OverviewTests(ITestOutputHelper output)
             int offset = int.Parse(query.Continuation ?? "0", CultureInfo.InvariantCulture);
             int total = query.Kind == EntityKind.Queue ? QueueCount : 0;
             var items = Enumerable.Range(1, total).Skip(offset).Take(query.Limit)
-                .Select(i => new EntitySummary(new(EntityKind.Queue, $"queue-{i}", Guid.Empty), false, true, true, true)).ToArray();
+                .Select(i => new EntitySummary(new(EntityKind.Queue, $"queue-{i}", new Guid(i, 0, 0, new byte[8])),
+                    false, true, true, true)).ToArray();
             int next = offset + items.Length;
             return Task.FromResult(new EntityPage(items, next < total ? next.ToString(CultureInfo.InvariantCulture) : null));
         }

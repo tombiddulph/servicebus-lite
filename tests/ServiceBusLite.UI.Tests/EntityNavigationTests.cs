@@ -56,8 +56,7 @@ public sealed class EntityNavigationTests(ITestOutputHelper output)
             await page.Clock.InstallAsync();
             await page.OpenExplorerAsync("/$explorer/entities");
             await Expect(page.GetByRole(AriaRole.Button, new() { Name = "Skip to content" })).ToBeEnabledAsync();
-            var sdk = new ServiceBusAdministrationClient(
-                $"Endpoint=sb://{new Uri(page.Url).Authority};SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;");
+            var sdk = new ServiceBusAdministrationClient(broker.AdministrationConnectionString);
             await sdk.CreateQueueAsync("changes");
             var refresh = page.GetByRole(AriaRole.Button, new() { Name = "Refresh entities" });
             await refresh.ClickAsync();

@@ -100,7 +100,7 @@ public sealed class WorkspaceTabsTests(ITestOutputHelper output)
             await page.Locator("#sidebar a.entity-link[href^='entities?topic=events&instance=']").First.ClickAsync();
             await Expect(Switch(page, "Queue: orders")).ToBeVisibleAsync();
 
-            var admin = Admin(page);
+            var admin = Admin(broker);
             await admin.DeleteQueueAsync("orders");
             await admin.CreateQueueAsync("orders");
 
@@ -123,7 +123,7 @@ public sealed class WorkspaceTabsTests(ITestOutputHelper output)
             var page = broker.Page;
             await page.OpenExplorerAsync("/$explorer/entities");
             await ReadyAsync(page);
-            var admin = Admin(page);
+            var admin = Admin(broker);
             for (var i = 0; i < 10; i++)
             {
                 await admin.CreateQueueAsync($"synthetic-test-queue-{i}");
@@ -193,7 +193,6 @@ public sealed class WorkspaceTabsTests(ITestOutputHelper output)
     private static Task ReadyAsync(IPage page) =>
         Expect(page.GetByRole(AriaRole.Button, new() { Name = "Skip to content" })).ToBeEnabledAsync();
 
-    private static ServiceBusAdministrationClient Admin(IPage page) =>
-        new($"Endpoint=sb://{new Uri(page.Url).Authority};SharedAccessKeyName=RootManageSharedAccessKey;" +
-            "SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;");
+    private static ServiceBusAdministrationClient Admin(BrowserBroker broker) =>
+        new(broker.AdministrationConnectionString);
 }

@@ -6,8 +6,8 @@ using System.Net.Sockets;
 using Azure.Messaging.ServiceBus;
 using Microsoft.Playwright;
 using ServiceBusLite.Administration;
-using ServiceBusLite.Broker.Diagnostics;
 using ServiceBusLite.Management;
+using ServiceBusLite.Native.Administration;
 using Xunit;
 using Xunit.Abstractions;
 
@@ -55,13 +55,18 @@ public sealed class ManagementPerformance(ITestOutputHelper output)
             await using var sender = client.CreateSender("orders");
             await using var receiver = client.CreateReceiver("orders");
             var reader = host.CreateManagementReader();
+            var activity = (IActivityReader)reader;
+            var capture = (IActivityCapture)reader;
             var id = Assert.Single((await reader.ListEntitiesAsync(new(EntityKind.Queue), default)).Items).Id;
             await SeedAsync(sender);
             Assert.Equal(Total, (await reader.GetCountsAsync(id, default)).Active);
-            var history = host.History.ReadAfter(limit: 1000);
-            Assert.Equal(256, history.Events.Count);
-            Assert.Equal(Total - 10_000, history.Gap?.Last);
-            host.History.Enabled = false;
+            var status = activity.GetActivityStatus();
+            var firstPage = activity.ReadActivity(new(status.BrokerInstanceId, status.Latest));
+            Assert.Equal(100, firstPage.Events.Count);
+            Assert.All(firstPage.Events, item => Assert.Equal("Published", item.Result));
+            Assert.Equal(Total - 10_000, status.MissingThrough);
+            Assert.Equal(Total, status.Latest);
+            capture.SetCapture(false);
 
             async Task PairAsync()
             {
@@ -97,7 +102,8 @@ public sealed class ManagementPerformance(ITestOutputHelper output)
                 Assert.Equal(Total, (await reader.GetCountsAsync(id, default)).Active);
             }
 
-            await using (var disabled = await QueueAdministrationServer.StartAsync(store))
+            await using (var disabled = await NativeAdministrationServer.StartAsync(store, isReady: () => host.IsReady,
+                prometheusEnabled: false))
             {
                 await MeasureAsync("disabled");
             }
@@ -125,7 +131,8 @@ public sealed class ManagementPerformance(ITestOutputHelper output)
                 }
             });
             listener.Start();
-            await using var admin = await QueueAdministrationServer.StartAsync(store, reader: reader, isReady: () => host.IsReady);
+            await using var management = await BrowserBroker.StartManagementAsync(reader, store);
+            await using var admin = await BrowserBroker.StartExplorerAsync(management);
             await MeasureAsync("idle");
             using var playwright = await Playwright.CreateAsync();
             await using var browser = await playwright.Chromium.LaunchAsync();
@@ -152,13 +159,13 @@ public sealed class ManagementPerformance(ITestOutputHelper output)
             await session.SendAsync("Page.setWebLifecycleState", new() { ["state"] = "frozen" });
             Assert.Equal(2, Interlocked.Read(ref circuits));
             await MeasureAsync("browse", () => BrowseAsync(page));
-            host.History.Enabled = true;
-            var stalled = host.History.ReadAfter();
+            capture.SetCapture(true);
+            var stalled = activity.GetActivityStatus();
             var metrics = ((IMetricReader)reader).GetMetrics();
             Assert.Same(metrics.Samples, ((IMetricReader)host.CreateManagementReader()).GetMetrics().Samples);
             await MeasureAsync("capture", () => BrowseAsync(page));
-            var events = host.History.ReadAfter(stalled.Next);
-            Assert.Contains(events.Events, e => e.Kind == DiagnosticEventKind.Completed);
+            var events = activity.ReadActivity(new(stalled.BrokerInstanceId, activity.GetActivityStatus().Latest));
+            Assert.Contains(events.Events, e => e.Result == "Completed");
             GC.KeepAlive(metrics);
             var search = await reader.SearchMessagesAsync(new(id, Subject: "absent"), 0, default);
             Assert.Equal(MessageSearchOperations.MaxScanned, search.Scanned);
