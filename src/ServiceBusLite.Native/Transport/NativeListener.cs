@@ -67,9 +67,12 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
             MaxFrameSize = options.MaxMessageSize,
         };
         sasl.Versions.Add(new AmqpVersion(1, 0, 0));
-        // Only ANONYMOUS is offered in this loopback-only, unsecured transport slice.
-        // MSSBCBS/CBS are intentionally absent and will be supplied by the security hook.
         sasl.AddHandler(new SaslAnonymousHandler("ANONYMOUS"));
+        if (hooks.Cbs is not null)
+        {
+            // Negotiating a SASL mechanism does not authorize entity access.
+            sasl.AddHandler(new SaslAnonymousHandler("MSSBCBS"));
+        }
         _amqpSettings.TransportProviders.Add(sasl);
         _amqpSettings.TransportProviders.Add(new NativeSaslOnlyTransportProvider());
 

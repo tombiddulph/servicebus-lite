@@ -1221,7 +1221,9 @@ internal sealed class RawConnection : IDisposable
             "expected a channel-0 SASL mechanisms frame.");
         Require(mechanismsFrame.Code == 0x40, $"expected sasl-mechanisms (0x40), got {DescribeFrame(mechanismsFrame)}.");
         var mechanisms = WireProbe.Field(mechanismsFrame.Performative!, 0);
-        WireProbe.Require(mechanisms is List<object?> list && list.Any(item => item is AmqpSymbol symbol && symbol.Value == "ANONYMOUS"),
+        // AMQP multiple fields may encode a single value without an array.
+        WireProbe.Require(mechanisms is AmqpSymbol { Value: "ANONYMOUS" } ||
+            mechanisms is List<object?> list && list.Any(item => item is AmqpSymbol { Value: "ANONYMOUS" }),
             $"server did not advertise ANONYMOUS SASL: {WireProbe.Describe(mechanisms)}.");
         TraceFrame("recv", mechanismsFrame);
 
@@ -1238,6 +1240,15 @@ internal sealed class RawConnection : IDisposable
         WireProbe.Require(amqpHeader.AsSpan().SequenceEqual(WireProbe.AmqpHeader),
             $"server AMQP header mismatch: {WireProbe.HexPreview(amqpHeader)}.");
 
+        // Either peer can send OPEN first. Do not wait for an eager server.
+        await SendFrameAsync(0, 0, 0x10,
+            [
+                "native-wire-" + Guid.NewGuid().ToString("N"),
+                "127.0.0.1",
+                (uint)WireProbe.ClientMaxFrameSize,
+                (ushort)8,
+                (uint)30_000
+            ], [], splitWrites: false, ct);
         var serverOpenFrame = await ReadFrameAsync(ct);
         Require(serverOpenFrame.FrameType == 0 && serverOpenFrame.Channel == 0 && serverOpenFrame.Code == 0x10,
             $"expected server Open, got {DescribeFrame(serverOpenFrame)}.");
@@ -1247,14 +1258,6 @@ internal sealed class RawConnection : IDisposable
         ServerChannelMax = open.ChannelMax;
         TraceFrame("recv", serverOpenFrame);
 
-        await SendFrameAsync(0, 0, 0x10,
-            [
-                "native-wire-" + Guid.NewGuid().ToString("N"),
-                "127.0.0.1",
-                (uint)WireProbe.ClientMaxFrameSize,
-                (ushort)8,
-                (uint)30_000
-            ], [], splitWrites: false, ct);
         await SendFrameAsync(0, 0, 0x11,
             [null, (uint)0, WireProbe.SessionWindow, WireProbe.SessionWindow, (uint)100],
             [], splitWrites: false, ct);

@@ -8,6 +8,7 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using ServiceBusLite.Broker;
 using ServiceBusLite.Broker.Configuration;
+using ServiceBusLite.Native.Security;
 using ServiceBusLite.Native.Transport;
 
 namespace ServiceBusLite.Native;
@@ -72,8 +73,10 @@ internal static class Program
         using var active = listen ? new MessageQueue("native-smoke") : null;
         using var disabled = listen ? new MessageQueue("disabled", new QueueOptions { Status = MessagingStatus.Disabled }) : null;
         var registry = new NativeEntityRegistry();
+        // Configuration validation above rejects all secured and non-loopback settings.
+        using var cbs = listen ? NativeCbsEndpoint.CreateUnsecuredLoopback() : null;
         using var listener = listen ? new NativeListener(new NativeListenerOptions { Port = configuration.AmqpPort },
-            registry, new NativeListenerHooks { Delivery = new AttachOnlyDelivery() }) : null;
+            registry, new NativeListenerHooks { Delivery = new AttachOnlyDelivery(), Cbs = cbs }) : null;
         if (listener is not null)
         {
             registry.Register(active!.Name, active);
