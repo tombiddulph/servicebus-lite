@@ -47,7 +47,7 @@ internal static class NativeQueueAtomAdministration
                     return true;
                 }
 
-                await WriteEntryAsync(context, existing);
+                await WriteEntryAsync(context, store, existing);
                 return true;
 
             case "PUT":
@@ -93,6 +93,8 @@ internal static class NativeQueueAtomAdministration
             }
 
             XElement root = descriptions[0];
+            root.Elements(XName.Get("MessageCount", ServiceBusNamespace)).Remove();
+            root.Elements(XName.Get("CountDetails", ServiceBusNamespace)).Remove();
             QueueOptions options = QueueMetadataOptionsMapper.Parse(root);
             QueueMetadataOptionsMapper.NormalizeForwarding(root, options);
             var queue = new QueueMetadata(name, root.ToString(SaveOptions.DisableFormatting));
@@ -106,7 +108,7 @@ internal static class NativeQueueAtomAdministration
                 return;
             }
 
-            await WriteEntryAsync(context, queue);
+            await WriteEntryAsync(context, store, queue);
         }
         catch (Exception ex) when (ex is XmlException or FormatException or OverflowException or
             ArgumentException or InvalidOperationException)
@@ -128,20 +130,20 @@ internal static class NativeQueueAtomAdministration
             top = 100;
         }
 
-        XElement feed = AtomFeed.Create(context, "queues", queues, skip, top, queue => ToEntry(context, queue));
+        XElement feed = AtomFeed.Create(context, "queues", queues, skip, top, queue => ToEntry(context, store, queue));
         context.Response.ContentType = "application/atom+xml;type=feed;charset=utf-8";
         await context.Response.WriteAsync(new XDocument(feed).ToString(SaveOptions.DisableFormatting),
             context.RequestAborted);
     }
 
-    private static Task WriteEntryAsync(HttpContext context, QueueMetadata queue)
+    private static Task WriteEntryAsync(HttpContext context, QueueMetadataStore store, QueueMetadata queue)
     {
         context.Response.ContentType = "application/atom+xml;type=entry;charset=utf-8";
-        return context.Response.WriteAsync(ToEntry(context, queue).ToString(SaveOptions.DisableFormatting),
+        return context.Response.WriteAsync(ToEntry(context, store, queue).ToString(SaveOptions.DisableFormatting),
             context.RequestAborted);
     }
 
-    private static XElement ToEntry(HttpContext context, QueueMetadata queue)
+    private static XElement ToEntry(HttpContext context, QueueMetadataStore store, QueueMetadata queue)
     {
         // The JS client derives the name from the Atom ID. Never reflect the request Host.
         string id = $"{context.Request.Scheme}://127.0.0.1:{context.Connection.LocalPort}/{Uri.EscapeDataString(queue.Name)}";
@@ -150,7 +152,7 @@ internal static class NativeQueueAtomAdministration
             new XElement(XName.Get("title", AtomNamespace), queue.Name),
             new XElement(XName.Get("content", AtomNamespace),
                 new XAttribute("type", "application/xml"),
-                ResponseDescription(queue)));
+                (store.ReadCounts?.Invoke(queue.Name) ?? default).Apply(ResponseDescription(queue))));
     }
 
     private static XElement ResponseDescription(QueueMetadata queue)

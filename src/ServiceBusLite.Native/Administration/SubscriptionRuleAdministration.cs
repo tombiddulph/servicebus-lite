@@ -46,7 +46,8 @@ internal static class SubscriptionRuleAdministration
             }
             else
             {
-                await WriteFeedAsync(context, topic.Configuration.Subscriptions, SubscriptionEntry, GetSkip(context), GetTop(context));
+                await WriteFeedAsync(context, topic.Configuration.Subscriptions,
+                    sub => SubscriptionEntry(store, topic.Name, sub), GetSkip(context), GetTop(context));
             }
 
             return true;
@@ -105,7 +106,7 @@ internal static class SubscriptionRuleAdministration
         switch (context.Request.Method)
         {
             case "GET" when subscription is not null:
-                await WriteEntryAsync(context, SubscriptionEntry(subscription));
+                await WriteEntryAsync(context, SubscriptionEntry(store, topic.Name, subscription));
                 return;
             case "DELETE" when subscription is not null:
                 context.Response.StatusCode = MutationStatus(store.TryRemoveSubscription(topic.Name, name));
@@ -126,7 +127,7 @@ internal static class SubscriptionRuleAdministration
 
                     var current = store.GetTopic(topic.Name);
                     var updated = current is null ? parsed : Find(current.Configuration.Subscriptions, name) ?? parsed;
-                    await WriteEntryAsync(context, SubscriptionEntry(updated));
+                    await WriteEntryAsync(context, SubscriptionEntry(store, topic.Name, updated));
                 }
                 catch (Exception ex) when (IsBadRequest(ex))
                 {
@@ -242,6 +243,12 @@ internal static class SubscriptionRuleAdministration
     {
         context.Response.ContentType = "application/atom+xml;type=entry;charset=utf-8";
         return context.Response.WriteAsync(entry.ToString(SaveOptions.DisableFormatting), context.RequestAborted);
+    }
+
+    private static XElement SubscriptionEntry(QueueMetadataStore store, string topic, SubscriptionConfiguration subscription)
+    {
+        var counts = store.ReadCounts?.Invoke($"{topic}/Subscriptions/{subscription.Name}") ?? default;
+        return Entry(subscription.Name, counts.Apply(SubscriptionDescription(subscription)));
     }
 
     private static XElement SubscriptionEntry(SubscriptionConfiguration subscription) =>

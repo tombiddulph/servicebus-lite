@@ -5,13 +5,15 @@ Unreleased entries describe work merged on `main`; published releases follow
 
 ## [Unreleased]
 
-## [0.1.0-preview.3] - Draft
+## [0.1.0] - Draft
 
 ### Added
 
+- The .NET administration client can read the local namespace name and
+  live queue, subscription and topic counts, including in list responses.
 - Planned GitHub downloads include standalone brokers for Windows and Linux
   (x64 and Arm64), macOS (Arm64), and a separate Explorer archive.
-  See the [draft release notes](docs/release-notes/0.1.0-preview.3.md).
+  See the [draft release notes](docs/release-notes/0.1.0.md).
 
 ### Changed
 
@@ -19,6 +21,11 @@ Unreleased entries describe work merged on `main`; published releases follow
   tool and embedded host share its Microsoft.Azure.Amqp implementation.
 - Explorer and its JSON API run in a separate managed process on port 5301.
   The broker still serves health and Atom administration on port 5300.
+
+### Fixed
+
+- Scheduling and cancellation reject receive-only subscription addresses.
+- Explorer releases management connections when removal reviews close.
 
 ### Upgrade notes
 

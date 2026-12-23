@@ -14,8 +14,8 @@ Blazor, shell, package manager, or `dotnet`. The administration port serves
 Before publication, build `servicebus-lite:local` from source and substitute it
 in the examples below. Planned tags for `linux/amd64` and `linux/arm64`:
 
-- GHCR: `ghcr.io/tombiddulph/servicebus-lite:0.1.0-preview.3`
-- Docker Hub: `tombiddulph/servicebus-lite:0.1.0-preview.3`
+- GHCR: `ghcr.io/tombiddulph/servicebus-lite:0.1.0`
+- Docker Hub: `tombiddulph/servicebus-lite:0.1.0`
 
 Listeners bind to loopback by default. Set `SERVICEBUSLITE_CONTAINER_BIND=true`
 inside a container to bind AMQP (`5672`) and HTTP administration (`5300`) to
@@ -25,7 +25,7 @@ inside a container to bind AMQP (`5672`) and HTTP administration (`5300`) to
 docker run --rm --name servicebus-lite \
   -e SERVICEBUSLITE_CONTAINER_BIND=true \
   -p 127.0.0.1:5672:5672 -p 127.0.0.1:5300:5300 \
-  ghcr.io/tombiddulph/servicebus-lite:0.1.0-preview.3
+  ghcr.io/tombiddulph/servicebus-lite:0.1.0
 ```
 
 To run alongside another broker on ports `5672`/`5300`, map different host ports
@@ -78,7 +78,7 @@ docker run --rm \
   -v "$PWD/samples/Config.json:/app/Config.json:ro" \
   -v servicebus-lite-data:/data \
   -p 127.0.0.1:5672:5672 -p 127.0.0.1:5300:5300 \
-  ghcr.io/tombiddulph/servicebus-lite:0.1.0-preview.3
+  ghcr.io/tombiddulph/servicebus-lite:0.1.0
 ```
 
 Stop and re-run with the same volume and configuration to recover messages. Run

@@ -1,7 +1,8 @@
 # servicebus-lite
 
-> **Proposed `0.1.0-preview.3`:** Published `0.1.0-preview.2` predates the
-> broker and Explorer split. Until preview.3 ships, use the source commands below.
+> **`0.1.0` (first stable release):** Not yet published. Published
+> `0.1.0-preview.2` predates the broker and Explorer split. Until `0.1.0` ships,
+> use the source commands below.
 
 [![Test](https://github.com/tombiddulph/servicebus-lite/actions/workflows/test.yml/badge.svg)](https://github.com/tombiddulph/servicebus-lite/actions/workflows/test.yml)
 [![Docs](https://github.com/tombiddulph/servicebus-lite/actions/workflows/docs.yml/badge.svg)](https://github.com/tombiddulph/servicebus-lite/actions/workflows/docs.yml)
@@ -20,24 +21,24 @@ A lightweight, clean-room Azure Service Bus emulator for local development and t
 
 ![Service Bus Lite Explorer showing a synthetic orders queue with a selected JSON message](docs/images/explorer-orders.png)
 
-> **Development preview:** By default, AMQP (`127.0.0.1:5672`) and HTTP administration (`127.0.0.1:5300`) bind to loopback without credential validation. Use synthetic data only on a trusted local machine — see [SECURITY.md](SECURITY.md). This independent project is not affiliated with or endorsed by Microsoft.
+> **Local development only:** By default, AMQP (`127.0.0.1:5672`) and HTTP administration (`127.0.0.1:5300`) bind to loopback without credential validation. Use synthetic data only on a trusted local machine — see [SECURITY.md](SECURITY.md). This independent project is not affiliated with or endorsed by Microsoft.
 
 ## Quick start
 
-The package, image and download examples target preview.3 once published.
+The package, image and download examples target `0.1.0` once published.
 
 ### 1. Start the broker
 
 **Option A — .NET tool (NuGet.org, requires the [.NET 11 SDK](global.json)):**
 
 ```sh
-dnx ServiceBusLite@0.1.0-preview.3
+dnx ServiceBusLite@0.1.0
 ```
 
 Or install globally:
 
 ```sh
-dotnet tool install -g ServiceBusLite --version 0.1.0-preview.3
+dotnet tool install -g ServiceBusLite --version 0.1.0
 servicebus-lite
 ```
 
@@ -49,14 +50,14 @@ The tool runs the headless broker only; it does not include Explorer or its JSON
 docker run --rm --name servicebus-lite \
   -e SERVICEBUSLITE_CONTAINER_BIND=true \
   -p 127.0.0.1:5672:5672 -p 127.0.0.1:5300:5300 \
-  ghcr.io/tombiddulph/servicebus-lite:0.1.0-preview.3
+  ghcr.io/tombiddulph/servicebus-lite:0.1.0
 ```
 
-Also mirrored on Docker Hub as `tombiddulph/servicebus-lite:0.1.0-preview.3`. The image contains the native headless broker, not Explorer, Blazor, a shell, or `dotnet`. The administration port serves `/health` and SDK Atom administration only; see the [Docker guide](docs/docker.md).
+Also mirrored on Docker Hub as `tombiddulph/servicebus-lite:0.1.0`. The image contains the native headless broker, not Explorer, Blazor, a shell, or `dotnet`. The administration port serves `/health` and SDK Atom administration only; see the [Docker guide](docs/docker.md).
 
 **Option C — Native download (no .NET runtime required):**
 
-From [GitHub Releases](https://github.com/tombiddulph/servicebus-lite/releases), choose the archive for your machine, replacing `{version}` with `0.1.0-preview.3` and `{rid}` with one of the following:
+From [GitHub Releases](https://github.com/tombiddulph/servicebus-lite/releases), choose the archive for your machine, replacing `{version}` with `0.1.0` and `{rid}` with one of the following:
 
 | Platform | RID | Archive | Run after extraction |
 |---|---|---|---|
@@ -66,7 +67,7 @@ From [GitHub Releases](https://github.com/tombiddulph/servicebus-lite/releases),
 
 Compare the archive's SHA-256 digest (`Get-FileHash` on Windows, `shasum -a 256` on macOS or `sha256sum` on Linux) with `SHA256SUMS` from the same release. Extract the entire archive into a fresh directory and run from there. Keep the bundled SQLite library beside the executable, even for in-memory use.
 
-**Upgrading from preview.2:** Stop the broker and back up the SQLite database with its WAL sidecars. Remove `SERVICEBUSLITE_UI_ENABLED=true`. Install the new archive, update your image tag, or run `dotnet tool update -g ServiceBusLite --version 0.1.0-preview.3`. For the UI or JSON API, start the matching Explorer separately on port `5301`.
+**Upgrading from preview.2:** Stop the broker and back up the SQLite database with its WAL sidecars. Remove `SERVICEBUSLITE_UI_ENABLED=true`. Install the new archive, update your image tag, or run `dotnet tool update -g ServiceBusLite --version 0.1.0`. For the UI or JSON API, start the matching Explorer separately on port `5301`.
 
 **Option D — From source for managed debugging:**
 
@@ -142,10 +143,10 @@ The same connection string works across all [tested SDKs](docs/compatibility.md#
 
 ## Packages, images, and ways to run
 
-| Mode | Package / image (`0.1.0-preview.3`) | Best for | Guide |
+| Mode | Package / image (`0.1.0`) | Best for | Guide |
 |---|---|---|---|
-| **.NET tool** | `ServiceBusLite` on NuGet.org (`dnx ServiceBusLite@0.1.0-preview.3`) | Headless broker without Docker | [.NET tool guide](docs/dotnet-tool.md) |
-| **Docker container** | `ghcr.io/tombiddulph/servicebus-lite:0.1.0-preview.3` · `tombiddulph/servicebus-lite:0.1.0-preview.3` | Headless Native AOT broker on Linux AMD64/ARM64 | [Docker guide](docs/docker.md) |
+| **.NET tool** | `ServiceBusLite` on NuGet.org (`dnx ServiceBusLite@0.1.0`) | Headless broker without Docker | [.NET tool guide](docs/dotnet-tool.md) |
+| **Docker container** | `ghcr.io/tombiddulph/servicebus-lite:0.1.0` · `tombiddulph/servicebus-lite:0.1.0` | Headless Native AOT broker on Linux AMD64/ARM64 | [Docker guide](docs/docker.md) |
 | **Native broker** | Platform archive from GitHub Releases | Headless broker without Docker or .NET | [Quick start](#quick-start) |
 | **Explorer host** | Portable Explorer ZIP or source | Separate offline Blazor UI over the per-user local management channel | [Explorer guide](docs/management-ui.md) |
 | **In-process test host** | `ServiceBusLite.Testing` on NuGet.org | Fast, isolated .NET integration tests with dynamic ports and virtual time | [ServiceBusLite.Testing](docs/testing.md) |

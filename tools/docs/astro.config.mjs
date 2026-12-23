@@ -105,10 +105,10 @@ export default defineConfig({
             {
               label: 'Release notes',
               items: [
-                { label: '0.1.0-preview.3 (draft)', slug: 'release-notes/0.1.0-preview.3' },
+                { label: '0.1.0 (draft)', slug: 'release-notes/0.1.0' },
                 {
-                  label: '0.1.0-preview.3 (GitHub draft)',
-                  slug: 'release-notes/0.1.0-preview.3.github',
+                  label: '0.1.0 (GitHub draft)',
+                  slug: 'release-notes/0.1.0.github',
                 },
                 { label: '0.1.0-preview.2', slug: 'release-notes/0.1.0-preview.2' },
                 {

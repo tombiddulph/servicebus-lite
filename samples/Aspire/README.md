@@ -116,7 +116,7 @@ Stopping discards the in-memory queue and dead letters.
   ```
   Keep the source mapping in [NuGet.Config](NuGet.Config) so the AppHost uses
   the local build.
-- **Stale package after repacking `0.1.0-preview.3`**: Delete
+- **Stale package after repacking `0.1.0`**: Delete
   `samples/Aspire/obj/packages/servicebuslite.aspire.hosting` first so NuGet
   restores the new build (`NUGET_PACKAGES` overrides this cache path).
 - **Stale Explorer tabs**: Aspire assigns new host ports each run; always open

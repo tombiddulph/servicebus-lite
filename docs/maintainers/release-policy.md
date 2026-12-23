@@ -1,6 +1,6 @@
 # Release policy
 
-This document defines versioning, changelog, approval, and rollback policy for Service Bus Lite. Public prerelease promotion is governed by GitHub Environment approvals in the [release runbook](release-runbook.md#protected-promotion). Offline candidate verification and local gate rehearsal are provided by [`tools/release/private_rehearsal.py`](../../tools/release/README.md).
+This document defines versioning, changelog, approval, and rollback policy for Service Bus Lite. Public release promotion is governed by GitHub Environment approvals in the [release runbook](release-runbook.md#protected-promotion). Offline candidate verification and local gate rehearsal are provided by [`tools/release/private_rehearsal.py`](../../tools/release/README.md).
 
 ## Versioning policy
 
@@ -11,7 +11,7 @@ The four registry artefacts and all GitHub Release downloads share one Semantic 
 - Embedded host NuGet package `ServiceBusLite.Testing` (`PackageVersion`)
 - Headless Native AOT OCI image `servicebus-lite` (`org.opencontainers.image.version` label)
 
-Proposed `0.1.0-preview.3` adds six GitHub Release downloads to the published
+Stable `0.1.0` adds six GitHub Release downloads to the published
 preview.2 inventory without changing registry destinations:
 
 - `servicebus-lite-{version}-{rid}.zip` for `win-x64` and `win-arm64`.
@@ -21,7 +21,7 @@ preview.2 inventory without changing registry destinations:
 Each native archive pairs `ServiceBusLite.Native` (`.exe` on Windows) with its
 platform SQLite library. Keep Explorer separate from every broker distribution.
 
-Do not version these artefacts independently. Pre-1.0 releases use `0.MINOR.PATCH` and previews use `0.MINOR.PATCH-preview.N` (starting at `0.1.0-preview.1`). Breaking changes may increment `MINOR` with an explicit **Upgrade notes** entry; patches carry compatible fixes; new candidates increment the preview number. Build metadata is never used to distinguish published artefacts. Promoting to a stable release requires a separate recorded release-owner decision.
+Do not version these artefacts independently. Pre-1.0 releases use `0.MINOR.PATCH` (the stable candidate is `0.1.0`) and previews use `0.MINOR.PATCH-preview.N` (starting at `0.1.0-preview.1`); previews remain supported. Breaking changes may increment `MINOR` with an explicit **Upgrade notes** entry; patches carry compatible fixes; new candidates increment the preview number. Build metadata is never used to distinguish published artefacts. A stable `0.MINOR.PATCH` GitHub Release publishes with `prerelease: false` and `make_latest: true` and stays immutable; previews remain non-latest prereleases. Docker images always use the exact version tag and omit `:latest`. Promoting to a stable release requires a separate recorded release-owner decision.
 
 ## Changelog and release notes
 
@@ -30,14 +30,14 @@ Do not version these artefacts independently. Pre-1.0 releases use `0.MINOR.PATC
 
 ## Release cadence and criteria
 
-Releases are event-driven with no promised calendar dates. A preview candidate is eligible only when all of the following hold:
+Releases are event-driven with no promised calendar dates. A release candidate is eligible only when all of the following hold:
 
 1. **Clean candidate:** Built from one clean commit with matching versions across registry artefacts and downloads.
 2. **Test workflow green:** Release build (`-warnaserror`), .NET unit and conformance suites, and Python, JavaScript, Java, Go and Rust SDK checks pass.
-3. **Integration lanes green:** Browser safety, manual accessibility, OCI persistence and negative version checks, Aspire isolated AppHosts, and native ARM64 checks pass for the candidate SHA (with any skips recorded explicitly).
+3. **Integration and Native AOT green:** Browser safety, manual accessibility, OCI persistence and negative version checks, Aspire isolated AppHosts, and native ARM64 checks pass for the candidate SHA (with any skips recorded explicitly), and the five-RID Native AOT `main` push run (`linux-x64`, `linux-arm64`, `osx-arm64`, `win-x64`, `win-arm64`) is successful for the same SHA.
 4. **Offline rehearsal verified:** `private_rehearsal.py verify` and its negative cases pass (rejecting version mismatches, checksum tampering, missing notices, invalid approval config, failing tests, and unsafe workflow changes).
 5. **Licensing and notices approved:** Licence expressions (`Apache-2.0`), bundled `LICENSE` / `THIRD-PARTY-NOTICES.md` / `README.md`, base-image terms, and package contents have recorded owner review.
-6. **Separate registry approvals:** NuGet.org and GitHub Packages each require one approval covering the .NET tool, Aspire and Testing packages. Docker Hub and GHCR each require a separate image approval. The final GitHub prerelease requires its own approval after all four registry jobs succeed.
+6. **Separate registry approvals:** NuGet.org and GitHub Packages each require one approval covering the .NET tool, Aspire and Testing packages. Docker Hub and GHCR each require a separate image approval. The final GitHub release requires its own approval after all four registry jobs succeed.
 
 ## Artefact, notice, and workflow invariants
 

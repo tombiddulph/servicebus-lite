@@ -1,4 +1,4 @@
-name: Preview release
+name: Release
 run-name: ${{ inputs.mode }} / ${{ inputs.version || 'no publication' }}
 
 on:
@@ -10,7 +10,7 @@ on:
         options: [rehearse, login, publish]
         default: rehearse
       version:
-        description: Exact prerelease version without v (required to publish)
+        description: Exact stable or preview version without v (required to publish)
         type: string
       confirmed:
         description: I confirmed redistribution rights, manual checks and immutable releases
@@ -19,7 +19,7 @@ on:
 
 permissions: {}
 concurrency:
-  group: servicebus-lite-preview-${{ inputs.mode }}
+  group: servicebus-lite-release-${{ inputs.mode }}
   cancel-in-progress: false
 
 jobs:
@@ -91,6 +91,10 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends clang zlib1g-dev
+      - name: Verify desktop toolchain
+        if: runner.os != 'Linux'
+        shell: pwsh
+        run: ./.github/scripts/check-desktop-toolchain.ps1 -Rid ${{ matrix.rid }}
       - run: dotnet run --file tests/native/archive.cs -c Release -- --release ${{ matrix.rid }} bin/candidate
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -150,7 +154,7 @@ jobs:
         if: inputs.mode == 'publish' && needs.authorize.result == 'success'
         id: stage
         with:
-          name: preview-${{ github.sha }}
+          name: release-${{ github.sha }}
           path: ${{ runner.temp }}/assets/
           retention-days: 7
           if-no-files-found: error
@@ -274,7 +278,7 @@ jobs:
       - *checkout-release
       - *download-release
       - *verify-release
-      - name: Attach all draft assets and publish immutable prerelease
+      - name: Attach all draft assets and publish immutable release
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ inputs.version }}

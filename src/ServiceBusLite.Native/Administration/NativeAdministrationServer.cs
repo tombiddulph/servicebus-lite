@@ -1,5 +1,6 @@
 using System.Net;
 using System.Security.Cryptography.X509Certificates;
+using System.Xml.Linq;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Hosting.Server;
@@ -169,6 +170,23 @@ public sealed class NativeAdministrationServer : IAsyncDisposable
     {
         using INativeAdministrationOperation? operation = startOperation?.Invoke(
             context.Request.Method, context.Request.Path.Value ?? string.Empty);
+        if (HttpMethods.IsGet(context.Request.Method) &&
+            string.Equals(context.Request.Path.Value?.Trim('/'), "$namespaceinfo", StringComparison.OrdinalIgnoreCase))
+        {
+            XNamespace atom = "http://www.w3.org/2005/Atom";
+            var ns = QueueMetadataStore.ServiceBusNamespace;
+            var name = store.NamespaceName;
+            var entry = new XElement(atom + "entry",
+                new XElement(atom + "title", name),
+                new XElement(atom + "content", new XAttribute("type", "application/xml"),
+                    new XElement(ns + "NamespaceInfo",
+                        new XElement(ns + "Name", name),
+                        new XElement(ns + "NamespaceType", "Messaging"))));
+            context.Response.ContentType = "application/atom+xml;type=entry;charset=utf-8";
+            await context.Response.WriteAsync(entry.ToString(), context.RequestAborted);
+            MarkSucceeded(context, operation);
+            return;
+        }
         if (await SubscriptionRuleAdministration.TryHandleAsync(context, store).ConfigureAwait(false))
         {
             MarkSucceeded(context, operation);

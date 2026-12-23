@@ -25,7 +25,11 @@ All lanes use synthetic fixtures, loopback ports and per-run storage, clean up c
 
 ## Native AOT checks
 
-**Native AOT** is read-only and runs on relevant pull requests targeting `feature/native-aot` or `main`, and manual dispatch. It publishes and launches the strict executable natively on `ubuntu-24.04` (`linux-x64`) and `ubuntu-24.04-arm` (`linux-arm64`) with SDK `11.0.101`, `clang`, `zlib1g-dev`, and validates the ELF executable and `libe_sqlite3.so`.
+**Native AOT** is read-only and runs on relevant pull requests targeting `feature/native-aot` or `main`, on every push to `main`, and on manual dispatch. Pull requests cover `linux-x64` and `linux-arm64` only; `main` pushes and manual dispatch add the desktop RIDs `osx-arm64`, `win-x64` and `win-arm64`, so all five RIDs run there. Pull-request path filters include `src/**`, `tests/native/**`, `tests/native-baseline/**`, `tests/architecture/**`, `.github/scripts/**`, `Dockerfile` and `tools/release/**`.
+
+Each Linux job publishes and launches the strict executable natively on `ubuntu-24.04` (`linux-x64`) or `ubuntu-24.04-arm` (`linux-arm64`) with SDK `11.0.101`, `clang` and `zlib1g-dev`, and validates the ELF executable and `libe_sqlite3.so`. The desktop jobs on `macos-15`, `windows-2025` and `windows-11-arm` first run [`check-desktop-toolchain.ps1`](check-desktop-toolchain.ps1), a read-only check that the pinned SDK resolves, the host and process architectures are native, and the Xcode/macOS SDK or MSVC/Windows SDK toolset is native for the RID, before publishing, packaging and testing the archive on the native host.
+
+Review archives (`broker-<rid>`) upload only on manual dispatch. `main` pushes and manual runs also print an advisory Linux startup, RSS and payload summary.
 
 Run the strict gate locally on a native runner:
 

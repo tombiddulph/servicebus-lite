@@ -41,6 +41,7 @@ internal sealed class NativeQueues : IDisposable
                 metadata.Added += Add;
                 metadata.Updated += Update;
                 metadata.RemoveLiveQueue = Remove;
+                metadata.ReadCounts = ReadCounts;
                 return true;
             });
         }
@@ -49,6 +50,16 @@ internal sealed class NativeQueues : IDisposable
             Dispose();
             throw;
         }
+    }
+
+    private RuntimeCounts ReadCounts(string path)
+    {
+        if (!Registry.TryGet(path, out var binding))
+        {
+            return default;
+        }
+        var (main, dead, states) = binding.RootQueue.MetricDepth();
+        return new RuntimeCounts(main, dead, states.Scheduled);
     }
 
     private void Add(QueueMetadata metadata)
@@ -121,6 +132,7 @@ internal sealed class NativeQueues : IDisposable
             if (_metadata.RemoveLiveQueue == Remove)
             {
                 _metadata.RemoveLiveQueue = null;
+                _metadata.ReadCounts = null;
             }
             foreach (var binding in _queues.Values)
             {

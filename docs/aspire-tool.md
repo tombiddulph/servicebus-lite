@@ -7,7 +7,7 @@ from `src/ServiceBusLite.Tool` and runs the same broker host as the native
 container, without Explorer assets or a browser API.
 
 Pack the tool from the repository root (or copy
-`ServiceBusLite.0.1.0-preview.3.nupkg` into a trusted local folder):
+`ServiceBusLite.0.1.0.nupkg` into a trusted local folder):
 
 ```sh
 dotnet pack src/ServiceBusLite.Tool/ServiceBusLite.Tool.csproj -c Release -o "./local feed"
@@ -28,7 +28,7 @@ builder.AddDotnetProject("worker", "../Worker/Worker.csproj")
 builder.Build().Run();
 ```
 
-Use only a trusted feed containing `ServiceBusLite.0.1.0-preview.3.nupkg` (the
+Use only a trusted feed containing `ServiceBusLite.0.1.0.nupkg` (the
 tool runs under your user account), and guard local registrations with
 `builder.ExecutionContext.IsRunMode` in deployable AppHosts. See
 [SECURITY.md](../SECURITY.md).

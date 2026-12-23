@@ -257,11 +257,15 @@ async Task VerifyBroker(string name, string admin, string amqp, Process? broker 
     Stage("administration");
     var sdk = new ServiceBusAdministrationClient(Connection(admin));
     Check((await sdk.QueueExistsAsync("orders", token)).Value, "SDK administration failed.");
+    Check(!string.IsNullOrWhiteSpace((await sdk.GetNamespacePropertiesAsync(token)).Value.Name), "Missing namespace.");
+    var before = (await sdk.GetQueueRuntimePropertiesAsync("orders", token)).Value.ActiveMessageCount;
     await using var client = new ServiceBusClient(Connection(amqp));
     await using var sender = client.CreateSender("orders");
     await using var receiver = client.CreateReceiver("orders");
     Stage("send");
     await sender.SendMessageAsync(new ServiceBusMessage("offline"), token);
+    Check((await sdk.GetQueueRuntimePropertiesAsync("orders", token)).Value.ActiveMessageCount == before + 1,
+        "SDK queue depth did not reflect the send.");
     Stage("peek");
     Check((await receiver.PeekMessageAsync(cancellationToken: token))?.Body.ToString() == "offline", "SDK peek failed.");
 }

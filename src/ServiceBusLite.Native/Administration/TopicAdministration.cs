@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Xml;
 using System.Xml.Linq;
+using ServiceBusLite.Broker.Configuration;
 
 namespace ServiceBusLite.Administration;
 
@@ -43,7 +44,7 @@ internal static class TopicAdministration
         switch (context.Request.Method)
         {
             case "GET" when existing is not null:
-                await WriteEntryAsync(context, existing);
+                await WriteEntryAsync(context, topics, existing);
                 return true;
             case "DELETE" when existing is not null:
                 try
@@ -128,7 +129,7 @@ internal static class TopicAdministration
                 return;
             }
 
-            await WriteEntryAsync(context, topic);
+            await WriteEntryAsync(context, topics, topic);
         }
         catch (Exception ex) when (ex is XmlException or FormatException or OverflowException or ArgumentException)
         {
@@ -149,21 +150,30 @@ internal static class TopicAdministration
             top = 100;
         }
 
-        var feed = AtomFeed.Create(context, "topics", all, skip, top, ToEntry);
+        var feed = AtomFeed.Create(context, "topics", all, skip, top, topic => ToEntry(topics, topic));
         context.Response.ContentType = "application/atom+xml;type=feed;charset=utf-8";
         await context.Response.WriteAsync(new XDocument(feed).ToString(SaveOptions.DisableFormatting), context.RequestAborted);
     }
 
-    private static Task WriteEntryAsync(HttpContext context, TopicMetadata topic)
+    private static Task WriteEntryAsync(HttpContext context, QueueMetadataStore topics, TopicMetadata topic)
     {
         context.Response.ContentType = "application/atom+xml;type=entry;charset=utf-8";
-        return context.Response.WriteAsync(ToEntry(topic).ToString(SaveOptions.DisableFormatting), context.RequestAborted);
+        return context.Response.WriteAsync(ToEntry(topics, topic).ToString(SaveOptions.DisableFormatting), context.RequestAborted);
     }
 
-    private static XElement ToEntry(TopicMetadata topic) =>
-        new(XName.Get("entry", AtomNamespace),
+    private static XElement ToEntry(QueueMetadataStore topics, TopicMetadata topic)
+    {
+        var description = XElement.Parse(topic.DescriptionXml);
+        XNamespace ns = ServiceBusNamespace;
+        var subscriptions = topic.Configuration.Subscriptions;
+        var rules = subscriptions.SelectMany(sub => sub.Rules);
+        description.SetElementValue(ns + "SubscriptionCount", subscriptions.Count);
+        description.SetElementValue(ns + "SqlFilterCount", rules.Count(rule => rule.Filter is SqlRuleFilter));
+        description.SetElementValue(ns + "CorrelationFilterCount", rules.Count(rule => rule.Filter is CorrelationRuleFilter));
+        return new XElement(XName.Get("entry", AtomNamespace),
             new XElement(XName.Get("title", AtomNamespace), topic.Name),
             new XElement(XName.Get("content", AtomNamespace),
                 new XAttribute("type", "application/xml"),
-                XElement.Parse(topic.DescriptionXml)));
+                (topics.ReadCounts?.Invoke(topic.Name) ?? default).Apply(description)));
+    }
 }

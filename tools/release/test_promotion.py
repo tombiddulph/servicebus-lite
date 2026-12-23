@@ -8,7 +8,7 @@ import promotion as p
 
 
 COMMIT = "1" * 40
-VERSION = "0.1.0-preview.2"
+VERSION = "0.1.0"
 ENV = dict(GITHUB_REPOSITORY_ID="1507281708", GITHUB_ACTOR_ID="16706554",
            GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_RUN_ATTEMPT="1",
            GITHUB_REF="refs/heads/main", GITHUB_SHA=COMMIT)
@@ -29,9 +29,12 @@ class PromotionTests(unittest.TestCase):
             with self.assertRaises(p.release.CheckError):
                 p.check_dispatch(ENV, {**PUBLISH, **change}, VERSION, COMMIT, "verify")
 
-    def test_no_stable_versions(self):
-        with self.assertRaises(p.release.CheckError):
-            p.check_dispatch(ENV, {**PUBLISH, "version": "1.0.0"}, "1.0.0", COMMIT, "verify")
+    def test_only_supported_public_versions(self):
+        for version in ("0.1.0", "0.2.0-preview.1"):
+            p.check_dispatch(ENV, {**PUBLISH, "version": version}, version, COMMIT, "verify")
+        for version in ("1.0.0", "0.01.0", "0.1.0-rc.1", "0.1.0-preview.0", "0.1.0+build"):
+            with self.subTest(version=version), self.assertRaises(p.release.CheckError):
+                p.check_dispatch(ENV, {**PUBLISH, "version": version}, version, COMMIT, "verify")
 
     def test_release_and_build_agree_on_assets_and_tampering_is_detected(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -62,13 +65,18 @@ class PromotionTests(unittest.TestCase):
             1: ["dotnet", "Java SDK live suite", "Python SDK smoke", "JavaScript SDK smoke", "Go SDK smoke", "Rust SDK smoke"],
             2: [f"{job} integration (x64)" for job in ["oci", "browser", "aspire", "masstransit"]],
             3: [f"{job} integration (arm64)" for job in ["oci", "browser", "aspire", "conformance"]],
+            4: [f"Native AOT ({rid})" for rid in ("linux-x64", "linux-arm64", "osx-arm64", "win-x64", "win-arm64")],
         }
 
         def api(path):
             if path.endswith("commits/main"):
                 return {"sha": COMMIT}
             if "workflows/" in path:
-                ids = [1] if "test.yml" in path else [2, 3]
+                if "native-aot.yml" in path:
+                    self.assertIn(f"branch=main&head_sha={COMMIT}&event=push", path)
+                    ids = [4, 5]
+                else:
+                    ids = [1] if "test.yml" in path else [2, 3]
                 return {"workflow_runs": [
                     {"id": i, "head_repository": {"id": 1507281708}, "head_sha": COMMIT, "conclusion": "success"}
                     for i in ids]}
@@ -76,6 +84,13 @@ class PromotionTests(unittest.TestCase):
 
         with patch.object(p, "api", side_effect=api):
             p.check_ci(COMMIT)
+            # A missing platform cannot be supplied by a different push run.
+            jobs[5] = jobs[4].copy()
+            for name in jobs[5]:
+                jobs[4].remove(name)
+                with self.subTest(name=name), self.assertRaisesRegex(p.release.CheckError, "native-aot"):
+                    p.check_ci(COMMIT)
+                jobs[4].append(name)
             rust = jobs[1].pop()
             with self.assertRaises(p.release.CheckError):
                 p.check_ci(COMMIT)

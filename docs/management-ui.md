@@ -8,8 +8,8 @@ in another terminal as the same OS user.
 
 ## Install or upgrade
 
-The separate downloads are proposed for `0.1.0-preview.3`. Published
-`0.1.0-preview.2` predates the split. Until preview.3 ships, use the source
+The separate downloads are proposed for `0.1.0`. Published
+`0.1.0-preview.2` predates the split. Until `0.1.0` ships, use the source
 commands below. When upgrading, stop the old broker, back up SQLite with its
 WAL sidecars, remove `SERVICEBUSLITE_UI_ENABLED=true`, and move UI bookmarks
 and JSON API clients from the administration port to Explorer (default `5301`).
@@ -40,7 +40,7 @@ dotnet run --project src/ServiceBusLite.Explorer.Host
 
 Open `http://127.0.0.1:5301/$explorer/` in a browser with WebSockets enabled.
 The .NET tool can also run the broker side:
-`SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED=true dnx ServiceBusLite@0.1.0-preview.3`.
+`SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED=true dnx ServiceBusLite@0.1.0`.
 
 ## Local management channel
 

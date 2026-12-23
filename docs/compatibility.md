@@ -55,6 +55,27 @@ passed the [isolated AMQPS probe](managed-identity.md) with system-assigned
 and in Docker. Coverage includes send, receive, settlement, redelivery, peek
 and rejection of an invalid header and bearer. Other SDKs are unverified.
 
+### .NET administration
+
+The conformance suite calls all 31 distinct async operation names on
+`ServiceBusAdministrationClient` 7.21.0, counting overloads once. It covers
+create, get, update, delete, list and existence checks for queues, topics,
+subscriptions and rules, plus namespace lookup and single/list runtime
+properties for queues, topics and subscriptions.
+
+[Runtime tests](../tests/ServiceBusLite.Conformance/Administration/AdministrationRuntimeTests.cs)
+check non-empty entities. Queue and subscription counts reflect committed
+state when read. Active counts include locked and deferred messages.
+Scheduled and dead-lettered messages contribute to the total. Topic counts
+include subscriptions and scheduled publications. Reading counters does
+not trigger expiration or delivery.
+
+`GetNamespacePropertiesAsync` returns the configured namespace name
+(`local` by default). Azure provisioning details such as SKU, capacity,
+aliases and creation times are not simulated. Do not rely on SDK defaults
+for entity byte sizes, timestamps or transfer counts. Calling each operation
+does not establish parity for every property, overload or error response.
+
 ### HTTPS administration
 
 With broker [HTTPS administration enabled](https.md), .NET 7.21.0 passed

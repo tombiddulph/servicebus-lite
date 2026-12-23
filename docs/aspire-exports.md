@@ -1,6 +1,6 @@
 # Aspire CLI discovery and TypeScript AppHosts
 
-Install `ServiceBusLite.Aspire.Hosting` (`0.1.0-preview.3`) from a trusted local
+Install `ServiceBusLite.Aspire.Hosting` (`0.1.0`) from a trusted local
 feed or, after publication, NuGet.org for C# or TypeScript Aspire AppHosts. The package ships
 both `net11.0` (C#) and `net10.0` (TypeScript restore) assemblies; see
 [compatibility](compatibility.md) for tested SDK, Aspire CLI and
@@ -9,8 +9,8 @@ Node/TypeScript versions.
 ## Install from NuGet.org or a local feed
 
 After package and image publication, use Aspire CLI 17.0.2 to run
-`aspire add ServiceBusLite.Aspire.Hosting --version 0.1.0-preview.3 --non-interactive`
-and chain `.WithImage("ghcr.io/tombiddulph/servicebus-lite", "0.1.0-preview.3").WithImagePullPolicy(ImagePullPolicy.Missing)`
+`aspire add ServiceBusLite.Aspire.Hosting --version 0.1.0 --non-interactive`
+and chain `.WithImage("ghcr.io/tombiddulph/servicebus-lite", "0.1.0").WithImagePullPolicy(ImagePullPolicy.Missing)`
 on `AddServiceBusLite`.
 
 To test an unpublished local build instead, pack the hosting package and build
@@ -52,7 +52,7 @@ Then discover and add the package with Aspire CLI 17.0.2:
 
 ```sh
 aspire integration search ServiceBusLite --non-interactive
-aspire add ServiceBusLite.Aspire.Hosting --version 0.1.0-preview.3 --non-interactive
+aspire add ServiceBusLite.Aspire.Hosting --version 0.1.0 --non-interactive
 aspire restore --non-interactive
 ```
 

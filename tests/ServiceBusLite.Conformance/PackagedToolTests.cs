@@ -178,7 +178,8 @@ public sealed class PackagedToolTests
         var install = new ProcessStartInfo("dotnet")
         {
             WorkingDirectory = directory.FullName,
-            ArgumentList = { "tool", "install", "ServiceBusLite", "--prerelease", "--source", feed, "--tool-path", "tools" },
+            ArgumentList = { "tool", "install", "ServiceBusLite", "--version",
+                Path.GetFileNameWithoutExtension(package)["ServiceBusLite.".Length..], "--source", feed, "--tool-path", "tools" },
             Environment =
             {
                 ["DOTNET_CLI_HOME"] = directory.FullName,

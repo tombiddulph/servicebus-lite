@@ -352,7 +352,7 @@ assert_log_line_count "remote inspect failure rejected" 3
 if [[ -n "${SBL_COPY_TEST_REAL_SKOPEO:-}" ]]; then
   real_archive=${SBL_COPY_TEST_REAL_ARCHIVE:?SBL_COPY_TEST_REAL_ARCHIVE is required}
   real_digest=${SBL_COPY_TEST_REAL_DIGEST:?SBL_COPY_TEST_REAL_DIGEST is required}
-  real_version=${SBL_COPY_TEST_REAL_VERSION:-0.1.0-preview.2}
+  real_version=${SBL_COPY_TEST_REAL_VERSION:-0.1.0}
   real_bin="$tmp/realbin"
   real_oci="$tmp/oci-dir"
   real_state="$tmp/real.state"

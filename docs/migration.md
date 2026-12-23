@@ -7,7 +7,7 @@ administration port `5300`, and `Config.json` shape while adding in-memory or
 SQLite storage, runtime entity administration, and a separate offline Explorer
 host.
 
-This is a development preview for trusted local use with synthetic data only;
+Use the emulator on trusted local machines with synthetic data only;
 see [SECURITY.md](../SECURITY.md) and [browser safety](browser-safety.md).
 
 Stop any existing Microsoft emulator stack you own before reusing its ports:
@@ -35,20 +35,20 @@ broker always returns `404` for `/$explorer` and rejects
 
 ## Ways to run
 
-The examples target `0.1.0-preview.3`. Use source builds until the packages
+The examples target `0.1.0`. Use source builds until the packages
 and images are published. For standalone broker and Explorer archives, see
-the [draft release notes](release-notes/0.1.0-preview.3.md).
+the [draft release notes](release-notes/0.1.0.md).
 
 To run alongside Microsoft’s emulator during migration, override host ports with
 `SERVICEBUSLITE_AMQP_PORT=15672` and `SERVICEBUSLITE_ADMIN_PORT=15300` (or
 Docker port mappings) and wait for `/health` before connecting clients:
 
 - **.NET tool:** run the headless broker directly from NuGet.org with
-  `dnx ServiceBusLite@0.1.0-preview.3` or install globally via
+  `dnx ServiceBusLite@0.1.0` or install globally via
   [docs/dotnet-tool.md](dotnet-tool.md).
 - **Docker:** pull the headless Native AOT broker image
-  `ghcr.io/tombiddulph/servicebus-lite:0.1.0-preview.3` (or
-  `tombiddulph/servicebus-lite:0.1.0-preview.3` on Docker Hub) via
+  `ghcr.io/tombiddulph/servicebus-lite:0.1.0` (or
+  `tombiddulph/servicebus-lite:0.1.0` on Docker Hub) via
   [docs/docker.md](docker.md). Explorer is not in the image.
 - **Aspire 17:** use the `ServiceBusLite.Aspire.Hosting` package
   ([Aspire hosting](../src/ServiceBusLite.Aspire.Hosting/README.md)),

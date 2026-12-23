@@ -47,6 +47,8 @@ VERSION_RE = re.compile(
     r"(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?"
     r"(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$"
 )
+# Public promotion is narrower than the versions allowed for private builds.
+PUBLIC_VERSION_RE = re.compile(r"0\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-preview\.[1-9][0-9]*)?")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
 NOTICE_NAME_RE = re.compile(
@@ -1918,7 +1920,7 @@ def verify_staging(staging: Path, repo: Path, expected_commit: str | None = None
 # Review action updates and other changes before refreshing these UTF-8 hashes.
 PROTECTED_WORKFLOW_SHA256 = {
     "docs.yml": "78d99d4fbceb2002aac411031c471025d3fa5a39879a5e4986d767592bd36966",
-    "nuget.yml": "2e56fc81d668cb00460a8477a7e13deec67373506e4a697b500be821ac2ce58c",
+    "nuget.yml": "72df210bae219d3554d834c9a3cf87b6397ad0b73b76ef70af27631d60079fd3",
     "registries.yml": "fc3c94ca63d920c5010aaa6a7fddca5f36e024ca8505e4ece55be19c36035e28",
 }
 

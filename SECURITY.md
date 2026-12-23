@@ -13,7 +13,7 @@ strings, keys, tokens, message bodies, database files, and raw traces.
 
 ## Local safety limits
 
-`servicebus-lite` is a development preview for trusted local testing. Keep it off
+`servicebus-lite` is for trusted local development and testing. Keep it off
 public and shared networks; it provides no production security or availability
 guarantees.
 

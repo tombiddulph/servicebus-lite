@@ -1,6 +1,7 @@
 # What's next
 
-`servicebus-lite` is in development preview. Core messaging, sessions, local
+`servicebus-lite` is in development preview, preparing its first stable release
+(`0.1.0`). Core messaging, sessions, local
 transactions, duplicate detection, auto-forwarding, SQLite persistence, the
 headless Native AOT broker, the separate managed offline Explorer host, and
 Aspire 17 integration are implemented. See [scope](scope.md) for the full

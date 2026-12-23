@@ -11,12 +11,12 @@ Add the package to your AppHost project only, using a local feed or NuGet.org
 after publication:
 
 ```sh
-dotnet add package ServiceBusLite.Aspire.Hosting --version 0.1.0-preview.3
+dotnet add package ServiceBusLite.Aspire.Hosting --version 0.1.0
 ```
 
 After publication, register the broker using the headless native image
-(`ghcr.io/tombiddulph/servicebus-lite:0.1.0-preview.3`, or Docker
-Hub as `tombiddulph/servicebus-lite:0.1.0-preview.3`) and wait for readiness:
+(`ghcr.io/tombiddulph/servicebus-lite:0.1.0`, or Docker
+Hub as `tombiddulph/servicebus-lite:0.1.0`) and wait for readiness:
 
 ```csharp
 using Aspire.Hosting;
@@ -24,7 +24,7 @@ using Aspire.Hosting.ApplicationModel;
 
 var builder = DistributedApplication.CreateBuilder(args);
 var bus = builder.AddServiceBusLite("messaging")
-    .WithImage("ghcr.io/tombiddulph/servicebus-lite", "0.1.0-preview.3")
+    .WithImage("ghcr.io/tombiddulph/servicebus-lite", "0.1.0")
     .WithImagePullPolicy(ImagePullPolicy.Missing);
 bus.AddQueue("orders");
 builder.AddDotnetProject("worker", "../Worker/Worker.csproj")
@@ -39,7 +39,7 @@ builder.Build().Run();
 - By default `AddServiceBusLite` uses a locally built `servicebus-lite:local`
   image with `ImagePullPolicy.Never`; chain `.WithImage(...)` and
   `.WithImagePullPolicy(ImagePullPolicy.Missing)` as shown above to pull the
-  preview image after publication, or build locally via
+  published image after publication, or build locally via
   [Docker](https://github.com/tombiddulph/servicebus-lite/blob/main/docs/docker.md#build-from-source).
   For local NuGet feed and Aspire CLI setup, see
   [CLI discovery and TypeScript exports](https://github.com/tombiddulph/servicebus-lite/blob/main/docs/aspire-exports.md).

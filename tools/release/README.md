@@ -31,9 +31,9 @@ python3 tools/release/private_rehearsal.py gate --staging "$staging" \
 
 `self-test` verifies rejection of unsafe staging paths, version/commit/checksum mismatches, missing notices, invalid approvals/config, URL mismatches, failing tests, and unsafe workflow changes. After reviewing edits to [`docs.yml`](../../.github/workflows/docs.yml), [`nuget.yml`](../../.github/workflows/nuget.yml), or [`registries.yml`](../../.github/workflows/registries.yml), refresh the workflow’s UTF-8 LF hash in `PROTECTED_WORKFLOW_SHA256` inside `private_rehearsal.py`.
 
-## Preview release workflow
+## Release workflow
 
-Proposed `0.1.0-preview.3` adds six downloads to the published preview.2 inventory:
+Stable `0.1.0` adds six downloads to the published preview.2 inventory:
 
 - `servicebus-lite-{version}-{rid}.zip` for `win-x64` and `win-arm64`.
 - `servicebus-lite-{version}-{rid}.tar.gz` for `osx-arm64`, `linux-x64` and `linux-arm64`.
@@ -41,7 +41,7 @@ Proposed `0.1.0-preview.3` adds six downloads to the published preview.2 invento
 
 Each native archive contains `ServiceBusLite.Native` (`.exe` on Windows) and the matching SQLite library. Run the extracted Explorer separately with `dotnet ServiceBusLite.Explorer.Host.dll` on ASP.NET Core 11.
 
-The [Preview release workflow](../../.github/workflows/nuget.yml) uploads temporary native Actions artifacts in both `rehearse` and `publish` (one-day retention). Only `publish` stages the complete seven-day Actions artifact, promotes to NuGet.org, GitHub Packages, Docker Hub and GHCR, and creates the GitHub Release after approvals. The six new downloads go only to the GitHub Release. Its `SHA256SUMS` covers all 14 other assets (15 total).
+The [Release workflow](../../.github/workflows/nuget.yml) uploads temporary native Actions artifacts in both `rehearse` and `publish` (one-day retention). Only `publish` stages the complete seven-day Actions artifact, promotes to NuGet.org, GitHub Packages, Docker Hub and GHCR, and creates the GitHub Release after approvals. The six new downloads go only to the GitHub Release. Its `SHA256SUMS` covers all 14 other assets (15 total). Release preflight (`promotion.py preflight`) and every registry `verify` step require a successful `main` push run of the [Native AOT workflow](../../.github/workflows/native-aot.yml) with all five RID jobs (`linux-x64`, `linux-arm64`, `osx-arm64`, `win-x64`, `win-arm64`) at the candidate SHA, in addition to the existing Test and manual Integration requirements.
 
 ## Local staging layout
 

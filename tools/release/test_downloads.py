@@ -10,7 +10,7 @@ import zipfile
 import downloads as d
 
 
-VERSION = "0.1.0-preview.3"
+VERSION = "0.1.0"
 
 
 class DownloadTests(unittest.TestCase):
@@ -21,7 +21,7 @@ class DownloadTests(unittest.TestCase):
         self.assets = self.temp / "assets"
         self.assets.mkdir()
 
-    def native(self, rid, extra=None):
+    def native(self, rid, extra=None, attributes=0x20):
         source = self.temp / "native" / f"candidate-{rid}"
         source.mkdir(parents=True)
         path = source / d.native_name(VERSION, rid)
@@ -31,7 +31,10 @@ class DownloadTests(unittest.TestCase):
             files[extra] = b"unexpected"
         if rid.startswith("win-"):
             with zipfile.ZipFile(path, "w") as archive:
-                archive.writestr("ServiceBusLite.Native.exe", b"test")
+                broker = zipfile.ZipInfo("ServiceBusLite.Native.exe")
+                broker.create_system = 0
+                broker.external_attr = attributes
+                archive.writestr(broker, b"test")
                 archive.writestr("e_sqlite3.dll", b"test")
                 for name, data in files.items():
                     archive.writestr(name, data)
@@ -75,6 +78,12 @@ class DownloadTests(unittest.TestCase):
         self.assertEqual(set(d.names(VERSION)), {p.name for p in self.assets.iterdir()})
         with zipfile.ZipFile(self.assets / d.names(VERSION)[-1]) as archive:
             self.assertTrue(set(d.NOTICES).issubset(archive.namelist()))
+
+    def test_reject_windows_directory_and_reparse_point(self):
+        for rid, attributes in (("win-x64", 0x10), ("win-arm64", 0x420)):
+            path = self.native(rid, attributes=attributes)
+            with self.assertRaisesRegex(d.release.CheckError, "payload"):
+                d.collect_native(path.parent, self.assets, VERSION, rid)
 
     def test_reject_changed_runner_artifact(self):
         path = self.native("win-x64")

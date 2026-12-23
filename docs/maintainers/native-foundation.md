@@ -182,13 +182,16 @@ authenticated scenarios. Gate those on [#56](https://github.com/tombiddulph/serv
 | Native environment | Check executable and library architecture, dynamic loader dependencies and successful startup on the matching native runner. Exercise platform TLS, trust roots, globalization and time-zone data as features land. Do not assume a single static binary. |
 | Managed distribution | Verify framework requirements from the packaged runtime configuration. Keep Explorer assets, Blazor and the managed UI runtime out of the native broker payload. |
 
-Use native Linux x64 and ARM64 runners. Cross-compilation, the old
-[ARM64 test results](arm64.md) and Docker Desktop on macOS do not establish
-native execution of the new binary. Keep macOS ARM64 qualification separate.
+Use native Linux x64 and ARM64 runners for the gate. Cross-compilation, the
+old [ARM64 test results](arm64.md) and Docker Desktop on macOS do not establish
+native execution of the new binary. The
+[Native AOT workflow](../../.github/scripts/README.md) also runs `osx-arm64`,
+`win-x64` and `win-arm64` on native desktop runners on `main` pushes and manual
+dispatch, so macOS ARM64 qualification no longer depends on a separate lane.
 
 ## Historical candidate inventory for release engineering
 
-The original handoff below predates the proposed `0.1.0-preview.3` inventory.
+The original handoff below predates the `0.1.0` inventory.
 See the [release runbook](release-runbook.md#release-verification-checklist)
 for the five native archives and portable Explorer ZIP. These are GitHub
 Release downloads; the four registry destinations remain unchanged.

@@ -20,6 +20,7 @@ def check_ci(commit):
     if api("commits/main")["sha"] != commit:
         raise release.CheckError("Candidate is no longer main")
     required = {
+        ("native-aot.yml", "push"): {f"Native AOT ({rid})" for rid in downloads.RIDS},
         ("test.yml", "push"): {"dotnet", "Java SDK live suite", "Python SDK smoke",
                                "JavaScript SDK smoke", "Go SDK smoke", "Rust SDK smoke"},
         ("integration.yml", "workflow_dispatch"): {
@@ -37,7 +38,9 @@ def check_ci(commit):
                 continue
             for job in api(f"actions/runs/{run['id']}/jobs?filter=latest")["jobs"]:
                 results.setdefault(job["name"], run["conclusion"] == job["conclusion"] == "success")
-            if expected <= results.keys():
+            # Push matrices must qualify in one run. Integration is dispatched
+            # separately for each architecture and may span multiple runs.
+            if event == "push" or expected <= results.keys():
                 break
         if not all(results.get(name) for name in expected):
             raise release.CheckError(f"Missing or unsuccessful candidate checks in {workflow}")
@@ -51,8 +54,8 @@ def check_dispatch(env, inputs, version, commit, operation):
     }
     if any(env.get(k) != v for k, v in expected.items()):
         raise release.CheckError("Expected a fresh owner dispatch from main")
-    if not release.VERSION_RE.fullmatch(version) or "-" not in version or "+" in version:
-        raise release.CheckError("Only exact prerelease versions are supported")
+    if not release.PUBLIC_VERSION_RE.fullmatch(version):
+        raise release.CheckError("Expected 0.MINOR.PATCH or 0.MINOR.PATCH-preview.N")
     if inputs.get("mode") == "rehearse" and operation in ("preflight", "bundle"):
         return
     if (inputs.get("mode") != "publish" or inputs.get("confirmed") != "true"

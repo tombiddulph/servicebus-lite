@@ -30,8 +30,12 @@ Unix also checks graceful SIGTERM shutdown.
 Look for `PASS <rid>:` and the archive path under `bin/native/`. Keep the
 `.sha256` file alongside the `.zip` (Windows) or `.tar.gz` (Unix). To report
 results, share the platform, sizes and PASS lines or the first error.
-The manual Native AOT workflow keeps temporary review artifacts. The
-[Preview release workflow](../../docs/maintainers/release-runbook.md)
+The Native AOT workflow uploads temporary review artifacts (`broker-<rid>`)
+only on manual dispatch; `main` pushes and manual runs also print an advisory
+Linux startup/RSS/payload summary. On `main` pushes and manual dispatch it
+covers `osx-arm64`, `win-x64` and `win-arm64` on native desktop runners after
+an explicit desktop toolchain check. The
+[Release workflow](../../docs/maintainers/release-runbook.md)
 builds its own archives using `--release RID OUTPUT_DIRECTORY` on matching
 runners and verifies them before including them in GitHub Releases.
 

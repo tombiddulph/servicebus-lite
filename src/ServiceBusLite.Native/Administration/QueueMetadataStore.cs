@@ -20,6 +20,8 @@ public sealed partial class QueueMetadataStore : IDisposable
     internal Broker.SqliteSynchronousMode SqliteSynchronous { get; }
     internal string? DatabasePath { get; }
     internal Lock QueueSync { get; } = new();
+    internal string NamespaceName { get; private set; } = "local";
+    internal Func<string, RuntimeCounts>? ReadCounts { get; set; }
     private readonly Dictionary<string, TopicMetadata> _topics = [with(StringComparer.OrdinalIgnoreCase)];
     private readonly Dictionary<string, Dictionary<string, string>> _versions = [with(StringComparer.OrdinalIgnoreCase)];
 
@@ -171,6 +173,7 @@ public sealed partial class QueueMetadataStore : IDisposable
     {
         ArgumentNullException.ThrowIfNull(config);
         ArgumentNullException.ThrowIfNull(warn);
+        XmlConvert.VerifyXmlChars(config.NamespaceName);
         if (config.Topics is null)
         {
             throw new ArgumentException("Configuration topics cannot be null.", nameof(config));
@@ -304,6 +307,7 @@ public sealed partial class QueueMetadataStore : IDisposable
                 }
 
                 transaction.Commit();
+                NamespaceName = config.NamespaceName;
                 foreach (var topic in configuredTopics)
                 {
                     _topics[topic.Name] = topic;

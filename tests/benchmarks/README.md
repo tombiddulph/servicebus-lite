@@ -1,6 +1,14 @@
 # Broker startup and working-set benchmark
 
-[`startup.cs`](startup.cs) is an **opt-in** .NET 11 file-based app for measuring local broker startup, first AMQP round trip, CPU, memory and teardown using `Azure.Messaging.ServiceBus` **7.21.0**. It is not part of normal CI, never builds the broker or pulls container images (`--pull=never`), runs only on dynamic loopback ports, and removes only the temporary directories, containers and volumes it creates (see [SECURITY.md](../../SECURITY.md)).
+[`startup.cs`](startup.cs) is a .NET 11 file-based app for measuring local broker startup, first AMQP round trip, CPU, memory and teardown using `Azure.Messaging.ServiceBus` **7.21.0**. It never builds the broker or pulls container images (`--pull=never`), runs only on dynamic loopback ports, and removes only the temporary directories, containers and volumes it creates (see [SECURITY.md](../../SECURITY.md)).
+
+On pushes to `main` and manual runs, Native AOT reports Linux x64 and ARM64
+results separately in the Actions job summaries. The [report script](../../.github/scripts/native-metrics.sh)
+compares five in-memory launches with the previous successful `main` push
+for the same RID. Only pushes retain the summary metrics (30 days).
+If the baseline is missing, the report shows current values alone. Hosted
+runner load varies; investigate repeated increases before treating a single
+delta as a regression. These measurements do not block release.
 
 ## Sustained broker profiling (Linux, opt-in)
 
@@ -150,7 +158,7 @@ version=$(dotnet msbuild src/ServiceBusLite.Tool/ServiceBusLite.Tool.csproj -get
 dotnet tool install ServiceBusLite --version "$version" --source "$feed" --tool-path "$tools"
 
 # Local container image
-docker build -t "servicebus-lite:0.1.0-preview.3" .
+docker build -t "servicebus-lite:0.1.0" .
 ```
 
 ## Run
@@ -173,7 +181,7 @@ dotnet run --file tests/benchmarks/startup.cs -c Release -- \
 
 dotnet run --file tests/benchmarks/startup.cs -c Release -- \
   --target docker \
-  --image servicebus-lite:0.1.0-preview.3 \
+  --image servicebus-lite:0.1.0 \
   --samples 5 --output /tmp/sbl-bench-docker.json
 ```
 

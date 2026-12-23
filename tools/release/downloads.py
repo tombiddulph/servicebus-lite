@@ -35,7 +35,9 @@ def check_native(path, version, rid):
         with zipfile.ZipFile(path) as archive:
             items = archive.infolist()
             if (len(items) != len(expected) or set(archive.namelist()) != expected
-                    or any(not i.file_size or (i.external_attr >> 28) not in (0, 8) for i in items)
+                    # Reject Windows directories/reparse points and Unix non-regular files.
+                    or any(not i.file_size or i.external_attr & 0x410
+                           or (i.external_attr >> 28) not in (0, 8) for i in items)
                     or archive.testzip() is not None):
                 raise release.CheckError(f"Invalid Windows payload: {path}")
             texts = {name: archive.read(name) for name in (*NOTICES, "README.txt")}

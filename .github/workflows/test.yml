@@ -65,8 +65,10 @@ jobs:
       - run: bash .github/scripts/restore-dotnet.sh
       - name: Verify bundled notices against restored dependencies
         run: |
+          # Restore the RID packs separately so the solution build keeps its own assets.
+          dotnet restore src/ServiceBusLite.Native -r linux-x64 --artifacts-path "$RUNNER_TEMP/notices"
           python3 tools/release/generate_notices.py --check \
-            --assets src/ServiceBusLite.Native/obj/project.assets.json \
+            --assets "$RUNNER_TEMP/notices/obj/ServiceBusLite.Native/project.assets.json" \
             --packages "${NUGET_PACKAGES:-$HOME/.nuget/packages}"
       - run: dotnet build --no-restore -c Release -warnaserror
       - run: bash .github/scripts/test-architecture-guard.sh
