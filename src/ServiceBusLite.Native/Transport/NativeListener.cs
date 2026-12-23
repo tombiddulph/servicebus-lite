@@ -9,6 +9,7 @@ using Microsoft.Azure.Amqp.Sasl;
 using Microsoft.Azure.Amqp.Transaction;
 using Microsoft.Azure.Amqp.Transport;
 using ServiceBusLite.Broker.Configuration;
+using ServiceBusLite.Native.Codec;
 using ServiceBusLite.Security;
 
 namespace ServiceBusLite.Native.Transport;
@@ -16,6 +17,7 @@ namespace ServiceBusLite.Native.Transport;
 internal sealed class NativeListener : IRuntimeProvider, IDisposable
 {
     private readonly NativeListenerOptions _options;
+    private readonly int _maxMessageSize;
     private readonly NativeEntityRegistry _registry;
     private readonly NativeListenerHooks _hooks;
     private readonly TimeProvider _time;
@@ -48,6 +50,9 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
         }
 
         _options = options;
+        // Bound fragmented delivery assembly at the codec's message limit even
+        // if a caller configures a larger listener option.
+        _maxMessageSize = Math.Min(options.MaxMessageSize, AmqpMessageCodec.MaxMessageSize);
         _registry = registry;
         _hooks = hooks;
         _time = options.TimeProvider;
@@ -72,7 +77,7 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
         };
         var sasl = new SaslTransportProvider
         {
-            MaxFrameSize = options.MaxMessageSize,
+            MaxFrameSize = _maxMessageSize,
         };
         sasl.Versions.Add(new AmqpVersion(1, 0, 0));
         sasl.AddHandler(new SaslAnonymousHandler("ANONYMOUS"));
@@ -113,7 +118,7 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
         {
             ContainerId = options.ContainerId,
             HostName = "127.0.0.1",
-            MaxFrameSize = (uint)options.MaxMessageSize,
+            MaxFrameSize = (uint)_maxMessageSize,
             // The SDK advertises half its configured idle timeout.
             MinIdleTimeout = 2500,
             OperationTimeout = options.OperationTimeout,
@@ -641,7 +646,7 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
             }
         }
 
-        settings.MaxMessageSize = (ulong)_options.MaxMessageSize;
+        settings.MaxMessageSize = (ulong)_maxMessageSize;
         if (localReceiver)
         {
             settings.TotalLinkCredit = (uint)_options.MaxReceiveCredit;
