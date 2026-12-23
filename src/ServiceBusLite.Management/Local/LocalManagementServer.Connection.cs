@@ -19,20 +19,15 @@ public sealed partial class LocalManagementServer
         private readonly Lock _gate = new();
         private readonly IManagementReceiver? _receiver;
         private readonly IMessageRemoval? _removal;
-        private readonly TimeProvider _timeProvider;
         private IReceiveSession? _receive;
         private IRemovalSession? _removalSession;
         private bool _disposed;
 
-        public OwnerLease(IManagementReceiver? receiver, IMessageRemoval? removal, TimeProvider timeProvider)
+        public OwnerLease(IManagementReceiver? receiver, IMessageRemoval? removal)
         {
             _receiver = receiver;
             _removal = removal;
-            _timeProvider = timeProvider;
-            LastUsed = timeProvider.GetUtcNow();
         }
-
-        public DateTimeOffset LastUsed { get; private set; }
 
         public bool IsDisposed
         {
@@ -41,17 +36,6 @@ public sealed partial class LocalManagementServer
                 lock (_gate)
                 {
                     return _disposed;
-                }
-            }
-        }
-
-        public void Touch()
-        {
-            lock (_gate)
-            {
-                if (!_disposed)
-                {
-                    LastUsed = _timeProvider.GetUtcNow();
                 }
             }
         }
@@ -150,8 +134,14 @@ public sealed partial class LocalManagementServer
                     return;
                 }
 
+                // A stalled or abandoned pipe must release its owner without a
+                // subsequent connection. The deadline covers incomplete frames too.
+                using var idle = _server._timeProvider.CreateTimer(
+                    static state => ((Connection)state!).Abort(), this,
+                    Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
                 while (!linked.IsCancellationRequested)
                 {
+                    idle.Change(_server._options.IdleTimeout, Timeout.InfiniteTimeSpan);
                     LocalFrame frame;
                     try
                     {
@@ -332,7 +322,6 @@ public sealed partial class LocalManagementServer
                 return true;
             }
 
-            _owner?.Touch();
             var task = ExecuteRequestAsync(pending!, frame.Payload, connectionToken);
             pending!.Task = task;
             return true;

@@ -200,6 +200,7 @@ public static class Program
                     StartOperation = Diagnostics.NativeTelemetry.StartHttpOperation
                 },
                 httpsCertificatePath: Environment.GetEnvironmentVariable("SERVICEBUSLITE_ADMIN_HTTPS_PEM")).ConfigureAwait(false);
+            host.LocalAdministration = container ? null : server.Endpoint;
             host.Start();
             await using var channel = localManagement
                 ? await OpenChannelAsync(host, config is not null).ConfigureAwait(false)

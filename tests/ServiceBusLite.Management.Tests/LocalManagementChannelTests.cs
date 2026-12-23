@@ -297,6 +297,22 @@ public sealed class LocalManagementChannelTests
     }
 
     [Fact]
+    public async Task Idle_connection_releases_its_receive_owner_without_another_handshake()
+    {
+        var services = new LocalTestServices();
+        await using var server = await LocalManagementServer.StartAsync(new LocalManagementServerOptions
+        {
+            Enabled = true, Reader = services, IdleTimeout = TimeSpan.FromMilliseconds(500)
+        });
+        await using var client = await LocalManagementClient.ConnectAsync();
+        using var session = client.CreateSession();
+        await session.ReceiveAsync(new ReceiveRequest(Orders), default);
+        var owner = Assert.Single(services.Sessions);
+        await WaitUntilAsync(() => owner.IsDisposed);
+        Assert.Equal(0, owner.HandleCount);
+    }
+
+    [Fact]
     public async Task Owner_lease_limit_rejects_a_second_connection()
     {
         var services = new LocalTestServices();

@@ -154,13 +154,12 @@ public sealed partial class LocalManagementServer : IAsyncDisposable
     {
         lock (_leasesGate)
         {
-            SweepIdleLocked();
             if (_leases.Count >= _options.MaxOwnerLeases)
             {
                 throw new LocalChannelException(LocalChannelError.Busy, "Too many local management owners.");
             }
 
-            var lease = new OwnerLease(_receiver, _removal, _timeProvider);
+            var lease = new OwnerLease(_receiver, _removal);
             _leases.Add(lease);
             return lease;
         }
@@ -180,20 +179,6 @@ public sealed partial class LocalManagementServer : IAsyncDisposable
         lock (_connectionsGate)
         {
             _connections.Remove(connection);
-        }
-    }
-
-    private void SweepIdleLocked()
-    {
-        var now = _timeProvider.GetUtcNow();
-        for (var i = _leases.Count - 1; i >= 0; i--)
-        {
-            var lease = _leases[i];
-            if (lease.IsDisposed || now - lease.LastUsed >= _options.IdleTimeout)
-            {
-                lease.Dispose();
-                _leases.RemoveAt(i);
-            }
         }
     }
 

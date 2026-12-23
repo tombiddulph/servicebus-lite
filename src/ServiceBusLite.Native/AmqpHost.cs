@@ -29,6 +29,7 @@ public sealed class AmqpHost : IDisposable
     internal QueueMetadataStore Store { get; }
     internal DateTimeOffset StartedAt { get; }
     internal int? LocalAmqpPort { get; }
+    internal Uri? LocalAdministration { get; set; }
     private readonly TimeProvider _clock;
     private int _disposed;
 

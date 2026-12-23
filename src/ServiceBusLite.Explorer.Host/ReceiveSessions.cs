@@ -112,21 +112,15 @@ internal sealed class ReceiveSessions : IDisposable
 
         private HostedReceiveSession OpenReceiveSession()
         {
-            LocalManagementClient? bootstrap = null;
             try
             {
-                bootstrap = LocalManagementClient.ConnectAsync(_options, CancellationToken.None)
+                var session = LocalManagementClient.OpenReceiveSessionAsync(_options)
                     .GetAwaiter().GetResult();
-                var session = bootstrap.CreateSession();
                 return new HostedReceiveSession(session);
             }
             catch (Exception ex) when (LocalChannelErrors.ShouldMap(ex))
             {
                 throw LocalChannelErrors.Map(ex);
-            }
-            finally
-            {
-                bootstrap?.Dispose();
             }
         }
 

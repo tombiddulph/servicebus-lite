@@ -1,8 +1,8 @@
 # ADR: Native AOT broker and separate Explorer
 
 **Status:** Accepted direction for [migration #51](https://github.com/tombiddulph/servicebus-lite/issues/51).
-Implementation pending. [Current architecture](architecture.md) and
-[Explorer hosting](adr-blazor-hosting.md) describe the released behaviour until cutover.
+The [current architecture](architecture.md) implements this decision.
+It supersedes the in-process hosting decision in [Explorer hosting](adr-blazor-hosting.md).
 
 ## Decision
 

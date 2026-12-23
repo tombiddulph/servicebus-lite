@@ -25,7 +25,8 @@ identity_pid=$!
 
 # The complement includes new projects and test classes by default.
 status=0
-suite remaining --filter "FullyQualifiedName!~$differential&FullyQualifiedName!~$sessions" || status=1
+# The management, Explorer and conformance assemblies share a per-user pipe.
+suite remaining -m:1 --filter "FullyQualifiedName!~$differential&FullyQualifiedName!~$sessions" || status=1
 wait "$diff_pid" || status=1
 wait "$sessions_pid" || status=1
 wait "$identity_pid" || status=1

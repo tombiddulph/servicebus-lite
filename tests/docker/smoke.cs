@@ -8,7 +8,8 @@ using Azure.Messaging.ServiceBus.Administration;
 var name = $"servicebus-lite-smoke-{Guid.NewGuid():N}";
 var version = XDocument.Load("src/ServiceBusLite.Tool/ServiceBusLite.Tool.csproj").Descendants("PackageVersion").Single().Value;
 var image = $"{name}:{version}";
-var config = Path.GetFullPath("samples/Config.json");
+using var configCopy = new TemporaryConfig("samples/Config.json");
+var config = configCopy.FileName;
 using var http = new HttpClient();
 DateTimeOffset? scheduledDue = null;
 
@@ -231,4 +232,20 @@ static void Check(bool condition, string error)
     {
         throw new InvalidOperationException(error);
     }
+}
+
+internal sealed class TemporaryConfig : IDisposable
+{
+    private readonly DirectoryInfo _directory = Directory.CreateTempSubdirectory();
+    public string FileName { get; }
+    public TemporaryConfig(string source)
+    {
+        FileName = Path.Combine(_directory.FullName, "Config.json");
+        File.Copy(source, FileName);
+        if (!OperatingSystem.IsWindows())
+        {
+            File.SetUnixFileMode(FileName, UnixFileMode.UserRead | UnixFileMode.GroupRead | UnixFileMode.OtherRead);
+        }
+    }
+    public void Dispose() => _directory.Delete(true);
 }

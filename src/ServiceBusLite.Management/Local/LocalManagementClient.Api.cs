@@ -194,7 +194,14 @@ public sealed partial class LocalManagementClient : IMessageSender, IRedrive, IR
     public IReceiveSession CreateSession()
     {
         EnsureCapability(LocalManagementCapabilities.Receiver);
-        var sessionClient = ConnectAsync(_options, CancellationToken.None).GetAwaiter().GetResult();
+        return OpenReceiveSessionAsync(_options).GetAwaiter().GetResult();
+    }
+
+    /// <summary>Opens a dedicated connection owned by the returned session.</summary>
+    public static async Task<IReceiveSession> OpenReceiveSessionAsync(LocalManagementClientOptions options,
+        CancellationToken cancellationToken = default)
+    {
+        var sessionClient = await ConnectAsync(options, cancellationToken).ConfigureAwait(false);
         if ((sessionClient.Capabilities & LocalManagementCapabilities.Receiver) == 0)
         {
             sessionClient.Dispose();

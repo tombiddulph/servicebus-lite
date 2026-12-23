@@ -234,6 +234,9 @@ internal sealed class NativeTopicPublisher
                 Subject = envelope.Subject,
                 ContentType = envelope.ContentType,
                 SessionId = envelope.SessionId,
+                DiagnosticBody = message.DiagnosticBody,
+                UserProperties = message.UserProperties,
+                PartitionKey = message.PartitionKey,
                 DuplicateChecks = checks
             }, due));
             return;
@@ -242,6 +245,7 @@ internal sealed class NativeTopicPublisher
         prepared.Add((_scheduled, new Broker.Message
         {
             PublishTopic = _name,
+            DiagnosticBody = message.DiagnosticBody,
             MessageId = messageId,
             CorrelationId = correlationId,
             DuplicateChecks = checks
@@ -252,7 +256,7 @@ internal sealed class NativeTopicPublisher
             envelope,
             payload,
             prepared,
-            body: null,
+            body: message.DiagnosticBody,
             scheduledFor: null,
             readScheduledTime: true,
             baseChecks: null,

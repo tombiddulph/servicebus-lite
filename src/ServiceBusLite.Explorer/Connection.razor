@@ -1,18 +1,20 @@
 @page "/connection"
-@inject NavigationManager Navigation
 @inject IManagementReader Reader
 
-@{
-    var admin = new Uri(Navigation.BaseUri);
-}
 <h1>Connection</h1>
 <p>These SDK examples use development placeholders. Keep real credentials out of the local broker.</p>
 <section class="sdk-examples">
     <h2>HTTP administration</h2>
-    <p>Explorer connects to <code>@(admin.Scheme)://@admin.Authority</code>. For the administration SDK, use:</p>
-    <pre><code>Endpoint=sb://@(admin.Host):@admin.Port;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;</code></pre>
+    @if (broker?.LocalAdminPort is null)
+    {
+        <p>Replace the default port below with your broker’s administration port.</p>
+    }
+    <pre><code>Endpoint=sb://127.0.0.1:@(broker?.LocalAdminPort ?? 5300);SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;</code></pre>
     <button type="button" data-copy-connection>Copy HTTP connection string</button>
-    <p><a href="/health" data-enhance-nav="false">Check broker readiness (JSON)</a></p>
+    @if (broker?.LocalAdminPort is int adminPort)
+    {
+        <p><a href="@($"http{(broker.AdminHttps ? "s" : "")}://127.0.0.1:{adminPort}/health")" data-enhance-nav="false">Check broker readiness (JSON)</a></p>
+    }
 </section>
 <section class="sdk-examples">
     <h2>Messaging over AMQP</h2>
@@ -25,11 +27,12 @@
 </section>
 
 @code {
-    private int? port;
+    private BrokerSummary? broker;
+    private int? port => broker?.LocalAmqpPort;
 
     protected override async Task OnInitializedAsync()
     {
-        try { port = (await Reader.GetBrokerAsync(default)).LocalAmqpPort; }
-        catch (ManagementException) { port = null; }
+        try { broker = await Reader.GetBrokerAsync(default); }
+        catch (ManagementException) { broker = null; }
     }
 }

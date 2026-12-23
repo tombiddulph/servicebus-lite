@@ -50,7 +50,8 @@ public sealed class SessionTests
 
                 var command = frame.AsSpan(separator + 6);
                 var sending = frame.Contains(" SEND FRM(", StringComparison.Ordinal);
-                if (sending && command.StartsWith("transfer", StringComparison.OrdinalIgnoreCase) &&
+                // Channel zero carries CBS exchanges for the SDK connection.
+                if (sending && channel != 0 && command.StartsWith("transfer", StringComparison.OrdinalIgnoreCase) &&
                     Interlocked.CompareExchange(ref heldChannel, channel, -1) == -1)
                 {
                     paused.SetResult();
