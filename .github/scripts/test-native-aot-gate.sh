@@ -37,8 +37,8 @@ if ! grep -q 'IlcTreatWarningsAsErrors=true' "$log"; then
   exit 1
 fi
 
-diagnostics=$(grep -E '(^|[[:space:]])(error|warning) IL(2026|3050):' "$log" || true)
-if [[ -z "$diagnostics" ]]; then
+diagnostics=$(grep -E '(^|[[:space:]])error IL(2026|3050):' "$log" || true)
+if [[ "$diagnostics" != *"error IL2026:"* || "$diagnostics" != *"error IL3050:"* ]]; then
   cat "$log"
   echo "Negative fixture failed without actual IL2026/IL3050 trim or AOT diagnostics." >&2
   exit 1

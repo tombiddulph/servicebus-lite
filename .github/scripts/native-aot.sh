@@ -33,7 +33,7 @@ gate:
 Defaults:
   project    src/ServiceBusLite.Native/ServiceBusLite.Native.csproj
   rid        linux-x64 or linux-arm64 for the native host
-  output     ${RUNNER_TEMP:-${TMPDIR:-/tmp}}/sbl-native-aot/<rid>
+  output     Fresh temporary directory; explicit --output must not already exist
   driver     tests/native/driver.py
 EOF
 }
@@ -173,11 +173,12 @@ publish_project() {
   [[ -f "$project" ]] || fail "project not found: $project"
   validate_toolchain
 
-  case "$output" in
-    /|"$repo_root"|"$repo_root/"|"$HOME"|"$HOME/") fail "refusing unsafe output directory: $output" ;;
-  esac
-  rm -rf "$output"
-  mkdir -p "$output"
+  if [[ -z "$output" ]]; then
+    output=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/sbl-native-$rid.XXXXXX")
+  else
+    mkdir -p -- "$(dirname -- "$output")"
+    mkdir -- "$output" || fail "use a fresh output directory: $output"
+  fi
   output=$(cd "$output" && pwd)
   local build_dir
   build_dir=$(mktemp -d "${TMPDIR:-/tmp}/sbl-native-build.XXXXXX")
@@ -326,7 +327,6 @@ case "$mode" in
   publish)
     [[ -z "$foundation" ]] || fail "--foundation is only valid with launch or gate"
     rid=${rid:-$(host_rid)}
-    output=${output:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}/sbl-native-aot/$rid}
     publish_project "$project" "$rid" "$output" "$executable_name"
     echo "Native AOT publish complete: $PUBLISHED_EXECUTABLE"
     ;;
@@ -337,7 +337,6 @@ case "$mode" in
   gate)
     [[ -z "$foundation" ]] || fail "--foundation is only valid with launch or gate"
     rid=${rid:-$(host_rid)}
-    output=${output:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}/sbl-native-aot/$rid}
     publish_project "$project" "$rid" "$output" "$executable_name"
     launch_driver "$PUBLISHED_EXECUTABLE" "$driver"
     ;;

@@ -7,6 +7,34 @@ uses the [current four-artifact policy](release-policy.md).
 
 The [Explorer inventory](native-explorer-inventory.md) maps in-process calls
 to existing routes and identifies missing contracts for the process split.
+Use the [protocol baseline](native-protocol-baseline.md) for existing SDK
+behaviour, test filters and expected skips.
+
+## Reproduce the foundation gate
+
+On native Linux with the pinned SDK, clang, zlib development headers and
+Python 3, run from the repository root:
+
+```sh
+bash .github/scripts/test-native-aot-gate.sh
+python3 -m unittest discover -s tests/native
+bash .github/scripts/native-aot.sh gate
+bash tests/native-baseline/run.sh targeted embedded
+```
+
+The negative fixture must report **both** IL2026 and IL3050 as errors.
+`gate` chooses a fresh publish directory and prints its path. For a build
+container without Python, run `publish` instead of `gate`, then run
+`bash .github/scripts/native-aot.sh launch --foundation /absolute/path/to/ServiceBusLite.Native`
+on the matching host. See the [driver contract](../../tests/native/README.md).
+
+The initial Linux x64 run (SDK 11.0.101, clang 21.1.8, GNU ld 2.46,
+zlib 1.3.1) passed strict publish, architecture checks, health, SIGTERM
+and invalid-port rejection. The executable and SQLite library measured
+9,719,288 and 1,470,824 bytes respectively, excluding debug symbols.
+These figures cover the foundation only. The offline build used cached
+packages with NuGet auditing disabled; CI retains online auditing.
+Native ARM64 execution still requires the dedicated runner.
 
 ## Executable boundary
 

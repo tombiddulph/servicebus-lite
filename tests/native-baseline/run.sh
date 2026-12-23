@@ -35,8 +35,8 @@ for selection in "${selectors[@]}"; do
       ;;
     targeted)
       echo "== Targeted protocol edges =="
-      dotnet test "$conformance" -c Release --no-build --filter "$targeted_filter" \
-        --logger "console;verbosity=minimal"
+      dotnet test "$conformance" -c Release --filter "$targeted_filter" \
+        --logger "console;verbosity=minimal" -- RunConfiguration.TreatNoTestsAsError=true
       ;;
     embedded)
       echo "== Embedded host =="

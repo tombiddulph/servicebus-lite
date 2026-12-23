@@ -92,6 +92,8 @@ jobs:
             --require-arch "${{ matrix.arch }}" --no-docker --require-toolchain
       - name: Test architecture guard
         run: bash .github/scripts/test-architecture-guard.sh
+      - name: Test process readiness, timeout and cleanup handling
+        run: python3 -m unittest discover -s tests/native
       - name: Verify strict publish rejects incompatible fixture
         run: bash .github/scripts/test-native-aot-gate.sh
       - name: Strict Native AOT publish, artifact validation and external smoke

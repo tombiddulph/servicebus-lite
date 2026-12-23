@@ -134,12 +134,10 @@ and `obj/project.assets.json` for the baseline revision:
 | `tests/ServiceBusLite.Tests`, `tests/ServiceBusLite.Management.Tests` | Broker / Management only | No transport package; SQLite only in Broker tests. |
 | `tools/TraceReference.cs` (file-based app) | `#:package Azure.Messaging.ServiceBus@7.21.0` | Uses `Microsoft.Azure.Amqp` 2.7.0 transitively for trace helpers. |
 
-**Pin gap for #52 build work:** the ADR starts with stable
-`Microsoft.Azure.Amqp` **2.7.5**, but the baseline resolves **2.7.0**
-transitively through `Azure.Messaging.ServiceBus` `7.21.0` (the SDK's declared
-dependency). There is no direct `Microsoft.Azure.Amqp` package reference yet.
-Any pin to 2.7.5 must be made in the build graph/project files by the build
-owner, with licence/notices and package graph re-checked.
+**Version scope:** the baseline SDK `Azure.Messaging.ServiceBus` `7.21.0`
+resolves `Microsoft.Azure.Amqp` **2.7.0** transitively. The new
+`ServiceBusLite.Native` project pins **2.7.5** directly. Keep the SDK client
+independent of this server pin during external tests.
 
 `THIRD-PARTY-NOTICES.md` and `tools/release/generate_notices.py` currently
 record `AMQPNetLite` 2.5.5 as a runtime dependency. #64 must remove the
@@ -276,18 +274,16 @@ targeted subset. Values are synthetic loopback data.
 
 ## Handoff risks and blockers
 
-- **Version pin mismatch:** host/testing/test graphs resolve `Microsoft.Azure.Amqp`
-  **2.7.0** transitively; ADR target is **2.7.5** direct. Build owner must pin,
-  audit and update notices.
+- **Version audit:** recheck transitive dependencies and notices when moving
+  the managed host and Testing package to the replacement library.
 - **AMQPNetLite AOT blocker:** production has 17 files importing `Amqp.*` and
   Testing ships `Amqp.Net.dll` 2.5.5; existing
   [startup-packaging.md](startup-packaging.md) records ILC `IL2070/IL3050`
   failures in AMQPNetLite `Amqp.Serialization`. This baseline did not re-run
   strict publish.
-- **In-process conformance:** no native executable process driver exists yet;
-  full conformance and embedded host checks are managed/in-process evidence.
-  #52/#65 must supply bounded external process readiness/shutdown and fresh
-  ports/data.
+- **In-process conformance:** full conformance and embedded host checks are
+  managed/in-process evidence. Use the #52 driver for external process checks
+  and extend them to the full native SDK matrix in #65.
 - **Independent wire coverage:** .NET SDK tests share `Microsoft.Azure.Amqp`
   with the replacement. Keep a non-.NET/raw oracle for attach, drain, CBS,
   settlement and codec bytes.
