@@ -12,8 +12,40 @@ behaviour, test filters and expected skips.
 The [wire corpus](../../tests/native-baseline/corpus/README.md) records the
 legacy encodings. The [SQLite fixture](../../tests/native-baseline/storage/README.md)
 checks storage and recovery independently of the transport. Both are
-reference checks; the new codec and native process still need to consume
-those fixtures to establish compatibility.
+reference checks. `LegacyCorpusTests` exercises the new codec against the
+captured cases. The [restart probe](../../tests/native/README.md) can seed
+SQLite using the actual `fee79f6` executable before reopening with Native AOT.
+
+## Linux x64 qualification
+
+Local run on Debian 13, .NET SDK 11.0.101, runtime 11.0.1, six logical CPUs
+(AMD Ryzen 7 H 255). The strict Linux x64 publish used clang 21.1.8 and
+GNU ld 2.46 in the SDK container. The offline publish used the NuGet cache
+with auditing disabled; compiler, linker and ILC warnings remained errors.
+
+`tests/benchmarks/startup.cs` launched five fresh processes per case, with
+one second idle after the first send/receive/complete. SQLite rows exclude
+initial database setup. No Explorer process ran during measurement.
+
+| Case | Median health | Median first AMQP | Slowest first AMQP | Idle RSS |
+| --- | ---: | ---: | ---: | ---: |
+| Memory, one queue | 44.8 ms | 66.6 ms | 206.3 ms | 50.77 MiB |
+| SQLite reopen, one queue | 44.6 ms | 65.6 ms | 75.3 ms | 51.26 MiB |
+| Memory, 100 queues | 43.8 ms | 63.6 ms | 74.4 ms | 53.91 MiB |
+| SQLite reopen, 100 queues | 53.8 ms | 73.7 ms | 74.3 ms | 54.16 MiB |
+
+These are small samples. During a concurrent build the one-queue memory
+case reached 292 ms. The managed in-process queue benchmark measured
+4,391 pairs/s with a 100,000-message backlog, 200 warm-up pairs and 3,000
+measured pairs. Its 30.73 KiB/pair includes the client and broker; it does
+not measure standalone native throughput.
+
+The executable (23,335,648 bytes) and SQLite (1,470,824 bytes) together
+use 23.66 MiB without symbols. Docker reported 122,008,774 bytes for the
+rehearsed chiseled-extra image including base layers, before compression.
+Payload, image and idle RSS exceed the ADR investigation targets. Retain
+globalization, timezone data, TLS and diagnostics when evaluating reductions.
+Native ARM64 execution and manual accessibility review remain release gates.
 
 ## Reproduce the foundation gate
 

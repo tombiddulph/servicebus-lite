@@ -40,6 +40,10 @@ dotnet run --file tests/native/restart.cs -c Release -- \
   /path/to/ServiceBusLite.Native /tmp/sbl-explorer/ServiceBusLite.Explorer.Host
 ```
 
+Append the path to the `ServiceBusLite` executable built from `fee79f6`
+to seed the disposable database with the previous broker. The test stops
+that process before starting the new executable against the same database.
+
 ## Linux publish size
 
 ```sh

@@ -4,9 +4,9 @@
 synthetic previous-broker SQLite database through public `ServiceBusLite.Broker`
 APIs (`MessageQueue`, `Message`, `QueueOptions`, `ReceiveMode`, `SettlementResult`,
 `Inspect`), closes it, reopens it, and verifies recovery without referencing the
-host, transport, or an AMQP codec library. The Broker source is unchanged from
-`fee79f6b4aacf7eb5200d68468ff7c7acf8690d4` (`git diff fee79f6..HEAD -- src/ServiceBusLite.Broker`
-is empty on this branch).
+host, transport, or an AMQP codec library. It uses the current Broker project.
+For a cross-version test, use the [published restart probe](../../native/README.md)
+with the previous broker built from `fee79f6`.
 
 The payloads are hand-written AMQP 1.0 message sections (Properties,
 ApplicationProperties, and Data); no `.NET AMQP` package is referenced. Existing

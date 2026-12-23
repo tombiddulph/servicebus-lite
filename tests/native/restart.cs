@@ -10,9 +10,9 @@ using System.Text.Json;
 using System.Transactions;
 using Azure.Messaging.ServiceBus;
 
-if (args.Length != 2 || args.Any(path => !File.Exists(path)))
+if (args.Length is not (2 or 3) || args.Any(path => !File.Exists(path)))
 {
-    throw new ArgumentException("Expected the published broker and Explorer executables.");
+    throw new ArgumentException("Expected the published broker and Explorer executables, optionally followed by a previous broker.");
 }
 var brokerPath = Path.GetFullPath(args[0]);
 var explorerPath = Path.GetFullPath(args[1]);
@@ -53,11 +53,13 @@ async Task RunAsync(bool reopened)
     var browser = $"http://127.0.0.1:{uiPort}";
     amqp.Stop();
     admin.Stop();
-    using var broker = Start(brokerPath, port, adminPort, uiPort);
+    var previous = !reopened && args.Length == 3;
+    using var broker = Start(previous ? Path.GetFullPath(args[2]) : brokerPath, port, adminPort, uiPort,
+        management: !previous);
     try
     {
         await ReadyAsync(broker, address);
-        if (!reopened)
+        if (!reopened && !previous)
         {
             using var secondAmqp = Reserve();
             using var secondAdmin = Reserve();
@@ -96,6 +98,12 @@ async Task RunAsync(bool reopened)
             await sessions.SendMessageAsync(new ServiceBusMessage("session") { SessionId = "alpha" }, ct);
             await using var session = await client.AcceptSessionAsync("sessions", "alpha", cancellationToken: ct);
             await session.SetSessionStateAsync(BinaryData.FromString("state"), ct);
+            if (previous)
+            {
+                // The previous process has no local IPC server. Verify its writes
+                // through the new broker, after a clean stop and SQLite reopen.
+                return;
+            }
         }
         else
         {
@@ -176,6 +184,7 @@ Process Start(string executable, int amqp, int admin, int ui, bool management = 
     }
     info.Environment["XDG_DATA_HOME"] = info.Environment["TMPDIR"] = sandbox.FullName;
     info.Environment["SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED"] = management ? "true" : "false";
+    info.Environment["SERVICEBUSLITE_UI_ENABLED"] = "false";
     info.Environment["SERVICEBUSLITE_AMQP_PORT"] = amqp.ToString(CultureInfo.InvariantCulture);
     info.Environment["SERVICEBUSLITE_ADMIN_PORT"] = admin.ToString(CultureInfo.InvariantCulture);
     info.Environment["SERVICEBUSLITE_EXPLORER_PORT"] = ui.ToString(CultureInfo.InvariantCulture);

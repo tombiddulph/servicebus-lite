@@ -76,7 +76,7 @@
                         <button @onclick="() => plain = !plain">@(plain ? "Code editor" : "Plain editor")</button>
                     }
                 </div>
-                <textarea id="composer-body" rows="10" spellcheck="false" autofocus></textarea>
+                <textarea @ref="bodyEditor" id="composer-body" rows="10" spellcheck="false" autofocus></textarea>
                 @if (draft.Format == "JSON" && !plain)
                 {
                     <sbl-json inert="@(busy || review || sample is not null)"></sbl-json>
@@ -238,7 +238,7 @@
         {
             <p role="alert">Closing discards your unsent changes.</p>
             <div class="action-buttons">
-                <button @ref="keep" @onclick="() => discard = false">Keep editing</button>
+                <button @ref="keep" @onclick="KeepEditing">Keep editing</button>
                 <button @onclick="CloseAsync">Discard draft</button>
             </div>
         }
@@ -329,7 +329,7 @@
         TemplatesTab = "Templates", PreviewTab = "Preview";
     private readonly CancellationTokenSource lifetime = new();
     private readonly Dictionary<string, ElementReference> tabRefs = [];
-    private ElementReference dialog, keep;
+    private ElementReference dialog, keep, bodyEditor;
     private IJSObjectReference module = default!;
     private MessageDraft draft = default!;
     private bool busy, review, discard, plain, focusErrorTab;
@@ -403,6 +403,15 @@
         if (next < 0 || next == index) return;
         activeTab = tabs[next];
         if (tabRefs.TryGetValue(activeTab, out var tab)) await tab.FocusAsync();
+    }
+
+    private async Task KeepEditing()
+    {
+        discard = false;
+        if (activeTab == BodyTab && !Move && (draft.Format != "JSON" || plain))
+            await bodyEditor.FocusAsync();
+        else
+            await tabRefs[activeTab].FocusAsync();
     }
 
     private async Task RequestCloseAsync()
