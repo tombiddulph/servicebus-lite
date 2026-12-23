@@ -1,0 +1,548 @@
+using Microsoft.Azure.Amqp;
+using Microsoft.Azure.Amqp.Framing;
+using ServiceBusLite.Broker;
+using ServiceBusLite.Broker.Configuration;
+using ServiceBusLite.Broker.Filters;
+using ServiceBusLite.Broker.Routing;
+using ServiceBusLite.Native.Codec;
+
+namespace ServiceBusLite.Native.Routing;
+
+/// <summary>
+/// Per-topic routing state. Copies share canonical payload bytes when no rule
+/// action fires and rewrite only the application-properties section otherwise.
+/// </summary>
+internal sealed class NativeTopicPublisher
+{
+    internal const string ScheduledEnqueueTimeKey = "x-opt-scheduled-enqueue-time";
+
+    private sealed record TopicState(
+        IReadOnlyList<(MessageQueue Queue, SubscriptionRouter Router)> Subscriptions,
+        bool RequiresDuplicateDetection,
+        TimeSpan DuplicateWindow,
+        bool Deleted);
+
+    private readonly Lock _sync = new();
+    private readonly string _name;
+    private readonly MessageQueue _scheduled;
+    private volatile TopicState _state;
+
+    internal NativeTopicPublisher(
+        string name,
+        MessageQueue scheduled,
+        IReadOnlyDictionary<string, MessageQueue> subscriptions,
+        IReadOnlyList<(SubscriptionConfiguration Subscription, SubscriptionRouter Router)> routes,
+        TopicConfiguration configuration)
+    {
+        ArgumentNullException.ThrowIfNull(scheduled);
+        ArgumentNullException.ThrowIfNull(subscriptions);
+        ArgumentNullException.ThrowIfNull(routes);
+        ArgumentNullException.ThrowIfNull(configuration);
+        _name = name;
+        _scheduled = scheduled;
+        var duplicate = DuplicateSettings(configuration);
+        var queues = subscriptions.ToDictionary(
+            pair => pair.Key,
+            pair => pair.Value,
+            StringComparer.OrdinalIgnoreCase);
+        var routesByQueue = new List<(MessageQueue, SubscriptionRouter)>(routes.Count);
+        foreach ((SubscriptionConfiguration subscription, SubscriptionRouter router) in routes)
+        {
+            if (!queues.TryGetValue(subscription.Name, out MessageQueue? queue))
+            {
+                throw new ArgumentException(
+                    $"No queue was supplied for subscription '{subscription.Name}'.",
+                    nameof(subscriptions));
+            }
+
+            routesByQueue.Add((queue, router));
+        }
+
+        _state = new(routesByQueue, duplicate.Required, duplicate.Window, false);
+    }
+
+    internal Lock SyncRoot => _sync;
+
+    private static (bool Required, TimeSpan Window) DuplicateSettings(TopicConfiguration configuration)
+    {
+        TimeSpan window = configuration.Properties.DuplicateDetectionHistoryTimeWindow ?? TimeSpan.FromMinutes(10);
+        if (window <= TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(nameof(configuration), "Duplicate detection window must be positive.");
+        }
+
+        return (configuration.Properties.RequiresDuplicateDetection == true, window);
+    }
+
+    internal void UpdateConfiguration(
+        TopicConfiguration configuration,
+        IReadOnlyDictionary<string, MessageQueue> subscriptions,
+        Action commit,
+        SqlOptions sqlOptions)
+    {
+        ArgumentNullException.ThrowIfNull(configuration);
+        ArgumentNullException.ThrowIfNull(subscriptions);
+        ArgumentNullException.ThrowIfNull(commit);
+        ArgumentNullException.ThrowIfNull(sqlOptions);
+        var routes = BuildSubscriptions(configuration, subscriptions, sqlOptions);
+        var duplicate = DuplicateSettings(configuration);
+        lock (_sync)
+        {
+            // Keep the old routes and queues usable if the metadata transaction fails.
+            commit();
+            _state = new(routes, duplicate.Required, duplicate.Window, _state.Deleted);
+        }
+    }
+
+    internal void MarkDeleted()
+    {
+        lock (_sync)
+        {
+            _state = new([], false, _state.DuplicateWindow, true);
+            _scheduled.DuplicateHistory.Clear();
+        }
+    }
+
+    private static (MessageQueue Queue, SubscriptionRouter Router)[] BuildSubscriptions(
+        TopicConfiguration configuration,
+        IReadOnlyDictionary<string, MessageQueue> subscriptions,
+        SqlOptions sqlOptions)
+    {
+        var queues = subscriptions.ToDictionary(
+            pair => pair.Key,
+            pair => pair.Value,
+            StringComparer.OrdinalIgnoreCase);
+        return [.. configuration.Subscriptions.Select(subscription =>
+        {
+            if (!queues.TryGetValue(subscription.Name, out MessageQueue? queue))
+            {
+                throw new ArgumentException(
+                    $"No queue was supplied for subscription '{subscription.Name}'.",
+                    nameof(subscriptions));
+            }
+
+            return (queue, SubscriptionRouter.FromConfiguration(subscription, sqlOptions));
+        })];
+    }
+
+    internal long[] Publish(IReadOnlyList<Broker.Message> messages)
+    {
+        ArgumentNullException.ThrowIfNull(messages);
+        lock (_sync)
+        {
+            if (_state.Deleted)
+            {
+                throw NativeRouting.NotFoundException();
+            }
+
+            if (!_scheduled.CanSend)
+            {
+                throw NativeRouting.DisabledException();
+            }
+
+            var state = _state;
+            var prepared = new List<(MessageQueue Queue, Broker.Message Message, DateTimeOffset? ScheduledFor)>();
+            foreach (Broker.Message message in messages)
+            {
+                ArgumentNullException.ThrowIfNull(message);
+                if (message.PayloadMemory.Length > AmqpMessageCodec.MaxMessageSize)
+                {
+                    throw new AmqpException(AmqpErrorCode.MessageSizeExceeded, "Encoded message exceeds 256 KiB.");
+                }
+
+                PrepareSend(message, prepared, state);
+            }
+
+            return MessageQueue.EnqueueBatch(prepared);
+        }
+    }
+
+    internal IReadOnlyList<(MessageQueue Queue, Broker.Message Message, DateTimeOffset? ScheduledFor)>
+        PrepareTransactionalSend(IReadOnlyList<Broker.Message> messages)
+    {
+        ArgumentNullException.ThrowIfNull(messages);
+        lock (_sync)
+        {
+            if (_state.Deleted)
+            {
+                throw new AmqpException(AmqpErrorCode.NotFound, "The messaging entity could not be found.");
+            }
+
+            if (!_scheduled.CanSend)
+            {
+                throw NativeRouting.DisabledException();
+            }
+
+            var state = _state;
+            var prepared = new List<(MessageQueue Queue, Broker.Message Message, DateTimeOffset? ScheduledFor)>();
+            foreach (Broker.Message message in messages)
+            {
+                ArgumentNullException.ThrowIfNull(message);
+                if (message.PayloadMemory.Length > AmqpMessageCodec.MaxMessageSize)
+                {
+                    throw new AmqpException(AmqpErrorCode.MessageSizeExceeded, "Encoded message exceeds 256 KiB.");
+                }
+
+                PrepareSend(message, prepared, state);
+            }
+
+            return prepared;
+        }
+    }
+
+    internal Error? ValidateTransactionalSend()
+    {
+        lock (_sync)
+        {
+            if (_state.Deleted)
+            {
+                return new Error
+                {
+                    Condition = AmqpErrorCode.NotFound,
+                    Description = "The messaging entity could not be found."
+                };
+            }
+
+            return _scheduled.CanSend ? null : NativeRouting.DisabledError();
+        }
+    }
+
+    private void PrepareSend(
+        Broker.Message message,
+        List<(MessageQueue Queue, Broker.Message Message, DateTimeOffset? ScheduledFor)> prepared,
+        TopicState state)
+    {
+        if (!_scheduled.CanSend)
+        {
+            throw NativeRouting.DisabledException();
+        }
+
+        ReadOnlyMemory<byte> payload = message.PayloadMemory;
+        AmqpEnvelope envelope = AmqpMessageParser.Parse(payload);
+        var duplicate = DuplicateContext(state);
+        DuplicateCheck? check = duplicate is null ? null : new DuplicateCheck(duplicate);
+        IReadOnlyList<DuplicateCheck> checks = BuildChecks(null, check);
+        string? messageId = AmqpMessageCodec.StringIdentifier(envelope.MessageId);
+        string? correlationId = AmqpMessageCodec.StringIdentifier(envelope.CorrelationId);
+        if (ScheduledEnqueueTime(envelope) is { } due)
+        {
+            prepared.Add((_scheduled, new Broker.Message
+            {
+                PayloadMemory = payload,
+                MessageId = messageId,
+                CorrelationId = correlationId,
+                Subject = envelope.Subject,
+                ContentType = envelope.ContentType,
+                SessionId = envelope.SessionId,
+                DuplicateChecks = checks
+            }, due));
+            return;
+        }
+
+        prepared.Add((_scheduled, new Broker.Message
+        {
+            PublishTopic = _name,
+            MessageId = messageId,
+            CorrelationId = correlationId,
+            DuplicateChecks = checks
+        }, null));
+
+        PrepareRoutes(
+            state,
+            envelope,
+            payload,
+            prepared,
+            body: null,
+            scheduledFor: null,
+            readScheduledTime: true,
+            baseChecks: null,
+            topicCheck: check);
+    }
+
+    internal void PrepareForwarded(
+        Broker.Message message,
+        DateTimeOffset? scheduledFor,
+        List<(MessageQueue Queue, Broker.Message Message, DateTimeOffset? ScheduledFor)> prepared)
+    {
+        ArgumentNullException.ThrowIfNull(message);
+        ArgumentNullException.ThrowIfNull(prepared);
+        TopicState state = _state;
+        if (state.Deleted)
+        {
+            throw new AmqpException(AmqpErrorCode.NotFound, "Topic has been deleted.");
+        }
+
+        if (!_scheduled.CanSend)
+        {
+            throw NativeRouting.DisabledException();
+        }
+
+        DuplicateDetectionContext? duplicate = DuplicateContext(state);
+        DuplicateCheck? topicCheck = duplicate is null ? null : new DuplicateCheck(duplicate);
+        ReadOnlyMemory<byte> encoded = message.PayloadMemory;
+        AmqpEnvelope envelope = AmqpMessageParser.Parse(encoded);
+        int start = prepared.Count;
+        prepared.Add((_scheduled, new Broker.Message
+        {
+            PublishTopic = _name,
+            DiagnosticBody = message.DiagnosticBody,
+            MessageId = message.MessageId,
+            CorrelationId = message.CorrelationId,
+            DuplicateChecks = BuildChecks(message.DuplicateChecks, topicCheck)
+        }, null));
+
+        PrepareRoutes(
+            state,
+            envelope,
+            encoded,
+            prepared,
+            message.DiagnosticBody,
+            scheduledFor,
+            readScheduledTime: false,
+            baseChecks: message.DuplicateChecks,
+            topicCheck: topicCheck);
+        if (message.DeadLetterReason is { } reason)
+        {
+            for (int index = start; index < prepared.Count; index++)
+            {
+                if (prepared[index].Message.PublishTopic is not null)
+                {
+                    continue;
+                }
+
+                prepared[index].Message.DeadLetterReason = reason;
+                prepared[index].Message.DeadLetterDescription = message.DeadLetterDescription;
+            }
+        }
+    }
+
+    private static void PrepareRoutes(
+        TopicState state,
+        AmqpEnvelope envelope,
+        ReadOnlyMemory<byte> encoded,
+        List<(MessageQueue Queue, Broker.Message Message, DateTimeOffset? ScheduledFor)> prepared,
+        byte[]? body,
+        DateTimeOffset? scheduledFor,
+        bool readScheduledTime,
+        IReadOnlyList<DuplicateCheck>? baseChecks,
+        DuplicateCheck? topicCheck)
+    {
+        if (readScheduledTime)
+        {
+            scheduledFor = ScheduledEnqueueTime(envelope);
+        }
+
+        IReadOnlyList<DuplicateCheck> checks = BuildChecks(baseChecks, topicCheck);
+        (Dictionary<string, object?> systemProperties, Dictionary<string, object?> applicationProperties) =
+            ReadProperties(envelope);
+        string? partitionKey = envelope.PartitionKey;
+        TimeSpan? timeToLive = envelope.TimeToLive;
+        foreach ((MessageQueue queue, SubscriptionRouter router) in state.Subscriptions)
+        {
+            var rules = new List<string>();
+            IReadOnlyList<RoutedMessage> copies =
+                router.RouteWithRules(systemProperties, applicationProperties, rules);
+            for (int index = 0; index < copies.Count; index++)
+            {
+                RoutedMessage routed = copies[index];
+                string? sessionId = StringProperty(routed.SystemProperties, "SessionId");
+                if (queue.RequiresSession && string.IsNullOrWhiteSpace(sessionId))
+                {
+                    throw new AmqpException(
+                        AmqpErrorCode.InvalidField,
+                        "SessionId is required for a session-enabled subscription.");
+                }
+
+                ReadOnlyMemory<byte> payload = encoded;
+                if (routed.HasAction)
+                {
+                    payload = AmqpMessageCodec.RewriteApplicationProperties(
+                        encoded,
+                        routed.ApplicationProperties);
+                }
+
+                prepared.Add((queue, new Broker.Message
+                {
+                    PayloadMemory = payload,
+                    CopyRule = rules[index],
+                    TopicCopy = true,
+                    DiagnosticBody = body,
+                    MessageId = StringProperty(routed.SystemProperties, "MessageId"),
+                    ContentType = StringProperty(routed.SystemProperties, "ContentType"),
+                    CorrelationId = StringProperty(routed.SystemProperties, "CorrelationId"),
+                    Subject = StringProperty(routed.SystemProperties, "Subject"),
+                    PartitionKey = partitionKey,
+                    SessionId = sessionId,
+                    TimeToLive = timeToLive,
+                    DuplicateChecks = checks,
+                    UserProperties = CloneProperties(routed.ApplicationProperties)
+                }, scheduledFor));
+            }
+        }
+    }
+
+    private DuplicateDetectionContext? DuplicateContext(TopicState state)
+    {
+        return state.RequiresDuplicateDetection
+            ? new DuplicateDetectionContext(
+                _scheduled.DuplicateHistory,
+                _scheduled.Name.ToUpperInvariant(),
+                state.DuplicateWindow)
+            : null;
+    }
+
+    private static IReadOnlyList<DuplicateCheck> BuildChecks(
+        IReadOnlyList<DuplicateCheck>? baseChecks,
+        DuplicateCheck? check)
+    {
+        if ((baseChecks is null || baseChecks.Count == 0) && check is null)
+        {
+            return [];
+        }
+
+        if (check is null)
+        {
+            return baseChecks!;
+        }
+
+        if (baseChecks is not null && baseChecks.Any(existing => existing.Context.Key == check.Context.Key))
+        {
+            return baseChecks;
+        }
+
+        var result = new DuplicateCheck[(baseChecks?.Count ?? 0) + 1];
+        for (int index = 0; index < (baseChecks?.Count ?? 0); index++)
+        {
+            result[index] = baseChecks![index];
+        }
+
+        result[^1] = check;
+        return result;
+    }
+
+    internal static (Dictionary<string, object?> System, Dictionary<string, object?> Application)
+        ReadProperties(AmqpEnvelope envelope)
+    {
+        var system = new Dictionary<string, object?>(StringComparer.Ordinal);
+        if (envelope.Properties is { } properties)
+        {
+            Add(system, "MessageId", AmqpMessageCodec.StringIdentifier(properties.MessageId));
+            Add(system, "To", properties.To);
+            Add(system, "ReplyTo", properties.ReplyTo);
+            Add(system, "CorrelationId", AmqpMessageCodec.StringIdentifier(properties.CorrelationId));
+            string? contentType = properties.ContentType?.Value;
+            if (!string.IsNullOrEmpty(contentType))
+            {
+                system["ContentType"] = contentType;
+            }
+
+            Add(system, "Subject", properties.Subject);
+            Add(system, "Label", properties.Subject);
+            Add(system, "SessionId", properties.GroupId);
+            Add(system, "ReplyToSessionId", properties.ReplyToGroupId);
+        }
+
+        var application = new Dictionary<string, object?>(StringComparer.Ordinal);
+        if (envelope.ApplicationProperties is { } map)
+        {
+            foreach (KeyValuePair<string, object?> property in map)
+            {
+                application.Add(property.Key, property.Value);
+            }
+        }
+
+        return (system, application);
+    }
+
+    internal static DateTimeOffset? ScheduledEnqueueTime(AmqpEnvelope envelope)
+    {
+        if (envelope.MessageAnnotations is not { } annotations ||
+            !annotations.TryGetValue(ScheduledEnqueueTimeKey, out object? value) ||
+            value is null)
+        {
+            return null;
+        }
+
+        return value switch
+        {
+            DateTime dateTime => new DateTimeOffset(dateTime),
+            DateTimeOffset dateTimeOffset => dateTimeOffset,
+            _ => throw new InvalidDataException("Invalid scheduled enqueue time.")
+        };
+    }
+
+    private static string? StringProperty(Dictionary<string, object?> properties, string name) =>
+        properties.TryGetValue(name, out object? value) ? value as string : null;
+
+    private static Dictionary<string, object?> CloneProperties(Dictionary<string, object?> properties)
+    {
+        var result = new Dictionary<string, object?>(properties.Count, StringComparer.Ordinal);
+        foreach (KeyValuePair<string, object?> pair in properties)
+        {
+            result.Add(pair.Key, pair.Value is byte[] bytes ? bytes.ToArray() : pair.Value);
+        }
+
+        return result;
+    }
+
+    private static void Add(Dictionary<string, object?> properties, string name, object? value)
+    {
+        if (value is not null)
+        {
+            properties[name] = value;
+        }
+    }
+
+    internal void PublishDue()
+    {
+        lock (_sync)
+        {
+            PublishDueCore();
+        }
+    }
+
+    internal bool TryPublishDue()
+    {
+        if (!_sync.TryEnter())
+        {
+            return false;
+        }
+
+        try
+        {
+            PublishDueCore();
+            return true;
+        }
+        finally
+        {
+            _sync.Exit();
+        }
+    }
+
+    private void PublishDueCore()
+    {
+        _scheduled.PublishDue(pending =>
+        {
+            TopicState current = _state;
+            if (current.Deleted)
+            {
+                return [];
+            }
+
+            ReadOnlyMemory<byte> bytes = pending.PayloadMemory;
+            AmqpEnvelope envelope = AmqpMessageParser.Parse(bytes);
+            var prepared = new List<(MessageQueue Queue, Broker.Message Message, DateTimeOffset? ScheduledFor)>();
+            PrepareRoutes(
+                current,
+                envelope,
+                bytes,
+                prepared,
+                body: null,
+                scheduledFor: null,
+                readScheduledTime: true,
+                baseChecks: null,
+                topicCheck: null);
+            return prepared;
+        });
+    }
+}
