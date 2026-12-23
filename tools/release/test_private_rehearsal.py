@@ -7,6 +7,7 @@ import importlib.util
 import io
 import json
 import os
+import shutil
 import tarfile
 import zipfile
 from pathlib import Path
@@ -282,14 +283,17 @@ class PackageVerificationTests(unittest.TestCase):
         if artifact == "tool":
             files.update(
                 {
-                    "tools/net11.0/any/ServiceBusLite.dll": b"tool",
-                    "tools/net11.0/any/ServiceBusLite.runtimeconfig.json": b"{}",
-                    "tools/net11.0/any/DotnetToolSettings.xml": b"<tool />",
+                    "tools/net11.0/any/ServiceBusLite.Tool.dll": b"tool",
+                    "tools/net11.0/any/ServiceBusLite.Tool.runtimeconfig.json": b"{}",
+                    "tools/net11.0/any/ServiceBusLite.Native.dll": b"native",
+                    "tools/net11.0/any/ServiceBusLite.Broker.dll": b"broker",
+                    "tools/net11.0/any/ServiceBusLite.Management.dll": b"management",
+                    "tools/net11.0/any/DotnetToolSettings.xml": b'<tool Name="servicebus-lite" />',
                 }
             )
         elif artifact == "testing":
-            for name in ("ServiceBusLite.Testing", "ServiceBusLite", "ServiceBusLite.Broker",
-                         "ServiceBusLite.Management", "ServiceBusLite.Explorer"):
+            for name in ("ServiceBusLite.Testing", "ServiceBusLite.Native",
+                         "ServiceBusLite.Broker", "ServiceBusLite.Management"):
                 files[f"lib/net11.0/{name}.dll"] = b"net11"
         else:
             files.update(
@@ -358,11 +362,46 @@ class PackageVerificationTests(unittest.TestCase):
         )
         return diagnostics
 
-    def test_testing_package_needs_embedded_host(self):
+    def test_testing_package_needs_embedded_native_host(self):
         files = self.base_files("testing")
-        del files["lib/net11.0/ServiceBusLite.dll"]
+        del files["lib/net11.0/ServiceBusLite.Native.dll"]
         package = self.write_package(artifact="testing", files=files)
         self.assertTrue(rehearsal.has_diagnostic(self.inspect(package, "testing"), "package-incomplete"))
+
+    def test_tool_package_needs_native_broker_assemblies(self):
+        for missing in (
+            "tools/net11.0/any/ServiceBusLite.Tool.dll",
+            "tools/net11.0/any/ServiceBusLite.Native.dll",
+            "tools/net11.0/any/ServiceBusLite.Broker.dll",
+            "tools/net11.0/any/ServiceBusLite.Management.dll",
+            "tools/net11.0/any/DotnetToolSettings.xml",
+        ):
+            with self.subTest(missing=missing):
+                files = self.base_files("tool")
+                del files[missing]
+                package = self.write_package(files=files)
+                self.assertTrue(
+                    rehearsal.has_diagnostic(self.inspect(package, "tool"), "package-incomplete"),
+                    self.inspect(package, "tool"),
+                )
+
+    def test_packages_reject_legacy_broker_and_explorer_payloads(self):
+        for artifact in ("tool", "testing"):
+            for name, content in (
+                ("lib/net11.0/ServiceBusLite.dll", b"legacy"),
+                ("tools/net11.0/any/Amqp.Net.dll", b"legacy"),
+                ("lib/net11.0/ServiceBusLite.Explorer.dll", b"explorer"),
+                ("tools/net11.0/any/wwwroot/_content/ServiceBusLite.Explorer/json-editor.js", b"{}"),
+            ):
+                with self.subTest(artifact=artifact, name=name):
+                    files = self.base_files(artifact)
+                    files[name] = content
+                    diagnostics = self.inspect(self.write_package(artifact=artifact, files=files), artifact)
+                    self.assertTrue(
+                        rehearsal.has_diagnostic(diagnostics, "legacy-package-payload")
+                        or rehearsal.has_diagnostic(diagnostics, "unexpected-package-payload"),
+                        diagnostics,
+                    )
 
     def test_legacy_license_url_does_not_authorise_different_text(self):
         name = "System.Security.Cryptography.ProtectedData/4.5.0"
@@ -508,6 +547,14 @@ class ImageVerificationTests(unittest.TestCase):
             for entry in entries:
                 name, content = entry[0], entry[1]
                 info = tarfile.TarInfo(name)
+                if name.rstrip("/") == "data":
+                    info.mode = 0o755
+                    info.uid = 1654
+                    info.gid = 1654
+                elif name.endswith("ServiceBusLite.Native") or name.endswith("libe_sqlite3.so"):
+                    info.mode = 0o755
+                else:
+                    info.mode = 0o644
                 if len(entry) == 2:
                     data = content.encode("utf-8") if isinstance(content, str) else content
                     info.size = len(data)
@@ -535,6 +582,10 @@ class ImageVerificationTests(unittest.TestCase):
         layers: list[bytes],
         *,
         labels: dict[str, str] | None = None,
+        entrypoint: list[str] | None = None,
+        user: str = "1654",
+        working_dir: str = "/app",
+        exposed_ports: dict[str, object] | None = None,
         filename: str = "servicebus-lite-0.1.0-preview.1.oci.tar",
     ) -> Path:
         if labels is None:
@@ -543,15 +594,20 @@ class ImageVerificationTests(unittest.TestCase):
                 "org.opencontainers.image.source": rehearsal.REPO_URL,
                 rehearsal.OCI_LICENSE_LABEL: "Apache-2.0",
             }
+        if entrypoint is None:
+            entrypoint = ["/app/ServiceBusLite.Native"]
+        if exposed_ports is None:
+            exposed_ports = {"5672/tcp": {}, "5300/tcp": {}}
         layer_names = [f"layer-{index}.tar" for index in range(len(layers))]
         config = {
             "architecture": "amd64",
             "os": "linux",
             "config": {
                 "Labels": labels,
-                "User": "1654",
-                "Entrypoint": ["dotnet", "ServiceBusLite.dll"],
-                "ExposedPorts": {"5672/tcp": {}, "5300/tcp": {}},
+                "User": user,
+                "WorkingDir": working_dir,
+                "Entrypoint": entrypoint,
+                "ExposedPorts": exposed_ports,
             },
             "rootfs": {"type": "layers", "diff_ids": [f"sha256:{'0' * 64}" for _ in layers]},
         }
@@ -572,7 +628,8 @@ class ImageVerificationTests(unittest.TestCase):
         files: dict[str, bytes | str | None] = {
             "app/LICENSE": self.license_bytes,
             "app/THIRD-PARTY-NOTICES.md": self.notices_bytes,
-            "app/ServiceBusLite.dll": b"app",
+            "app/ServiceBusLite.Native": b"native",
+            "app/libe_sqlite3.so": b"sqlite",
         }
         files.update(overrides)
         entries = []
@@ -580,6 +637,7 @@ class ImageVerificationTests(unittest.TestCase):
             if content is None:
                 continue
             entries.append((name, content))
+        entries.append(("data", "dir", ""))
         return self.make_layer(entries)
 
     def base_layer(self) -> bytes:
@@ -587,7 +645,7 @@ class ImageVerificationTests(unittest.TestCase):
             [
                 ("usr/share/doc/dotnet/LICENSE", self.license_bytes),
                 ("LICENSE", self.license_bytes),
-                ("app/base.txt", b"base"),
+                ("usr/share/doc/dotnet/NOTICE", self.notices_bytes),
             ]
         )
 
@@ -689,6 +747,8 @@ class ImageVerificationTests(unittest.TestCase):
             [
                 ("app/LICENSE", self.license_bytes),
                 ("app/THIRD-PARTY-NOTICES.md", self.notices_bytes),
+                ("app/ServiceBusLite.Native", b"native"),
+                ("app/libe_sqlite3.so", b"sqlite"),
                 ("app/.wh..wh..opq", b""),
             ]
         )
@@ -731,6 +791,164 @@ class ImageVerificationTests(unittest.TestCase):
         inventory, diagnostics = self.inspect(path)
         self.assertEqual(inventory["image"]["appNoticePaths"], ["app/LICENSE"])
         self.assertTrue(rehearsal.has_diagnostic(diagnostics, "missing-notice"), diagnostics)
+
+    def test_managed_or_legacy_image_layout_is_rejected(self) -> None:
+        for name, path in {
+            "dotnet entrypoint": self.write_image(
+                [self.base_layer(), self.app_layer()],
+                entrypoint=["dotnet", "ServiceBusLite.dll"],
+                filename="managed.oci.tar",
+            ),
+            "managed entrypoint with nested path": self.write_image(
+                [self.base_layer(), self.app_layer()],
+                entrypoint=["/app/ServiceBusLite.Native", "extra"],
+                filename="nested-entrypoint.oci.tar",
+            ),
+            "managed app payload": self.write_image(
+                [self.base_layer(), self.app_layer(**{"app/ServiceBusLite.dll": b"legacy"})],
+                filename="managed-app.oci.tar",
+            ),
+        }.items():
+            with self.subTest(case=name):
+                _inventory, diagnostics = self.inspect(path)
+                self.assertTrue(
+                    rehearsal.has_diagnostic(diagnostics, "image-layout")
+                    or rehearsal.has_diagnostic(diagnostics, "forbidden-image-payload"),
+                    diagnostics,
+                )
+
+    def test_native_image_rejects_extra_or_missing_app_and_data_entries(self) -> None:
+        for name, path in {
+            "extra app file": self.write_image(
+                [self.base_layer(), self.app_layer(**{"app/extra.json": b"{}"})],
+                filename="extra-app.oci.tar",
+            ),
+            "missing native executable": self.write_image(
+                [self.base_layer(), self.app_layer(**{"app/ServiceBusLite.Native": None})],
+                filename="missing-native.oci.tar",
+            ),
+            "missing sqlite": self.write_image(
+                [self.base_layer(), self.app_layer(**{"app/libe_sqlite3.so": None})],
+                filename="missing-sqlite.oci.tar",
+            ),
+        }.items():
+            with self.subTest(case=name):
+                _inventory, diagnostics = self.inspect(path)
+                self.assertTrue(rehearsal.has_diagnostic(diagnostics, "image-layout"), diagnostics)
+
+    def test_native_image_rejects_shell_dotnet_and_managed_runtime_payloads(self) -> None:
+        for name, entry in {
+            "sh": ("bin/sh", b"#!/bin/sh\n"),
+            "dotnet binary": ("usr/bin/dotnet", b"binary"),
+            "dotnet shared runtime": ("usr/share/dotnet/shared/Microsoft.NETCore.App/11.0.1/System.Runtime.dll", b"dll"),
+            "managed assembly": ("usr/lib/app/ServiceBusLite.Native.dll", b"dll"),
+            "runtime config": ("usr/lib/app/ServiceBusLite.runtimeconfig.json", b"{}"),
+            "debug symbols": ("app/ServiceBusLite.Native.dbg", b"dbg"),
+        }.items():
+            with self.subTest(case=name):
+                path = self.write_image([self.base_layer(), self.app_layer(), self.make_layer([entry])])
+                _inventory, diagnostics = self.inspect(path)
+                self.assertTrue(rehearsal.has_diagnostic(diagnostics, "forbidden-image-payload"), diagnostics)
+
+    def test_native_image_requires_uid_ports_workdir_and_data_directory(self) -> None:
+        cases = {
+            "root user": self.write_image(
+                [self.base_layer(), self.app_layer()], user="0", filename="root.oci.tar"),
+            "wrong working directory": self.write_image(
+                [self.base_layer(), self.app_layer()], working_dir="/", filename="workdir.oci.tar"),
+            "missing port": self.write_image(
+                [self.base_layer(), self.app_layer()], exposed_ports={"5672/tcp": {}}, filename="port.oci.tar"),
+            "data is not a directory": self.write_image(
+                [self.base_layer(), self.make_layer([
+                    ("app/LICENSE", self.license_bytes),
+                    ("app/THIRD-PARTY-NOTICES.md", self.notices_bytes),
+                    ("app/ServiceBusLite.Native", b"native"),
+                    ("app/libe_sqlite3.so", b"sqlite"),
+                    ("data", b"not a directory"),
+                ])], filename="baddata.oci.tar"),
+        }
+        for name, path in cases.items():
+            with self.subTest(case=name):
+                _inventory, diagnostics = self.inspect(path)
+                self.assertTrue(rehearsal.has_diagnostic(diagnostics, "image-layout"), diagnostics)
+
+
+class ExplorerHostPublishTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._temp = tempfile.TemporaryDirectory()
+        self.root = Path(self._temp.name)
+        self.repo = self.root / "repo"
+        self.bundle = self.repo / "src" / "ServiceBusLite.Explorer" / "wwwroot" / "json-editor.js"
+        self.bundle.parent.mkdir(parents=True)
+        self.bundle.write_bytes(b"/* offline editor bundle */\n")
+
+    def tearDown(self) -> None:
+        self._temp.cleanup()
+
+    def write_publish(self, extra: dict[str, bytes] | None = None, remove: str | None = None) -> Path:
+        publish = self.root / "publish"
+        if publish.exists():
+            shutil.rmtree(publish)
+        files = {
+            "ServiceBusLite.Explorer.Host.dll": b"host",
+            "ServiceBusLite.Explorer.Host.runtimeconfig.json": b"{}",
+            "ServiceBusLite.Explorer.Host.deps.json": b"{}",
+            "ServiceBusLite.Explorer.dll": b"explorer",
+            "ServiceBusLite.Management.dll": b"management",
+            "wwwroot/_framework/blazor.web.js": b"blazor-web",
+            "wwwroot/_framework/blazor.server.js": b"blazor-server",
+            "wwwroot/_content/ServiceBusLite.Explorer/json-editor.js": self.bundle.read_bytes(),
+        }
+        files.update(extra or {})
+        if remove is not None:
+            del files[remove]
+        for name, content in files.items():
+            path = publish / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(content)
+        return publish
+
+    def inspect(self, publish: Path) -> tuple[dict, list[str]]:
+        return rehearsal.inspect_explorer_host_publish(publish, self.repo)
+
+    def test_valid_explorer_host_publish_is_accepted(self) -> None:
+        inventory, diagnostics = self.inspect(self.write_publish())
+        self.assertEqual(diagnostics, [])
+        self.assertTrue(inventory["entries"])
+
+    def test_explorer_host_requires_offline_assets_and_rejects_broker_payload(self) -> None:
+        for missing in (
+            "wwwroot/_framework/blazor.web.js",
+            "wwwroot/_content/ServiceBusLite.Explorer/json-editor.js",
+            "ServiceBusLite.Explorer.Host.dll",
+        ):
+            with self.subTest(missing=missing):
+                _inv, diagnostics = self.inspect(self.write_publish(remove=missing))
+                self.assertTrue(
+                    rehearsal.has_diagnostic(diagnostics, "explorer-host-incomplete"), diagnostics
+                )
+        for name, content in (
+            ("ServiceBusLite.Native.dll", b"native"),
+            ("ServiceBusLite.Broker.dll", b"broker"),
+            ("Microsoft.Azure.Amqp.dll", b"amqp"),
+            ("Amqp.Net.dll", b"legacy"),
+            ("ServiceBusLite.Explorer.Host.pdb", b"pdb"),
+            ("secrets.json", b"{}"),
+        ):
+            with self.subTest(name=name):
+                _inv, diagnostics = self.inspect(self.write_publish(extra={name: content}))
+                self.assertTrue(
+                    rehearsal.has_diagnostic(diagnostics, "explorer-host-boundary")
+                    or rehearsal.has_diagnostic(diagnostics, "explorer-host-invalid"),
+                    diagnostics,
+                )
+
+    def test_explorer_host_bundle_must_match_source(self) -> None:
+        publish = self.write_publish()
+        published = publish / "wwwroot/_content/ServiceBusLite.Explorer/json-editor.js"
+        published.write_bytes(b"changed")
+        _inv, diagnostics = self.inspect(publish)
+        self.assertTrue(rehearsal.has_diagnostic(diagnostics, "explorer-host-invalid"), diagnostics)
 
 
 if __name__ == "__main__":

@@ -24,25 +24,47 @@ class MultiarchTests(unittest.TestCase):
 
     def test_architecture_independent_app_files(self):
         amd = {
-            "app/ServiceBusLite.dll": "amd-assembly",
-            "app/RuntimeDependency.dll": "amd-amqp",
+            "app/ServiceBusLite.Native": "amd-executable",
             "app/libe_sqlite3.so": "amd-sqlite",
-            "app/ServiceBusLite.deps.json": "amd-deps",
-            "app/ServiceBusLite.staticwebassets.endpoints.json": "amd-assets",
-            "app/wwwroot/app.js": "asset",
-            "app/nested/helper.dll": "nested-asset",
+            "app/LICENSE": "license",
+            "app/THIRD-PARTY-NOTICES.md": "notices",
         }
         arm = dict(amd)
         arm.update({
-            "app/ServiceBusLite.dll": "arm-assembly",
-            "app/RuntimeDependency.dll": "arm-amqp",
+            "app/ServiceBusLite.Native": "arm-executable",
             "app/libe_sqlite3.so": "arm-sqlite",
-            "app/ServiceBusLite.deps.json": "arm-deps",
-            "app/ServiceBusLite.staticwebassets.endpoints.json": "arm-assets",
         })
         self.assertEqual(
             multiarch.architecture_independent_app_files(amd),
             multiarch.architecture_independent_app_files(arm))
         self.assertEqual(
-            {"app/wwwroot/app.js": "asset", "app/nested/helper.dll": "nested-asset"},
+            {"app/LICENSE": "license", "app/THIRD-PARTY-NOTICES.md": "notices"},
             multiarch.architecture_independent_app_files(amd))
+
+    def test_elf_payload_matches_platform_architecture(self):
+        def image(arch):
+            executable_machine = {"amd64": 62, "arm64": 183}[arch]
+            return {
+                "appEntries": {
+                    "app/ServiceBusLite.Native": {
+                        "type": "file",
+                        "elf": {"class": 2, "endian": 1, "type": 3, "machine": executable_machine},
+                    },
+                    "app/libe_sqlite3.so": {
+                        "type": "file",
+                        "elf": {"class": 2, "endian": 1, "type": 3, "machine": executable_machine},
+                    },
+                }
+            }
+
+        for arch in ("amd64", "arm64"):
+            with self.subTest(arch=arch):
+                self.assertEqual(multiarch.elf_payload_diagnostics(image(arch), arch), [])
+        self.assertTrue(multiarch.elf_payload_diagnostics(image("amd64"), "arm64"))
+        self.assertTrue(multiarch.elf_payload_diagnostics(image("arm64"), "amd64"))
+        broken = image("amd64")
+        broken["appEntries"]["app/ServiceBusLite.Native"]["elf"]["type"] = 1
+        self.assertTrue(multiarch.elf_payload_diagnostics(broken, "amd64"))
+        missing = image("amd64")
+        del missing["appEntries"]["app/libe_sqlite3.so"]
+        self.assertTrue(multiarch.elf_payload_diagnostics(missing, "amd64"))

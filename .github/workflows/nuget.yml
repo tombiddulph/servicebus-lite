@@ -83,9 +83,11 @@ jobs:
           dotnet-version: 11.0.101
       - name: Restore release dependencies and warm the Docker cache
         run: |
-          dotnet restore src/ServiceBusLite
-          dotnet restore src/ServiceBusLite.Aspire.Hosting
-          dotnet restore src/ServiceBusLite.Testing
+          dotnet restore src/ServiceBusLite.Tool/ServiceBusLite.Tool.csproj
+          dotnet restore src/ServiceBusLite.Aspire.Hosting/ServiceBusLite.Aspire.Hosting.csproj
+          dotnet restore src/ServiceBusLite.Testing/ServiceBusLite.Testing.csproj
+          dotnet restore src/ServiceBusLite.Native/ServiceBusLite.Native.csproj
+          dotnet restore src/ServiceBusLite.Explorer.Host/ServiceBusLite.Explorer.Host.csproj
           docker build --quiet .
       - name: Verify packages, image, notices and negative cases
         run: |
