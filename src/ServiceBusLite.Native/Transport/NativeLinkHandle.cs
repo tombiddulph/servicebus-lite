@@ -58,6 +58,10 @@ internal sealed class NativeLinkHandle
     public uint LinkCredit => _link.LinkCredit;
     public uint Available => _link.Available;
     public CancellationToken Closed => _closed;
+    public SettleMode SettleType => _link.Settings.SettleType;
+    public bool CanDeliver => IsOpen &&
+        (Entity is not { } entity ||
+            (_registry.IsCurrent(entity) && entity.CanReceive && !entity.RequiresSession));
 
     public int UnsettledCount
     {
@@ -95,7 +99,9 @@ internal sealed class NativeLinkHandle
         }
 
         string tagKey = Convert.ToHexString(tagArray, tag.Offset, tag.Count);
-        bool track = sending.Settings.SettleType != SettleMode.SettleOnSend;
+        // Track settled-on-send messages too until the library reports send
+        // completion, so MaxOutboundInFlight bounds pending work for every mode.
+        const bool track = true;
         lock (_gate)
         {
             if (_closedFlag)
@@ -144,6 +150,18 @@ internal sealed class NativeLinkHandle
         }
 
         return sent;
+    }
+
+    public void SettleOutbound(Delivery delivery, DeliveryState state, bool settled = true)
+    {
+        ArgumentNullException.ThrowIfNull(delivery);
+        ArgumentNullException.ThrowIfNull(state);
+        if (_link is not SendingAmqpLink sending || _link.IsReceiver)
+        {
+            throw new InvalidOperationException("The local link is not a sender.");
+        }
+
+        sending.DisposeDelivery(delivery, settled, state);
     }
 
     public void AcceptMessage(AmqpMessage message, bool batchable = false)

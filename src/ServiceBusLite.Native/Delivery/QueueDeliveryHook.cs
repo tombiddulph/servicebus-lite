@@ -1,0 +1,726 @@
+using System.Collections.Concurrent;
+using Microsoft.Azure.Amqp;
+using Microsoft.Azure.Amqp.Encoding;
+using Microsoft.Azure.Amqp.Framing;
+using Microsoft.Azure.Amqp.Transaction;
+using Microsoft.Data.Sqlite;
+using ServiceBusLite.Broker;
+using ServiceBusLite.Native.Codec;
+using ServiceBusLite.Native.Transport;
+using BrokerMessage = ServiceBusLite.Broker.Message;
+
+namespace ServiceBusLite.Native.QueueDelivery;
+
+/// <summary>
+/// Queue delivery implementation for the native AMQP listener. It decodes and
+/// atomically enqueues inbound sends and batches, and drives bounded,
+/// event-driven outbound delivery per receiver link using the broker's
+/// <see cref="MessageQueue"/> state and wait signal.
+/// </summary>
+internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
+{
+    private const string LockLostCondition = "com.microsoft:message-lock-lost";
+    private const string ServerBusyCondition = "com.microsoft:server-busy";
+    private const string ScheduledEnqueueTimeKey = "x-opt-scheduled-enqueue-time";
+    private const string DeadLetterReasonName = "DeadLetterReason";
+    private const string DeadLetterDescriptionName = "DeadLetterErrorDescription";
+
+    private readonly ConcurrentDictionary<long, DeliveryLink> _links = new();
+    private int _disposed;
+
+    internal int ActiveLinkCount => _links.Count;
+
+    internal int WaitingLinkCount
+    {
+        get
+        {
+            int count = 0;
+            foreach (DeliveryLink state in _links.Values)
+            {
+                lock (state.WaitGate)
+                {
+                    if (state.WaitCts is not null)
+                    {
+                        count++;
+                    }
+                }
+            }
+
+            return count;
+        }
+    }
+
+    public override void OnLinkOpened(NativeLinkHandle link)
+    {
+        ArgumentNullException.ThrowIfNull(link);
+        if (link.IsLocalReceiver)
+        {
+            return;
+        }
+
+        DeliveryLink? state = GetOrCreateLink(link);
+        if (state is not null)
+        {
+            Pump(state, allowWait: true);
+        }
+    }
+
+    public override ValueTask<NativeInboundResult> OnInboundMessageAsync(
+        NativeLinkHandle link,
+        AmqpMessage message,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(link);
+        ArgumentNullException.ThrowIfNull(message);
+
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            return ValueTask.FromResult(NativeInboundResult.Reject(
+                new AmqpException(AmqpErrorCode.ConnectionForced, "The delivery hook is shutting down.")));
+        }
+
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return ValueTask.FromResult(NativeInboundResult.Release());
+        }
+
+        NativeInboundResult result;
+        try
+        {
+            result = EnqueueInbound(link, message);
+        }
+        catch (SqliteException exception)
+        {
+            result = NativeInboundResult.Reject(new AmqpException(StorageError(exception)));
+        }
+        catch (AmqpException exception)
+        {
+            result = NativeInboundResult.Reject(exception);
+        }
+        catch (ObjectDisposedException)
+        {
+            result = NativeInboundResult.Reject(new AmqpException(
+                new Error { Condition = AmqpErrorCode.NotFound }));
+        }
+        catch (InvalidDataException)
+        {
+            result = NativeInboundResult.Reject(new AmqpException(
+                AmqpErrorCode.DecodeError, "Malformed message or batch."));
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or ArgumentException)
+        {
+            result = NativeInboundResult.Reject(new AmqpException(new Error
+            {
+                Condition = AmqpErrorCode.InvalidField,
+                Description = "The message cannot be forwarded to its target.",
+            }));
+        }
+
+        return ValueTask.FromResult(result);
+    }
+
+    public override void OnOutboundCredit(NativeLinkHandle link, bool drain)
+    {
+        ArgumentNullException.ThrowIfNull(link);
+        if (Volatile.Read(ref _disposed) != 0 || link.IsLocalReceiver)
+        {
+            return;
+        }
+
+        DeliveryLink? state = GetOrCreateLink(link);
+        if (state is null)
+        {
+            return;
+        }
+
+        if (drain)
+        {
+            CancelWait(state);
+        }
+
+        Pump(state, allowWait: !drain);
+
+        if (drain)
+        {
+            // The library clears remaining credit and sends the drain flow as soon
+            // as this callback returns. Never leave an asynchronous waiter behind.
+            CancelWait(state);
+        }
+    }
+
+    public override void OnOutboundDisposition(NativeLinkHandle link, Delivery delivery)
+    {
+        ArgumentNullException.ThrowIfNull(link);
+        ArgumentNullException.ThrowIfNull(delivery);
+        if (!_links.TryGetValue(link.Id, out DeliveryLink? state))
+        {
+            return;
+        }
+
+        DeliveryState requested = delivery.State ?? AmqpConstants.ReleasedOutcome;
+        Error? error = null;
+        lock (state.Gate)
+        {
+            string key = TagKey(delivery.DeliveryTag);
+            if (!state.Outstanding.TryGetValue(key, out Outstanding? outstanding))
+            {
+                if (delivery.Settled)
+                {
+                    // Settle-on-send links report local send completion through the
+                    // same disposition callback; there is no peer disposition to ack.
+                    return;
+                }
+
+                error = new Error { Condition = LockLostCondition };
+            }
+            else
+            {
+                bool retain = false;
+                if (requested is TransactionalState)
+                {
+                    error = new Error
+                    {
+                        Condition = AmqpErrorCode.NotAllowed,
+                        Description = "Transactions are not enabled.",
+                    };
+                    retain = true;
+                }
+                else
+                {
+                    try
+                    {
+                        SettlementResult result = requested switch
+                        {
+                            Accepted => outstanding.Queue.Complete(outstanding.LockToken),
+                            Rejected rejected => outstanding.Queue.DeadLetter(
+                                outstanding.LockToken,
+                                DeadLetterInfo(rejected, DeadLetterReasonName) ?? "DeadLettered",
+                                DeadLetterInfo(rejected, DeadLetterDescriptionName)),
+                            Modified { UndeliverableHere: true } => outstanding.Queue.Defer(outstanding.LockToken),
+                            _ => outstanding.Queue.Abandon(outstanding.LockToken),
+                        };
+                        error = result switch
+                        {
+                            SettlementResult.Success => null,
+                            SettlementResult.InvalidState => new Error
+                            {
+                                Condition = AmqpErrorCode.NotAllowed,
+                                Description = "The message cannot be settled in its current state.",
+                            },
+                            _ => new Error { Condition = LockLostCondition },
+                        };
+                        retain = result == SettlementResult.InvalidState;
+                    }
+                    catch (SqliteException exception)
+                    {
+                        error = StorageError(exception);
+                        retain = true;
+                    }
+                    catch (ObjectDisposedException)
+                    {
+                        error = new Error { Condition = LockLostCondition };
+                    }
+                    catch (ArgumentException)
+                    {
+                        error = new Error
+                        {
+                            Condition = AmqpErrorCode.InvalidField,
+                            Description = "The disposition is invalid.",
+                        };
+                        retain = true;
+                    }
+                }
+
+                if (retain)
+                {
+                    state.Outstanding[key] = outstanding;
+                }
+                else
+                {
+                    state.Outstanding.Remove(key);
+                }
+            }
+
+            DeliveryState acknowledgement = SettlementAcknowledgement(requested, error);
+            try
+            {
+                link.SettleOutbound(delivery, acknowledgement, settled: error is null);
+            }
+            catch (Exception exception) when (exception is AmqpException or InvalidOperationException or ObjectDisposedException)
+            {
+                // The peer detached or the connection closed while acknowledging.
+            }
+        }
+    }
+
+    public override void OnLinkClosed(NativeLinkHandle link, Exception? error)
+    {
+        ArgumentNullException.ThrowIfNull(link);
+        if (_links.TryRemove(link.Id, out DeliveryLink? state))
+        {
+            CloseState(state);
+        }
+    }
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
+            return;
+        }
+
+        foreach (long id in _links.Keys.ToArray())
+        {
+            if (_links.TryRemove(id, out DeliveryLink? state))
+            {
+                CloseState(state);
+            }
+        }
+    }
+
+    private static NativeInboundResult EnqueueInbound(NativeLinkHandle link, AmqpMessage message)
+    {
+        if (link.Entity is not { } entity || entity.IsDeadLetter)
+        {
+            return NativeInboundResult.Reject(new AmqpException(new Error
+            {
+                Condition = AmqpErrorCode.NotFound,
+                Description = "The messaging entity could not be found.",
+            }));
+        }
+
+        MessageQueue queue = entity.Queue;
+        byte[] encoded = ReadEncodedMessage(message);
+        uint format = message.MessageFormat ?? AmqpMessageCodec.MessageFormat;
+        IReadOnlyList<BrokerMessage> decoded = AmqpMessageCodec.Decode(encoded, format);
+        if (decoded.Count == 0)
+        {
+            throw new InvalidDataException("The AMQP batch must contain at least one message.");
+        }
+
+        var batch = new List<(MessageQueue Queue, BrokerMessage Message, DateTimeOffset? ScheduledFor)>(decoded.Count);
+        foreach (BrokerMessage item in decoded)
+        {
+            if (queue.RequiresSession && string.IsNullOrWhiteSpace(item.SessionId))
+            {
+                return NativeInboundResult.Reject(new AmqpException(new Error
+                {
+                    Condition = AmqpErrorCode.InvalidField,
+                    Description = "SessionId is required when sending to a session-enabled entity.",
+                }));
+            }
+
+            DateTimeOffset? scheduledFor = ScheduledEnqueueTime(item);
+            if (scheduledFor.HasValue && !string.IsNullOrEmpty(queue.Options.ForwardTo))
+            {
+                return NativeInboundResult.Reject(new AmqpException(new Error
+                {
+                    Condition = AmqpErrorCode.NotAllowed,
+                    Description = "Scheduling messages on a forwarding queue is not supported.",
+                }));
+            }
+
+            batch.Add((queue, item, scheduledFor));
+        }
+
+        MessageQueue.EnqueueBatch(batch);
+        return NativeInboundResult.Accept();
+    }
+
+    private DeliveryLink? GetOrCreateLink(NativeLinkHandle link)
+    {
+        if (link.Entity is not { } entity || entity.RequiresSession || link.Kind == NativeLinkKind.Session)
+        {
+            // Session-owned links acquire a session lease before delivery; that
+            // coordination belongs to the session attach hook.
+            return null;
+        }
+
+        if (_links.TryGetValue(link.Id, out DeliveryLink? existing))
+        {
+            return existing;
+        }
+
+        if (Volatile.Read(ref _disposed) != 0 || !link.CanDeliver)
+        {
+            return null;
+        }
+
+        var state = new DeliveryLink(
+            link,
+            entity.Queue,
+            link.SettleType == SettleMode.SettleOnSend ? ReceiveMode.ReceiveAndDelete : ReceiveMode.PeekLock);
+        if (!_links.TryAdd(link.Id, state))
+        {
+            return _links.TryGetValue(link.Id, out existing) ? existing : null;
+        }
+
+        if (Volatile.Read(ref _disposed) != 0 || link.IsClosed)
+        {
+            _links.TryRemove(link.Id, out _);
+            CloseState(state);
+            return null;
+        }
+
+        return state;
+    }
+
+    private void Pump(DeliveryLink state, bool allowWait)
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            return;
+        }
+
+        long version = 0;
+        bool needWait = false;
+        lock (state.Gate)
+        {
+            if (state.Closed || !state.Link.CanDeliver)
+            {
+                return;
+            }
+
+            NativeLinkHandle link = state.Link;
+            while (link.CanDeliver && link.LinkCredit > 0 && link.HasOutboundCapacity())
+            {
+                ReceivedMessage? received;
+                try
+                {
+                    using (MessageQueue.AcquireLock(state.Queue))
+                    {
+                        version = state.Queue.ChangeVersion;
+                        received = state.Queue.ReceiveForDelivery(state.Mode);
+                    }
+                }
+                catch (ObjectDisposedException)
+                {
+                    return;
+                }
+
+                if (received is null)
+                {
+                    needWait = allowWait && link.CanDeliver && link.LinkCredit > 0 && link.HasOutboundCapacity();
+                    break;
+                }
+
+                if (!SendDelivery(state, received))
+                {
+                    break;
+                }
+            }
+        }
+
+        if (needWait)
+        {
+            EnsureWait(state, version);
+        }
+    }
+
+    private static bool SendDelivery(DeliveryLink state, ReceivedMessage received)
+    {
+        AmqpMessage delivery;
+        try
+        {
+            delivery = AmqpMessageCodec.CreateDelivery(received);
+        }
+        catch (Exception exception) when (exception is not (OutOfMemoryException or OperationCanceledException))
+        {
+            ReleaseUndelivered(state, received, delivery: null);
+            return false;
+        }
+
+        string? lockToken = received.LockToken;
+        string tagKey = TagKey(delivery.DeliveryTag);
+        if (lockToken is not null)
+        {
+            state.Outstanding.Add(tagKey, new Outstanding(state.Queue, lockToken));
+        }
+
+        bool sent;
+        try
+        {
+            sent = state.Link.TrySendDelivery(delivery);
+        }
+        catch (Exception exception) when (exception is not (OutOfMemoryException or OperationCanceledException))
+        {
+            sent = false;
+        }
+
+        if (sent)
+        {
+            return true;
+        }
+
+        if (lockToken is not null)
+        {
+            state.Outstanding.Remove(tagKey);
+        }
+
+        ReleaseUndelivered(state, received, delivery);
+        return false;
+    }
+
+    private static void ReleaseUndelivered(DeliveryLink state, ReceivedMessage received, AmqpMessage? delivery)
+    {
+        delivery?.Dispose();
+        try
+        {
+            if (received.LockToken is { } lockToken)
+            {
+                state.Queue.Abandon(lockToken);
+            }
+            else
+            {
+                // Receive-and-delete already removed the entry; put it back if the
+                // link could not accept the delivery (for example just before close).
+                state.Queue.EnqueueOwned(received.Message);
+            }
+        }
+        catch (Exception exception) when (exception is ObjectDisposedException or InvalidOperationException or SqliteException)
+        {
+            // The entity or link is already shutting down.
+        }
+    }
+
+    private void EnsureWait(DeliveryLink state, long version)
+    {
+        lock (state.WaitGate)
+        {
+            if (state.Closed || Volatile.Read(ref _disposed) != 0 || state.WaitCts is not null)
+            {
+                return;
+            }
+
+            if (!state.Link.CanDeliver || state.Link.LinkCredit == 0)
+            {
+                return;
+            }
+
+            var cts = CancellationTokenSource.CreateLinkedTokenSource(state.Link.Closed);
+            state.WaitCts = cts;
+            _ = WaitAndPumpAsync(state, version, cts);
+        }
+    }
+
+    private async Task WaitAndPumpAsync(DeliveryLink state, long version, CancellationTokenSource cts)
+    {
+        try
+        {
+            await state.Queue.WaitForChangeAsync(version, timeout: null, cts.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+        catch (ObjectDisposedException)
+        {
+            return;
+        }
+        finally
+        {
+            lock (state.WaitGate)
+            {
+                if (ReferenceEquals(state.WaitCts, cts))
+                {
+                    state.WaitCts = null;
+                }
+            }
+
+            cts.Dispose();
+        }
+
+        // WaitForChangeAsync observed a new queue version or deadline. Re-enter the
+        // synchronous credit-bounded pump and arm another wait only if still needed.
+        try
+        {
+            Pump(state, allowWait: true);
+        }
+        catch (ObjectDisposedException)
+        {
+            // The queue was disposed while the waiter was being scheduled.
+        }
+    }
+
+    private static void CancelWait(DeliveryLink state)
+    {
+        CancellationTokenSource? cts;
+        lock (state.WaitGate)
+        {
+            cts = state.WaitCts;
+            state.WaitCts = null;
+        }
+
+        if (cts is null)
+        {
+            return;
+        }
+
+        try
+        {
+            cts.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+            // The waiter completed and disposed its token source concurrently.
+        }
+    }
+
+    private static void CloseState(DeliveryLink state)
+    {
+        lock (state.Gate)
+        {
+            if (state.Closed)
+            {
+                return;
+            }
+
+            state.Closed = true;
+            CancelWait(state);
+            foreach (Outstanding outstanding in state.Outstanding.Values)
+            {
+                try
+                {
+                    outstanding.Queue.Abandon(outstanding.LockToken);
+                }
+                catch (Exception exception) when (exception is ObjectDisposedException or InvalidOperationException or SqliteException)
+                {
+                    // Lock release is best effort when the entity or store is gone.
+                }
+            }
+
+            state.Outstanding.Clear();
+        }
+    }
+
+    private static byte[] ReadEncodedMessage(AmqpMessage message)
+    {
+        try
+        {
+            var stream = message.ToStream();
+            long position = stream.Position;
+            try
+            {
+                stream.Position = 0;
+                using var copy = new MemoryStream();
+                stream.CopyTo(copy);
+                if (copy.Length > AmqpMessageCodec.MaxMessageSize)
+                {
+                    throw new AmqpException(AmqpErrorCode.MessageSizeExceeded, "Encoded message exceeds 256 KiB.");
+                }
+
+                return copy.ToArray();
+            }
+            finally
+            {
+                stream.Position = position;
+            }
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or NotSupportedException or IOException)
+        {
+            try
+            {
+                return AmqpMessageCodec.Encode(message);
+            }
+            catch (InvalidDataException)
+            {
+                throw new AmqpException(AmqpErrorCode.MessageSizeExceeded, "Encoded message exceeds 256 KiB.");
+            }
+        }
+    }
+
+    private static DateTimeOffset? ScheduledEnqueueTime(BrokerMessage message)
+    {
+        AmqpEnvelope envelope = AmqpMessageCodec.DecodeEnvelope(message.PayloadMemory);
+        if (envelope.MessageAnnotations is not { } annotations ||
+            !annotations.TryGetValue(ScheduledEnqueueTimeKey, out object? value) ||
+            value is null)
+        {
+            return null;
+        }
+
+        return value switch
+        {
+            DateTime dateTime => new DateTimeOffset(dateTime),
+            DateTimeOffset dateTimeOffset => dateTimeOffset,
+            _ => throw new InvalidDataException("Invalid scheduled enqueue time."),
+        };
+    }
+
+    private static string? DeadLetterInfo(Rejected rejected, string name)
+    {
+        if (rejected.Error?.Info is not { } info)
+        {
+            return null;
+        }
+
+        foreach (KeyValuePair<MapKey, object> entry in info)
+        {
+            string? key = entry.Key.Key switch
+            {
+                AmqpSymbol symbol => symbol.Value,
+                string text => text,
+                _ => null,
+            };
+            if (string.Equals(key, name, StringComparison.Ordinal) &&
+                entry.Value is string value &&
+                !string.IsNullOrEmpty(value))
+            {
+                return value;
+            }
+        }
+
+        return null;
+    }
+
+    private static DeliveryState SettlementAcknowledgement(DeliveryState requested, Error? error)
+    {
+        if (error is not null)
+        {
+            return new Rejected { Error = error };
+        }
+
+        // Acknowledge the outcome type while keeping rejection metadata off the
+        // acknowledgement. .NET treats a Rejected acknowledgement with error
+        // details as a failed DeadLetterMessageAsync even after the broker moved
+        // the message; Java and Go still expect the matching outcome type.
+        return requested switch
+        {
+            Accepted => new Accepted(),
+            Rejected => new Rejected(),
+            Modified modified => new Modified { UndeliverableHere = modified.UndeliverableHere },
+            _ => new Released(),
+        };
+    }
+
+    private static Error StorageError(SqliteException exception) =>
+        exception.SqliteErrorCode is 5 or 6
+            ? new Error { Condition = ServerBusyCondition, Description = "Message storage is busy." }
+            : new Error { Condition = AmqpErrorCode.InternalError, Description = "Message storage failed." };
+
+    private static string TagKey(ArraySegment<byte> tag) =>
+        tag.Array is null || tag.Count == 0
+            ? string.Empty
+            : Convert.ToHexString(tag.Array, tag.Offset, tag.Count);
+
+    private sealed class DeliveryLink
+    {
+        public DeliveryLink(NativeLinkHandle link, MessageQueue queue, ReceiveMode mode)
+        {
+            Link = link;
+            Queue = queue;
+            Mode = mode;
+        }
+
+        public NativeLinkHandle Link { get; }
+        public MessageQueue Queue { get; }
+        public ReceiveMode Mode { get; }
+        public Lock Gate { get; } = new();
+        public Lock WaitGate { get; } = new();
+        public Dictionary<string, Outstanding> Outstanding { get; } = [with(StringComparer.Ordinal)];
+        public CancellationTokenSource? WaitCts { get; set; }
+        public bool Closed { get; set; }
+    }
+
+    private sealed record Outstanding(MessageQueue Queue, string LockToken);
+}
