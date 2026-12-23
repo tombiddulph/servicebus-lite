@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Security.Authentication;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading.Channels;
@@ -17,7 +18,7 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
     private readonly NativeEntityRegistry _registry;
     private readonly NativeListenerHooks _hooks;
     private readonly TimeProvider _time;
-    private readonly AmqpConnectionListener _listener;
+    private readonly AmqpTransportListener _listener;
     private readonly AmqpSettings _amqpSettings;
     private readonly AmqpConnectionSettings _connectionSettings;
     private readonly CancellationTokenSource _shutdownCts = new();
@@ -46,14 +47,16 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
         _hooks = hooks;
         _time = options.TimeProvider;
 
+        bool tlsEnabled = options.TlsCertificate is not null;
         _amqpSettings = new AmqpSettings
         {
             RuntimeProvider = this,
             // SaslAnonymousHandler does not assign an authenticated IPrincipal, so the
-            // library's anonymous flag stays enabled for the loopback ANONYMOUS smoke.
-            // NativeSaslOnlyTransportProvider still refuses a direct AMQP header.
+            // library's anonymous flag stays enabled for SASL ANONYMOUS. TLS mode still
+            // requires TLS from the first byte, and NativeSaslOnlyTransportProvider
+            // refuses a direct AMQP header in both modes.
             AllowAnonymousConnection = true,
-            RequireSecureTransport = false,
+            RequireSecureTransport = tlsEnabled,
             DefaultLinkCredit = (uint)options.MaxReceiveCredit,
             MaxConcurrentConnections = options.MaxConcurrentConnections == 0
                 ? int.MaxValue
@@ -76,6 +79,31 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
         _amqpSettings.TransportProviders.Add(sasl);
         _amqpSettings.TransportProviders.Add(new NativeSaslOnlyTransportProvider());
 
+        var tcpSettings = new TcpTransportSettings
+        {
+            Host = "127.0.0.1",
+            Port = options.Port,
+        };
+        TransportListener transportListener;
+        if (options.TlsCertificate is { } certificate)
+        {
+            var tlsSettings = new TlsTransportSettings(tcpSettings, isInitiator: false)
+            {
+                Certificate = certificate,
+                Protocols = SslProtocols.Tls12 | SslProtocols.Tls13,
+            };
+            _amqpSettings.TransportProviders.Add(new TlsTransportProvider(tlsSettings));
+            transportListener = tlsSettings.CreateListener();
+        }
+        else
+        {
+            transportListener = tcpSettings.CreateListener();
+        }
+
+        var amqpProvider = new AmqpTransportProvider();
+        amqpProvider.Versions.Add(new AmqpVersion(1, 0, 0));
+        _amqpSettings.TransportProviders.Add(amqpProvider);
+
         _connectionSettings = new AmqpConnectionSettings
         {
             ContainerId = options.ContainerId,
@@ -88,10 +116,7 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
             _connectionSettings.IdleTimeOut = (uint)idle.TotalMilliseconds;
         }
 
-        _listener = new AmqpConnectionListener(
-            [$"amqp://127.0.0.1:{options.Port}"],
-            _amqpSettings,
-            _connectionSettings);
+        _listener = new AmqpTransportListener([transportListener], _amqpSettings);
         _registry.Changed += OnEntityChanged;
     }
 
@@ -113,6 +138,7 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
             try
             {
                 _listener.Open();
+                _listener.Listen(OnAcceptTransport);
             }
             catch
             {
@@ -238,6 +264,86 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
                         state.StartedUtc,
                         state.Handle.LinkCredit,
                         state.Handle.UnsettledCount))]);
+        }
+    }
+
+    private void OnAcceptTransport(TransportListener listener, TransportAsyncCallbackArgs args)
+    {
+        ArgumentNullException.ThrowIfNull(args);
+        TransportBase transport = args.Transport;
+        AmqpConnection? connection = null;
+        try
+        {
+            if (args.UserToken is not ProtocolHeader protocolHeader)
+            {
+                transport.SafeClose(new AmqpException(AmqpErrorCode.InvalidField, "The protocol header is missing."));
+                return;
+            }
+
+            AmqpConnectionSettings connectionSettings = _connectionSettings.Clone();
+            connection = ((IConnectionFactory)this).CreateConnection(
+                transport,
+                protocolHeader,
+                isInitiator: false,
+                _amqpSettings,
+                connectionSettings);
+            connection.BeginOpen(_options.OperationTimeout, OnConnectionOpenComplete, connection);
+        }
+        catch (Exception exception) when (exception is not (OutOfMemoryException or StackOverflowException))
+        {
+            if (connection is not null)
+            {
+                try
+                {
+                    connection.SafeClose(exception);
+                }
+                catch (Exception)
+                {
+                    // The connection failed before it could be opened.
+                }
+            }
+            else
+            {
+                try
+                {
+                    transport.SafeClose(exception);
+                }
+                catch (Exception)
+                {
+                    try
+                    {
+                        transport.Abort();
+                    }
+                    catch (Exception)
+                    {
+                        // The transport failed during the handshake.
+                    }
+                }
+            }
+        }
+    }
+
+    private static void OnConnectionOpenComplete(IAsyncResult result)
+    {
+        if (result.AsyncState is not AmqpConnection connection)
+        {
+            return;
+        }
+
+        try
+        {
+            connection.EndOpen(result);
+        }
+        catch (Exception exception) when (exception is not (OutOfMemoryException or StackOverflowException))
+        {
+            try
+            {
+                connection.SafeClose(exception);
+            }
+            catch (Exception)
+            {
+                // The connection failed during open.
+            }
         }
     }
 
