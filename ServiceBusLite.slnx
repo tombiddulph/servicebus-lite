@@ -6,6 +6,7 @@
     <Project Path="src/ServiceBusLite.Broker/ServiceBusLite.Broker.csproj" />
     <Project Path="src/ServiceBusLite.Explorer/ServiceBusLite.Explorer.csproj" />
     <Project Path="src/ServiceBusLite.Management/ServiceBusLite.Management.csproj" />
+    <Project Path="src/ServiceBusLite.Native/ServiceBusLite.Native.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/identity/IdentityProbe.csproj" />
