@@ -1,5 +1,5 @@
+using System.Collections.Frozen;
 using System.Globalization;
-using System.Text.RegularExpressions;
 
 namespace ServiceBusLite.Broker.Filters;
 
@@ -228,7 +228,8 @@ public sealed class SqlFilter
                 bool negated = false;
                 if (AtKeyword("NOT")) { Advance(); negated = true; }
                 ExpectKeyword("LIKE");
-                Regex pattern = BuildLikeRegex(Expect(TokKind.String, "a string pattern after LIKE").Text);
+                string pattern = Expect(TokKind.String, "a string pattern after LIKE").Text;
+                ValidateLikePattern(pattern);
                 return (sys, usr) => Like(left.Resolve(sys, usr), pattern, negated);
             }
 
@@ -252,6 +253,32 @@ public sealed class SqlFilter
                 }
 
                 Expect(TokKind.RParen, "')'");
+                if (list.All(item => item.Source is null))
+                {
+                    var values = new List<object>(list.Count);
+                    bool hasNull = false;
+                    bool hasNumeric = false;
+                    foreach (Operand item in list)
+                    {
+                        if (item.Literal is null)
+                        {
+                            hasNull = true;
+                            continue;
+                        }
+
+                        if (IsNumeric(item.Literal))
+                        {
+                            hasNumeric = true;
+                        }
+
+                        values.Add(item.Literal);
+                    }
+
+                    var literals = values.ToFrozenSet(SqlLiteralComparer.Instance);
+                    return (sys, usr) =>
+                        InLiterals(left.Resolve(sys, usr), literals, hasNull, hasNumeric, negated);
+                }
+
                 return (sys, usr) => In(left.Resolve(sys, usr), list, negated, sys, usr);
             }
 
@@ -396,7 +423,32 @@ public sealed class SqlFilter
         return negated ? !result : result;
     }
 
-    private static bool? Like(Resolved operand, Regex pattern, bool negated)
+    private static bool? InLiterals(
+        Resolved operand,
+        FrozenSet<object> literals,
+        bool hasNull,
+        bool hasNumeric,
+        bool negated)
+    {
+        if (!operand.Exists || operand.Value is null)
+        {
+            return null; // unknown
+        }
+
+        if (literals.Contains(operand.Value))
+        {
+            return !negated;
+        }
+
+        if (hasNull || hasNumeric && IsNonFinite(operand.Value))
+        {
+            return null;
+        }
+
+        return negated;
+    }
+
+    private static bool? Like(Resolved operand, string pattern, bool negated)
     {
         if (!operand.Exists || operand.Value is null)
         {
@@ -408,7 +460,7 @@ public sealed class SqlFilter
             return negated; // a non-string never matches LIKE
         }
 
-        bool match = pattern.IsMatch(s);
+        bool match = MatchLike(s, pattern);
         return negated ? !match : match;
     }
 
@@ -421,8 +473,21 @@ public sealed class SqlFilter
     private static bool IsNumeric(object value) =>
         value is byte or sbyte or short or ushort or int or uint or long or ulong or float or double or decimal;
 
+    private static bool IsNonFinite(object value) =>
+        value is double d && !double.IsFinite(d) || value is float f && !float.IsFinite(f);
+
     private static int? CompareNumbers(object a, object b)
     {
+        if (a is long leftLong && b is long rightLong)
+        {
+            return leftLong.CompareTo(rightLong);
+        }
+
+        if (a is double leftDouble && b is double rightDouble && double.IsFinite(leftDouble) && double.IsFinite(rightDouble))
+        {
+            return leftDouble.CompareTo(rightDouble);
+        }
+
         try
         {
             return Convert.ToDecimal(a, CultureInfo.InvariantCulture).CompareTo(Convert.ToDecimal(b, CultureInfo.InvariantCulture));
@@ -435,37 +500,118 @@ public sealed class SqlFilter
         }
     }
 
-    private static Regex BuildLikeRegex(string pattern)
+    private static void ValidateLikePattern(string pattern)
     {
-        var sb = new System.Text.StringBuilder(pattern.Length + 2);
         for (int i = 0; i < pattern.Length; i++)
         {
-            char c = pattern[i];
-            if (c == '\\')
+            if (pattern[i] == '\\')
             {
                 if (i + 1 == pattern.Length)
                 {
                     throw new SqlParseException("LIKE pattern ends with an escape character.");
                 }
 
-                sb.Append(Regex.Escape(pattern[++i].ToString()));
-            }
-            else if (c == '%')
-            {
-                sb.Append(".*");
-            }
-            else if (c == '_')
-            {
-                sb.Append('.');
-            }
-            else
-            {
-                sb.Append(Regex.Escape(c.ToString()));
+                i++;
             }
         }
+    }
 
-        return new Regex(
-            @"\A" + sb + @"\z",
-            RegexOptions.Singleline | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
+    private static bool MatchLike(ReadOnlySpan<char> input, ReadOnlySpan<char> pattern)
+    {
+        int inputIndex = 0;
+        int patternIndex = 0;
+        int starIndex = -1;
+        int starInputIndex = 0;
+        while (inputIndex < input.Length)
+        {
+            if (patternIndex < pattern.Length)
+            {
+                char token = pattern[patternIndex];
+                if (token == '%')
+                {
+                    starIndex = patternIndex++;
+                    starInputIndex = inputIndex;
+                    continue;
+                }
+
+                bool wildcard = token == '_';
+                if (token == '\\')
+                {
+                    patternIndex++;
+                    token = pattern[patternIndex];
+                    wildcard = false;
+                }
+
+                if (wildcard || token == input[inputIndex])
+                {
+                    patternIndex++;
+                    inputIndex++;
+                    continue;
+                }
+            }
+
+            if (starIndex >= 0)
+            {
+                patternIndex = starIndex + 1;
+                inputIndex = ++starInputIndex;
+                continue;
+            }
+
+            return false;
+        }
+
+        while (patternIndex < pattern.Length && pattern[patternIndex] == '%')
+        {
+            patternIndex++;
+        }
+
+        return patternIndex == pattern.Length;
+    }
+
+    private sealed class SqlLiteralComparer : IEqualityComparer<object>
+    {
+        public static readonly SqlLiteralComparer Instance = new();
+
+        public new bool Equals(object? x, object? y)
+        {
+            if (x is null || y is null)
+            {
+                return x is null && y is null;
+            }
+
+            if (x is string && y is string || x is bool && y is bool || IsNumeric(x) && IsNumeric(y))
+            {
+                return CompareValues("=", x, y) == true;
+            }
+
+            return false;
+        }
+
+        public int GetHashCode(object obj)
+        {
+            if (obj is string text)
+            {
+                return StringComparer.Ordinal.GetHashCode(text);
+            }
+
+            if (obj is bool boolean)
+            {
+                return boolean.GetHashCode();
+            }
+
+            if (IsNumeric(obj))
+            {
+                try
+                {
+                    return Convert.ToDecimal(obj, CultureInfo.InvariantCulture).GetHashCode();
+                }
+                catch (OverflowException)
+                {
+                    return Convert.ToDouble(obj, CultureInfo.InvariantCulture).GetHashCode();
+                }
+            }
+
+            return obj.GetHashCode();
+        }
     }
 }

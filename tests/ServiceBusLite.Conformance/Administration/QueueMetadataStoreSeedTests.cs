@@ -57,7 +57,9 @@ public sealed class QueueMetadataStoreSeedTests
     [InlineData("team/orders")]
     [InlineData(@"team\orders")]
     [InlineData("space name")]
+    [InlineData("non\u00a0breaking")]
     [InlineData("control\u0001name")]
+    [InlineData("control\u0085name")]
     public void Invalid_queue_name_rejects_the_whole_seed(string name)
     {
         using var store = new QueueMetadataStore();

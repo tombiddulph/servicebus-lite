@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Text;
 using System.Text.Json.Serialization;
 
@@ -36,6 +37,7 @@ public static class MessageSearchOperations
     public const int MaxDetails = 100;
     public const int MaxBodyBytes = 256 * 1024;
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
+    private static readonly SearchValues<char> InvalidControlCharacters = CreateInvalidControlCharacters();
 
     public static async Task<MessageSearchPage> SearchMessagesAsync(this IManagementReader reader,
         MessageSearchQuery query, long fromSequence, CancellationToken cancellationToken)
@@ -112,9 +114,24 @@ public static class MessageSearchOperations
         try
         {
             var text = StrictUtf8.GetString(detail.Body.Span);
-            return text.Any(c => char.IsControl(c) && c is not ('\r' or '\n' or '\t')) ? null : text;
+            return text.AsSpan().ContainsAny(InvalidControlCharacters) ? null : text;
         }
         catch (DecoderFallbackException) { return null; }
+    }
+
+    private static SearchValues<char> CreateInvalidControlCharacters()
+    {
+        var characters = new List<char>();
+        for (int value = char.MinValue; value <= char.MaxValue; value++)
+        {
+            char character = (char)value;
+            if (char.IsControl(character) && character is not ('\r' or '\n' or '\t'))
+            {
+                characters.Add(character);
+            }
+        }
+
+        return SearchValues.Create(characters.ToArray());
     }
 
     internal static async Task<MessageDetail?> ReadCurrentAsync(IManagementReader reader, MessageSummary row,

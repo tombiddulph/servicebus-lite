@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Globalization;
 using System.Text;
 
@@ -23,6 +24,11 @@ internal readonly struct Tok
 
 internal static class Lexer
 {
+    private static readonly SearchValues<char> IdentifierStart = SearchValues.Create(
+        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_");
+    private static readonly SearchValues<char> IdentifierPart = SearchValues.Create(
+        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_");
+
     public static List<Tok> Lex(string input)
     {
         var tokens = new List<Tok>();
@@ -41,14 +47,10 @@ internal static class Lexer
 
             int start = i;
 
-            if (IsIdentifierStart(c))
+            if (IdentifierStart.Contains(c))
             {
-                i++;
-                while (i < n && IsIdentifierPart(input[i]))
-                {
-                    i++;
-                }
-
+                int partLength = input.AsSpan(start).IndexOfAnyExcept(IdentifierPart);
+                i = partLength < 0 ? n : start + partLength;
                 tokens.Add(new Tok(TokKind.Identifier, input[start..i], null, start));
                 continue;
             }
@@ -204,10 +206,4 @@ internal static class Lexer
         tokens.Add(new Tok(TokKind.End, string.Empty, null, n));
         return tokens;
     }
-
-    private static bool IsIdentifierStart(char c) =>
-        c is >= 'a' and <= 'z' or >= 'A' and <= 'Z' or '_';
-
-    private static bool IsIdentifierPart(char c) =>
-        IsIdentifierStart(c) || c is >= '0' and <= '9';
 }
