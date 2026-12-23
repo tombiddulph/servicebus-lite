@@ -14,6 +14,8 @@ using EventId = Amqp.Handler.EventId;
 namespace ServiceBusLite;
 public sealed partial class AmqpHost : IDisposable
 {
+    private static readonly TimeSpan MaxTopicTimerDelay = TimeSpan.FromDays(20);
+    private static readonly TimeSpan FailedTopicPublishRetry = TimeSpan.FromMilliseconds(50);
     private readonly ContainerHost _host;
     private readonly int? _localAmqpPort;
     private readonly AmqpClientTracker _clients = new();
@@ -194,6 +196,11 @@ public sealed partial class AmqpHost : IDisposable
 
             throw;
         }
+
+        if (_started)
+        {
+            RescheduleTopicScheduler();
+        }
     }
 
     private void UpdateTopic(TopicMetadata topic, Action commit)
@@ -296,6 +303,11 @@ public sealed partial class AmqpHost : IDisposable
             {
                 DeleteSubscriptionQueue(queue.Name);
             }
+
+            if (_started)
+            {
+                RescheduleTopicScheduler();
+            }
         }
     }
 
@@ -327,6 +339,11 @@ public sealed partial class AmqpHost : IDisposable
             Forwarder = ForwardQueueMessage,
             DeadLetterForwarder = TryForwardDeadLetter
         };
+        if (topicName is not null)
+        {
+            queue.ScheduleChanged = RescheduleTopicScheduler;
+        }
+
         return queue;
     }
 
@@ -517,7 +534,8 @@ public sealed partial class AmqpHost : IDisposable
         DrainPendingForwarding();
         _host.Open();
         _started = true;
-        _topicScheduler = _timeProvider.CreateTimer(PublishScheduled, null, TimeSpan.Zero, TimeSpan.FromMilliseconds(50));
+        _topicScheduler = _timeProvider.CreateTimer(PublishScheduled, null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+        RescheduleTopicScheduler();
     }
 
     internal void AdvanceTime()
@@ -533,6 +551,53 @@ public sealed partial class AmqpHost : IDisposable
             {
                 queue.Queue.ProcessTimeChange();
             }
+
+            RescheduleTopicScheduler();
+        }
+    }
+
+    private void RescheduleTopicScheduler()
+    {
+        lock (_queueSync)
+        {
+            if (_topicScheduler is null || !_started || _disposed)
+            {
+                return;
+            }
+
+            var earliest = DateTimeOffset.MaxValue;
+            foreach (var topic in _topics.Values)
+            {
+                var (hasScheduled, nextDue) = topic.Scheduled.GetScheduledState();
+                if (hasScheduled && nextDue < earliest)
+                {
+                    earliest = nextDue;
+                }
+            }
+
+            var delay = Timeout.InfiniteTimeSpan;
+            if (earliest != DateTimeOffset.MaxValue)
+            {
+                var wait = earliest - _timeProvider.GetUtcNow();
+                if (wait < TimeSpan.Zero)
+                {
+                    wait = TimeSpan.Zero;
+                }
+                else if (wait > MaxTopicTimerDelay)
+                {
+                    wait = MaxTopicTimerDelay;
+                }
+
+                delay = wait;
+            }
+
+            try
+            {
+                _topicScheduler.Change(delay, Timeout.InfiniteTimeSpan);
+            }
+            catch (ObjectDisposedException)
+            {
+            }
         }
     }
 
@@ -540,9 +605,19 @@ public sealed partial class AmqpHost : IDisposable
     {
         if (!Monitor.TryEnter(_queueSync))
         {
+            // A one-shot timer fired while another broker operation held the lock: retry shortly.
+            try
+            {
+                _topicScheduler?.Change(FailedTopicPublishRetry, Timeout.InfiniteTimeSpan);
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+
             return;
         }
 
+        var retryFailedPublish = false;
         try
         {
             if (!_started)
@@ -559,6 +634,7 @@ public sealed partial class AmqpHost : IDisposable
                 catch (Exception ex) when (ex is Microsoft.Data.Sqlite.SqliteException or AmqpException or InvalidDataException or ArgumentException or InvalidOperationException)
                 {
                     // Leave the scheduled row in place for retry after a failed publish.
+                    retryFailedPublish = true;
                     using var operation = Telemetry.StartOperation("publish", targetKind: "topic", targetIdentity: topic.Configuration.Name);
                 }
             }
@@ -566,6 +642,27 @@ public sealed partial class AmqpHost : IDisposable
         finally
         {
             Monitor.Exit(_queueSync);
+        }
+
+        if (retryFailedPublish)
+        {
+            lock (_queueSync)
+            {
+                if (_topicScheduler is not null && _started && !_disposed)
+                {
+                    try
+                    {
+                        _topicScheduler.Change(FailedTopicPublishRetry, Timeout.InfiniteTimeSpan);
+                    }
+                    catch (ObjectDisposedException)
+                    {
+                    }
+                }
+            }
+        }
+        else
+        {
+            RescheduleTopicScheduler();
         }
     }
 
@@ -578,6 +675,7 @@ public sealed partial class AmqpHost : IDisposable
 
         _started = false;
         _topicScheduler?.Dispose();
+        _topicScheduler = null;
         if (_store is not null)
         {
             _store.Added -= AddQueue;
@@ -753,6 +851,8 @@ public sealed partial class AmqpHost : IDisposable
                         _paused.Add(link);
                     }
                 }
+
+                queue.NotifyWaiters();
             }
         }
 
@@ -788,6 +888,7 @@ public sealed partial class AmqpHost : IDisposable
             {
                 _paused.Remove((ListenerLink)link);
                 _receivers.Remove((ListenerLink)link);
+                queue.NotifyWaiters();
             }
         }
         internal bool DeleteEntity(Func<bool> commitDeletion) => queue.DeleteEntity(commitDeletion);
@@ -892,20 +993,34 @@ public sealed partial class AmqpHost : IDisposable
             var mode = link.SettleOnSend ? Broker.ReceiveMode.ReceiveAndDelete : Broker.ReceiveMode.PeekLock;
             try
             {
-                var received = TryReceive(link, mode);
-                if (received is null && !link.IsDraining)
+                while (true)
                 {
-                    await Task.Delay(25).ConfigureAwait(false);
-                    if (!link.IsClosed)
+                    var version = queue.ChangeVersion;
+                    var received = TryReceive(link, mode);
+                    if (received is not null)
                     {
-                        received = TryReceive(link, mode);
+                        return Delivery(link, received, queue.Name);
                     }
+
+                    if (link.IsClosed || link.IsDraining || !CanWait(link))
+                    {
+                        return null!;
+                    }
+
+                    await queue.WaitForChangeAsync(version).ConfigureAwait(false);
                 }
-                return received is null ? null! : Delivery(link, received, queue.Name);
             }
             catch (ObjectDisposedException)
             {
                 return null!;
+            }
+        }
+
+        private bool CanWait(ListenerLink link)
+        {
+            lock (queue.SyncRoot)
+            {
+                return !Deleted && !_paused.Contains(link) && queue.CanReceive && !link.IsClosed;
             }
         }
 

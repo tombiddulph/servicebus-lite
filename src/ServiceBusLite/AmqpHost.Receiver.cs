@@ -106,6 +106,8 @@ public sealed partial class AmqpHost
                 {
                     while (items.Count < request.MaxMessages)
                     {
+                        MessageQueue? waitQueue = null;
+                        long version = 0;
                         var (message, handle) = reader.WithBroker<(ReceivedMessage?, Guid?)>(() =>
                         {
                             var queue = Target(request.Entity, request.Subqueue, mode == ReceiveMode.PeekLock ? 1 : 0);
@@ -115,6 +117,8 @@ public sealed partial class AmqpHost
                                 return default;
                             }
 
+                            waitQueue = queue;
+                            version = queue.ChangeVersion;
                             var received = Commit(() => queue.Receive(mode));
                             return (received, received is null ? null : Track(queue, received));
                         }, cancellationToken);
@@ -139,7 +143,20 @@ public sealed partial class AmqpHost
                             return new([], TimedOut: true);
                         }
 
-                        await Task.Delay((int)Math.Min(100, remaining), cancellationToken).ConfigureAwait(false);
+                        if (waitQueue is null)
+                        {
+                            continue;
+                        }
+
+                        try
+                        {
+                            await waitQueue.WaitForChangeAsync(version, TimeSpan.FromMilliseconds(remaining), cancellationToken)
+                                .ConfigureAwait(false);
+                        }
+                        catch (ObjectDisposedException)
+                        {
+                            // The entity was deleted or recreated; resolve it again on the next iteration.
+                        }
                     }
                 }
                 catch (ManagementException ex) when (items.Count > 0)

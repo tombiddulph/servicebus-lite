@@ -281,8 +281,19 @@ public sealed partial class AmqpHost
         private async Task WaitForNextSessionAsync(AttachContext context, MessageQueue queue, string owner, long timeoutMs)
         {
             var stopwatch = Stopwatch.StartNew();
+            using var closed = new CancellationTokenSource();
             try
             {
+                context.Link.AddClosedCallback((_, _) =>
+                {
+                    try
+                    {
+                        closed.Cancel();
+                    }
+                    catch (ObjectDisposedException)
+                    {
+                    }
+                });
                 while (true)
                 {
                     if (host._disposed || !host._started)
@@ -296,6 +307,7 @@ public sealed partial class AmqpHost
                     }
 
                     SessionAcquisition? lease = null;
+                    long version;
                     lock (host._queueSync)
                     {
                         if (host._disposed || !host._started)
@@ -303,6 +315,7 @@ public sealed partial class AmqpHost
                             return;
                         }
 
+                        version = queue.ChangeVersion;
                         if (host._queues.Values.Any(endpoint =>
                                 ReferenceEquals(endpoint.Queue, queue) || ReferenceEquals(endpoint.DeadLetters?.Queue, queue)))
                         {
@@ -324,7 +337,33 @@ public sealed partial class AmqpHost
                         });
                         return;
                     }
-                    await Task.Delay((int)Math.Min(25, remaining)).ConfigureAwait(false);
+                    try
+                    {
+                        await queue.WaitForChangeAsync(version, TimeSpan.FromMilliseconds(remaining), closed.Token)
+                            .ConfigureAwait(false);
+                    }
+                    catch (ObjectDisposedException)
+                    {
+                        if (context.Link.IsClosed || host._disposed || !host._started)
+                        {
+                            return;
+                        }
+
+                        // The entity was removed while waiting; keep the request bounded by its timeout.
+                        try
+                        {
+                            var retry = Math.Min(remaining, 60_000);
+                            await Task.Delay(TimeSpan.FromMilliseconds(retry), closed.Token).ConfigureAwait(false);
+                        }
+                        catch (OperationCanceledException)
+                        {
+                            return;
+                        }
+                    }
+                    catch (OperationCanceledException) when (closed.IsCancellationRequested)
+                    {
+                        return;
+                    }
                 }
             }
             catch (Exception ex) when (ex is ObjectDisposedException or AmqpException or InvalidOperationException)
@@ -429,6 +468,8 @@ public sealed partial class AmqpHost
                     {
                         _paused = true;
                     }
+
+                    queue.NotifyWaiters();
                 }
             }
 
@@ -455,6 +496,7 @@ public sealed partial class AmqpHost
                     finally
                     {
                         host.UnregisterSessionLink(link, owner);
+                        queue.NotifyWaiters();
                     }
                 }
             }
@@ -464,30 +506,39 @@ public sealed partial class AmqpHost
                 var mode = current.SettleOnSend ? ReceiveMode.ReceiveAndDelete : ReceiveMode.PeekLock;
                 try
                 {
-                    ReceivedMessage? received = TryReceive(mode, out var lockLost);
-                    if (lockLost)
+                    while (true)
                     {
-                        CloseLockLost();
-                        return null!;
-                    }
-                    if (received is null && !current.IsDraining)
-                    {
-                        await Task.Delay(25).ConfigureAwait(false);
-                        if (!current.IsClosed)
+                        var version = queue.ChangeVersion;
+                        var received = TryReceive(mode, out var lockLost);
+                        if (lockLost)
                         {
-                            received = TryReceive(mode, out lockLost);
-                            if (lockLost)
-                            {
-                                CloseLockLost();
-                                return null!;
-                            }
+                            CloseLockLost();
+                            return null!;
                         }
+                        if (received is not null)
+                        {
+                            return Delivery(current, received);
+                        }
+
+                        if (current.IsClosed || current.IsDraining || !CanWait(current))
+                        {
+                            return null!;
+                        }
+
+                        await queue.WaitForChangeAsync(version).ConfigureAwait(false);
                     }
-                    return received is null ? null! : Delivery(current, received);
                 }
                 catch (ObjectDisposedException)
                 {
                     return null!;
+                }
+            }
+
+            private bool CanWait(ListenerLink current)
+            {
+                lock (queue.SyncRoot)
+                {
+                    return !_released && !_paused && !link.IsClosed && !current.IsClosed;
                 }
             }
 

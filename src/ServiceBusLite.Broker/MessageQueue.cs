@@ -233,6 +233,9 @@ public sealed partial class MessageQueue : IDisposable
     private bool _disposed;
     private readonly int[] _stateCounts = new int[4];
     private readonly DuplicateHistory _duplicateHistory = new();
+    private readonly HashSet<TaskCompletionSource> _waiters = [];
+    private static readonly TimeSpan MaxWait = TimeSpan.FromDays(20);
+    private long _changeVersion;
     // Removing an entry can leave an early deadline. At worst we scan once before the next event.
     private DateTimeOffset _nextDue = DateTimeOffset.MaxValue;
 
@@ -308,6 +311,31 @@ public sealed partial class MessageQueue : IDisposable
     public DiagnosticHistory? History { get; init; }
     internal string? TopicName { get; init; }
 
+    /// <summary>Optional notification used by the host to re-arm scheduled topic delivery.</summary>
+    internal Action? ScheduleChanged { get; set; }
+
+    internal long ChangeVersion
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _changeVersion;
+            }
+        }
+    }
+
+    internal int WaiterCount
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _waiters.Count;
+            }
+        }
+    }
+
     public QueueOptions Options { get; private set; }
 
     /// <summary>Broker routing for messages sent to an entity with <see cref="QueueOptions.ForwardTo"/>.</summary>
@@ -331,6 +359,7 @@ public sealed partial class MessageQueue : IDisposable
         {
             ThrowIfDisposed();
             Options = ValidateOptions(options);
+            Pulse();
         }
     }
 
@@ -687,6 +716,7 @@ public sealed partial class MessageQueue : IDisposable
             ThrowIfDisposed();
             if (_messages.Count == 0)
             {
+                _nextDue = DateTimeOffset.MaxValue;
                 return;
             }
 
@@ -872,6 +902,7 @@ public sealed partial class MessageQueue : IDisposable
             session.LockedUntil = null;
             ReleaseSessionMessages(sessionId, abandoned: true);
             CleanupSession(sessionId);
+            Pulse();
             return true;
         }
     }
@@ -1539,6 +1570,8 @@ public sealed partial class MessageQueue : IDisposable
             {
                 CleanupSession(session.SessionId);
             }
+
+            Pulse();
         }
     }
 
@@ -1593,13 +1626,19 @@ public sealed partial class MessageQueue : IDisposable
         NoteDue(entry.ExpiresAt);
         NoteDue(entry.ScheduledFor);
         NoteDue(entry.LockedUntil);
+        Pulse();
     }
 
     private Entry? TrackRemove(long sequenceNumber)
     {
-        if (_messages.Remove(sequenceNumber, out var entry))
+        Entry? entry = null;
+        if (_messages.Remove(sequenceNumber, out entry))
         {
             _stateCounts[(int)entry.State]--;
+            if (entry.State == MessageState.Scheduled)
+            {
+                Pulse();
+            }
         }
 
         return entry;
@@ -1615,6 +1654,115 @@ public sealed partial class MessageQueue : IDisposable
         _stateCounts[(int)entry.State]--;
         _stateCounts[(int)state]++;
         entry.State = state;
+        if (state == MessageState.Active)
+        {
+            Pulse();
+        }
+    }
+
+    /// <summary>Signals waiting receivers and re-arms scheduled topic delivery when due state changes.</summary>
+    private void Pulse()
+    {
+        _changeVersion++;
+        if (_waiters.Count > 0)
+        {
+            foreach (var waiter in _waiters)
+            {
+                waiter.TrySetResult();
+            }
+
+            _waiters.Clear();
+        }
+
+        ScheduleChanged?.Invoke();
+    }
+
+    /// <summary>Returns whether scheduled messages exist and the earliest pending queue deadline.</summary>
+    internal (bool HasScheduled, DateTimeOffset NextDue) GetScheduledState()
+    {
+        lock (_sync)
+        {
+            return (_stateCounts[(int)MessageState.Scheduled] > 0, _nextDue);
+        }
+    }
+
+    /// <summary>
+    /// Waits until the queue changes from <paramref name="observedVersion"/>, the next due deadline arrives,
+    /// <paramref name="timeout"/> elapses, or <paramref name="cancellationToken"/> cancels the wait.
+    /// </summary>
+    internal async Task WaitForChangeAsync(long observedVersion, TimeSpan? timeout = null,
+        CancellationToken cancellationToken = default)
+    {
+        TaskCompletionSource waiter;
+        TimeSpan delay;
+        lock (_sync)
+        {
+            if (_changeVersion != observedVersion)
+            {
+                return;
+            }
+
+            ThrowIfDisposed();
+            if (timeout is { } requested && requested <= TimeSpan.Zero)
+            {
+                return;
+            }
+
+            var nextDue = _nextDue;
+            if (_parent is { } parent && parent._nextDue < nextDue)
+            {
+                nextDue = parent._nextDue;
+            }
+
+            delay = Timeout.InfiniteTimeSpan;
+            if (nextDue != DateTimeOffset.MaxValue)
+            {
+                var untilDue = nextDue - _time.GetUtcNow();
+                if (untilDue <= TimeSpan.Zero)
+                {
+                    return;
+                }
+
+                delay = untilDue;
+            }
+
+            if (timeout is { } requestedTimeout && (delay == Timeout.InfiniteTimeSpan || requestedTimeout < delay))
+            {
+                delay = requestedTimeout;
+            }
+
+            if (delay > MaxWait)
+            {
+                delay = MaxWait;
+            }
+
+            waiter = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            _waiters.Add(waiter);
+        }
+
+        try
+        {
+            await waiter.Task.WaitAsync(delay, _time, cancellationToken).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+        }
+        finally
+        {
+            lock (_sync)
+            {
+                _waiters.Remove(waiter);
+            }
+        }
+    }
+
+    /// <summary>Wakes all current waiters after an externally visible state change.</summary>
+    internal void NotifyWaiters()
+    {
+        lock (_sync)
+        {
+            Pulse();
+        }
     }
 
     private void NoteDue(DateTimeOffset? due)
@@ -1622,6 +1770,7 @@ public sealed partial class MessageQueue : IDisposable
         if (due is { } value && value < _nextDue)
         {
             _nextDue = value;
+            _deadLetterQueue?.NotifyWaiters();
         }
     }
 
@@ -2089,6 +2238,8 @@ public sealed partial class MessageQueue : IDisposable
                 _deadLetterQueue._nextDue = DateTimeOffset.MaxValue;
                 _deadLetterQueue._duplicateHistory.Clear();
             }
+
+            Pulse();
         }
     }
 
@@ -2102,6 +2253,7 @@ public sealed partial class MessageQueue : IDisposable
             }
 
             _disposed = true;
+            Pulse();
             if (_ownsStore)
             {
                 _store?.Dispose();
