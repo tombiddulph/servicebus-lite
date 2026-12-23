@@ -7,7 +7,7 @@ if (bool.TryParse(builder.Configuration["ServiceBusLite:Diagnostics"], out var d
 }
 if (builder.Configuration["ServiceBusLite:ImageTag"] is { Length: > 0 } tag)
 {
-    messaging.WithImageTag(tag);
+    messaging.WithLocalImage(tag);
 }
 
 builder.AddDotnetProject("api", "../Api/Api.csproj")

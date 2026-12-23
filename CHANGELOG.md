@@ -11,6 +11,15 @@ Unreleased entries describe work merged on `main`; published releases follow
 
 - The .NET administration client can read the local namespace name and
   live queue, subscription and topic counts, including in list responses.
+- Instance-scoped local management pipes (`SERVICEBUSLITE_LOCAL_MANAGEMENT_INSTANCE`)
+  allow multiple host-process brokers and Explorer instances per OS user.
+- `ServiceBusLite.Aspire.Hosting` defaults `AddServiceBusLite` to
+  `ghcr.io/tombiddulph/servicebus-lite:0.1.0` (with `.WithLocalImage()` for
+  local builds), supports optional NuGet resolution and companion Explorer
+  launching on `AddServiceBusLiteTool`, adds full fluent topology properties,
+  `WaitFor(entity)`, live Atom entity counts, and Pause/Resume dashboard
+  commands, alongside source modules `ServiceBusLite.Aspire.Hosting.Azure`
+  (`.RunAsServiceBusLite()`) and `ServiceBusLite.Aspire.Hosting.InProcess`.
 - Planned GitHub downloads include standalone brokers for Windows and Linux
   (x64 and Arm64), macOS (Arm64), and a separate Explorer archive.
   See the [draft release notes](docs/release-notes/0.1.0.md).

@@ -11,6 +11,7 @@ public static class LocalManagementChannel
 {
     public const int ProtocolVersion = 1;
     public const string PipeName = "ServiceBusLite.Broker.Management.v1";
+    public const string InstanceEnvironmentVariable = "SERVICEBUSLITE_LOCAL_MANAGEMENT_INSTANCE";
     public const int DefaultMaxRequestBytes = 2 * 1024 * 1024;
     public const int DefaultMaxResponseBytes = 12 * 1024 * 1024;
     public const int MaximumFrameBytes = 16 * 1024 * 1024;
@@ -21,6 +22,43 @@ public static class LocalManagementChannel
 
     /// <summary>Fixed per-user discovery file containing only the protocol version, server id and local capability.</summary>
     public static string DescriptorPath { get; } = CreateDescriptorPath();
+
+    public static string? ValidateInstance(string? instance)
+    {
+        if (instance is null)
+        {
+            return null;
+        }
+
+        if (instance.Length is < 1 or > 24 ||
+            !char.IsAsciiLetterOrDigit(instance[0]) ||
+            !char.IsAsciiLetterOrDigit(instance[^1]))
+        {
+            throw new ArgumentException(
+                "Local management instance must be 1 to 24 ASCII letters, digits, or internal hyphens.",
+                nameof(instance));
+        }
+
+        foreach (var c in instance)
+        {
+            if (!char.IsAsciiLetterOrDigit(c) && c != '-')
+            {
+                throw new ArgumentException(
+                    "Local management instance must be 1 to 24 ASCII letters, digits, or internal hyphens.",
+                    nameof(instance));
+            }
+        }
+
+        return instance;
+    }
+
+    public static string GetPipeName(string? instance = null) =>
+        ValidateInstance(instance) is { } id ? $"sbl.mgmt.v1.{id}" : PipeName;
+
+    public static string GetDescriptorPath(string? instance = null) =>
+        ValidateInstance(instance) is { } id
+            ? Path.Combine(Path.GetDirectoryName(DescriptorPath)!, $"management-v1.{id}.json")
+            : DescriptorPath;
 
     private static string CreateDescriptorPath()
     {
@@ -74,6 +112,7 @@ public sealed class LocalChannelException(
 public sealed record LocalManagementServerOptions
 {
     public bool Enabled { get; init; }
+    public string? Instance { get; init; }
     public IManagementReader? Reader { get; init; }
     public IMessageSender? Sender { get; init; }
     public IRedrive? Redrive { get; init; }
@@ -100,6 +139,7 @@ public sealed record LocalManagementServerOptions
 public sealed record LocalManagementClientOptions
 {
     public int ProtocolVersion { get; init; } = LocalManagementChannel.ProtocolVersion;
+    public string? Instance { get; init; }
     /// <summary>Optional out-of-band capability. When null the fixed per-user descriptor is read.</summary>
     public string? Capability { get; init; }
     public TimeSpan ConnectTimeout { get; init; } = TimeSpan.FromSeconds(5);
@@ -240,7 +280,10 @@ internal sealed record LocalFrame(
 internal static class LocalEndpointStore
 {
     public static string DirectoryPath => Path.GetDirectoryName(LocalManagementChannel.DescriptorPath)!;
-    public static string LockPath => LocalManagementChannel.DescriptorPath + ".lock";
+    public static string LockPath => GetLockPath();
+
+    public static string GetLockPath(string? instance = null) =>
+        LocalManagementChannel.GetDescriptorPath(instance) + ".lock";
 
     public static void EnsureDirectory()
     {
@@ -252,11 +295,12 @@ internal static class LocalEndpointStore
         }
     }
 
-    public static void Write(LocalEndpointDescriptor descriptor)
+    public static void Write(LocalEndpointDescriptor descriptor, string? instance = null)
     {
+        var descriptorPath = LocalManagementChannel.GetDescriptorPath(instance);
         var bytes = JsonSerializer.SerializeToUtf8Bytes(descriptor,
             LocalManagementJsonContext.Default.LocalEndpointDescriptor);
-        var temporary = LocalManagementChannel.DescriptorPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        var temporary = descriptorPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
             using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
@@ -270,7 +314,7 @@ internal static class LocalEndpointStore
                 File.SetUnixFileMode(temporary, UnixFileMode.UserRead | UnixFileMode.UserWrite);
             }
 
-            File.Move(temporary, LocalManagementChannel.DescriptorPath, overwrite: true);
+            File.Move(temporary, descriptorPath, overwrite: true);
         }
         finally
         {
@@ -280,12 +324,13 @@ internal static class LocalEndpointStore
         }
     }
 
-    public static LocalEndpointDescriptor Read()
+    public static LocalEndpointDescriptor Read(string? instance = null)
     {
+        var descriptorPath = LocalManagementChannel.GetDescriptorPath(instance);
         byte[] bytes;
         try
         {
-            bytes = File.ReadAllBytes(LocalManagementChannel.DescriptorPath);
+            bytes = File.ReadAllBytes(descriptorPath);
             if (bytes.Length > 4096)
             {
                 throw new LocalChannelException(LocalChannelError.Unavailable, "The local management descriptor is invalid.");
@@ -314,14 +359,14 @@ internal static class LocalEndpointStore
         }
     }
 
-    public static void DeleteIfOwned(Guid serverId)
+    public static void DeleteIfOwned(Guid serverId, string? instance = null)
     {
         try
         {
-            var descriptor = Read();
+            var descriptor = Read(instance);
             if (descriptor.ServerId == serverId)
             {
-                File.Delete(LocalManagementChannel.DescriptorPath);
+                File.Delete(LocalManagementChannel.GetDescriptorPath(instance));
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or LocalChannelException)

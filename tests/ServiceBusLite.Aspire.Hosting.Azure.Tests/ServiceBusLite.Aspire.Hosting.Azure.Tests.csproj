@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <!-- Aspire.Hosting.Testing discovers the inline AppHost by its DCP executable. -->
+  <ItemGroup Condition="'$(ASPIRE_DCP_PATH)' != ''">
+    <AssemblyMetadata Include="dcpclipath" Value="$(ASPIRE_DCP_PATH)/dcp" Condition="'$(OS)' != 'Windows_NT'" />
+    <AssemblyMetadata Include="dcpclipath" Value="$(ASPIRE_DCP_PATH)/dcp.exe" Condition="'$(OS)' == 'Windows_NT'" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Aspire.Hosting.Dotnet" Version="17.0.2" />
+    <PackageReference Include="Aspire.Hosting.Testing" Version="17.0.2" />
+    <PackageReference Include="Azure.Messaging.ServiceBus" Version="7.21.0" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.5" PrivateAssets="all" />
+    <ProjectReference Include="../../src/ServiceBusLite.Aspire.Hosting.Azure/ServiceBusLite.Aspire.Hosting.Azure.csproj" />
+    <ProjectReference Include="../../src/ServiceBusLite.Broker/ServiceBusLite.Broker.csproj" />
+  </ItemGroup>
+</Project>

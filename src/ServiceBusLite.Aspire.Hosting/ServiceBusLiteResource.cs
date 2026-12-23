@@ -1,7 +1,24 @@
+using System.Runtime.CompilerServices;
+
+[assembly: InternalsVisibleTo("ServiceBusLite.Aspire.Hosting.Tests")]
+
 namespace Aspire.Hosting.ApplicationModel;
 
+/// <summary>Common contract for container and .NET tool ServiceBus Lite broker resources.</summary>
+public interface IServiceBusLiteBrokerResource : IResourceWithConnectionString, IResourceWithEndpoints, IResourceWithEnvironment
+{
+    /// <summary>AMQP listener for sending and receiving messages.</summary>
+    EndpointReference AmqpEndpoint { get; }
+
+    /// <summary>HTTP listener for administration and readiness.</summary>
+    EndpointReference HttpEndpoint { get; }
+
+    /// <summary>The HTTP administration connection string for ServiceBusAdministrationClient.</summary>
+    ReferenceExpression AdministrationConnectionStringExpression { get; }
+}
+
 /// <summary>A local broker with separate, per-consumer endpoints for the two official Service Bus clients.</summary>
-public sealed class ServiceBusLiteResource : ContainerResource, IResourceWithConnectionString
+public sealed class ServiceBusLiteResource : ContainerResource, IServiceBusLiteBrokerResource
 {
     internal ServiceBusLiteResource(string name) : base(name)
     {
@@ -28,6 +45,6 @@ public sealed class ServiceBusLiteResource : ContainerResource, IResourceWithCon
         new("ADMIN_CONNECTION_STRING", AdministrationConnectionStringExpression)
     ];
 
-    private static ReferenceExpression ConnectionString(EndpointReference endpoint) =>
+    internal static ReferenceExpression ConnectionString(EndpointReference endpoint) =>
         ReferenceExpression.Create($"Endpoint=sb://{endpoint.Property(EndpointProperty.HostAndPort)};SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;");
 }

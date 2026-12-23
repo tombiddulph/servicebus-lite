@@ -1,6 +1,6 @@
 # Using ServiceBus Lite with `AddAzureServiceBus`
 
-> **Unshipped feasibility prototype.** `RunAsServiceBusLite()` is not shipped. [Aspire's `RunAsEmulator()`](https://github.com/microsoft/aspire/blob/v17.0.2/src/Aspire.Hosting.Azure.ServiceBus/AzureServiceBusExtensions.cs#L398-L495) requires SQL Server even with a custom image; any future adapter should stay optional so `ServiceBusLite.Aspire.Hosting` avoids depending on `Aspire.Hosting.Azure.ServiceBus`.
+> **Implemented source module:** `RunAsServiceBusLite()` is now implemented in [`src/ServiceBusLite.Aspire.Hosting.Azure`](../../../src/ServiceBusLite.Aspire.Hosting.Azure/README.md) as an optional project so `ServiceBusLite.Aspire.Hosting` avoids depending on `Aspire.Hosting.Azure.ServiceBus`. [Aspire's `RunAsEmulator()`](https://github.com/microsoft/aspire/blob/v17.0.2/src/Aspire.Hosting.Azure.ServiceBus/AzureServiceBusExtensions.cs#L398-L495) requires SQL Server even with a custom image.
 
 ## Run-mode workaround (Aspire 17.0.2)
 

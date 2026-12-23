@@ -1,14 +1,30 @@
 using System.Globalization;
 using System.Net.Sockets;
 using ServiceBusLite.Explorer.Host;
+using ServiceBusLite.Management.Local;
 
 int port;
 string? certificatePath;
+string? managementInstance;
 try
 {
     port = ReadPort("SERVICEBUSLITE_EXPLORER_PORT", 5301);
     certificatePath = Environment.GetEnvironmentVariable("SERVICEBUSLITE_EXPLORER_HTTPS_PEM")
         ?? Environment.GetEnvironmentVariable("SERVICEBUSLITE_ADMIN_HTTPS_PEM");
+    managementInstance = Environment.GetEnvironmentVariable(LocalManagementChannel.InstanceEnvironmentVariable);
+    if (managementInstance is not null)
+    {
+        try
+        {
+            LocalManagementChannel.ValidateInstance(managementInstance);
+        }
+        catch (ArgumentException ex)
+        {
+            throw new InvalidOperationException(
+                $"Set {LocalManagementChannel.InstanceEnvironmentVariable} to 1-24 ASCII letters, digits, or internal hyphens, or unset it.",
+                ex);
+        }
+    }
 }
 catch (InvalidOperationException ex)
 {
@@ -29,7 +45,11 @@ try
     {
         Port = port,
         HttpsCertificatePath = certificatePath,
-        UiOrigin = uiOrigin
+        UiOrigin = uiOrigin,
+        LocalManagement = managementInstance is null ? null : new LocalManagementClientOptions
+        {
+            Instance = managementInstance
+        }
     });
     Console.WriteLine($"Explorer ready on {host.Endpoint.GetLeftPart(UriPartial.Authority)}/$explorer/. " +
         $"Local management capabilities: {host.Capabilities}. Use synthetic data only.");

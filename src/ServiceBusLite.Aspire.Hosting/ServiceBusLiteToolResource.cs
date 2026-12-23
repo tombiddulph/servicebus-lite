@@ -1,7 +1,7 @@
 namespace Aspire.Hosting.ApplicationModel;
 
 /// <summary>A loopback-only ServiceBus Lite .NET tool managed by the AppHost.</summary>
-public sealed class ServiceBusLiteToolResource : ExecutableResource, IResourceWithConnectionString
+public sealed class ServiceBusLiteToolResource : ExecutableResource, IServiceBusLiteBrokerResource
 {
     internal ServiceBusLiteToolResource(string name) : base(name, "dotnet", "")
     {
@@ -16,10 +16,10 @@ public sealed class ServiceBusLiteToolResource : ExecutableResource, IResourceWi
     public EndpointReference HttpEndpoint { get; }
 
     /// <summary>Default connection string supplied to ServiceBusClient consumers.</summary>
-    public ReferenceExpression ConnectionStringExpression => ConnectionString(AmqpEndpoint);
+    public ReferenceExpression ConnectionStringExpression => ServiceBusLiteResource.ConnectionString(AmqpEndpoint);
 
     /// <summary>HTTP connection string for ServiceBusAdministrationClient.</summary>
-    public ReferenceExpression AdministrationConnectionStringExpression => ConnectionString(HttpEndpoint);
+    public ReferenceExpression AdministrationConnectionStringExpression => ServiceBusLiteResource.ConnectionString(HttpEndpoint);
 
     /// <summary>Resource-prefixed messaging and administration environment variables.</summary>
     public IEnumerable<KeyValuePair<string, ReferenceExpression>> GetConnectionProperties() =>
@@ -27,7 +27,17 @@ public sealed class ServiceBusLiteToolResource : ExecutableResource, IResourceWi
         new("CONNECTION_STRING", ConnectionStringExpression),
         new("ADMIN_CONNECTION_STRING", AdministrationConnectionStringExpression)
     ];
+}
 
-    private static ReferenceExpression ConnectionString(EndpointReference endpoint) =>
-        ReferenceExpression.Create($"Endpoint=sb://{endpoint.Property(EndpointProperty.HostAndPort)};SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;");
+/// <summary>Companion Explorer host process paired with a local ServiceBus Lite .NET tool broker.</summary>
+public sealed class ServiceBusLiteExplorerResource : ExecutableResource
+{
+    internal ServiceBusLiteExplorerResource(string name, string command, string workingDirectory)
+        : base(name, command, workingDirectory)
+    {
+        HttpEndpoint = new(this, "http");
+    }
+
+    /// <summary>HTTP listener serving the Explorer UI.</summary>
+    public EndpointReference HttpEndpoint { get; }
 }

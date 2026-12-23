@@ -116,7 +116,7 @@ public sealed partial class LocalManagementServer : IAsyncDisposable
         LocalEndpointStore.EnsureDirectory();
         try
         {
-            _lockFile = new FileStream(LocalEndpointStore.LockPath, FileMode.OpenOrCreate,
+            _lockFile = new FileStream(LocalEndpointStore.GetLockPath(_options.Instance), FileMode.OpenOrCreate,
                 FileAccess.ReadWrite, FileShare.None);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -131,7 +131,7 @@ public sealed partial class LocalManagementServer : IAsyncDisposable
             _acceptTask = AcceptLoopAsync(firstPipe, _stop.Token);
             cancellationToken.ThrowIfCancellationRequested();
             LocalEndpointStore.Write(new LocalEndpointDescriptor(
-                LocalManagementChannel.ProtocolVersion, _serverId, _capability));
+                LocalManagementChannel.ProtocolVersion, _serverId, _capability), _options.Instance);
         }
         catch
         {
@@ -182,8 +182,8 @@ public sealed partial class LocalManagementServer : IAsyncDisposable
         }
     }
 
-    private static NamedPipeServerStream CreatePipe() =>
-        new(LocalManagementChannel.PipeName, PipeDirection.InOut,
+    private NamedPipeServerStream CreatePipe() =>
+        new(LocalManagementChannel.GetPipeName(_options.Instance), PipeDirection.InOut,
             NamedPipeServerStream.MaxAllowedServerInstances, PipeTransmissionMode.Byte,
             PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
 
@@ -291,7 +291,7 @@ public sealed partial class LocalManagementServer : IAsyncDisposable
             lease.Dispose();
         }
 
-        LocalEndpointStore.DeleteIfOwned(_serverId);
+        LocalEndpointStore.DeleteIfOwned(_serverId, _options.Instance);
         _lockFile?.Dispose();
         _lockFile = null;
         _stop.Dispose();
@@ -299,6 +299,7 @@ public sealed partial class LocalManagementServer : IAsyncDisposable
 
     private static void ValidateBounds(LocalManagementServerOptions options)
     {
+        LocalManagementChannel.ValidateInstance(options.Instance);
         if (options.MaxConnections is < 1 or > 1024)
         {
             throw new ArgumentOutOfRangeException(nameof(options), "MaxConnections must be between 1 and 1024.");

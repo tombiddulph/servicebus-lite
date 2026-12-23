@@ -35,12 +35,14 @@ events.AddSubscription("west");
   user.
 - `WithExplorerLink()` on queues, topics, and subscriptions remains exported for
   AppHost source compatibility but adds no Explorer link.
-- `.WithManagementUi()` or `.WithDiagnostics()` adds a **Health** link to the
-  broker's `/health` endpoint (HTTP 200 means AMQP is ready); those host ports
-  change per run. Restarting an in-memory broker discards its messages; use
-  `.WithDataVolume()` or [topology persistence](aspire-topology.md) to keep
-  SQLite state. For origin enforcement and trust boundaries, see
-  [browser safety](browser-safety.md).
+- Every broker resource automatically displays its **Health** link (`/health`,
+  where HTTP 200 means AMQP is ready), icon, and display name. Declared queues
+  and subscriptions automatically stream live Atom runtime counts
+  (`ActiveMessages`, `DeadLetterMessages`, `ScheduledMessages`, `Status`) and
+  expose **Pause Receives** and **Resume** commands in the Aspire dashboard.
+  Restarting an in-memory broker discards its messages; use `.WithDataVolume()`
+  or [topology persistence](aspire-topology.md) to keep SQLite state. For origin
+  enforcement and trust boundaries, see [browser safety](browser-safety.md).
 
 ## Traces, metrics and operation logs
 
@@ -48,9 +50,9 @@ events.AddSubscription("west");
   and metrics to Aspire's OTLP collector. Omit it to keep telemetry export off.
 - Send and receive a message, then inspect `servicebuslite.*` spans in
   **Traces** and `servicebuslite.operations` in **Metrics**.
-- For collector-free JSON operation lines in Aspire **Console logs**, add
-  `.WithEnvironment("SERVICEBUSLITE_OPERATION_LOGS", "true")` to the broker
-  resource (works without `WithDiagnostics()`).
+- For collector-free JSON operation lines in Aspire **Console logs**, call
+  `.WithOperationLogs()` on the broker resource (works without
+  `WithDiagnostics()`).
 - See [telemetry](telemetry.md) for trace correlation, attributes and operation
   log fields, and [diagnostic workflows](diagnostic-workflows.md) for a retry
   walkthrough.

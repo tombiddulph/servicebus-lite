@@ -40,15 +40,13 @@ tool runs under your user account), and guard local registrations with
   containerised clients and keep `SERVICEBUSLITE_CONTAINER_BIND` disabled.
 - **Endpoints and extensions**: Injects the same connection strings and
   `/health` check as the
-  [container resource](../src/ServiceBusLite.Aspire.Hosting/README.md).
-  Container extensions (`WithDataVolume`, `WithManagementUi`, `WithConfigFile`)
-  do not apply. The tool launcher does not enable
-  `SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED`, so it exposes no Explorer UI or
-  `/$explorer/api/v1`; the broker's administration listener serves `/health`
-  and SDK Atom administration only. If you need the private channel for a
-  separately managed Explorer, configure it on a host-process broker yourself
-  and keep both processes on the same OS user and namespace (see
-  [Aspire hosting](aspire.md)).
+  [container resource](../src/ServiceBusLite.Aspire.Hosting/README.md). Omit
+  `packageSource` (`builder.AddServiceBusLiteTool("messaging")`) to resolve
+  `ServiceBusLite@0.1.0` from configured NuGet feeds after publication, or pass
+  a trusted local folder path. Tool resources support `AddQueue`, `AddTopic`,
+  `WithConfigFile`, `WithDataPath`, `WithDiagnostics`, `WithOperationLogs`, and
+  `WithManagementUi(enabled: true, explorerHostProjectOrExecutable: ...)` using
+  an isolated `SERVICEBUSLITE_LOCAL_MANAGEMENT_INSTANCE` channel per broker.
 - **Temporary storage**: Each registration uses an isolated temporary working
   directory and SQLite database. Restarting within the same AppHost retains
   messages; stopping and disposing the AppHost deletes the directory.

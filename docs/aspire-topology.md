@@ -38,13 +38,20 @@ builder.Build().Run();
   so subscription names can repeat across topics and brokers.
 - `.WithReference(west)` injects the namespace connection string under the child
   name plus resource-prefixed `ENTITY_NAME`, `ENTITY_PATH`, `CONNECTION_STRING`
-  and `ADMIN_CONNECTION_STRING`. Always `WaitFor` the **broker**.
+  and `ADMIN_CONNECTION_STRING`. Pass `resourceName: "orders"` to assign an
+  explicit Aspire resource name instead of the generated collision-safe name.
+  Both `WaitFor(bus)` and `WaitFor(orders)` wait for broker `/health` readiness.
 
 ## Validation and rules
 
-- Queues and subscriptions accept `maxDeliveryCount`, `lockDuration`,
-  `defaultMessageTimeToLive` and `deadLetteringOnMessageExpiration`; topics
-  accept `defaultMessageTimeToLive`. Durations and counts must be positive.
+- Queues accept `maxDeliveryCount`, `lockDuration`, `defaultMessageTimeToLive`,
+  `deadLetteringOnMessageExpiration`, `requiresSession`,
+  `requiresDuplicateDetection`, `duplicateDetectionHistoryTimeWindow`,
+  `forwardTo`, `forwardDeadLetteredMessagesTo`, `status`, and `resourceName`;
+  subscriptions accept the delivery, session, forwarding, status, and
+  `resourceName` options; topics accept `defaultMessageTimeToLive`,
+  `requiresDuplicateDetection`, `duplicateDetectionHistoryTimeWindow`, `status`,
+  and `resourceName`. Durations and counts must be positive.
 - Names must be unique (case-insensitive) across queues and topics on a broker,
   subscriptions on a topic, and rules on a subscription.
 - Omit rules for a match-all subscription, or chain `WithSqlRule` /

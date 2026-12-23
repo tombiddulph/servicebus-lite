@@ -59,7 +59,7 @@ using Aspire.Hosting.ApplicationModel;
 
 using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(1));
 var builder = DistributedApplication.CreateBuilder(new DistributedApplicationOptions { DisableDashboard = true });
-var bus = builder.AddServiceBusLite("messaging").WithImageTag(args[0]);
+var bus = builder.AddServiceBusLite("messaging").WithLocalImage(args[0]);
 builder.AddExecutable("probe", "node", ".", "probe.mjs").WithReference(bus).WaitFor(bus);
 await using var app = builder.Build();
 await app.StartAsync(timeout.Token);
