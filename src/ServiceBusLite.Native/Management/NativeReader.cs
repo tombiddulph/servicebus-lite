@@ -1,10 +1,14 @@
 using System.Reflection;
+using Microsoft.Azure.Amqp;
 using Microsoft.Data.Sqlite;
 using ServiceBusLite.Administration;
 using ServiceBusLite.Broker;
 using ServiceBusLite.Broker.Configuration;
 using ServiceBusLite.Broker.Filters;
 using ServiceBusLite.Management;
+using ServiceBusLite.Native.Codec;
+using ServiceBusLite.Native.Diagnostics;
+using ServiceBusLite.Native.Routing;
 using ServiceBusLite.Native.Transport;
 
 namespace ServiceBusLite;
@@ -13,17 +17,17 @@ internal sealed partial class NativeReader(
     AmqpHost host,
     QueueMetadataStore store,
     TimeProvider clock,
-    bool? configFile) : IManagementReader, IMessageSender, IManagementReceiver, IMessageRemoval
+    bool? configFile) : IManagementReader, IMessageSender, IManagementReceiver, IMessageRemoval,
+    IRedrive, IRoutingPreview, IActivityReader, IActivityCapture, IMetricReader
 {
     private static readonly string BrokerVersion = typeof(NativeReader).Assembly
         .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0] ?? "unknown";
-    private readonly DateTimeOffset _startedAt = clock.GetUtcNow();
 
     public Task<BrokerSummary> GetBrokerAsync(CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         return Task.FromResult(new BrokerSummary(host.IsReady, BrokerVersion,
-            store.DatabasePath is null ? "in-memory" : "SQLite", _startedAt, null,
+            store.DatabasePath is null ? "in-memory" : "SQLite", host.StartedAt, host.LocalAmqpPort,
             configFile, store.SqlOptions.MaxLength, store.SqlOptions.MaxExpressions));
     }
 
@@ -51,7 +55,8 @@ internal sealed partial class NativeReader(
             else
             {
                 entities = host.Registry.Snapshot()
-                    .Where(binding => binding.AllowSend && !binding.IsDeadLetter)
+                    .Where(binding => binding.AllowSend && !binding.IsDeadLetter &&
+                        binding.RootQueue.TopicName is null)
                     .Select(binding => Describe(binding.RootQueue, binding.RootQueue.Name, null, false));
             }
 
@@ -71,7 +76,7 @@ internal sealed partial class NativeReader(
     {
         var configuration = topic.Configuration;
         var scheduled = FindScheduled(configuration.Name);
-        var instanceId = scheduled?.RootQueue.InstanceId ?? VersionInstanceId(configuration.Name, null);
+        var instanceId = scheduled?.RootQueue.InstanceId ?? Guid.Empty;
         var canSend = scheduled is { } binding
             ? binding.RootQueue.CanSend
             : configuration.Properties.Status is MessagingStatus.Active or MessagingStatus.ReceiveDisabled;
@@ -89,8 +94,7 @@ internal sealed partial class NativeReader(
         }
 
         var options = SubscriptionOptions(topic.Configuration, subscription);
-        var id = new EntityId(EntityKind.Subscription, subscription.Name,
-            VersionInstanceId(topic.Configuration.Name, subscription.Name), topic.Configuration.Name);
+        var id = new EntityId(EntityKind.Subscription, subscription.Name, Guid.Empty, topic.Configuration.Name);
         return new(id, topic.IsConfigurationOwned, !topic.IsConfigurationOwned, CanSend: false,
             CanReceive: options.Status is MessagingStatus.Active or MessagingStatus.SendDisabled,
             new(options.DefaultTimeToLive, options.MaxDeliveryCount, options.LockDuration,
@@ -130,8 +134,7 @@ internal sealed partial class NativeReader(
 
         var topic = store.GetTopic(entity.Name) ?? throw Stale();
         var scheduled = FindScheduled(topic.Configuration.Name);
-        var instanceId = scheduled?.RootQueue.InstanceId ??
-            VersionInstanceId(topic.Configuration.Name, null);
+        var instanceId = scheduled?.RootQueue.InstanceId ?? Guid.Empty;
         if (instanceId != entity.InstanceId)
         {
             throw Stale();
@@ -141,12 +144,10 @@ internal sealed partial class NativeReader(
     }
 
     private NativeEntityBinding? FindScheduled(string topicName) =>
-        host.Registry.TryGet($"{topicName}/$scheduled", out var binding) && !binding.IsDeadLetter
+        host.Registry.TryGet(topicName, out var binding) && !binding.IsDeadLetter &&
+        binding.RootQueue.TopicName is not null
             ? binding
             : null;
-
-    private Guid VersionInstanceId(string topic, string? subscription) =>
-        Guid.TryParse(store.VersionOf(topic, subscription), out var id) ? id : Guid.Empty;
 
     private static EntitySummary Describe(MessageQueue queue, string name, string? topic, bool owned)
     {
@@ -238,35 +239,45 @@ internal sealed partial class NativeReader(
             throw Invalid();
         }
 
+        var target = request.Destination;
+        using var operation = NativeTelemetry.StartOperation("publish", deferTrace: true,
+            targetKind: target?.Kind == EntityKind.Topic ? "topic" : "queue", targetIdentity: target?.Name);
         var message = EnsureMessageId(ManagementSend.Create(request));
+        operation?.StartTrace(message);
         var result = WithBroker(() =>
         {
             var destination = request.Destination;
             if (destination.Kind == EntityKind.Topic)
             {
-                _ = Resolve(destination);
-                throw new ManagementException(ManagementError.InvalidRequest,
-                    "Topic publishing is not supported by the native reader.");
+                Resolve(destination);
+                if (!host.Routing.TryGetTopic(destination.Name, out var runtime) ||
+                    runtime.Scheduled.InstanceId != destination.InstanceId)
+                {
+                    throw Stale();
+                }
+
+                lock (runtime.Publisher.SyncRoot)
+                {
+                    return SendCore(destination, message, request, cancellationToken);
+                }
             }
 
             var queue = Resolve(destination);
             using var queueScope = LockForwardingClosure(queue);
             return SendCore(destination, message, request, cancellationToken);
         }, cancellationToken);
+        operation?.Succeed();
         return Task.FromResult(result);
     }
 
-    private static Broker.Message EnsureMessageId(Broker.Message message)
-    {
-        if (message.MessageId is not null)
-        {
-            return message;
-        }
+    private static Broker.Message EnsureMessageId(Broker.Message message) =>
+        message.MessageId is not null ? message : CloneMessage(message, messageId: Guid.NewGuid().ToString("N"));
 
-        return new Broker.Message
+    private static Broker.Message CloneMessage(Broker.Message message, string? messageId = null,
+        byte[]? diagnosticBody = null) => new()
         {
             PayloadMemory = message.PayloadMemory,
-            MessageId = Guid.NewGuid().ToString("N"),
+            MessageId = messageId ?? message.MessageId,
             CorrelationId = message.CorrelationId,
             Subject = message.Subject,
             ContentType = message.ContentType,
@@ -279,33 +290,32 @@ internal sealed partial class NativeReader(
             PublishTopic = message.PublishTopic,
             CopyRule = message.CopyRule,
             TopicCopy = message.TopicCopy,
-            DiagnosticBody = message.DiagnosticBody,
+            DiagnosticBody = diagnosticBody ?? message.DiagnosticBody,
             DuplicateChecks = message.DuplicateChecks
         };
-    }
 
     private SendResult SendCore(EntityId destination, Broker.Message message, SendRequest request,
         CancellationToken cancellationToken)
     {
-        var pending = Prepare(destination, message, request.ScheduledFor);
+        DateTimeOffset? scheduledFor = request.ScheduledFor is { } scheduled
+            ? DateTimeOffset.FromUnixTimeMilliseconds(scheduled.ToUnixTimeMilliseconds())
+            : null;
+        var pending = Prepare(destination, message, scheduledFor);
         cancellationToken.ThrowIfCancellationRequested();
-        if (request.ScheduledFor is { } scheduled)
+        if (scheduledFor is { } due && due <= clock.GetUtcNow())
         {
-            var due = DateTimeOffset.FromUnixTimeMilliseconds(scheduled.ToUnixTimeMilliseconds());
-            if (due <= clock.GetUtcNow())
-            {
-                throw new ManagementException(ManagementError.InvalidRequest, "Schedule must be in the future.");
-            }
+            throw new ManagementException(ManagementError.InvalidRequest, "Schedule must be in the future.");
         }
 
+        using var scope = LockForwardingClosure(pending.Select(item => (item.Queue, (QueueOptions?)null)));
         var sequences = Commit(() => MessageQueue.EnqueueBatch(pending));
         var sequence = sequences.Length > 0 && sequences[0] > 0 ? sequences[0] : (long?)null;
         return new SendResult(message.MessageId!,
             destination.Kind == EntityKind.Queue || request.ScheduledFor is not null ? sequence : null);
     }
 
-    private List<(MessageQueue, Broker.Message, DateTimeOffset?)> Prepare(EntityId destination, Broker.Message message,
-        DateTimeOffset? scheduledFor)
+    private List<(MessageQueue Queue, Broker.Message Message, DateTimeOffset? ScheduledFor)> Prepare(
+        EntityId destination, Broker.Message message, DateTimeOffset? scheduledFor)
     {
         var queue = Resolve(destination);
         if (destination.Kind == EntityKind.Subscription || !queue.CanSend)
@@ -325,20 +335,45 @@ internal sealed partial class NativeReader(
                 "Session-enabled entities require a SessionId; use the messaging SDK to send session messages.");
         }
 
-        var pending = new List<(MessageQueue, Broker.Message, DateTimeOffset?)>
-        {
-            (queue, message, scheduledFor)
-        };
+        var pending = new List<(MessageQueue Queue, Broker.Message Message, DateTimeOffset? ScheduledFor)>();
         try
         {
+            if (destination.Kind == EntityKind.Topic)
+            {
+                if (!host.Routing.TryGetTopic(destination.Name, out var runtime) ||
+                    runtime.Scheduled.InstanceId != destination.InstanceId)
+                {
+                    throw Stale();
+                }
+
+                pending.AddRange(host.Routing.PrepareTransactionalSend(destination.Name, message));
+            }
+            else
+            {
+                pending.Add((queue, StoredQueueMessage(queue, message), scheduledFor));
+            }
+
             return MessageQueue.ExpandForwarding(pending);
         }
-        catch (Exception ex) when (ex is InvalidDataException or ArgumentException or InvalidOperationException or
-            InvalidCastException or OverflowException or SqlParseException)
+        catch (AmqpException ex) when (ex.Error.Condition.ToString() == AmqpMessageCodec.SizeExceededCondition)
+        {
+            throw new ManagementException(ManagementError.InvalidRequest, "Encoded message exceeds 256 KiB.");
+        }
+        catch (AmqpException ex) when (ex.Error.Condition.ToString() == NativeRouting.EntityDisabledCondition)
+        {
+            throw new ManagementException(ManagementError.InvalidRequest, "Sending is disabled for this entity.");
+        }
+        catch (Exception ex) when (ex is AmqpException or InvalidDataException or ArgumentException or
+            InvalidOperationException or InvalidCastException or OverflowException or SqlParseException)
         {
             throw new ManagementException(ManagementError.InvalidRequest, "Cannot encode or route message.");
         }
     }
+
+    private static Broker.Message StoredQueueMessage(MessageQueue queue, Broker.Message message) =>
+        queue.History is not { CaptureBodies: true } || message.DiagnosticBody is not null
+            ? message
+            : CloneMessage(message, diagnosticBody: ManagementEnvelope.CapturedBody(message));
 
     public Task CancelAsync(MessageKey key, CancellationToken cancellationToken)
     {
@@ -422,12 +457,13 @@ internal sealed partial class NativeReader(
         {
             EntityKind.Queue when entity.Topic is null =>
                 host.Registry.TryGet(entity.Name, out var queueBinding) &&
-                !queueBinding.IsDeadLetter && queueBinding.AllowSend
+                !queueBinding.IsDeadLetter && queueBinding.AllowSend &&
+                queueBinding.RootQueue.TopicName is null
                     ? queueBinding.RootQueue
                     : null,
             EntityKind.Topic when entity.Topic is null && subqueue == Subqueue.Main =>
-                host.Registry.TryGet($"{entity.Name}/$scheduled", out var topicBinding) &&
-                !topicBinding.IsDeadLetter
+                host.Registry.TryGet(entity.Name, out var topicBinding) &&
+                !topicBinding.IsDeadLetter && topicBinding.RootQueue.TopicName is not null
                     ? topicBinding.RootQueue
                     : null,
             EntityKind.Subscription when !string.IsNullOrWhiteSpace(entity.Topic) =>
@@ -479,79 +515,10 @@ internal sealed partial class NativeReader(
 
     private static bool IsBusy(SqliteException exception) => exception.SqliteErrorCode is 5 or 6;
 
-    internal QueueLockScope LockForwardingClosure(MessageQueue root)
-    {
-        if (!root.RequiresForwardingClosure)
-        {
-            var scope = MessageQueue.AcquireLock(root);
-            if (!root.RequiresForwardingClosure)
-            {
-                return scope;
-            }
-
-            scope.Dispose();
-        }
-
-        return LockForwardingClosure([(root, null)]);
-    }
+    internal QueueLockScope LockForwardingClosure(MessageQueue root) =>
+        host.Routing.LockForwardingClosure(root);
 
     private QueueLockScope LockForwardingClosure(
-        IEnumerable<(MessageQueue Queue, QueueOptions? Override)> roots)
-    {
-        var rootList = roots.ToArray();
-        while (true)
-        {
-            var preview = CollectForwardingClosure(rootList);
-            var scope = MessageQueue.AcquireLocks(preview);
-            var verified = CollectForwardingClosure(rootList);
-            if (verified.All(scope.Contains))
-            {
-                return scope;
-            }
-
-            scope.Dispose();
-        }
-    }
-
-    private HashSet<MessageQueue> CollectForwardingClosure(
-        IEnumerable<(MessageQueue Queue, QueueOptions? Override)> roots)
-    {
-        var closure = new HashSet<MessageQueue>(ReferenceEqualityComparer.Instance);
-        var pending = new Stack<(MessageQueue Queue, QueueOptions? Override)>();
-        foreach (var root in roots)
-        {
-            pending.Push(root);
-        }
-
-        var seen = new HashSet<MessageQueue>(ReferenceEqualityComparer.Instance);
-        while (pending.Count > 0)
-        {
-            var (queue, overridden) = pending.Pop();
-            var family = queue.RootQueue;
-            if (!seen.Add(family))
-            {
-                continue;
-            }
-
-            closure.Add(family);
-            var options = overridden ?? family.Options;
-            EnqueueTarget(options.ForwardTo);
-            EnqueueTarget(options.ForwardDeadLetteredMessagesTo);
-        }
-
-        return closure;
-
-        void EnqueueTarget(string? target)
-        {
-            if (string.IsNullOrEmpty(target))
-            {
-                return;
-            }
-
-            if (host.Registry.TryGet(target, out var binding) && !binding.IsDeadLetter && binding.AllowSend)
-            {
-                pending.Push((binding.RootQueue, null));
-            }
-        }
-    }
+        IEnumerable<(MessageQueue Queue, QueueOptions? Override)> roots) =>
+        host.Routing.LockForwardingClosure(roots);
 }
