@@ -25,6 +25,8 @@
     <Using Include="Microsoft.Extensions.DependencyInjection" />
     <Using Include="Microsoft.AspNetCore.Routing" />
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <InternalsVisibleTo Include="ServiceBusLite.Conformance" />
+    <Compile Include="../ServiceBusLite/Diagnostics/AmqpSnapshot.cs" Link="Diagnostics/AmqpSnapshot.cs" />
     <ProjectReference Include="../ServiceBusLite.Broker/ServiceBusLite.Broker.csproj" />
     <ProjectReference Include="../ServiceBusLite.Management/ServiceBusLite.Management.csproj" />
     <PackageReference Include="Microsoft.Azure.Amqp" Version="[2.7.5]" />

@@ -26,6 +26,7 @@ public sealed class AmqpHost : IDisposable
     public bool IsSasValidationEnabled { get; }
     internal NativeEntityRegistry Registry => _queues.Registry;
     internal NativeListenerSnapshot Snapshot() => _listener.GetSnapshot();
+    public Diagnostics.AmqpSnapshot GetAmqpSnapshot() => _listener.GetClientSnapshot();
 
     public AmqpHost(int port, QueueMetadataStore? store = null, bool listenOnAllInterfaces = false,
         SqlOptions? sqlOptions = null, LocalSecurityOptions? security = null, TimeProvider? timeProvider = null)

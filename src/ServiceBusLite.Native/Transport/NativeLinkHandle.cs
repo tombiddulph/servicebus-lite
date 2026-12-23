@@ -15,6 +15,16 @@ internal sealed class NativeLinkHandle
     private readonly Dictionary<AmqpMessage, byte> _inbound = [with(ReferenceEqualityComparer.Instance)];
     private bool _closedFlag;
     private int _closeCalled;
+    private long _deliveryCount;
+    private long _lastDeliveryTicks;
+    internal long DeliveryCount => Interlocked.Read(ref _deliveryCount);
+    internal DateTimeOffset LastDelivery => new(Interlocked.Read(ref _lastDeliveryTicks), TimeSpan.Zero);
+
+    private void RecordDelivery()
+    {
+        Interlocked.Increment(ref _deliveryCount);
+        Interlocked.Exchange(ref _lastDeliveryTicks, Clock.GetUtcNow().UtcTicks);
+    }
 
     internal NativeLinkHandle(
         long id,
@@ -149,6 +159,10 @@ internal sealed class NativeLinkHandle
             }
         }
 
+        if (sent)
+        {
+            RecordDelivery();
+        }
         return sent;
     }
 
@@ -228,6 +242,7 @@ internal sealed class NativeLinkHandle
 
     internal bool TrackInbound(AmqpMessage message)
     {
+        RecordDelivery();
         bool tracked = !message.Settled;
         if (tracked)
         {

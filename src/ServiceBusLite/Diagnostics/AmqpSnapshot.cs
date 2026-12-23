@@ -15,12 +15,12 @@ public readonly record struct AmqpSessionSnapshot(
 
 /// <summary>
 /// Data links only. Role is the client's. DeliveryCount counts observed receives or send attempts, not settlements.
-/// AMQPNetLite's listener does not expose remaining credit or an unsettled count.
+/// Credit and unsettled counts are optional for historical snapshots.
 /// </summary>
 public readonly record struct AmqpLinkSnapshot(
     long Id, long AmqpSessionId, string Role, string? EntityPath, DateTimeOffset StartedUtc,
     DateTimeOffset LastActivityUtc, long DeliveryCount)
 {
-    public int? Credit => null;
-    public int? UnsettledCount => null;
+    public int? Credit { get; init; }
+    public int? UnsettledCount { get; init; }
 }
