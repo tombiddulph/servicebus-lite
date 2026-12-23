@@ -84,7 +84,7 @@ public sealed partial class AmqpHost : IDisposable
         if (validator is not null)
         {
             authorizations = new ConnectionAuthorizations();
-            _authorizer = new LocalAuthorizer(authorizations);
+            _authorizer = new LocalAuthorizer(authorizations, _timeProvider);
         }
 
         var address = listenOnAllInterfaces ? "0.0.0.0" : "127.0.0.1";
@@ -151,8 +151,8 @@ public sealed partial class AmqpHost : IDisposable
     private IMessageProcessor AuthorizeSender(IMessageProcessor processor, string address) =>
         _authorizer is null ? processor : new AuthorizingMessageProcessor(processor, _authorizer, address);
 
-    private IMessageSource AuthorizeReceiver(IMessageSource source, string address) =>
-        _authorizer is null ? source : new AuthorizingMessageSource(source, _authorizer, address);
+    private IMessageSource AuthorizeReceiver(IMessageSource source, string address, Action? releaseSession = null) =>
+        _authorizer is null ? source : new AuthorizingMessageSource(source, _authorizer, address, releaseSession);
 
     private IRequestProcessor AuthorizeManagement(IRequestProcessor processor, string address) =>
         _authorizer is null ? processor : new AuthorizingRequestProcessor(processor, _authorizer, address);

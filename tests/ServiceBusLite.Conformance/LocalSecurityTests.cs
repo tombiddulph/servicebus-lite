@@ -528,7 +528,8 @@ public sealed class LocalSecurityTests
             ]}]}}
             """), _ => Assert.Fail("Unexpected warning."));
         var port = FreePort();
-        using var host = new AmqpHost(port, store, security: security);
+        var clock = new ControllableTimeProvider(new DateTimeOffset(2025, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        using var host = new AmqpHost(port, store, security: security, timeProvider: clock);
         host.Start();
         var connection = await CreateAnonymousTlsFactory(security.TlsCertificate!).CreateAsync(
             new Address($"amqps://127.0.0.1:{port}"), timeout.Token);
@@ -536,7 +537,7 @@ public sealed class LocalSecurityTests
         {
             var session = new Session(connection);
             var cbs = new SenderLink(session, "token", "$cbs");
-            ReceiverLink Receiver(string group, int credit)
+            Task<ReceiverLink> ReceiverAsync(string group, int credit, TaskCompletionSource<Error>? closed = null)
             {
                 var source = new Source { Address = "orders" };
                 if (identitySession)
@@ -544,13 +545,10 @@ public sealed class LocalSecurityTests
                     source.FilterSet = new Map { [new Symbol("com.microsoft:session-filter")] = group };
                 }
 
-                var link = new ReceiverLink(session, Guid.NewGuid().ToString(),
-                    new Attach { Source = source, Target = new Target() }, null);
-                link.SetCredit(credit, autoRestore: false);
-                return link;
+                return AttachReceiverAsync(session, source, credit, closed);
             }
 
-            var expiry = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 4);
+            var expiry = clock.Now.AddSeconds(10);
             await AuthorizeOrdersAsync(cbs, key, expiry, identity);
             var sender = new SenderLink(session, "send", "orders");
             foreach (var group in new[] { "expired", "expired", "renewed" })
@@ -558,26 +556,23 @@ public sealed class LocalSecurityTests
                 using var item = new Message(group) { Properties = new Properties { GroupId = group } };
                 await sender.SendAsync(item, CallTimeout);
             }
-            var expired = Receiver("expired", 2);
+            var closed = new TaskCompletionSource<Error>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var expired = await ReceiverAsync("expired", 2, closed);
             using var first = await expired.ReceiveAsync(CallTimeout);
             using var pending = await expired.ReceiveAsync(CallTimeout);
             Assert.NotNull(first);
             Assert.NotNull(pending);
-            var renewed = Receiver("renewed", 1);
+            var renewed = await ReceiverAsync("renewed", 1);
             using var third = await renewed.ReceiveAsync(CallTimeout);
             Assert.NotNull(third);
-            var closed = new TaskCompletionSource<Error>(TaskCreationOptions.RunContinuationsAsynchronously);
-            expired.AddClosedCallback((_, error) => closed.TrySetResult(error));
-            var remaining = expiry - DateTimeOffset.UtcNow;
-            Assert.True(remaining > TimeSpan.Zero);
-            await Task.Delay(remaining + TimeSpan.FromMilliseconds(50), timeout.Token);
+            clock.Now = expiry.AddSeconds(1);
             expired.Accept(first);
             Assert.Equal(ErrorCode.UnauthorizedAccess, (await closed.Task.WaitAsync(CallTimeout)).Condition);
 
-            await AuthorizeOrdersAsync(cbs, key, DateTimeOffset.UtcNow.AddHours(1), identity);
+            await AuthorizeOrdersAsync(cbs, key, clock.Now.AddHours(1), identity);
             renewed.Accept(third);
             // The other delivery on the detached link must be released immediately.
-            var retry = Receiver("expired", 1);
+            var retry = await ReceiverAsync("expired", 1);
             using var redelivery = await retry.ReceiveAsync(CallTimeout);
             Assert.NotNull(redelivery);
             Assert.Equal("expired", redelivery.Body);
@@ -586,7 +581,15 @@ public sealed class LocalSecurityTests
             var reader = host.CreateManagementReader();
             var entity = Assert.Single((await reader.ListEntitiesAsync(
                 new(Management.EntityKind.Queue), timeout.Token)).Items);
+            // Accept sends a settled disposition; the management reader can
+            // observe the queue before that frame has been processed.
+            var started = TimeProvider.System.GetTimestamp();
             var counts = await reader.GetCountsAsync(entity.Id, timeout.Token);
+            while (counts.Active + counts.Locked == 3 && TimeProvider.System.GetElapsedTime(started) < CallTimeout)
+            {
+                await Task.Delay(10, timeout.Token);
+                counts = await reader.GetCountsAsync(entity.Id, timeout.Token);
+            }
             Assert.Equal(2, counts.Active + counts.Locked);
             retry.Accept(redelivery);
         }
@@ -603,7 +606,8 @@ public sealed class LocalSecurityTests
         var key = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
         using var security = CreateSecurity(key, "Send,Listen");
         var port = FreePort();
-        using var host = new AmqpHost(port, security: security);
+        var clock = new ControllableTimeProvider(new DateTimeOffset(2025, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        using var host = new AmqpHost(port, security: security, timeProvider: clock);
         host.Start();
         var connection = await CreateAnonymousTlsFactory(security.TlsCertificate!).CreateAsync(
             new Address($"amqps://127.0.0.1:{port}"), timeout.Token);
@@ -622,19 +626,20 @@ public sealed class LocalSecurityTests
                 return await result.Task.WaitAsync(CallTimeout);
             }
 
-            var expiry = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 4);
+            var expiry = clock.Now.AddSeconds(10);
             await AuthorizeOrdersAsync(new SenderLink(session, "token", "$cbs"), key, expiry);
             var id = Assert.IsType<Declared>(await Command(new Declare())).TxnId;
             using var item = new Message("staged");
             await new SenderLink(session, "send", "orders").SendAsync(item, CallTimeout);
-            var receiver = new ReceiverLink(session, "receive", "orders");
-            receiver.SetCredit(1, autoRestore: false);
+            var receiver = await AttachReceiverAsync(session, new Source { Address = "orders" }, 1);
             using var delivery = await receiver.ReceiveAsync(CallTimeout);
             Assert.NotNull(delivery);
             receiver.Complete(delivery, new TransactionalState { TxnId = id, Outcome = new Accepted() });
-            var remaining = expiry - DateTimeOffset.UtcNow;
-            Assert.True(remaining > TimeSpan.Zero);
-            await Task.Delay(remaining + TimeSpan.FromMilliseconds(50), timeout.Token);
+            // Complete is one-way. A round trip on the same AMQP session
+            // ensures the broker stages the disposition before Listen expires.
+            var barrier = Assert.IsType<Declared>(await Command(new Declare()));
+            Assert.IsType<Accepted>(await Command(new Discharge { TxnId = barrier.TxnId, Fail = true }));
+            clock.Now = expiry.AddSeconds(1);
             var rejected = Assert.IsType<Rejected>(await Command(new Discharge { TxnId = id, Fail = false }));
             Assert.Equal(ErrorCode.UnauthorizedAccess, rejected.Error.Condition);
         }
@@ -683,6 +688,26 @@ public sealed class LocalSecurityTests
         {
             await connection.CloseAsync(CallTimeout);
         }
+    }
+
+    private static async Task<ReceiverLink> AttachReceiverAsync(Session session, Source source, int credit,
+        TaskCompletionSource<Error>? closed = null)
+    {
+        var attached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var link = new ReceiverLink(session, Guid.NewGuid().ToString(),
+            new Attach { Source = source, Target = new Target() }, (_, _) => attached.TrySetResult());
+        link.AddClosedCallback((_, error) =>
+        {
+            closed?.TrySetResult(error);
+            if (!attached.Task.IsCompleted)
+            {
+                attached.TrySetException(new AmqpException(error ?? new Error(ErrorCode.DetachForced)));
+            }
+        });
+        // Wait for the peer to establish the link handle before sending flow.
+        await attached.Task.WaitAsync(CallTimeout);
+        link.SetCredit(credit, autoRestore: false);
+        return link;
     }
 
     private static async Task<Message> PutTokenAsync(SenderLink sender, ReceiverLink responses, string token,

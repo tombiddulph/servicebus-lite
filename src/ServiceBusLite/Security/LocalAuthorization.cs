@@ -62,12 +62,12 @@ internal sealed class ConnectionAuthorizations
     }
 }
 
-internal sealed class LocalAuthorizer(ConnectionAuthorizations authorizations)
+internal sealed class LocalAuthorizer(ConnectionAuthorizations authorizations, TimeProvider timeProvider)
 {
     internal ConnectionAuthorizations Authorizations => authorizations;
 
     internal bool IsAuthorized(Connection? connection, string address, SasRights required) =>
-        authorizations.IsAuthorized(connection, address, required, DateTimeOffset.UtcNow);
+        authorizations.IsAuthorized(connection, address, required, timeProvider.GetUtcNow());
 
     internal static Error UnauthorizedError() =>
         new(ErrorCode.UnauthorizedAccess) { Description = "Unauthorized." };
@@ -95,13 +95,28 @@ internal sealed class AuthorizingMessageProcessor(
 internal sealed class AuthorizingMessageSource(
     IMessageSource inner,
     LocalAuthorizer authorizer,
-    string address) : IMessageSource
+    string address,
+    Action? releaseSession) : IMessageSource
 {
+    private void CloseUnauthorized(ListenerLink link, Error error)
+    {
+        try
+        {
+            // A peer can reattach as soon as it sees the detach. The normal
+            // closed callback also calls Release, which is idempotent.
+            releaseSession?.Invoke();
+        }
+        finally
+        {
+            link.Close(TimeSpan.Zero, error);
+        }
+    }
+
     public async Task<ReceiveContext> GetMessageAsync(ListenerLink link)
     {
         if (!authorizer.IsAuthorized(link.Session.Connection, address, SasRights.Listen))
         {
-            link.Close(TimeSpan.Zero, LocalAuthorizer.UnauthorizedError());
+            CloseUnauthorized(link, LocalAuthorizer.UnauthorizedError());
             return null!;
         }
 
@@ -125,7 +140,7 @@ internal sealed class AuthorizingMessageSource(
         // Already-settled dispositions cannot receive a rejection; signal the
         // failure on the link too, leaving the connection available for renewal.
         link.DisposeMessage(message, new Rejected { Error = error }, true);
-        link.Close(TimeSpan.Zero, error);
+        CloseUnauthorized(link, error);
     }
 }
 

@@ -403,7 +403,8 @@ public sealed partial class AmqpHost
                 host.RegisterSessionLink(context.Link, owner);
                 context.Link.AddClosedCallback((_, _) => source.Release());
                 var address = ResolveQueueAddress(context.Attach, clientIsReceiver: true)!;
-                context.Complete(new DrainableSessionSource(source, host.AuthorizeReceiver(source, address), context.Link), 0);
+                var authorized = host.AuthorizeReceiver(source, address, source.Release);
+                context.Complete(new DrainableSessionSource(source, authorized, context.Link), 0);
             }
             catch (Exception ex) when (ex is ObjectDisposedException or AmqpException or InvalidOperationException)
             {
