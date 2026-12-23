@@ -103,14 +103,18 @@ try
     {
         try
         {
-            Run("publish", "src/ServiceBusLite.Native", "-c", "Release", "-r", rid, "--self-contained", "true",
+            // Pass this across the project graph: the Windows SDK otherwise downloads
+            // WindowsDesktop for referenced projects even though the broker is headless.
+            string[] frameworkOptions = windows ? ["-p:DisableTransitiveFrameworkReferenceDownloads=true"] : [];
+            Run(["publish", "src/ServiceBusLite.Native", "-c", "Release", "-r", rid, "--self-contained", "true",
+                .. frameworkOptions,
                 "--disable-build-servers", "--artifacts-path", artifacts!, "-o", publish,
                 "-p:PublishAot=true", "-p:PublishTrimmed=true",
                 "-p:TreatWarningsAsErrors=true", "-p:IlcTreatWarningsAsErrors=true",
                 "-p:TrimmerSingleWarn=false", "-p:EnableTrimAnalyzer=true", "-p:EnableAotAnalyzer=true",
                 "-p:SuppressTrimAnalysisWarnings=false",
                 "-p:DebugType=None", "-p:DebugSymbols=false", "-p:ContinuousIntegrationBuild=true",
-                "-warnaserror");
+                "-warnaserror"]);
             if (Environment.GetEnvironmentVariable("SBL_VERIFY_NATIVE_NOTICES") == "true")
             {
                 RunCommand(OperatingSystem.IsWindows() ? "python" : "python3",

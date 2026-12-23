@@ -314,6 +314,15 @@ class GenerateNoticesTests(unittest.TestCase):
         with self.assertRaisesRegex(gn.NoticeError, "Hash mismatch"):
             gn.verify_packages(self.packages, osx_expected, rids=osx_rids)
 
+    def test_headless_windows_graph_rejects_desktop_runtime(self) -> None:
+        for rid in ("win-x64", "win-arm64"):
+            with self.subTest(rid=rid):
+                assets = self.write_native_assets(
+                    rid, extra_downloads=[(f"Microsoft.WindowsDesktop.App.Runtime.{rid}", "[11.0.1, 11.0.1]")]
+                )
+                with self.assertRaisesRegex(gn.NoticeError, "Microsoft.WindowsDesktop.App.Runtime"):
+                    gn.verify_assets(assets, self.packages, expected_rid=rid)
+
     def test_reject_wrong_rid_mixed_rids_and_unsupported_rids(self) -> None:
         osx_assets = self.write_native_assets("osx-arm64")
         with self.assertRaisesRegex(gn.NoticeError, "does not match --rid"):
