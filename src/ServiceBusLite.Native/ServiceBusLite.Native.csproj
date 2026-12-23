@@ -34,4 +34,5 @@
     <Compile Include="../ServiceBusLite/Administration/QueueMetadata*.cs;../ServiceBusLite/Administration/TopicMetadata.cs;../ServiceBusLite/Administration/AtomFeed.cs;../ServiceBusLite/Administration/TopicAdministration.cs;../ServiceBusLite/Administration/SubscriptionRuleAdministration.cs"
              Link="Administration/%(Filename)%(Extension)" />
   </ItemGroup>
+  <Import Project="Diagnostics/Telemetry.targets" />
 </Project>
