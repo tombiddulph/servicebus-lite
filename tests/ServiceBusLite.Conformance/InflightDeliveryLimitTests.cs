@@ -139,9 +139,12 @@ public sealed class InflightDeliveryLimitTests
             }
         }
 
-        var (close, receivedBytes) = await peer.ReadCloseAsync(ct);
-        Assert.Equal(AmqpMessageCodec.SizeExceededCondition, close.Error!.Condition.ToString());
-        Assert.DoesNotContain(marker, close.Error.Description ?? string.Empty, StringComparison.Ordinal);
+        var (detach, receivedBytes) = await peer.ReadDetachAsync(ct);
+        Assert.True(detach.Closed);
+        Assert.Equal(0u, detach.Handle);
+        Assert.NotNull(detach.Error);
+        Assert.Equal(AmqpMessageCodec.SizeExceededCondition, detach.Error!.Condition.ToString());
+        Assert.DoesNotContain(marker, detach.Error.Description ?? string.Empty, StringComparison.Ordinal);
         Assert.DoesNotContain(marker, Encoding.ASCII.GetString(receivedBytes), StringComparison.Ordinal);
 
         // The independently established SDK connection remains usable.
@@ -249,7 +252,7 @@ public sealed class InflightDeliveryLimitTests
             await WriteFrameAsync(Microsoft.Azure.Amqp.Framing.FrameType.Amqp, 0, transfer, payload, ct);
         }
 
-        public async Task<(Microsoft.Azure.Amqp.Framing.Close Close, byte[] Received)> ReadCloseAsync(CancellationToken ct)
+        public async Task<(Microsoft.Azure.Amqp.Framing.Detach Detach, byte[] Received)> ReadDetachAsync(CancellationToken ct)
         {
             using var received = new MemoryStream();
             while (true)
@@ -257,10 +260,12 @@ public sealed class InflightDeliveryLimitTests
                 var bytes = await ReadFrameAsync(ct);
                 received.Write(bytes);
                 var frame = DecodeFrame(bytes);
-                if (frame.Command is Microsoft.Azure.Amqp.Framing.Close close)
+                if (frame.Command is Microsoft.Azure.Amqp.Framing.Detach detach)
                 {
-                    return (close, received.ToArray());
+                    return (detach, received.ToArray());
                 }
+
+                Assert.IsNotType<Microsoft.Azure.Amqp.Framing.Close>(frame.Command);
             }
         }
 
