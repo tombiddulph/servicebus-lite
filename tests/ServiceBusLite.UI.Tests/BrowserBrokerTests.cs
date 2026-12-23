@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Azure.Messaging.ServiceBus;
 using Microsoft.Playwright;
 using Xunit;
@@ -29,15 +30,16 @@ public sealed class BrowserBrokerTests(ITestOutputHelper output)
         var bothSent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var sent = 0;
         await Task.WhenAll(
-            BrowserBroker.RunAsync(output, sqlite: false, broker => CheckAsync(broker, "memory")),
-            BrowserBroker.RunAsync(output, sqlite: true, broker => CheckAsync(broker, "sqlite")));
+            NativeHeadlessBroker.RunAsync(output, sqlite: false, broker => CheckAsync(broker, "memory")),
+            NativeHeadlessBroker.RunAsync(output, sqlite: true, broker => CheckAsync(broker, "sqlite")));
 
-        async Task CheckAsync(BrowserBroker broker, string id)
+        async Task CheckAsync(NativeHeadlessBroker broker, string id)
         {
-            var response = await broker.Page.GotoAsync("/health");
-            Assert.NotNull(response);
-            Assert.Equal(200, response.Status);
-            Assert.True((await response.JsonAsync())?.GetProperty("ready").GetBoolean());
+            using var http = new HttpClient { BaseAddress = broker.AdministrationEndpoint };
+            using var response = await http.GetAsync("/health");
+            Assert.Equal(System.Net.HttpStatusCode.OK, response.StatusCode);
+            using var health = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+            Assert.True(health.RootElement.GetProperty("ready").GetBoolean());
 
             await using var sender = broker.Client.CreateSender("events");
             await sender.SendMessageAsync(new ServiceBusMessage("synthetic") { MessageId = id });

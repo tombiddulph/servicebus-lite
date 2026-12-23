@@ -1,6 +1,5 @@
 using Azure.Messaging.ServiceBus;
 using Microsoft.Playwright;
-using ServiceBusLite.Administration;
 using ServiceBusLite.Management;
 using Xunit;
 using Xunit.Abstractions;
@@ -202,13 +201,13 @@ public sealed class ComposerTests(ITestOutputHelper output)
         });
 
     [Fact]
-    public Task StopsAtUncertainResponseAndRetainsTheScheduledDraft() =>
-        BrowserBroker.RunAsync(output, sqlite: false, async broker =>
+    public Task StopsAtUncertainResponseAndRetainsTheScheduledDraft()
+    {
+        var sender = new LostResponse();
+        return BrowserBroker.RunWithReaderAsync(output, sender, async (page, _) =>
         {
-            var sender = new LostResponse();
-            await using var admin = await QueueAdministrationServer.StartAsync(reader: sender);
-            await OpenAsync(broker.Page, admin.Endpoint.AbsoluteUri.TrimEnd('/'));
-            var dialog = Composer(broker.Page);
+            await OpenAsync(page);
+            var dialog = Composer(page);
             await SelectTabAsync(dialog, "Advanced");
             await dialog.GetByLabel("ID policy").SelectOptionAsync("true");
             await dialog.GetByLabel("Message ID").FillAsync("same");
@@ -229,6 +228,7 @@ public sealed class ComposerTests(ITestOutputHelper output)
                 Assert.True(request.Body.IsEmpty);
             });
         });
+    }
 
     [Fact]
     public Task ValidationSelectsTheTabThatOwnsTheField() =>

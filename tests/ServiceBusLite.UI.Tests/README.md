@@ -14,7 +14,7 @@ dotnet test $project -c Release --no-build --artifacts-path $artifacts --results
 
 The install step downloads the pinned headless browser into the temporary cache; no running emulator or Azure credentials are required.
 
-Add workflows in separate test files. `BrowserBroker.RunAsync(output, sqlite, workflow)` starts real loopback hosts in-process with `samples/Config.json`. Use relative paths with `broker.Page` and verify broker state with `broker.Client`; the fixture cleans up its hosts and temporary directory on exit.
+Add workflows in separate test files. `BrowserBroker.RunAsync(output, sqlite, workflow)` starts the native broker and headless administration listener with `samples/Config.json`, then connects `ExplorerHostServer` to it through the real local management IPC channel. Use relative paths with `broker.Page`, verify broker state with `broker.Client`, and use `broker.AdministrationConnectionString` for SDK administration; the fixture cleans up its hosts and temporary directory on exit. Tests that do not need interactive UI use `NativeHeadlessBroker.RunAsync` or `NativeAdministrationServer` directly. The fixed local management channel allows one interactive broker per user, so the project disables xUnit parallelization.
 
 Use `page.OpenExplorerAsync(url)` and `page.ReloadExplorerAsync()` for Explorer workflows: they retry navigation once if a Docker network change triggers `net::ERR_NETWORK_CHANGED`, while keeping other resource failures visible. Keep direct Playwright navigation for performance measurements and non-Explorer pages.
 

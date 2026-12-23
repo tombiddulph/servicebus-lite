@@ -145,8 +145,7 @@ public sealed class PaletteTests(ITestOutputHelper output)
         {
             var page = broker.Page;
             await page.OpenExplorerAsync("/$explorer/entities");
-            var admin = new ServiceBusAdministrationClient(
-                $"Endpoint=sb://{new Uri(page.Url).Authority};SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;");
+            var admin = new ServiceBusAdministrationClient(broker.AdministrationConnectionString);
             for (var i = 0; i < 200; i++)
             {
                 await admin.CreateQueueAsync($"sample-{i:D3}");
