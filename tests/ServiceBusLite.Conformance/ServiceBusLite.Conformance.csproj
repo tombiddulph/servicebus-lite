@@ -20,6 +20,7 @@
 
   <ItemGroup>
     <ProjectReference Include="../../src/ServiceBusLite.Native/ServiceBusLite.Native.csproj" />
+    <ProjectReference Include="../../src/ServiceBusLite.Explorer.Host/ServiceBusLite.Explorer.Host.csproj" />
     <Using Include="ServiceBusLite.Native.Administration.NativeAdministrationServer" Alias="QueueAdministrationServer" />
     <!-- Independent wire client for low-level protocol tests. -->
     <PackageReference Include="AMQPNetLite" Version="2.5.5" PrivateAssets="all" />

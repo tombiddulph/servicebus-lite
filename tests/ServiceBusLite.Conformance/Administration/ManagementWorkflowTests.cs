@@ -8,6 +8,7 @@ using Xunit;
 
 namespace ServiceBusLite.Conformance.Administration;
 
+[Collection("explorer-host")]
 public sealed class ManagementWorkflowTests
 {
     [Fact]
@@ -16,9 +17,9 @@ public sealed class ManagementWorkflowTests
         var port = FreePort();
         using var host = new AmqpHost(port);
         host.Start();
-        await using var server = await QueueAdministrationServer.StartAsync(reader: host.CreateManagementReader());
-        using var owner = await SessionAsync(server);
-        using var other = await SessionAsync(server);
+        await using var server = await ExplorerHostFixture.StartAsync(host.CreateManagementReader());
+        using var owner = await SessionAsync(server.Endpoint);
+        using var other = await SessionAsync(server.Endpoint);
         await using var client = new ServiceBusClient(Connection(port));
         await using var sender = client.CreateSender("orders");
         await using var receiver = client.CreateReceiver("orders");
@@ -74,9 +75,9 @@ public sealed class ManagementWorkflowTests
         var port = FreePort();
         using var host = new AmqpHost(port);
         host.Start();
-        await using var server = await QueueAdministrationServer.StartAsync(reader: host.CreateManagementReader());
-        using var owner = await SessionAsync(server);
-        using var other = await SessionAsync(server);
+        await using var server = await ExplorerHostFixture.StartAsync(host.CreateManagementReader());
+        using var owner = await SessionAsync(server.Endpoint);
+        using var other = await SessionAsync(server.Endpoint);
         await using var client = new ServiceBusClient(Connection(port));
         await using var sender = client.CreateSender("orders");
         await sender.SendMessagesAsync([new("delete"), new("keep")]);
@@ -104,8 +105,8 @@ public sealed class ManagementWorkflowTests
         var port = FreePort();
         using var host = new AmqpHost(port);
         host.Start();
-        await using var server = await QueueAdministrationServer.StartAsync(reader: host.CreateManagementReader());
-        using var owner = await SessionAsync(server);
+        await using var server = await ExplorerHostFixture.StartAsync(host.CreateManagementReader());
+        using var owner = await SessionAsync(server.Endpoint);
         await using var client = new ServiceBusClient(Connection(port));
         await using var sender = client.CreateSender("orders");
         await using var receiver = client.CreateReceiver("orders");
@@ -132,9 +133,10 @@ public sealed class ManagementWorkflowTests
         var port = FreePort();
         using var host = new AmqpHost(port, store);
         host.Start();
-        await using var server = await QueueAdministrationServer.StartAsync(store, reader: host.CreateManagementReader());
-        using var http = await SessionAsync(server);
-        var admin = new ServiceBusAdministrationClient(Connection(server.Port));
+        await using var adminServer = await QueueAdministrationServer.StartAsync(store);
+        await using var server = await ExplorerHostFixture.StartAsync(host.CreateManagementReader(), store);
+        using var http = await SessionAsync(server.Endpoint);
+        var admin = new ServiceBusAdministrationClient(Connection(adminServer.Port));
         var owned = await http.GetFromJsonAsync<JsonElement>("entity?kind=Topic&name=events");
         using var rejected = await http.PutAsJsonAsync("entity", new
         {
@@ -214,9 +216,9 @@ public sealed class ManagementWorkflowTests
         var port = FreePort();
         using var host = new AmqpHost(port);
         host.Start();
-        await using var server = await QueueAdministrationServer.StartAsync(reader: host.CreateManagementReader());
-        using var owner = await SessionAsync(server);
-        using var other = await SessionAsync(server);
+        await using var server = await ExplorerHostFixture.StartAsync(host.CreateManagementReader());
+        using var owner = await SessionAsync(server.Endpoint);
+        using var other = await SessionAsync(server.Endpoint);
         await using var client = new ServiceBusClient(Connection(port));
         await using var sender = client.CreateSender("orders");
         await sender.SendMessageAsync(new("original"));
@@ -254,10 +256,10 @@ public sealed class ManagementWorkflowTests
         }
     }
 
-    private static async Task<HttpClient> SessionAsync(QueueAdministrationServer server)
+    private static async Task<HttpClient> SessionAsync(Uri endpoint)
     {
-        var http = new HttpClient { BaseAddress = new(server.Endpoint, "/$explorer/api/v1/") };
-        http.DefaultRequestHeaders.Add("Origin", server.Endpoint.GetLeftPart(UriPartial.Authority));
+        var http = new HttpClient { BaseAddress = new(endpoint, "/$explorer/api/v1/") };
+        http.DefaultRequestHeaders.Add("Origin", endpoint.GetLeftPart(UriPartial.Authority));
         var bootstrap = await http.GetFromJsonAsync<JsonElement>("antiforgery");
         http.DefaultRequestHeaders.Add("RequestVerificationToken", bootstrap.GetProperty("requestToken").GetString());
         return http;

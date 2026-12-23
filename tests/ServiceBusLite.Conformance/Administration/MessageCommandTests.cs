@@ -9,6 +9,7 @@ using Xunit;
 
 namespace ServiceBusLite.Conformance.Administration;
 
+[Collection("explorer-host")]
 public sealed class MessageCommandTests
 {
     [Theory]
@@ -29,7 +30,7 @@ public sealed class MessageCommandTests
             var reader = host.CreateManagementReader();
             reservation.Stop();
             host.Start();
-            await using var server = await QueueAdministrationServer.StartAsync(store, reader: reader);
+            await using var server = await ExplorerHostFixture.StartAsync(reader, store);
             var address = new Uri(server.Endpoint, "/$explorer/api/v1/");
             using var http = new HttpClient { BaseAddress = address };
             var origin = address.GetLeftPart(UriPartial.Authority);

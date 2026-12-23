@@ -13,6 +13,7 @@
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="ServiceBusLite.Explorer.Host.Tests" />
+    <InternalsVisibleTo Include="ServiceBusLite.Conformance" />
     <ProjectReference Include="../ServiceBusLite.Management/ServiceBusLite.Management.csproj" />
     <ProjectReference Include="../ServiceBusLite.Explorer/ServiceBusLite.Explorer.csproj" />
   </ItemGroup>
