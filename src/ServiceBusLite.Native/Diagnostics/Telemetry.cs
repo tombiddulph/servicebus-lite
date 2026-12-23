@@ -248,7 +248,9 @@ internal static class Telemetry
             var links = batch is { Count: > 1 }
                 ? batch.Select(item => item is null ? (ActivityContext?)null : Extract(item))
                     .Where(context => context is { } value && value != default)
-                    .Select(context => new ActivityLink(context!.Value)).ToArray()
+                    .Select(context => context!.Value)
+                    .Distinct()
+                    .Select(context => new ActivityLink(context)).ToArray()
                 : null;
 
             // Never inherit ambient request metadata or make this span a parent of unrelated work.

@@ -6,6 +6,7 @@ using Microsoft.Azure.Amqp.Transaction;
 using Microsoft.Data.Sqlite;
 using ServiceBusLite.Broker;
 using ServiceBusLite.Native.Codec;
+using ServiceBusLite.Native.Diagnostics;
 using ServiceBusLite.Native.Sessions;
 using ServiceBusLite.Native.Routing;
 using ServiceBusLite.Native.Transactions;
@@ -179,62 +180,115 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
         Error? error = null;
         DeliveryState? sessionAcknowledgement = null;
         bool closeLockLost = false;
-        lock (state.Gate)
+        bool succeeded = false;
+        NativeOperation? operation = null;
+        try
         {
-            string key = TagKey(delivery.DeliveryTag);
-            if (!state.Outstanding.TryGetValue(key, out Outstanding? outstanding))
+            lock (state.Gate)
             {
-                if (delivery.Settled)
+                string key = TagKey(delivery.DeliveryTag);
+                if (!state.Outstanding.TryGetValue(key, out Outstanding? outstanding))
                 {
-                    // Settle-on-send links report local send completion through the
-                    // same disposition callback; there is no peer disposition to ack.
-                    return;
-                }
-
-                error = new Error { Condition = LockLostCondition };
-            }
-            else
-            {
-                bool retain = false;
-                if (state.IsSession)
-                {
-                    NativeSessionSettlementResult result = _sessions!.Settle(
-                        state.Link, outstanding.LockToken, requested);
-                    error = result.Error;
-                    sessionAcknowledgement = result.Acknowledgement;
-                    closeLockLost = result.LockLost;
-                    retain = error is not null && !result.LockLost;
-                }
-                else if (requested is TransactionalState transactional)
-                {
-                    if (Transactions is not { } transactions)
+                    if (delivery.Settled)
                     {
-                        error = new Error
+                        // Settle-on-send links report local send completion through the
+                        // same disposition callback; there is no peer disposition to ack.
+                        return;
+                    }
+
+                    operation = StartSettlementOperation(state);
+                    error = new Error { Condition = LockLostCondition };
+                }
+                else
+                {
+                    operation = StartSettlementOperation(state);
+                    operation?.StartTrace(outstanding.TraceProperties);
+                    bool retain = false;
+                    if (state.IsSession)
+                    {
+                        NativeSessionSettlementResult result = _sessions!.Settle(
+                            state.Link, outstanding.LockToken, requested);
+                        error = result.Error;
+                        sessionAcknowledgement = result.Acknowledgement;
+                        closeLockLost = result.LockLost;
+                        retain = error is not null && !result.LockLost;
+                    }
+                    else if (requested is TransactionalState transactional)
+                    {
+                        if (Transactions is not { } transactions)
                         {
-                            Condition = AmqpErrorCode.NotAllowed,
-                            Description = "Transactions are not enabled.",
-                        };
-                        retain = true;
+                            error = new Error
+                            {
+                                Condition = AmqpErrorCode.NotAllowed,
+                                Description = "Transactions are not enabled.",
+                            };
+                            retain = true;
+                        }
+                        else
+                        {
+                            try
+                            {
+                                byte[] txnId = [.. transactional.TxnId.AsSpan()];
+                                transactions.StageSettlement(
+                                    link,
+                                    txnId,
+                                    outstanding.Queue,
+                                    outstanding.LockToken,
+                                    transactional);
+                                // Keep the outstanding lock so a rolled-back transaction can
+                                // settle the same delivery again with its original token.
+                                retain = true;
+                            }
+                            catch (AmqpException exception)
+                            {
+                                error = exception.Error;
+                                retain = true;
+                            }
+                            catch (SqliteException exception)
+                            {
+                                error = StorageError(exception);
+                                retain = true;
+                            }
+                            catch (ObjectDisposedException)
+                            {
+                                error = new Error { Condition = LockLostCondition };
+                            }
+                            catch (ArgumentException)
+                            {
+                                error = new Error
+                                {
+                                    Condition = AmqpErrorCode.InvalidField,
+                                    Description = "The disposition is invalid.",
+                                };
+                                retain = true;
+                            }
+                        }
                     }
                     else
                     {
                         try
                         {
-                            byte[] txnId = [.. transactional.TxnId.AsSpan()];
-                            transactions.StageSettlement(
-                                link,
-                                txnId,
-                                outstanding.Queue,
-                                outstanding.LockToken,
-                                transactional);
-                            // Keep the outstanding lock so a rolled-back transaction can
-                            // settle the same delivery again with its original token.
-                            retain = true;
-                        }
-                        catch (AmqpException exception)
-                        {
-                            error = exception.Error;
-                            retain = true;
+                            SettlementResult result = requested switch
+                            {
+                                Accepted => outstanding.Queue.Complete(outstanding.LockToken),
+                                Rejected rejected => outstanding.Queue.DeadLetter(
+                                    outstanding.LockToken,
+                                    DeadLetterInfo(rejected, DeadLetterReasonName) ?? "DeadLettered",
+                                    DeadLetterInfo(rejected, DeadLetterDescriptionName)),
+                                Modified { UndeliverableHere: true } => outstanding.Queue.Defer(outstanding.LockToken),
+                                _ => outstanding.Queue.Abandon(outstanding.LockToken),
+                            };
+                            error = result switch
+                            {
+                                SettlementResult.Success => null,
+                                SettlementResult.InvalidState => new Error
+                                {
+                                    Condition = AmqpErrorCode.NotAllowed,
+                                    Description = "The message cannot be settled in its current state.",
+                                },
+                                _ => new Error { Condition = LockLostCondition },
+                            };
+                            retain = result == SettlementResult.InvalidState;
                         }
                         catch (SqliteException exception)
                         {
@@ -255,84 +309,50 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
                             retain = true;
                         }
                     }
-                }
-                else
-                {
-                    try
+
+                    if (retain)
                     {
-                        SettlementResult result = requested switch
-                        {
-                            Accepted => outstanding.Queue.Complete(outstanding.LockToken),
-                            Rejected rejected => outstanding.Queue.DeadLetter(
-                                outstanding.LockToken,
-                                DeadLetterInfo(rejected, DeadLetterReasonName) ?? "DeadLettered",
-                                DeadLetterInfo(rejected, DeadLetterDescriptionName)),
-                            Modified { UndeliverableHere: true } => outstanding.Queue.Defer(outstanding.LockToken),
-                            _ => outstanding.Queue.Abandon(outstanding.LockToken),
-                        };
-                        error = result switch
-                        {
-                            SettlementResult.Success => null,
-                            SettlementResult.InvalidState => new Error
-                            {
-                                Condition = AmqpErrorCode.NotAllowed,
-                                Description = "The message cannot be settled in its current state.",
-                            },
-                            _ => new Error { Condition = LockLostCondition },
-                        };
-                        retain = result == SettlementResult.InvalidState;
+                        state.Outstanding[key] = outstanding;
                     }
-                    catch (SqliteException exception)
+                    else
                     {
-                        error = StorageError(exception);
-                        retain = true;
-                    }
-                    catch (ObjectDisposedException)
-                    {
-                        error = new Error { Condition = LockLostCondition };
-                    }
-                    catch (ArgumentException)
-                    {
-                        error = new Error
-                        {
-                            Condition = AmqpErrorCode.InvalidField,
-                            Description = "The disposition is invalid.",
-                        };
-                        retain = true;
+                        state.Outstanding.Remove(key);
                     }
                 }
 
-                if (retain)
+                DeliveryState acknowledgement = sessionAcknowledgement ?? SettlementAcknowledgement(requested, error);
+                try
                 {
-                    state.Outstanding[key] = outstanding;
+                    link.SettleOutbound(delivery, acknowledgement, settled: error is null);
                 }
-                else
+                catch (Exception exception) when (exception is AmqpException or InvalidOperationException or ObjectDisposedException)
                 {
-                    state.Outstanding.Remove(key);
+                    // The peer detached or the connection closed while acknowledging.
                 }
+
+                succeeded = error is null;
             }
 
-            DeliveryState acknowledgement = sessionAcknowledgement ?? SettlementAcknowledgement(requested, error);
-            try
+            if (closeLockLost)
             {
-                link.SettleOutbound(delivery, acknowledgement, settled: error is null);
-            }
-            catch (Exception exception) when (exception is AmqpException or InvalidOperationException or ObjectDisposedException)
-            {
-                // The peer detached or the connection closed while acknowledging.
+                try
+                {
+                    link.Close(NativeSessions.SessionLockLost());
+                }
+                catch (Exception exception) when (exception is AmqpException or InvalidOperationException or ObjectDisposedException)
+                {
+                    // The link already detached while reporting the lost session lock.
+                }
             }
         }
-
-        if (closeLockLost)
+        finally
         {
-            try
+            if (succeeded)
             {
-                link.Close(NativeSessions.SessionLockLost());
+                operation?.Succeed();
             }
-            catch (Exception exception) when (exception is AmqpException or InvalidOperationException or ObjectDisposedException)
-            {
-                // The link already detached while reporting the lost session lock.
-            }
+
+            operation?.Dispose();
         }
     }
 
@@ -383,6 +403,18 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
         }
 
         MessageQueue queue = entity.Queue;
+        NativeRouting? routing = Routing;
+        NativeTopicRuntime? topic = null;
+        if (routing is not null && routing.IsTopicBinding(entity, out NativeTopicRuntime runtime))
+        {
+            topic = runtime;
+        }
+
+        using NativeOperation? operation = NativeTelemetry.StartOperation(
+            "publish",
+            deferTrace: true,
+            targetKind: topic is null ? "queue" : "topic",
+            targetIdentity: topic?.Name ?? queue.Name);
         byte[] encoded = ReadEncodedMessage(message);
         uint format = message.MessageFormat ?? AmqpMessageCodec.MessageFormat;
         IReadOnlyList<BrokerMessage> decoded = AmqpMessageCodec.DecodeSend(encoded, format);
@@ -391,12 +423,7 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
             throw new InvalidDataException("The AMQP batch must contain at least one message.");
         }
 
-        NativeRouting? routing = Routing;
-        NativeTopicRuntime? topic = null;
-        if (routing is not null && routing.IsTopicBinding(entity, out NativeTopicRuntime runtime))
-        {
-            topic = runtime;
-        }
+        operation?.StartTrace(decoded);
 
         if (NativeTransactions.TryGetTransactionId(message, out byte[] txnId))
         {
@@ -441,6 +468,7 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
                 transactions.StageSend(link, txnId, entity, decoded);
             }
 
+            operation?.Succeed();
             return NativeInboundResult.Settle(
                 NativeTransactions.AcceptedTransactionalState(txnId), settled: true);
         }
@@ -448,6 +476,7 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
         if (topic is not null)
         {
             topic.Publisher.Publish(decoded);
+            operation?.Succeed();
             return NativeInboundResult.Accept();
         }
 
@@ -477,6 +506,7 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
         }
 
         MessageQueue.EnqueueBatch(batch);
+        operation?.Succeed();
         return NativeInboundResult.Accept();
     }
 
@@ -637,21 +667,28 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
     private static bool SendDelivery(DeliveryLink state, ReceivedMessage received)
     {
         AmqpMessage delivery;
-        try
+        using (NativeOperation? receive = NativeTelemetry.StartOperation(
+            "receive", deferTrace: true, targetKind: "queue", targetIdentity: state.Queue.Name))
         {
-            delivery = AmqpMessageCodec.CreateDelivery(received);
-        }
-        catch (Exception exception) when (exception is not (OutOfMemoryException or OperationCanceledException))
-        {
-            ReleaseUndelivered(state, received, delivery: null);
-            return false;
+            receive?.StartTrace(received.UserProperties);
+            try
+            {
+                delivery = AmqpMessageCodec.CreateDelivery(received);
+            }
+            catch (Exception exception) when (exception is not (OutOfMemoryException or OperationCanceledException))
+            {
+                ReleaseUndelivered(state, received, delivery: null);
+                return false;
+            }
+
+            receive?.Succeed();
         }
 
         string? lockToken = received.LockToken;
         string tagKey = TagKey(delivery.DeliveryTag);
         if (lockToken is not null)
         {
-            state.Outstanding.Add(tagKey, new Outstanding(state.Queue, lockToken));
+            state.Outstanding.Add(tagKey, new Outstanding(state.Queue, lockToken, received.UserProperties));
         }
 
         bool sent;
@@ -915,6 +952,10 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
         };
     }
 
+    private static NativeOperation? StartSettlementOperation(DeliveryLink state) =>
+        NativeTelemetry.StartOperation(
+            "settlement", deferTrace: true, targetKind: "queue", targetIdentity: state.Queue.Name);
+
     private static Error StorageError(SqliteException exception) =>
         exception.SqliteErrorCode is 5 or 6
             ? new Error { Condition = ServerBusyCondition, Description = "Message storage is busy." }
@@ -946,5 +987,8 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
         public bool Closed { get; set; }
     }
 
-    private sealed record Outstanding(MessageQueue Queue, string LockToken);
+    private sealed record Outstanding(
+        MessageQueue Queue,
+        string LockToken,
+        IReadOnlyDictionary<string, object?> TraceProperties);
 }

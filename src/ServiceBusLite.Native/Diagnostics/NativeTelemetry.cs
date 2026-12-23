@@ -63,6 +63,29 @@ internal sealed class NativeOperation(ServiceBusLite.Telemetry.Operation operati
     internal void StartTrace(IReadOnlyDictionary<string, object?>? applicationProperties) =>
         _operation?.StartTrace(applicationProperties);
 
+    internal void StartTrace(IReadOnlyList<ServiceBusLite.Broker.Message> batch)
+    {
+        var current = _operation;
+        if (current is null)
+        {
+            return;
+        }
+
+        if (batch is { Count: > 1 })
+        {
+            current.StartTrace(null,
+                [.. batch.Select(item => (IReadOnlyDictionary<string, object?>?)item.UserProperties)]);
+        }
+        else if (batch is { Count: 1 })
+        {
+            current.StartTrace(batch[0].UserProperties);
+        }
+        else
+        {
+            current.StartTrace();
+        }
+    }
+
     internal void StartTrace(ServiceBusLite.Broker.Message? message,
         IReadOnlyList<ServiceBusLite.Broker.Message>? batch = null)
     {
