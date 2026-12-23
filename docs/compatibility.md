@@ -40,6 +40,14 @@ entities surface as `GENERAL_ERROR` (timed send) or a terminated-receiver
 `RuntimeException` (timed receive) wrapping `NOT_FOUND` rather than
 `MESSAGING_ENTITY_NOT_FOUND`. See [tests/java/README.md](../tests/java/README.md).
 
+### Synthetic managed identity
+
+On Linux, `Azure.Identity` 1.21.0 and `Azure.Messaging.ServiceBus` 7.21.0
+passed the [isolated AMQPS probe](managed-identity.md) with system-assigned
+`ManagedIdentityCredential` and a restricted `DefaultAzureCredential`, locally
+and in Docker. Coverage includes send, receive, settlement, redelivery, peek
+and rejection of an invalid header and bearer. Other SDKs are unverified.
+
 ### HTTPS administration
 
 With [HTTPS enabled](https.md), .NET 7.21.0 passed [queue CRUD and listing](../tests/ServiceBusLite.Conformance/HttpsAdministrationTests.cs)

@@ -48,6 +48,9 @@ jobs:
       - name: Run .NET unit and SDK conformance tests
         id: tests
         run: bash .github/scripts/test-dotnet.sh
+      - name: Check synthetic managed identity without external networking
+        id: identity
+        run: bash tests/identity/run.sh docker
       - name: Summarize .NET checks
         if: ${{ !cancelled() }}
         run: |
@@ -60,6 +63,7 @@ jobs:
           | Release build | ${{ steps.build.outcome || 'skipped' }} |
           | Architecture guard checks | ${{ steps.architecture-guard.outcome || 'skipped' }} |
           | Unit and SDK conformance tests | ${{ steps.tests.outcome || 'skipped' }} |
+          | Isolated managed identity probe | ${{ steps.identity.outcome || 'skipped' }} |
           EOF
 
   java-sdk:

@@ -15,6 +15,7 @@ public sealed class LocalSecurityOptions : IDisposable
     internal SasPolicySet? Policies { get; }
     internal string? SasNamespaceHost { get; }
     internal X509Certificate2? TlsCertificate { get; }
+    internal SyntheticIdentity? Identity { get; init; }
 
     public void Dispose() => TlsCertificate?.Dispose();
 }
@@ -36,6 +37,11 @@ internal static class LocalSecurityLoader
         var keyPassword = getEnvironmentVariable(TlsKeyPasswordVariable);
         var policiesPath = getEnvironmentVariable(SasPoliciesPathVariable);
         var namespaceHost = getEnvironmentVariable(SasNamespaceHostVariable);
+        var identity = SyntheticIdentity.Load(getEnvironmentVariable);
+        if (identity is not null && (string.IsNullOrWhiteSpace(certificatePath) ||
+            policiesPath is not null || namespaceHost is not null))
+            throw new LocalSecurityConfigurationException(
+                "Synthetic identity requires SERVICEBUSLITE_TLS_CERT_PATH and cannot be combined with SAS settings.");
 
         var anyTlsSetting = certificatePath is not null || keyPath is not null || keyPassword is not null;
         var anySasSetting = policiesPath is not null || namespaceHost is not null;
@@ -121,7 +127,7 @@ internal static class LocalSecurityLoader
                 }
             }
 
-            return new LocalSecurityOptions(policies, namespaceHost, certificate);
+            return new LocalSecurityOptions(policies, namespaceHost, certificate) { Identity = identity };
         }
         catch
         {

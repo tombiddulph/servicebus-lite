@@ -9,6 +9,7 @@ persistence and local developer tooling.
 | Area | Feature | Notes |
 |---|---|---|
 | Transport & auth | AMQP 1.0 over TCP (`5672`) with `UseDevelopmentEmulator=true` | Plaintext and unvalidated by default; [optional TLS and local SAS policies](tls-and-sas.md) for AMQP only |
+| Local identity testing | [Synthetic managed identity](managed-identity.md) (experimental) | Opt-in loopback endpoint for .NET SDK messaging over AMQPS |
 | Entities | Queues, topics, and subscriptions | Single/batch send, peek-lock and receive-and-delete, basic prefetch, peek, settle, defer/retrieve, lock renewal, entity suspension |
 | Rules | Correlation and SQL filters and actions | See [filters](filters.md) for the supported syntax and parser limits |
 | Messaging | TTL, dead-letter on expiry, max delivery count, scheduled delivery + cancel | Applied at runtime |

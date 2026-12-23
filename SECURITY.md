@@ -19,6 +19,9 @@ guarantees.
 
 - **AMQP (`127.0.0.1:5672`):** plaintext by default. TLS and SAS validation are
   off, and development credentials are accepted without checking them.
+- **[Synthetic managed identity](docs/managed-identity.md):** disabled by default.
+  Its dedicated HTTP listener is plaintext on loopback. Use isolated processes,
+  synthetic headers and trusted test certificates. Never forward the port.
 - **HTTP administration (`127.0.0.1:5300`):** plaintext by default and always
   unauthenticated, even when AMQP TLS/SAS or opt-in
   [HTTPS administration](docs/https.md) (`SERVICEBUSLITE_ADMIN_HTTPS_PEM`) is

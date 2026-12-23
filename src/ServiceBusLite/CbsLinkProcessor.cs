@@ -5,16 +5,18 @@ using Amqp.Framing;
 using Amqp.Listener;
 using ServiceBusLite.Security;
 
+internal delegate SasTokenValidation ValidateCbsToken(string? type, string? audience, string? token, DateTimeOffset now);
+
 internal sealed class CbsLinkProcessor : ILinkProcessor
 {
     private const int MaxPendingResponses = 100;
     private readonly object _sync = new();
     private readonly Dictionary<Session, CbsSession> _sessions = new();
-    private readonly SasTokenValidator? _validator;
+    private readonly ValidateCbsToken? _validator;
     private readonly ConnectionAuthorizations? _authorizations;
     private readonly TransactionCoordinator? _transactions;
 
-    internal CbsLinkProcessor(SasTokenValidator? validator = null, ConnectionAuthorizations? authorizations = null,
+    internal CbsLinkProcessor(ValidateCbsToken? validator = null, ConnectionAuthorizations? authorizations = null,
         TransactionCoordinator? transactions = null)
     {
         _validator = validator;
@@ -89,7 +91,7 @@ internal sealed class CbsLinkProcessor : ILinkProcessor
         SasTokenValidation validation;
         try
         {
-            validation = _validator.Validate(tokenType, audience, token, DateTimeOffset.UtcNow);
+            validation = _validator(tokenType, audience, token, DateTimeOffset.UtcNow);
         }
         catch (Exception)
         {

@@ -113,6 +113,7 @@ Set `SERVICEBUSLITE_UI_ENABLED=false` to disable Explorer, its WebSocket endpoin
 | `SERVICEBUSLITE_UI_ENABLED` | `true` *(loopback)* | Set `false` to disable Explorer and `/$explorer/api/v1`. Defaults off on [container binds](docs/docker.md). |
 | `SERVICEBUSLITE_TLS_CERT_PATH` | *(off)* | PEM certificate path to enable `amqps` (with optional `SERVICEBUSLITE_TLS_KEY_PATH` and `SERVICEBUSLITE_TLS_KEY_PASSWORD`). |
 | `SERVICEBUSLITE_SAS_POLICIES_PATH` | *(off)* | JSON policy file for AMQP HMAC-SHA256 SAS validation; requires TLS and `SERVICEBUSLITE_SAS_NAMESPACE_HOST`. See [TLS and SAS](docs/tls-and-sas.md). |
+| `SERVICEBUSLITE_IDENTITY_PORT` and `SERVICEBUSLITE_IDENTITY_HEADER` | *(off)* | Experimental [synthetic managed identity](docs/managed-identity.md) for local .NET messaging. Requires loopback AMQPS and excludes SAS policies. |
 | `SERVICEBUSLITE_OTEL_ENABLED` | `false` | Export traces and metrics via OTLP (`OTEL_EXPORTER_OTLP_ENDPOINT`). See [telemetry](docs/telemetry.md). |
 | `SERVICEBUSLITE_OPERATION_LOGS` | `false` | Emit redacted JSON operation logs to stdout. See [operation logs](docs/telemetry.md#operation-logs). |
 | `SERVICEBUSLITE_PROMETHEUS_ENABLED` | `false` | Expose Prometheus scraping at `/metrics` independently of OTLP. |

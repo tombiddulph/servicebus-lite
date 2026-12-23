@@ -8,6 +8,7 @@
     <Project Path="src/ServiceBusLite.Management/ServiceBusLite.Management.csproj" />
   </Folder>
   <Folder Name="/tests/">
+    <Project Path="tests/identity/IdentityProbe.csproj" />
     <Project Path="tests/ServiceBusLite.Conformance/ServiceBusLite.Conformance.csproj" />
     <Project Path="tests/ServiceBusLite.Management.Tests/ServiceBusLite.Management.Tests.csproj" />
     <Project Path="tests/ServiceBusLite.Tests/ServiceBusLite.Tests.csproj" />
