@@ -644,6 +644,65 @@ public sealed class LocalSecurityTests
         }
     }
 
+    [Fact]
+    public async Task Cbs_token_validation_uses_injected_time_provider()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var ct = timeout.Token;
+        var key = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
+        using var security = CreateSecurity(key, "Send");
+        var now = new DateTimeOffset(2020, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        var clock = new ControllableTimeProvider(now);
+        var port = FreePort();
+        using var host = new AmqpHost(port, security: security, timeProvider: clock);
+        host.Start();
+
+        var factory = CreateAnonymousTlsFactory(security.TlsCertificate!);
+        var connection = await factory.CreateAsync(new Address($"amqps://127.0.0.1:{port}"), ct);
+        try
+        {
+            var session = new Session(connection);
+            var responses = new ReceiverLink(session, "cbs-responses", new Attach
+            {
+                Source = new Source { Address = "$cbs" },
+                Target = new Target { Address = "cbs-reply" }
+            }, null);
+            responses.SetCredit(1, autoRestore: false);
+            var sender = new SenderLink(session, "cbs-clock", "$cbs");
+            var token = CreateToken("amqps://127.0.0.1/", "root", key, now.AddMinutes(5));
+
+            var accepted = await PutTokenAsync(sender, responses, token, ct);
+            Assert.Equal(202, accepted.ApplicationProperties["status-code"]);
+
+            clock.Now = now.AddMinutes(6);
+            responses.SetCredit(1, autoRestore: false);
+            var rejected = await PutTokenAsync(sender, responses, token, ct);
+            Assert.Equal(401, rejected.ApplicationProperties["status-code"]);
+        }
+        finally
+        {
+            await connection.CloseAsync(CallTimeout);
+        }
+    }
+
+    private static async Task<Message> PutTokenAsync(SenderLink sender, ReceiverLink responses, string token,
+        CancellationToken ct)
+    {
+        using var message = new Message(token)
+        {
+            Properties = new Properties(),
+            ApplicationProperties = new ApplicationProperties
+            {
+                ["operation"] = "put-token",
+                ["type"] = "servicebus.windows.net:sastoken",
+                ["name"] = "amqp://127.0.0.1/orders"
+            }
+        };
+        await sender.SendAsync(message, CallTimeout);
+        return await responses.ReceiveAsync(CallTimeout).WaitAsync(ct)
+            ?? throw new InvalidOperationException("No CBS response was received.");
+    }
+
     private static async Task AuthorizeOrdersAsync(SenderLink cbs, string key, DateTimeOffset expires,
         SyntheticIdentity? identity = null)
     {

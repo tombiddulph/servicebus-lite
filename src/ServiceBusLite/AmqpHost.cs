@@ -16,14 +16,14 @@ public sealed partial class AmqpHost : IDisposable
 {
     private readonly ContainerHost _host;
     private readonly int? _localAmqpPort;
-    private readonly AmqpClientTracker _clients = new();
+    private readonly AmqpClientTracker _clients;
     private readonly QueueMetadataStore? _store;
     private readonly SqlOptions _sqlOptions;
     private readonly Broker.SqliteQueueStore? _messageStore;
     private readonly LocalSecurityOptions? _security;
     private readonly LocalAuthorizer? _authorizer;
     private readonly TimeProvider _timeProvider;
-    private readonly object _queueSync;
+    private readonly Lock _queueSync;
     private readonly Dictionary<string, QueueEndpoint> _queues = [with(StringComparer.OrdinalIgnoreCase)];
     private readonly Dictionary<string, TopicRuntime> _topics = [with(StringComparer.OrdinalIgnoreCase)];
     private ITimer? _topicScheduler;
@@ -49,6 +49,8 @@ public sealed partial class AmqpHost : IDisposable
 
         _security = security;
         _timeProvider = timeProvider ?? TimeProvider.System;
+        _clients = new AmqpClientTracker(_timeProvider);
+        _startedAt = _timeProvider.GetUtcNow();
         History = new Broker.Diagnostics.DiagnosticHistory(timeProvider: _timeProvider);
         ConnectionAuthorizations? authorizations = null;
         ValidateCbsToken? validator = null;
@@ -78,7 +80,7 @@ public sealed partial class AmqpHost : IDisposable
         _transactionCoordinator = new TransactionCoordinator(this);
         _store = store;
         _sqlOptions = store?.SqlOptions ?? sqlOptions ?? new SqlOptions();
-        _queueSync = store?.QueueSync ?? new object();
+        _queueSync = store?.QueueSync ?? new Lock();
         _host.AddressResolver = (_, attach) => !attach.Role && attach.Target is Amqp.Transactions.Coordinator
             ? CoordinatorAddress
             : ResolveQueueAddress(attach, attach.Role);
@@ -114,7 +116,7 @@ public sealed partial class AmqpHost : IDisposable
             store.UpdateLiveTopic = UpdateTopic;
             store.TopicRemoved += RemoveTopic;
         }
-        var cbs = new CbsLinkProcessor(validator, authorizations, _transactionCoordinator);
+        var cbs = new CbsLinkProcessor(validator, authorizations, _transactionCoordinator, _timeProvider);
         _host.RegisterLinkProcessor(new EntityLinks(this,
             new HostLinkProcessor(new SessionLinkProcessor(this), cbs)));
 
@@ -538,7 +540,7 @@ public sealed partial class AmqpHost : IDisposable
 
     private void PublishScheduled(object? state)
     {
-        if (!Monitor.TryEnter(_queueSync))
+        if (!_queueSync.TryEnter())
         {
             return;
         }
@@ -565,7 +567,7 @@ public sealed partial class AmqpHost : IDisposable
         }
         finally
         {
-            Monitor.Exit(_queueSync);
+            _queueSync.Exit();
         }
     }
 

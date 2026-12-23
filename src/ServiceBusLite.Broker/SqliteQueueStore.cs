@@ -89,7 +89,7 @@ internal sealed class SqliteQueueStore : IDisposable
         ) WITHOUT ROWID;
         """;
 
-    private readonly object _gate = new();
+    private readonly Lock _gate = new();
     private readonly SqliteConnection _connection;
     private SqliteTransaction? _transaction;
 

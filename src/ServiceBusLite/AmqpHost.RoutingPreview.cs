@@ -19,7 +19,7 @@ public sealed partial class AmqpHost
                 Resolve(request.Destination);
                 return host._topics[request.Destination.Name].Configuration;
             }, cancellationToken);
-            var observed = DateTimeOffset.UtcNow;
+            var observed = host._timeProvider.GetUtcNow();
             using var message = ManagementSend.Create(request);
             try
             {

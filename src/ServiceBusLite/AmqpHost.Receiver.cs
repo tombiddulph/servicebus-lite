@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using ServiceBusLite.Broker;
 using ServiceBusLite.Management;
 using SettlementResult = ServiceBusLite.Management.SettlementResult;
@@ -9,9 +8,9 @@ public sealed partial class AmqpHost
 {
     private sealed partial class ManagementReader : IManagementReceiver
     {
-        public IReceiveSession CreateSession() => new ReceiveSession(this, host._queueSync);
+        public IReceiveSession CreateSession() => new ReceiveSession(this, host._queueSync, host._timeProvider);
 
-        private sealed class ReceiveSession(ManagementReader reader, object sync) : IReceiveSession
+        private sealed class ReceiveSession(ManagementReader reader, Lock sync, TimeProvider clock) : IReceiveSession
         {
             // Access only under the registration lock. Each DLQ has its own instance ID.
             private readonly Dictionary<Guid, (Guid Queue, string Token, DateTimeOffset Until)> _locks = [];
@@ -44,7 +43,7 @@ public sealed partial class AmqpHost
                 var queue = reader.Resolve(entity, subqueue);
                 if (needed > 0 && _locks.Count + needed > 1000)
                 {
-                    var now = DateTimeOffset.UtcNow;
+                    var now = clock.GetUtcNow();
                     foreach (var (handle, owned) in _locks)
                     {
                         if (owned.Until <= now)
@@ -100,7 +99,7 @@ public sealed partial class AmqpHost
 
                 var mode = Mode(request.Mode, request.ConfirmDelete);
                 var waitMs = request.WaitSeconds * 1000;
-                var timer = Stopwatch.StartNew();
+                var started = clock.GetTimestamp();
                 var items = new List<Delivery>();
                 try
                 {
@@ -110,7 +109,7 @@ public sealed partial class AmqpHost
                         {
                             var queue = Target(request.Entity, request.Subqueue, mode == ReceiveMode.PeekLock ? 1 : 0);
                             RequireReceive(queue);
-                            if (items.Count == 0 && waitMs > 0 && timer.ElapsedMilliseconds >= waitMs)
+                            if (items.Count == 0 && waitMs > 0 && (long)clock.GetElapsedTime(started).TotalMilliseconds >= waitMs)
                             {
                                 return default;
                             }
@@ -133,7 +132,7 @@ public sealed partial class AmqpHost
                             break;
                         }
 
-                        var remaining = waitMs - timer.ElapsedMilliseconds;
+                        var remaining = waitMs - (long)clock.GetElapsedTime(started).TotalMilliseconds;
                         if (remaining <= 0)
                         {
                             return new([], TimedOut: true);

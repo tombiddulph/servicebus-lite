@@ -7,7 +7,7 @@ namespace ServiceBusLite;
 
 public sealed partial class AmqpHost
 {
-    private readonly DateTimeOffset _startedAt = DateTimeOffset.UtcNow;
+    private readonly DateTimeOffset _startedAt;
     private static readonly string BrokerVersion = typeof(AmqpHost).Assembly
         .GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion.Split('+')[0];
 
@@ -81,7 +81,7 @@ public sealed partial class AmqpHost
                 var queue = Resolve(entity);
                 var counts = queue.Inspect(maxMessages: 0).Counts;
                 int dead = entity.Kind == EntityKind.Topic ? 0 : queue.DeadLetterQueue.Inspect(maxMessages: 0).Counts.Total;
-                return new MessageCounts(counts.Active, counts.Locked, counts.Deferred, counts.Scheduled, dead, DateTimeOffset.UtcNow);
+                return new MessageCounts(counts.Active, counts.Locked, counts.Deferred, counts.Scheduled, dead, host._timeProvider.GetUtcNow());
             }, cancellationToken));
 
         public Task<MessagePage> ListMessagesAsync(MessageQuery query, CancellationToken cancellationToken)
@@ -136,7 +136,7 @@ public sealed partial class AmqpHost
                 var pending = Prepare(destination, message, request.ScheduledFor is not null);
 
                 cancellationToken.ThrowIfCancellationRequested();
-                if (request.ScheduledFor is not null && ScheduledEnqueueTime(message) <= DateTimeOffset.UtcNow)
+                if (request.ScheduledFor is not null && ScheduledEnqueueTime(message) <= host._timeProvider.GetUtcNow())
                 {
                     throw new ManagementException(ManagementError.InvalidRequest, "Schedule must be in the future.");
                 }

@@ -7,9 +7,9 @@ public sealed partial class AmqpHost
 {
     private sealed partial class ManagementReader : IMessageRemoval
     {
-        public IRemovalSession CreateRemovalSession() => new RemovalSession(this);
+        public IRemovalSession CreateRemovalSession() => new RemovalSession(this, host._timeProvider);
 
-        private sealed partial class RemovalSession(ManagementReader reader) : IRemovalSession
+        private sealed partial class RemovalSession(ManagementReader reader, TimeProvider clock) : IRemovalSession
         {
             private sealed record Review(Guid Id, EntityId Entity, Subqueue Scope, DateTimeOffset Expiry,
                 RemovalPreview Plan, Recovery? Recovery = null);
@@ -40,14 +40,14 @@ public sealed partial class AmqpHost
                 RemovalPreview plan;
                 try { plan = queue.PreviewRemoval(selection.SequenceNumbers); }
                 catch (ArgumentException) { throw Invalid(); }
-                return new(Guid.NewGuid(), selection.Entity, selection.Subqueue, DateTimeOffset.UtcNow.AddMinutes(2), plan);
+                return new(Guid.NewGuid(), selection.Entity, selection.Subqueue, clock.GetUtcNow().AddMinutes(2), plan);
             }
 
             private Review Take(ConfirmRemoval confirmation, bool redrive)
             {
                 if (confirmation is null || _pending is not { } pending || confirmation.ReviewId != pending.Id ||
                     pending.Entity != confirmation.Entity || pending.Scope != confirmation.Subqueue ||
-                    (pending.Recovery is not null) != redrive || pending.Expiry <= DateTimeOffset.UtcNow)
+                    (pending.Recovery is not null) != redrive || pending.Expiry <= clock.GetUtcNow())
                 {
                     throw new ManagementException(ManagementError.StaleTarget, "Review the selection again.");
                 }

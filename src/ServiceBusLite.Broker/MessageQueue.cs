@@ -219,7 +219,7 @@ public sealed partial class MessageQueue : IDisposable
         public DateTimeOffset? LockedUntil { get; set; }
     }
 
-    private readonly object _sync;
+    private readonly Lock _sync;
     private readonly TimeProvider _time;
     private readonly SortedDictionary<long, Entry> _messages = [];
     private readonly Dictionary<string, SessionEntry> _sessions = [with(StringComparer.Ordinal)];
@@ -247,13 +247,13 @@ public sealed partial class MessageQueue : IDisposable
     {
     }
 
-    internal MessageQueue(string name, QueueOptions? options, SqliteQueueStore? store, object sync, bool loadFromStore = true,
+    internal MessageQueue(string name, QueueOptions? options, SqliteQueueStore? store, Lock sync, bool loadFromStore = true,
         TimeProvider? timeProvider = null)
         : this(name, options, timeProvider, sync, null, store, loadFromStore: loadFromStore)
     {
     }
 
-    private MessageQueue(string name, QueueOptions? options, TimeProvider? timeProvider, object? sync, MessageQueue? parent,
+    private MessageQueue(string name, QueueOptions? options, TimeProvider? timeProvider, Lock? sync, MessageQueue? parent,
         SqliteQueueStore? store, string? databasePath = null, bool loadFromStore = true)
     {
         Name = string.IsNullOrWhiteSpace(name)
@@ -261,7 +261,7 @@ public sealed partial class MessageQueue : IDisposable
             : name;
         Options = ValidateOptions(options ?? new QueueOptions());
         _time = timeProvider ?? TimeProvider.System;
-        _sync = sync ?? new object();
+        _sync = sync ?? new Lock();
         _parent = parent;
         _storageKey = name.ToUpperInvariant();
         _ownsStore = databasePath is not null;
@@ -318,7 +318,7 @@ public sealed partial class MessageQueue : IDisposable
 
     // Check permissions and perform the operation under the same lock as live settings
     // updates. Dead-letter receivers follow the parent without copying stale options.
-    internal object SyncRoot => _sync;
+    internal Lock SyncRoot => _sync;
     public bool RequiresSession => (_parent ?? this).Options.RequiresSession;
     internal bool CanReceive => (_parent ?? this).Options.Status is
         Configuration.MessagingStatus.Active or Configuration.MessagingStatus.SendDisabled;
