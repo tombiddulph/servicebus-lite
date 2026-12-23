@@ -44,7 +44,7 @@ The executable (23,335,648 bytes) and SQLite (1,470,824 bytes) together
 use 23.66 MiB without symbols. Docker reported 122,008,774 bytes for the
 original chiseled-extra image including base layers. Docker's `.Size` is
 engine-dependent and can include compressed content and unpacked layers.
-Native ARM64 execution and manual accessibility review remain release gates.
+Native Linux ARM64 execution and manual accessibility review remain release gates.
 
 ### Size experiment (Linux x64)
 
@@ -97,8 +97,22 @@ termination; this check does not establish graceful shutdown.
 | 20,147,200 bytes | 1,972,224 bytes | 10,398,706 bytes |
 
 Reported ZIP SHA-256: `13a0aecce65fec687889870fa0bc8a5f0a5c8da3ad8fbac5550be9cb1c8cadf2`.
-This identifies the locally built archive only. Windows ARM64 and Apple
-Silicon still require separate native checks.
+This identifies the locally built archive only. Windows ARM64 still requires
+a separate native check.
+
+### macOS ARM64 archive check
+
+The maintainer ran the `bb404e6` source archive on an Apple M1 running
+macOS 27.4.0 (`osx-arm64`, .NET 11.0.1). The build took 29.0 seconds.
+The extracted broker passed single and batched SDK delivery, typed properties,
+settlement, management operations, error mapping, readiness, graceful SIGTERM
+shutdown and invalid port rejection.
+
+| Executable | SQLite dylib | Compressed tar.gz |
+| ---: | ---: | ---: |
+| 21,524,704 bytes | 1,696,624 bytes | 10,228,754 bytes |
+
+Reported local archive SHA-256: `67ea66bc2be3bb6975c38b78efb923d7acc588a174f421f236c7689dd0f0afc8`.
 
 ## Reproduce the foundation gate
 
@@ -124,7 +138,7 @@ and invalid-port rejection. The executable and SQLite library measured
 9,719,288 and 1,470,824 bytes respectively, excluding debug symbols.
 These figures cover the foundation only. The offline build used cached
 packages with NuGet auditing disabled; CI retains online auditing.
-Native ARM64 execution still requires the dedicated runner.
+Native Linux ARM64 execution still requires the dedicated runner.
 
 ## Executable boundary
 
