@@ -1,3 +1,4 @@
+using System.Security.Cryptography.X509Certificates;
 using Microsoft.Azure.Amqp;
 using Microsoft.Azure.Amqp.Framing;
 using ServiceBusLite.Broker;
@@ -17,6 +18,7 @@ internal sealed record NativeListenerOptions
     public TimeSpan? IdleTimeout { get; init; }
     public string ContainerId { get; init; } = "servicebus-lite-native";
     public TimeProvider TimeProvider { get; init; } = TimeProvider.System;
+    public X509Certificate2? TlsCertificate { get; init; }
 
     internal void Validate()
     {
@@ -74,6 +76,11 @@ internal sealed record NativeListenerOptions
         }
 
         ArgumentNullException.ThrowIfNull(TimeProvider);
+
+        if (TlsCertificate is { HasPrivateKey: false })
+        {
+            throw new ArgumentException("TlsCertificate must include a private key.", nameof(TlsCertificate));
+        }
     }
 }
 
