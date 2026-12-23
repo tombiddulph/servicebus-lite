@@ -130,6 +130,8 @@ See [docs/scope.md](docs/scope.md) for the full feature matrix and quota policy.
 
 ## Documentation
 
+Browse the hosted documentation site at [tombiddulph.github.io/servicebus-lite](https://tombiddulph.github.io/servicebus-lite/), or jump straight to a guide:
+
 | Area | Guides |
 |---|---|
 | **Compatibility & migration** | [Compatibility matrix](docs/compatibility.md#sdks) · [Migration guide](docs/migration.md) · [Scope](docs/scope.md) · [Roadmap](docs/roadmap.md) |
