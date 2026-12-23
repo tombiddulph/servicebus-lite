@@ -181,7 +181,7 @@ public sealed partial class AmqpHost
     }
 
     private void StageQueueSend(Connection connection, byte[]? txnId, QueueEndpoint endpoint, MessageQueue queue,
-        IReadOnlyList<Amqp.Message> messages)
+        IReadOnlyList<Amqp.Message> messages, ReadOnlyMemory<byte>? preEncoded = null)
     {
         lock (_transactionSync)
         {
@@ -200,15 +200,16 @@ public sealed partial class AmqpHost
 
             RequireWithinLimits(transaction, 1, messages.Count, 0);
             var pending = new List<(MessageQueue, Broker.Message, DateTimeOffset?)>(messages.Count);
-            foreach (var message in messages)
+            for (var index = 0; index < messages.Count; index++)
             {
+                var message = messages[index];
                 if (queue.RequiresSession && string.IsNullOrWhiteSpace(message.Properties?.GroupId))
                 {
                     throw new AmqpException(ErrorCode.InvalidField,
                         "SessionId is required when sending to a session-enabled entity.");
                 }
 
-                PrepareQueueSend(message, queue, pending);
+                PrepareQueueSend(message, queue, pending, index == 0 ? preEncoded : null);
             }
             var pendingBytes = StagedBytes(pending);
             RequireWithinLimits(transaction, 1, pending.Count, pendingBytes);
@@ -224,14 +225,14 @@ public sealed partial class AmqpHost
     }
 
     internal void StageTopicSend(Connection connection, byte[]? txnId, TopicEndpoint endpoint,
-        IReadOnlyList<Amqp.Message> messages)
+        IReadOnlyList<Amqp.Message> messages, ReadOnlyMemory<byte>? preEncoded = null)
     {
         lock (_transactionSync)
         {
             var transaction = GetTransactionLocked(connection, txnId);
             ThrowIfTransactionFailed(transaction);
             RequireWithinLimits(transaction, 1, 0, 0);
-            var prepared = endpoint.PrepareTransactionalSend(messages);
+            var prepared = endpoint.PrepareTransactionalSend(messages, preEncoded);
             var expanded = MessageQueue.ExpandForwarding(prepared);
             var bytes = StagedBytes(expanded);
             RequireWithinLimits(transaction, 1, expanded.Count, bytes);
@@ -337,7 +338,7 @@ public sealed partial class AmqpHost
         long bytes = 0;
         foreach (var item in batch)
         {
-            bytes += item.Message.Payload.Length + (item.Message.DiagnosticBody?.Length ?? 0);
+            bytes += item.Message.PayloadMemory.Length + (item.Message.DiagnosticBody?.Length ?? 0);
         }
 
         return bytes;

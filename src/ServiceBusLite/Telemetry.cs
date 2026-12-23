@@ -1,4 +1,5 @@
 
+using System.Buffers;
 using System.Diagnostics;
 using System.Diagnostics.Metrics;
 using System.Globalization;
@@ -20,12 +21,10 @@ internal static class Telemetry
 
     internal static readonly ActivitySource ActivitySource = new(SourceName);
     internal static readonly Meter Meter = new(MeterName);
+    private static readonly SearchValues<char> KindCharacters = SearchValues.Create(
+        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-");
     private static readonly Counter<long> Operations = Meter.CreateCounter<long>(
         "servicebuslite.operations", "{operation}");
-    private static readonly JsonSerializerOptions LogJson = new()
-    {
-        DefaultIgnoreCondition = JsonIgnoreCondition.Never
-    };
     internal static bool MetricsEnabled => Operations.Enabled;
     internal static bool OperationLogsEnabled =>
         bool.TryParse(Environment.GetEnvironmentVariable(OperationLogsEnvironmentVariable), out var enabled) && enabled;
@@ -123,22 +122,8 @@ internal static class Telemetry
         return normalizedKind + ":" + ShortHash(identity);
     }
 
-    private static string? NormalizeKind(string kind)
-    {
-        if (kind.Length > 16)
-        {
-            return null;
-        }
-
-        foreach (var character in kind)
-        {
-            if (!IsKindCharacter(character))
-            {
-                return null;
-            }
-        }
-        return kind;
-    }
+    private static string? NormalizeKind(string kind) =>
+        kind.Length <= 16 && !kind.AsSpan().ContainsAnyExcept(KindCharacters) ? kind : null;
 
     private static string CanonicalHttpMethod(string? method) =>
         method?.ToUpperInvariant() switch
@@ -155,12 +140,14 @@ internal static class Telemetry
 
     private static string ShortHash(string identity)
     {
-        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(identity));
-        return Convert.ToHexStringLower(hash.AsSpan(0, 4));
+        Span<byte> utf8 = stackalloc byte[Encoding.UTF8.GetMaxByteCount(identity.Length)];
+        int utf8Length = Encoding.UTF8.GetBytes(identity.AsSpan(), utf8);
+        Span<byte> hash = stackalloc byte[SHA256.HashSizeInBytes];
+        _ = SHA256.TryHashData(utf8[..utf8Length], hash, out _);
+        return Convert.ToHexStringLower(hash[..4]);
     }
 
-    private static bool IsKindCharacter(char character) =>
-        character is (>= 'a' and <= 'z') or (>= 'A' and <= 'Z') or (>= '0' and <= '9') or '_' or '-';
+    private static bool IsKindCharacter(char character) => KindCharacters.Contains(character);
 
     private static string NormalizeOperation(string operation)
     {
@@ -191,7 +178,7 @@ internal static class Telemetry
                 outcome,
                 Math.Round(durationMs, 3),
                 traceId,
-                spanId), LogJson);
+                spanId), TelemetryJsonContext.Default.OperationLog);
             Console.Out.WriteLine(line);
         }
         catch
@@ -314,7 +301,7 @@ internal static class Telemetry
         }
     }
 
-    private sealed record OperationLog(
+    internal sealed record OperationLog(
         [property: JsonPropertyName("timestamp")] string Timestamp,
         [property: JsonPropertyName("event")] string Event,
         [property: JsonPropertyName("operation")] string Operation,
@@ -324,6 +311,10 @@ internal static class Telemetry
         [property: JsonPropertyName("trace_id")] string TraceId,
         [property: JsonPropertyName("span_id")] string SpanId);
 }
+
+[JsonSourceGenerationOptions(DefaultIgnoreCondition = JsonIgnoreCondition.Never)]
+[JsonSerializable(typeof(Telemetry.OperationLog), TypeInfoPropertyName = "OperationLog")]
+internal sealed partial class TelemetryJsonContext : JsonSerializerContext;
 
 internal sealed class TelemetryProviders(TracerProvider traces, MeterProvider metrics) : IDisposable
 {

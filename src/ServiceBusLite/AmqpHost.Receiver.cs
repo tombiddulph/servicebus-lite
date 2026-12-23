@@ -79,9 +79,10 @@ public sealed partial class AmqpHost
             {
                 // Decode the detached delivery itself: receive-and-delete has already removed it.
                 var key = new MessageKey(entity, subqueue, message.SequenceNumber);
+                var payload = message.PayloadMemory.ToArray();
                 var row = new MessageSnapshot(message.SequenceNumber, message.State, message.DeliveryCount,
-                    message.EnqueuedTime, message.ExpiresAt, message.LockedUntil, null, message.Payload.Length,
-                    message.Payload, message.MessageId, message.Subject, message.DeadLetterReason,
+                    message.EnqueuedTime, message.ExpiresAt, message.LockedUntil, null, payload.Length,
+                    payload, message.MessageId, message.Subject, message.DeadLetterReason,
                     message.DeadLetterDescription, message.ContentType, message.CorrelationId);
                 try
                 {
@@ -125,7 +126,7 @@ public sealed partial class AmqpHost
                                 using var queueScope = reader.LockQueue(queue);
                                 waitQueue = queue;
                                 version = queue.ChangeVersion;
-                                var received = Commit(() => queue.Receive(mode));
+                                var received = Commit(() => queue.ReceiveForDelivery(mode));
                                 return (received, received is null ? null : Track(queue, received));
                             }
                         }, cancellationToken);
@@ -194,7 +195,7 @@ public sealed partial class AmqpHost
                         var queue = Target(request.Entity, request.Subqueue, mode == ReceiveMode.PeekLock ? sequences.Length : 0);
                         RequireReceive(queue);
                         using var queueScope = reader.LockQueue(queue);
-                        var messages = Commit(() => queue.RetrieveDeferred(sequences, mode));
+                        var messages = Commit(() => queue.RetrieveDeferredForDelivery(sequences, mode));
                         if (messages.Count == 0)
                         {
                             throw new ManagementException(ManagementError.NotFound, "Deferred batch is unavailable.");

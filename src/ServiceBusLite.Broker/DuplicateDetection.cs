@@ -4,20 +4,20 @@ namespace ServiceBusLite.Broker;
 internal sealed class DuplicateHistory
 {
     private readonly Lock _sync = new();
-    private readonly Dictionary<string, DateTimeOffset> _entries = [with(StringComparer.Ordinal)];
+    private readonly Dictionary<(string Key, string MessageId), DateTimeOffset> _entries = [];
     private int _writes;
 
     public bool TryAccept(string key, string messageId, DateTimeOffset now, DateTimeOffset expiresAt)
     {
         lock (_sync)
         {
-            var composite = key + "\0" + messageId;
-            if (_entries.TryGetValue(composite, out var existing) && existing > now)
+            var entryKey = (key, messageId);
+            if (_entries.TryGetValue(entryKey, out var existing) && existing > now)
             {
                 return false;
             }
 
-            _entries[composite] = expiresAt;
+            _entries[entryKey] = expiresAt;
             if (_entries.Count > 1024 && (++_writes & 63) == 0)
             {
                 foreach (var expired in _entries.Where(pair => pair.Value <= now).Select(pair => pair.Key).ToArray())
@@ -37,13 +37,18 @@ internal sealed class DuplicateHistory
         }
     }
 
-    internal sealed record Snapshot(Dictionary<string, DateTimeOffset> Entries, int Writes);
+    internal sealed record Snapshot(Dictionary<(string Key, string MessageId), DateTimeOffset> Entries, int Writes);
 
     internal Snapshot Capture()
     {
         lock (_sync)
         {
-            return new(new Dictionary<string, DateTimeOffset>(_entries, StringComparer.Ordinal), _writes);
+            var entries = new Dictionary<(string Key, string MessageId), DateTimeOffset>(_entries.Count);
+            foreach (var pair in _entries)
+            {
+                entries.Add(pair.Key, pair.Value);
+            }
+            return new(entries, _writes);
         }
     }
 

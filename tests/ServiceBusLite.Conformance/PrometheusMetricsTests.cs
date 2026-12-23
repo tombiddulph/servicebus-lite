@@ -1,8 +1,11 @@
+using System.Buffers;
 using System.Net;
 using System.Net.Sockets;
+using System.Text;
 using System.Text.RegularExpressions;
 using Azure.Messaging.ServiceBus;
 using ServiceBusLite.Administration;
+using ServiceBusLite.Diagnostics;
 using Xunit;
 
 namespace ServiceBusLite.Conformance;
@@ -15,6 +18,15 @@ public sealed class PrometheusMetricsTests
     private static readonly string[] MetricLabelNames = ["operation", "outcome", "le"];
     private static readonly string[] OperationNames = ["publish", "receive", "settlement", "admin_http"];
     private static readonly string[] Outcomes = ["success", "failure"];
+
+    [Fact]
+    public void Label_escaping_writes_prometheus_escapes_as_utf8()
+    {
+        var buffer = new ArrayBufferWriter<byte>();
+        PrometheusMetrics.WriteEscapedLabel(buffer, "slash\\quote\"line\n\ttab-é-😀");
+
+        Assert.Equal("slash\\\\quote\\\"line\\n\ttab-é-😀", Encoding.UTF8.GetString(buffer.WrittenSpan));
+    }
 
     [Fact]
     public async Task Disabled_endpoint_is_off_by_default_and_leaves_the_metrics_queue_route_untouched()

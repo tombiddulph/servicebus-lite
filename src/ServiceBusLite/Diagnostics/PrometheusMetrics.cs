@@ -1,4 +1,5 @@
 
+using System.Buffers;
 using System.Diagnostics;
 using System.Diagnostics.Metrics;
 using System.Globalization;
@@ -14,6 +15,8 @@ internal sealed class PrometheusMetrics : IDisposable
     internal const string ContentType = "text/plain; version=0.0.4; charset=utf-8";
     private static readonly double[] LatencyBuckets =
         [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10];
+    private static readonly string[] LatencyBucketLabels =
+        [.. LatencyBuckets.Select(bucket => bucket.ToString("G", CultureInfo.InvariantCulture))];
 
     private readonly Lock _gate = new();
     private readonly Dictionary<(string Operation, string Outcome), long> _operations = [];
@@ -98,18 +101,26 @@ internal sealed class PrometheusMetrics : IDisposable
 
     internal static async Task WriteAsync(HttpContext context, PrometheusMetrics metrics)
     {
-        var body = Encoding.UTF8.GetBytes(metrics.Render());
+        using var body = new PooledByteBufferWriter(1024);
+        metrics.WriteTo(body);
         context.Response.StatusCode = StatusCodes.Status200OK;
         context.Response.ContentType = ContentType;
         context.Response.Headers.CacheControl = "no-store";
-        context.Response.ContentLength = body.Length;
+        context.Response.ContentLength = body.WrittenMemory.Length;
         if (!HttpMethods.IsHead(context.Request.Method))
         {
-            await context.Response.Body.WriteAsync(body, context.RequestAborted);
+            await context.Response.Body.WriteAsync(body.WrittenMemory, context.RequestAborted);
         }
     }
 
     internal string Render()
+    {
+        using var buffer = new PooledByteBufferWriter(1024);
+        WriteTo(buffer);
+        return Encoding.UTF8.GetString(buffer.WrittenMemory.Span);
+    }
+
+    internal void WriteTo(IBufferWriter<byte> text)
     {
         List<KeyValuePair<(string Operation, string Outcome), long>> operations;
         List<KeyValuePair<(string Operation, string Outcome), HistogramSnapshot>> latencies;
@@ -125,15 +136,13 @@ internal sealed class PrometheusMetrics : IDisposable
                     pair.Key, pair.Value.Snapshot()))];
         }
         var input = _read?.Invoke() ?? default;
-        var text = new StringBuilder();
 
         AppendHelp(text, "servicebuslite_operations_total", "counter",
             "ServiceBusLite operations by operation and outcome.");
         foreach (var pair in operations)
         {
-            AppendSample(text, "servicebuslite_operations_total",
-                Labels(("operation", pair.Key.Operation), ("outcome", pair.Key.Outcome)),
-                pair.Value.ToString(CultureInfo.InvariantCulture));
+            AppendSample(text, "servicebuslite_operations_total", pair.Value,
+                ("operation", pair.Key.Operation), ("outcome", pair.Key.Outcome));
         }
 
         AppendHelp(text, "servicebuslite_operation_duration_seconds", "histogram",
@@ -144,20 +153,15 @@ internal sealed class PrometheusMetrics : IDisposable
             var snapshot = pair.Value;
             for (var i = 0; i < LatencyBuckets.Length; i++)
             {
-                AppendSample(text, "servicebuslite_operation_duration_seconds_bucket",
-                    Labels(("operation", operation), ("outcome", outcome),
-                        ("le", LatencyBuckets[i].ToString("G", CultureInfo.InvariantCulture))),
-                    snapshot.Buckets[i].ToString(CultureInfo.InvariantCulture));
+                AppendSample(text, "servicebuslite_operation_duration_seconds_bucket", snapshot.Buckets[i],
+                    ("operation", operation), ("outcome", outcome), ("le", LatencyBucketLabels[i]));
             }
-            AppendSample(text, "servicebuslite_operation_duration_seconds_bucket",
-                Labels(("operation", operation), ("outcome", outcome), ("le", "+Inf")),
-                snapshot.Buckets[^1].ToString(CultureInfo.InvariantCulture));
-            AppendSample(text, "servicebuslite_operation_duration_seconds_sum",
-                Labels(("operation", operation), ("outcome", outcome)),
-                FormatDouble(snapshot.Sum));
-            AppendSample(text, "servicebuslite_operation_duration_seconds_count",
-                Labels(("operation", operation), ("outcome", outcome)),
-                snapshot.Count.ToString(CultureInfo.InvariantCulture));
+            AppendSample(text, "servicebuslite_operation_duration_seconds_bucket", snapshot.Buckets[^1],
+                ("operation", operation), ("outcome", outcome), ("le", "+Inf"));
+            AppendSample(text, "servicebuslite_operation_duration_seconds_sum", snapshot.Sum, "R",
+                ("operation", operation), ("outcome", outcome));
+            AppendSample(text, "servicebuslite_operation_duration_seconds_count", snapshot.Count,
+                ("operation", operation), ("outcome", outcome));
         }
 
         AppendNumberMetric(text, "servicebuslite_messages_sent_total", "counter",
@@ -195,7 +199,6 @@ internal sealed class PrometheusMetrics : IDisposable
             "Resident process memory in bytes.", input.Gauges.WorkingSetBytes);
         AppendNumberMetric(text, "servicebuslite_sqlite_bytes", "gauge",
             "SQLite main file length in bytes.", input.Gauges.SqliteBytes);
-        return text.ToString();
     }
 
     private static bool TryReadTags(ReadOnlySpan<KeyValuePair<string, object?>> tags,
@@ -227,43 +230,139 @@ internal sealed class PrometheusMetrics : IDisposable
     private static bool IsKnownOperation(string? operation) =>
         operation is "publish" or "receive" or "settlement" or "admin_http";
 
-    private static void AppendHelp(StringBuilder text, string name, string type, string help) =>
-        text.Append("# HELP ").Append(name).Append(' ').Append(help).Append('\n')
-            .Append("# TYPE ").Append(name).Append(' ').Append(type).Append('\n');
+    private static void AppendHelp(IBufferWriter<byte> text, string name, string type, string help)
+    {
+        WriteUtf8(text, "# HELP ");
+        WriteUtf8(text, name);
+        WriteByte(text, (byte)' ');
+        WriteUtf8(text, help);
+        WriteByte(text, (byte)'\n');
+        WriteUtf8(text, "# TYPE ");
+        WriteUtf8(text, name);
+        WriteByte(text, (byte)' ');
+        WriteUtf8(text, type);
+        WriteByte(text, (byte)'\n');
+    }
 
-    private static void AppendNumberMetric(StringBuilder text, string name, string type, string help, long? value)
+    private static void AppendNumberMetric(IBufferWriter<byte> text, string name, string type, string help, long? value)
     {
         AppendHelp(text, name, type, help);
         if (value is { } number)
         {
-            AppendSample(text, name, "", number.ToString(CultureInfo.InvariantCulture));
+            WriteUtf8(text, name);
+            WriteByte(text, (byte)' ');
+            WriteInt64(text, number);
+            WriteByte(text, (byte)'\n');
         }
     }
 
-    private static void AppendSample(StringBuilder text, string name, string labels, string value) =>
-        text.Append(name).Append(labels).Append(' ').Append(value).Append('\n');
-
-    private static string Labels(params (string Name, string Value)[] labels)
+    private static void AppendSample(IBufferWriter<byte> text, string name, long value,
+        params ReadOnlySpan<(string Name, string Value)> labels)
     {
-        var text = new StringBuilder("{");
-        for (var i = 0; i < labels.Length; i++)
+        WriteUtf8(text, name);
+        Labels(text, labels);
+        WriteByte(text, (byte)' ');
+        WriteInt64(text, value);
+        WriteByte(text, (byte)'\n');
+    }
+
+    private static void AppendSample(IBufferWriter<byte> text, string name, double value, string format,
+        params ReadOnlySpan<(string Name, string Value)> labels)
+    {
+        WriteUtf8(text, name);
+        Labels(text, labels);
+        WriteByte(text, (byte)' ');
+        WriteDouble(text, value, format);
+        WriteByte(text, (byte)'\n');
+    }
+
+    private static void Labels(IBufferWriter<byte> text, params ReadOnlySpan<(string Name, string Value)> labels)
+    {
+        WriteByte(text, (byte)'{');
+        for (int i = 0; i < labels.Length; i++)
         {
             if (i > 0)
             {
-                text.Append(',');
+                WriteByte(text, (byte)',');
             }
 
-            text.Append(labels[i].Name).Append("=\"").Append(EscapeLabel(labels[i].Value)).Append('"');
+            WriteUtf8(text, labels[i].Name);
+            WriteUtf8(text, "=\"");
+            WriteEscapedLabel(text, labels[i].Value);
+            WriteByte(text, (byte)'"');
         }
-        return text.Append('}').ToString();
+        WriteByte(text, (byte)'}');
     }
 
-    private static string EscapeLabel(string value) =>
-        value.Replace("\\", "\\\\", StringComparison.Ordinal)
-            .Replace("\"", "\\\"", StringComparison.Ordinal)
-            .Replace("\n", "\\n", StringComparison.Ordinal);
+    internal static void WriteEscapedLabel(IBufferWriter<byte> text, string value)
+    {
+        Span<byte> span = text.GetSpan(Encoding.UTF8.GetMaxByteCount(value.Length) * 2);
+        int written = 0;
+        foreach (Rune rune in value.EnumerateRunes())
+        {
+            if (rune.Value == '\\')
+            {
+                span[written++] = (byte)'\\';
+                span[written++] = (byte)'\\';
+            }
+            else if (rune.Value == '"')
+            {
+                span[written++] = (byte)'\\';
+                span[written++] = (byte)'"';
+            }
+            else if (rune.Value == '\n')
+            {
+                span[written++] = (byte)'\\';
+                span[written++] = (byte)'n';
+            }
+            else
+            {
+                written += rune.EncodeToUtf8(span[written..]);
+            }
+        }
+        text.Advance(written);
+    }
 
-    private static string FormatDouble(double value) => value.ToString("R", CultureInfo.InvariantCulture);
+    private static void WriteUtf8(IBufferWriter<byte> text, string value)
+    {
+        if (value.Length == 0)
+        {
+            return;
+        }
+
+        Span<byte> span = text.GetSpan(Encoding.UTF8.GetMaxByteCount(value.Length));
+        int written = Encoding.UTF8.GetBytes(value.AsSpan(), span);
+        text.Advance(written);
+    }
+
+    private static void WriteByte(IBufferWriter<byte> text, byte value)
+    {
+        Span<byte> span = text.GetSpan(1);
+        span[0] = value;
+        text.Advance(1);
+    }
+
+    private static void WriteInt64(IBufferWriter<byte> text, long value)
+    {
+        Span<byte> span = text.GetSpan(20);
+        if (!value.TryFormat(span, out int written, default, CultureInfo.InvariantCulture))
+        {
+            throw new InvalidOperationException("Could not format metric value.");
+        }
+
+        text.Advance(written);
+    }
+
+    private static void WriteDouble(IBufferWriter<byte> text, double value, string format)
+    {
+        Span<byte> span = text.GetSpan(64);
+        if (!value.TryFormat(span, out int written, format, CultureInfo.InvariantCulture))
+        {
+            throw new InvalidOperationException("Could not format metric value.");
+        }
+
+        text.Advance(written);
+    }
 
     public void Dispose()
     {
@@ -280,6 +379,62 @@ internal sealed class PrometheusMetrics : IDisposable
         }
         _meterListener.Dispose();
         _activityListener.Dispose();
+    }
+
+    private sealed class PooledByteBufferWriter(int initialCapacity) : IBufferWriter<byte>, IDisposable
+    {
+        private byte[] _buffer = ArrayPool<byte>.Shared.Rent(initialCapacity);
+        private int _written;
+
+        public ReadOnlyMemory<byte> WrittenMemory => _buffer.AsMemory(0, _written);
+
+        public void Advance(int count)
+        {
+            ArgumentOutOfRangeException.ThrowIfNegative(count);
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(count, _buffer.Length - _written);
+            _written += count;
+        }
+
+        public Memory<byte> GetMemory(int sizeHint = 0)
+        {
+            Ensure(sizeHint);
+            return _buffer.AsMemory(_written);
+        }
+
+        public Span<byte> GetSpan(int sizeHint = 0)
+        {
+            Ensure(sizeHint);
+            return _buffer.AsSpan(_written);
+        }
+
+        private void Ensure(int sizeHint)
+        {
+            if (sizeHint < 1)
+            {
+                sizeHint = 1;
+            }
+
+            if (_buffer.Length - _written >= sizeHint)
+            {
+                return;
+            }
+
+            int newSize = Math.Max(_buffer.Length * 2, _written + sizeHint);
+            byte[] replacement = ArrayPool<byte>.Shared.Rent(newSize);
+            _buffer.AsSpan(0, _written).CopyTo(replacement);
+            ArrayPool<byte>.Shared.Return(_buffer);
+            _buffer = replacement;
+        }
+
+        public void Dispose()
+        {
+            byte[] buffer = _buffer;
+            _buffer = [];
+            if (buffer.Length > 0)
+            {
+                ArrayPool<byte>.Shared.Return(buffer);
+            }
+        }
     }
 
     private sealed class Histogram(int bucketCount)

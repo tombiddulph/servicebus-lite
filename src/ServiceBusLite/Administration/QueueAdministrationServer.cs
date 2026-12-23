@@ -1,6 +1,8 @@
 using System.Globalization;
 using System.Net;
 using System.Security.Cryptography.X509Certificates;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Xml;
 using System.Xml.Linq;
 using Microsoft.AspNetCore.Hosting.Server;
@@ -125,7 +127,8 @@ public sealed class QueueAdministrationServer : IAsyncDisposable
             app.MapGet("/health", () =>
             {
                 var ready = isReady?.Invoke() == true;
-                return Results.Json(new { ready }, statusCode: ready ? 200 : 503);
+                return Results.Json(new HealthResponse(ready), HealthJsonContext.Default.HealthResponse,
+                    statusCode: ready ? 200 : 503);
             });
             if (enablePrometheus)
             {
@@ -372,3 +375,9 @@ public sealed class QueueAdministrationServer : IAsyncDisposable
         return description;
     }
 }
+
+internal sealed record HealthResponse([property: JsonPropertyName("ready")] bool Ready);
+
+[JsonSourceGenerationOptions(JsonSerializerDefaults.Web)]
+[JsonSerializable(typeof(HealthResponse))]
+internal sealed partial class HealthJsonContext : JsonSerializerContext;

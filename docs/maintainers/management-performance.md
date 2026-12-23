@@ -64,9 +64,21 @@ One before/after in-memory run of the 100,000-message backlog on the same host (
 
 Warm closed managed heap increased from 122.9 to 131.9 MiB on the seeded backlog (ordered/active/session/lock indexes and deadline heap); reconnect growth stayed within the 4 MiB cap (maximum 0.74 MiB after the change).
 
+### SQLite write-path before/after (issue #39)
+
+Measured with the same 100,000-message backlog, Azure SDK send/receive/complete pair, loopback AMQP host, administration server, and disabled history as the benchmark's `disabled` phase above, on ext4 (`BENCH_DIR` outside `/tmp`), `.NET 11.0.1`, `DOTNET_TieredCompilation=0`, and 300 measured pairs after 10 warm-up pairs. The browser phases were not rerun in the optimisation environment (Chromium was unavailable), so the table above remains the last full-UI reference.
+
+| Build | SQLite `synchronous` | Completed pairs/s | Pair p95 (ms) |
+|---|---|---:|---:|
+| Before (`45f14d9`) | `FULL` | 139.5 median across 5 runs (88.6–195.3) | 10.1 |
+| After, lifecycle updates + prepared commands + `RETURNING` | `FULL` | 188.2 (186.9–189.5) | 8.6 |
+| After, default | `NORMAL` | 1,468.6 (1,290.6–1,646.7) | 0.8 |
+
+The `FULL` row isolates the write-path reductions (lifecycle-only updates, cached prepared commands, single-round-trip sequence allocation, periodic duplicate-history pruning); the `NORMAL` row adds WAL's reduced sync frequency. Rates varied with shared-host load.
+
 ## Workload summary
 
-- Real loopback AMQP host, Azure SDK producer/consumer pair (PeekLock + Complete), Kestrel administration server, Blazor Explorer, and headless Chromium against in-memory and WAL SQLite (`synchronous=FULL`) stores.
+- Real loopback AMQP host, Azure SDK producer/consumer pair (PeekLock + Complete), Kestrel administration server, Blazor Explorer, and headless Chromium against in-memory and WAL SQLite stores. The reference table above used `synchronous=FULL`; the current default is `NORMAL` (see [storage durability](../migration.md#runtime-administration-and-storage)).
 - Exercises six phases in order: UI disabled → idle → browsing sequences 50,000–69,000 with a frozen Activity tab → browsing with metadata capture on → cancelled absent-term body search → disconnected.
 - Verifies history eviction after 100,000 publishes (10,000 retained), shared metric sample lists, and three WebSocket disconnect/reconnect cycles (two explicit, one offline tab close) until `aspnetcore.components.circuit.active` reaches `0`.
 

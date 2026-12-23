@@ -49,7 +49,7 @@ Client SDKs (AMQP 1.0, TCP 5672)       Admin SDKs & Browser (HTTP 5300)
 
 - **Local safety:** Loopback-bound by default with development credentials unless local TLS/SAS policies are configured; see [SECURITY.md](../../SECURITY.md) and [browser safety](../browser-safety.md).
 - **Backpressure:** AMQP link credit and frame/message limits bound buffered work. Failed storage writes return errors without acknowledging client operations.
-- **Startup and SQLite recovery:** Configuration is validated before applying changes; unsupported enabled features fail startup. Missing entities seed atomically, stored settings win on conflicts with a warning, and deleted entities still listed in `Config.json` recreate empty on restart. SQLite uses WAL mode, short transactions, and indexed deadline queries, recovering state before `/health` reports ready ([message lifecycle](message-lifecycle.md)).
+- **Startup and SQLite recovery:** Configuration is validated before applying changes; unsupported enabled features fail startup. Missing entities seed atomically, stored settings win on conflicts with a warning, and deleted entities still listed in `Config.json` recreate empty on restart. SQLite uses WAL mode with `synchronous=NORMAL` by default ([configurable](../migration.md#runtime-administration-and-storage)), short transactions, prepared statements, lifecycle-only updates, and indexed deadline queries, recovering state before `/health` reports ready ([message lifecycle](message-lifecycle.md)).
 
 ## Technology choices
 

@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Xml;
 using System.Xml.Linq;
 using Microsoft.Data.Sqlite;
@@ -12,9 +13,11 @@ public sealed partial class QueueMetadataStore : IDisposable
 {
     internal static readonly XNamespace ServiceBusNamespace =
         "http://schemas.microsoft.com/netservices/2010/10/servicebus/connect";
+    private static readonly SearchValues<char> InvalidEntityNameCharacters = CreateInvalidEntityNameCharacters();
     private readonly Lock _gate = new();
     private readonly SqliteConnection _connection;
     internal SqlOptions SqlOptions { get; }
+    internal Broker.SqliteSynchronousMode SqliteSynchronous { get; }
     internal string? DatabasePath { get; }
     internal Lock QueueSync { get; } = new();
     private readonly Dictionary<string, TopicMetadata> _topics = [with(StringComparer.OrdinalIgnoreCase)];
@@ -56,9 +59,16 @@ public sealed partial class QueueMetadataStore : IDisposable
     internal Action<TopicMetadata, Action>? UpdateLiveTopic { get; set; }
     internal event Action<string>? TopicRemoved;
 
-    public QueueMetadataStore(string? databasePath = null, SqlOptions? sqlOptions = null)
+    public QueueMetadataStore(string? databasePath = null, SqlOptions? sqlOptions = null,
+        Broker.SqliteSynchronousMode sqliteSynchronous = Broker.SqliteSynchronousMode.Normal)
     {
         SqlOptions = sqlOptions ?? new SqlOptions();
+        if (!Enum.IsDefined(sqliteSynchronous))
+        {
+            throw new ArgumentOutOfRangeException(nameof(sqliteSynchronous));
+        }
+
+        SqliteSynchronous = sqliteSynchronous;
         if (databasePath is not null)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(databasePath);
@@ -611,9 +621,22 @@ public sealed partial class QueueMetadataStore : IDisposable
         !string.IsNullOrWhiteSpace(name) &&
         !name.StartsWith('$') &&
         !name.Equals("health", StringComparison.OrdinalIgnoreCase) &&
-        !name.Contains('/') &&
-        !name.Contains('\\') &&
-        !name.Any(character => char.IsWhiteSpace(character) || char.IsControl(character));
+        !name.AsSpan().ContainsAny(InvalidEntityNameCharacters);
+
+    private static SearchValues<char> CreateInvalidEntityNameCharacters()
+    {
+        var characters = new List<char>();
+        for (int value = char.MinValue; value <= char.MaxValue; value++)
+        {
+            char character = (char)value;
+            if (character is '/' or '\\' || char.IsWhiteSpace(character) || char.IsControl(character))
+            {
+                characters.Add(character);
+            }
+        }
+
+        return SearchValues.Create(characters.ToArray());
+    }
 
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Usage", "CA2208",
         Justification = "Both callers validate their config argument and report that parameter to the caller.")]

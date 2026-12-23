@@ -49,15 +49,15 @@ public sealed partial class AmqpHost
             }
 
             // Decode the stored send, before delivery annotations and DLQ properties were added.
-            var bytes = original.Payload;
+            var bytes = original.PayloadMemory;
             Amqp.Message decoded;
-            try { decoded = Amqp.Message.Decode(new Amqp.ByteBuffer(bytes, 0, bytes.Length, bytes.Length)); }
+            try { decoded = Amqp.Message.Decode(ToByteBuffer(bytes)); }
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
                 throw new ManagementException(ManagementError.InvalidRequest, "Cannot decode the stored message.");
             }
             using var message = decoded;
-            message.MessageAnnotations?.Map.Remove(new Amqp.Types.Symbol("x-opt-scheduled-enqueue-time"));
+            message.MessageAnnotations?.Map.Remove(AmqpHost.ScheduledEnqueueTimeSymbol);
             message.Properties?.ResetField(8); // absolute-expiry-time; the original TTL starts again.
             operation?.StartTrace(message);
             return Prepare(recovery.Destination, message);

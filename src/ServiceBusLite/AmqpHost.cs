@@ -1,4 +1,5 @@
 
+using System.Runtime.InteropServices;
 using System.Security.Authentication;
 using Amqp;
 using Amqp.Framing;
@@ -16,6 +17,10 @@ public sealed partial class AmqpHost : IDisposable
 {
     private static readonly TimeSpan MaxTopicTimerDelay = TimeSpan.FromDays(20);
     private static readonly TimeSpan FailedTopicPublishRetry = TimeSpan.FromMilliseconds(50);
+    private static readonly Amqp.Types.Symbol SequenceNumberSymbol = new("x-opt-sequence-number");
+    private static readonly Amqp.Types.Symbol EnqueuedTimeSymbol = new("x-opt-enqueued-time");
+    private static readonly Amqp.Types.Symbol LockedUntilSymbol = new("x-opt-locked-until");
+    internal static readonly Amqp.Types.Symbol ScheduledEnqueueTimeSymbol = new("x-opt-scheduled-enqueue-time");
     private readonly ContainerHost _host;
     private readonly int? _localAmqpPort;
     private readonly AmqpClientTracker _clients;
@@ -92,7 +97,7 @@ public sealed partial class AmqpHost : IDisposable
         _host.AddressResolver = (_, attach) => !attach.Role && attach.Target is Amqp.Transactions.Coordinator
             ? CoordinatorAddress
             : ResolveQueueAddress(attach, attach.Role);
-        _messageStore = store?.DatabasePath is { } path ? new Broker.SqliteQueueStore(path) : null;
+        _messageStore = store?.DatabasePath is { } path ? new Broker.SqliteQueueStore(path, store.SqliteSynchronous) : null;
         if (store is null)
         {
             RegisterQueue(CreateQueue("orders", options: null), allowSend: true);
@@ -880,9 +885,16 @@ public sealed partial class AmqpHost : IDisposable
             if (protocolEvent.Id == EventId.SendDelivery)
             {
                 var delivery = (IDelivery)protocolEvent.Context;
-                delivery.Tag = delivery.UserToken is ReceiveContext { UserToken: string token }
-                    ? Convert.FromHexString(token)
-                    : Guid.NewGuid().ToByteArray();
+                if (delivery.UserToken is ReceiveContext { UserToken: string token })
+                {
+                    delivery.Tag = Convert.FromHexString(token);
+                }
+                else
+                {
+                    Span<byte> tag = stackalloc byte[16];
+                    _ = Guid.NewGuid().TryWriteBytes(tag);
+                    delivery.Tag = tag.ToArray();
+                }
             }
             else if (protocolEvent.Id == EventId.LinkLocalOpen)
             {
@@ -891,14 +903,25 @@ public sealed partial class AmqpHost : IDisposable
         }
     }
 
+    internal static ByteBuffer ToByteBuffer(ReadOnlyMemory<byte> payload)
+    {
+        if (MemoryMarshal.TryGetArray(payload, out ArraySegment<byte> segment) && segment.Array is { } buffer)
+        {
+            return new ByteBuffer(buffer, segment.Offset, segment.Count, segment.Count);
+        }
+
+        var bytes = payload.ToArray();
+        return new ByteBuffer(bytes, 0, bytes.Length, bytes.Length);
+    }
+
     internal static Message DecodeDelivery(Broker.ReceivedMessage received, bool peek = false)
     {
-        var message = Message.Decode(new ByteBuffer(received.Payload, 0, received.Payload.Length, received.Payload.Length));
+        var message = Message.Decode(ToByteBuffer(received.PayloadMemory));
         message.Header ??= new Header();
         message.Header.DeliveryCount = (uint)Math.Max(0, received.DeliveryCount - 1);
         message.MessageAnnotations ??= new MessageAnnotations();
-        message.MessageAnnotations[new Amqp.Types.Symbol("x-opt-sequence-number")] = received.SequenceNumber;
-        message.MessageAnnotations[new Amqp.Types.Symbol("x-opt-enqueued-time")] = received.EnqueuedTime.UtcDateTime;
+        message.MessageAnnotations[SequenceNumberSymbol] = received.SequenceNumber;
+        message.MessageAnnotations[EnqueuedTimeSymbol] = received.EnqueuedTime.UtcDateTime;
         if (received.ExpiresAt is { } expiry && (!peek || received.Message.TimeToLive is not null))
         {
             message.Properties ??= new Properties();
@@ -906,7 +929,7 @@ public sealed partial class AmqpHost : IDisposable
         }
         if (received.LockedUntil is { } deadline)
         {
-            message.MessageAnnotations[new Amqp.Types.Symbol("x-opt-locked-until")] = deadline.UtcDateTime;
+            message.MessageAnnotations[LockedUntilSymbol] = deadline.UtcDateTime;
         }
 
         if (received.DeadLetterReason is { } reason)
@@ -922,7 +945,7 @@ public sealed partial class AmqpHost : IDisposable
     }
 
     internal static DateTimeOffset? ScheduledEnqueueTime(Message message) =>
-        message.MessageAnnotations?[new Amqp.Types.Symbol("x-opt-scheduled-enqueue-time")] switch
+        message.MessageAnnotations?[ScheduledEnqueueTimeSymbol] switch
         {
             null => null,
             DateTime dateTime => new DateTimeOffset(dateTime),
@@ -930,10 +953,10 @@ public sealed partial class AmqpHost : IDisposable
             _ => throw new InvalidDataException("Invalid scheduled enqueue time.")
         };
 
-    internal static Broker.Message StoredEnvelope(Message message, byte[] payload, TimeSpan? ttl = null,
+    internal static Broker.Message StoredEnvelope(Message message, ReadOnlyMemory<byte> payload, TimeSpan? ttl = null,
         bool captureBody = false, IReadOnlyList<Broker.DuplicateCheck>? duplicateChecks = null) => new()
         {
-            Payload = payload,
+            PayloadMemory = payload,
             DiagnosticBody = captureBody ? ManagementEnvelope.CapturedBody(message) : null,
             TimeToLive = ttl,
             MessageId = TopicEndpoint.StringIdentifier(message.Properties?.GetMessageId()),
@@ -947,7 +970,7 @@ public sealed partial class AmqpHost : IDisposable
     internal const int MaxMessageSize = 256 * 1024;
     internal const string SizeExceeded = "amqp:link:message-size-exceeded";
 
-    internal static byte[] EncodeSend(Message message)
+    internal static ReadOnlyMemory<byte> EncodeSend(Message message)
     {
         if (message.Properties?.GetMessageId() is null)
         {
@@ -960,17 +983,17 @@ public sealed partial class AmqpHost : IDisposable
             throw new AmqpException(SizeExceeded, "Encoded message exceeds 256 KiB.");
         }
 
-        return bytes.Buffer.AsSpan(bytes.Offset, bytes.Length).ToArray();
+        return bytes.Buffer.AsMemory(bytes.Offset, bytes.Length);
     }
 
     internal static TimeSpan? MessageTtl(Message message) =>
         message.Header is { Ttl: > 0 and < uint.MaxValue } header ? TimeSpan.FromMilliseconds(header.Ttl) : null;
 
     private static void PrepareQueueSend(Message message, Broker.MessageQueue queue,
-        List<(Broker.MessageQueue, Broker.Message, DateTimeOffset?)> pending)
+        List<(Broker.MessageQueue, Broker.Message, DateTimeOffset?)> pending, ReadOnlyMemory<byte>? encoded = null)
     {
-        var encoded = EncodeSend(message);
-        pending.Add((queue, StoredEnvelope(message, encoded, MessageTtl(message),
+        var payload = encoded ?? EncodeSend(message);
+        pending.Add((queue, StoredEnvelope(message, payload, MessageTtl(message),
             queue.History is { CaptureBodies: true }), ScheduledEnqueueTime(message)));
     }
 
@@ -1074,10 +1097,26 @@ public sealed partial class AmqpHost : IDisposable
                 messageContext.Complete(new Error(ErrorCode.NotFound) { Description = "The messaging entity could not be found." });
                 return;
             }
-            if (messageContext.Message.Encode().Length > MaxMessageSize)
+            ReadOnlyMemory<byte>? encoded = null;
+            if (BatchDecoder.IsBatch(messageContext.Message))
             {
-                messageContext.Complete(new Error(SizeExceeded));
-                return;
+                if (messageContext.Message.Encode().Length > MaxMessageSize)
+                {
+                    messageContext.Complete(new Error(SizeExceeded));
+                    return;
+                }
+            }
+            else
+            {
+                try
+                {
+                    encoded = EncodeSend(messageContext.Message);
+                }
+                catch (AmqpException ex)
+                {
+                    messageContext.Complete(ex.Error);
+                    return;
+                }
             }
             try
             {
@@ -1090,7 +1129,7 @@ public sealed partial class AmqpHost : IDisposable
                         throw new AmqpException(ErrorCode.NotAllowed, "Transactions are not enabled.");
                     }
 
-                    host.StageQueueSend(messageContext.Link.Session.Connection, transactional.TxnId, this, queue, messages);
+                    host.StageQueueSend(messageContext.Link.Session.Connection, transactional.TxnId, this, queue, messages, encoded);
                     CompleteListenerMessage(messageContext, new TransactionalState
                     {
                         TxnId = transactional.TxnId,
@@ -1100,15 +1139,16 @@ public sealed partial class AmqpHost : IDisposable
                     return;
                 }
                 var pending = new List<(Broker.MessageQueue, Broker.Message, DateTimeOffset?)>(messages.Count);
-                foreach (var message in messages)
+                for (var index = 0; index < messages.Count; index++)
                 {
+                    var message = messages[index];
                     if (queue.RequiresSession && string.IsNullOrWhiteSpace(message.Properties?.GroupId))
                     {
                         throw new AmqpException(ErrorCode.InvalidField,
                             "SessionId is required when sending to a session-enabled entity.");
                     }
 
-                    PrepareQueueSend(message, queue, pending);
+                    PrepareQueueSend(message, queue, pending, index == 0 ? encoded : null);
                 }
                 using var queueScope = host?.LockForwardingClosure(queue);
                 if (Deleted)
@@ -1225,7 +1265,7 @@ public sealed partial class AmqpHost : IDisposable
                         return null;
                     }
 
-                    var received = queue.Receive(mode);
+                    var received = queue.ReceiveForDelivery(mode);
                     if (received?.LockToken is not null)
                     {
                         _receivers[link]++;

@@ -71,6 +71,19 @@ dotnet run --file tests/benchmarks/startup.cs -c Release -- \
 - **SQLite footprint**: Sum of `.db`, `-wal` and `-shm` at idle (after final stop for native/tool; at last idle sample from `/data` for Docker).
 - **Summaries**: Nearest-rank p95 (with the default 5 samples, p95 equals the maximum sample).
 
+## Recorded SQLite reopen results
+
+Local native launch medians from `--cases sqlite-reopen,entities-sqlite-reopen --samples 5 --idle-ms 500` on Debian 13 x64, `.NET 11.0.1` / SDK `11.0.101`, AMD Ryzen 7 H 255, before and after issue #39 (timestamp `INTEGER` ticks, prepared commands, single-round-trip sequence allocation, lifecycle-only updates, default `synchronous=NORMAL`). Times are ms; values are median (p95).
+
+| Case | Build | Health | First AMQP | Total SQLite bytes |
+|---|---|---:|---:|---:|
+| `sqlite-reopen` | Before (`45f14d9`) | 232.4 (254.5) | 329.5 (391.4) | 45,056 |
+| `sqlite-reopen` | After | 223.3 (228.6) | 306.7 (311.0) | 45,056 |
+| `entities-sqlite-reopen` | Before (`45f14d9`) | 246.7 (255.6) | 331.8 (336.6) | 65,536 |
+| `entities-sqlite-reopen` | After | 237.0 (242.5) | 319.7 (325.8) | 65,536 |
+
+Setup runs were excluded; each measured launch reopens the same database and completes one send/receive/complete pair.
+
 ## Limitations
 
 - **External memory metrics only**: `managedHeapBytes` is `null`; RSS, PSS and cgroup figures include native libraries, SQLite buffers, runtime and page cache. Compare like with like.

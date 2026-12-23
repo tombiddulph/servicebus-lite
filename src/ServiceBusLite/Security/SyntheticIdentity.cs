@@ -3,6 +3,8 @@ using System.Globalization;
 using System.Net;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace ServiceBusLite.Security;
 // A local App Service-style endpoint. No cloud discovery, signing keys or JWTs.
@@ -110,13 +112,14 @@ internal sealed class SyntheticIdentity
         }
 
         var ticket = Issue(DateTimeOffset.UtcNow);
-        return response.WriteAsJsonAsync(new
-        {
-            access_token = ticket.Value,
-            token_type = "Bearer",
-            resource = query["resource"].ToString(),
-            expires_on = ticket.Expiry.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture)
-        });
+        return response.WriteAsJsonAsync(new IdentityResponse(
+            ticket.Value,
+            "Bearer",
+            query["resource"].ToString(),
+            ticket.Expiry.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture)),
+            IdentityJsonContext.Default.IdentityResponse,
+            "application/json; charset=utf-8",
+            context.RequestAborted);
 
         Task Reject(int status)
         {
@@ -170,3 +173,13 @@ internal sealed class SyntheticIdentity
             CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(token), Encoding.ASCII.GetBytes(ticket.Value));
     }
 }
+
+internal sealed record IdentityResponse(
+    [property: JsonPropertyName("access_token")] string AccessToken,
+    [property: JsonPropertyName("token_type")] string TokenType,
+    [property: JsonPropertyName("resource")] string Resource,
+    [property: JsonPropertyName("expires_on")] string ExpiresOn);
+
+[JsonSourceGenerationOptions(JsonSerializerDefaults.Web)]
+[JsonSerializable(typeof(IdentityResponse))]
+internal sealed partial class IdentityJsonContext : JsonSerializerContext;
