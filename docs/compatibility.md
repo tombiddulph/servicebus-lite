@@ -35,7 +35,7 @@ a subset or requires a workaround. **Unverified** = no passing run recorded.
 |---|---|---|
 | [.NET 7.21.0](../tests/ServiceBusLite.Conformance/ServiceBusLite.Conformance.csproj) | Tested: [lifecycle](../tests/ServiceBusLite.Conformance/ServiceBusRoundTripTests.cs), [batches](../tests/ServiceBusLite.Conformance/BatchRoundTripTests.cs), [concurrency](../tests/ServiceBusLite.Conformance/SettlementLoadTests.cs), [recovery](../tests/ServiceBusLite.Conformance/RestartRecoveryTests.cs) | Tested: [queue CRUD](../tests/ServiceBusLite.Conformance/Administration/QueueAdministrationTests.cs), [pagination](../tests/ServiceBusLite.Conformance/Administration/QueuePaginationTests.cs), [subscriptions and rules](../tests/ServiceBusLite.Conformance/Administration/SubscriptionRuleAdministrationTests.cs) |
 | [Python 7.15.0](../tests/python/requirements.txt) | Partial: [send, peek-lock, complete, missing queue](../tests/python/smoke_test.py) | Unverified SDK (smoke uses `urllib` for queue CRUD). |
-| [JavaScript 7.10.0](../tests/javascript/package.json) | Partial: [send, peek-lock, complete](../tests/javascript/smoke.js) | Partial: [queue CRUD and pagination](../tests/javascript/smoke.js); topic/rule admin unverified. |
+| [JavaScript 7.10.0](../tests/javascript/package.json) | Partial: [send, peek-lock, complete](../tests/javascript/smoke.js) | Partial: [queue CRUD and pagination](../tests/javascript/smoke.js). See [JavaScript administration limits](#javascript-administration-limits). |
 | Java 21, `azure-messaging-servicebus` 7.19.2 | Tested: [live suite](../tests/java/README.md) (send, receive, peek, settlement, DLQ metadata, SQL routing) | Unsupported: client hardcodes `https://{host}` and drops custom port. |
 | Go 1.27.5, `azservicebus` 1.11.0 | Partial: [loopback suite](../tests/go/suite_test.go) (settlement, DLQ metadata, SQL routing); missing entities return raw AMQP errors | Unsupported: client requires HTTPS. |
 | Rust 1.100.1, `azure_messaging_servicebus` 0.22.0 (Git `da945e0`) | Partial: [AMQPS probe](../tests/rust/README.md) on 5671 covers body, properties, peek-lock, abandon/redelivery, complete and dead-letter inspection. Close the first connection before opening the DLQ receiver. | Unverified; uses the broker’s startup queue. |
@@ -54,6 +54,16 @@ passed the [isolated AMQPS probe](managed-identity.md) with system-assigned
 `ManagedIdentityCredential` and a restricted `DefaultAzureCredential`, locally
 and in Docker. Coverage includes send, receive, settlement, redelivery, peek
 and rejection of an invalid header and bearer. Other SDKs are unverified.
+
+### JavaScript administration limits
+
+In a Linux x64 Native AOT probe, `@azure/service-bus` 7.10.0 failed to
+parse responses for `getNamespaceProperties`, `getQueueRuntimeProperties`,
+`createTopic`, `createSubscription` and `getTopicRuntimeProperties`. The
+client expects Atom entry IDs and runtime XML metadata that the broker
+omits. A create request can take effect before the SDK reports a parsing
+error. Check the entity in Explorer before retrying. Rule administration
+remains unverified.
 
 ### .NET administration
 
