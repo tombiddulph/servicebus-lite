@@ -1,0 +1,241 @@
+using System.Net;
+using System.Security.Cryptography.X509Certificates;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Hosting.Server;
+using Microsoft.AspNetCore.Hosting.Server.Features;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+using ServiceBusLite.Administration;
+
+namespace ServiceBusLite.Native.Administration;
+
+/// <summary>
+/// Headless HTTP/HTTPS and Atom administration listener for the native broker.
+/// It keeps the request boundary, health gating, HTTPS, alias handling and Atom
+/// contracts of the managed server without Razor, Explorer or Blazor dependencies.
+/// </summary>
+public sealed class NativeAdministrationServer : IAsyncDisposable
+{
+    public const string CertificateError =
+        "Set SERVICEBUSLITE_ADMIN_HTTPS_PEM to a readable, currently valid PEM certificate with its private key.";
+
+    private readonly WebApplication _app;
+    private readonly X509Certificate2? _certificate;
+    private readonly bool _ownsStore;
+
+    private NativeAdministrationServer(
+        WebApplication app,
+        QueueMetadataStore store,
+        Uri endpoint,
+        X509Certificate2? certificate,
+        bool ownsStore)
+    {
+        _app = app;
+        _certificate = certificate;
+        _ownsStore = ownsStore;
+        Store = store;
+        Endpoint = endpoint;
+    }
+
+    public QueueMetadataStore Store { get; }
+    public Uri Endpoint { get; }
+    public int Port => Endpoint.Port;
+
+    public Task WaitForShutdownAsync(CancellationToken cancellationToken = default) =>
+        _app.WaitForShutdownAsync(cancellationToken);
+
+    public Task StopAsync(CancellationToken cancellationToken = default) =>
+        _app.StopAsync(cancellationToken);
+
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1068",
+        Justification = "Public signature keeps CancellationToken before optional parameters to match the managed administration server.")]
+    public static async Task<NativeAdministrationServer> StartAsync(
+        QueueMetadataStore? store = null,
+        CancellationToken cancellationToken = default,
+        int port = 0,
+        Func<bool>? isReady = null,
+        bool listenOnAllInterfaces = false,
+        string? adminAlias = null,
+        string? httpsCertificatePath = null,
+        bool? prometheusEnabled = null,
+        NativeAdministrationHooks? hooks = null)
+    {
+        NativeAdministrationHooks effectiveHooks = hooks ?? new NativeAdministrationHooks();
+        bool enableMetrics = prometheusEnabled ?? ReadPrometheusEnabled();
+        if (enableMetrics && effectiveHooks.MetricsWriter is null)
+        {
+            throw new InvalidOperationException(
+                "Metrics are enabled but no metrics writer is configured in NativeAdministrationHooks.");
+        }
+
+        bool ownsStore = store is null;
+        QueueMetadataStore effectiveStore = store ?? new QueueMetadataStore();
+        WebApplication? app = null;
+        X509Certificate2? certificate = null;
+        try
+        {
+            var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions
+            {
+                ApplicationName = typeof(NativeAdministrationServer).Assembly.GetName().Name,
+                ContentRootPath = AppContext.BaseDirectory
+            });
+            // Never pick up additional unauthenticated listeners from Kestrel configuration.
+            builder.Configuration.Sources.Clear();
+            // Hosting diagnostics include request URLs; keep them out of routine request logs.
+            builder.Logging.AddFilter("Microsoft.AspNetCore.Hosting.Diagnostics", LogLevel.Warning);
+
+            if (httpsCertificatePath is not null)
+            {
+                certificate = LoadCertificate(httpsCertificatePath);
+            }
+
+            builder.WebHost.ConfigureKestrel(options =>
+            {
+                options.Limits.MaxRequestBodySize = 256 * 1024;
+                options.Listen(listenOnAllInterfaces ? IPAddress.Any : IPAddress.Loopback, port, listen =>
+                {
+                    if (certificate is not null)
+                    {
+                        listen.UseHttps(certificate);
+                    }
+                });
+            });
+            app = builder.Build();
+            app.UseNativeAdministrationBoundary(listenOnAllInterfaces, adminAlias);
+            app.UseRouting();
+
+            app.MapGet("/health", (HttpContext context) =>
+            {
+                bool ready = isReady?.Invoke() == true;
+                context.Response.Headers.CacheControl = "no-store";
+                return Results.Json(new NativeHealthResponse(ready),
+                    NativeAdministrationJsonContext.Default.NativeHealthResponse,
+                    statusCode: ready ? StatusCodes.Status200OK : StatusCodes.Status503ServiceUnavailable);
+            });
+            if (enableMetrics)
+            {
+                app.MapMethods("/metrics", ["GET", "HEAD"], (HttpContext context) =>
+                {
+                    context.Response.Headers.CacheControl = "no-store";
+                    return effectiveHooks.MetricsWriter!(context, context.RequestAborted);
+                });
+            }
+
+            app.MapMethods("/{**path}", ["GET", "PUT", "DELETE"], (HttpContext context) =>
+                HandleRequestAsync(context, effectiveStore, effectiveHooks.StartOperation));
+            await app.StartAsync(cancellationToken).ConfigureAwait(false);
+
+            var addresses = app.Services.GetRequiredService<IServer>()
+                .Features.Get<IServerAddressesFeature>()!.Addresses;
+            string scheme = httpsCertificatePath is null ? "http://" : "https://";
+            var endpoint = new Uri(addresses.Single(address => address.StartsWith(scheme, StringComparison.Ordinal)));
+            var server = new NativeAdministrationServer(app, effectiveStore, endpoint, certificate, ownsStore);
+            app = null;
+            certificate = null;
+            return server;
+        }
+        catch
+        {
+            try
+            {
+                if (app is not null)
+                {
+                    await app.DisposeAsync().ConfigureAwait(false);
+                }
+            }
+            finally
+            {
+                certificate?.Dispose();
+                if (ownsStore)
+                {
+                    effectiveStore.Dispose();
+                }
+            }
+
+            throw;
+        }
+    }
+
+    private static async Task HandleRequestAsync(
+        HttpContext context,
+        QueueMetadataStore store,
+        Func<string, string, INativeAdministrationOperation?>? startOperation)
+    {
+        using INativeAdministrationOperation? operation = startOperation?.Invoke(
+            context.Request.Method, context.Request.Path.Value ?? string.Empty);
+        if (await SubscriptionRuleAdministration.TryHandleAsync(context, store).ConfigureAwait(false))
+        {
+            MarkSucceeded(context, operation);
+            return;
+        }
+
+        if (await TopicAdministration.TryHandleAsync(context, store).ConfigureAwait(false))
+        {
+            MarkSucceeded(context, operation);
+            return;
+        }
+
+        if (await NativeQueueAtomAdministration.TryHandleAsync(context, store).ConfigureAwait(false))
+        {
+            MarkSucceeded(context, operation);
+            return;
+        }
+
+        context.Response.StatusCode = StatusCodes.Status404NotFound;
+    }
+
+    private static void MarkSucceeded(HttpContext context, INativeAdministrationOperation? operation)
+    {
+        if (context.Response.StatusCode < StatusCodes.Status400BadRequest)
+        {
+            operation?.Succeed();
+        }
+    }
+
+    private static bool ReadPrometheusEnabled() =>
+        bool.TryParse(Environment.GetEnvironmentVariable("SERVICEBUSLITE_PROMETHEUS_ENABLED"), out bool enabled) && enabled;
+
+    private static X509Certificate2 LoadCertificate(string path)
+    {
+        X509Certificate2 certificate;
+        try
+        {
+            certificate = X509Certificate2.CreateFromPemFile(path);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException
+            or System.Security.Cryptography.CryptographicException or NotSupportedException)
+        {
+            throw new InvalidOperationException(CertificateError, ex);
+        }
+
+        DateTime now = DateTime.UtcNow;
+        if (!certificate.HasPrivateKey ||
+            now < certificate.NotBefore.ToUniversalTime() ||
+            now > certificate.NotAfter.ToUniversalTime())
+        {
+            certificate.Dispose();
+            throw new InvalidOperationException(CertificateError);
+        }
+
+        return certificate;
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        try
+        {
+            await _app.DisposeAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            _certificate?.Dispose();
+            if (_ownsStore)
+            {
+                Store.Dispose();
+            }
+        }
+    }
+}
