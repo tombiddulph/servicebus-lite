@@ -82,7 +82,7 @@ internal static class QueueBenchmarkApplication
                 await sender.SendMessageAsync(new ServiceBusMessage(large) { MessageId = $"m{end}" });
             }
         }
-        host.History.Enabled = false;
+        ((ServiceBusLite.Management.IActivityCapture)host.CreateManagementReader()).SetCapture(false);
 
         async Task PairAsync()
         {

@@ -112,8 +112,7 @@ try
             "--artifacts-path", Path.Combine(work, "check"), "-o", Path.Combine(work, "probe"));
         Run("publish broker", "dotnet", "publish", "src/ServiceBusLite.Native/ServiceBusLite.Native.csproj",
             "-c", "Release", "-warnaserror", "--artifacts-path", build, "--disable-build-servers",
-            "-p:DebugType=None", "-p:PublishAot=false", "-p:EnableAotAnalyzer=false",
-            "-p:EnableTrimAnalyzer=false", "-p:EnableSingleFileAnalyzer=false", "-o", Path.Combine(work, "published"));
+            "-p:DebugType=None", "-p:PublishAot=false", "-o", Path.Combine(work, "published"));
         Run("publish explorer host", "dotnet", "publish", "src/ServiceBusLite.Explorer.Host/ServiceBusLite.Explorer.Host.csproj",
             "-c", "Release", "-warnaserror", "--artifacts-path", build, "--disable-build-servers",
             "-p:DebugType=None", "-o", Path.Combine(work, "explorer-host"));
