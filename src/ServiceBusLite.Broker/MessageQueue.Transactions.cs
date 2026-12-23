@@ -127,6 +127,7 @@ public sealed partial class MessageQueue
             _deadLetterQueue = checkpoint.DeadLetterQueue;
             _duplicateHistory.Restore(checkpoint.DuplicateHistory);
             RebuildDeadlines();
+            Pulse();
         }
     }
 }

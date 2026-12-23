@@ -7,5 +7,6 @@
   <ItemGroup>
     <PackageReference Include="Microsoft.Data.Sqlite" Version="11.0.1" />
     <InternalsVisibleTo Include="ServiceBusLite" />
+    <InternalsVisibleTo Include="ServiceBusLite.Tests" />
   </ItemGroup>
 </Project>

@@ -168,6 +168,113 @@ public sealed class QueueConcurrencyTests
         Assert.Null(await rightReceiver.PeekMessageAsync(cancellationToken: ct));
     }
 
+    [Fact]
+    public async Task Concurrent_waiting_receivers_wake_for_concurrent_senders_without_missed_wakes()
+    {
+        var port = FreePort();
+        using var host = new AmqpHost(port);
+        host.Start();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        var ct = timeout.Token;
+        await using var client = CreateClient(port);
+        var receivers = new ServiceBusReceiver[4];
+        var senders = new ServiceBusSender[4];
+        try
+        {
+            for (var index = 0; index < receivers.Length; index++)
+            {
+                receivers[index] = client.CreateReceiver("orders",
+                    new ServiceBusReceiverOptions { PrefetchCount = 0 });
+                senders[index] = client.CreateSender("orders");
+            }
+
+            for (var round = 0; round < 10; round++)
+            {
+                var pending = receivers.Select(receiver =>
+                    receiver.ReceiveMessageAsync(TimeSpan.FromMilliseconds(500), ct)).ToArray();
+                await Task.Delay(10, ct);
+                await Task.WhenAll(senders.Select((sender, index) =>
+                    sender.SendMessageAsync(new ServiceBusMessage($"{round}-{index}")
+                    {
+                        MessageId = $"{round}-{index}"
+                    }, ct))).WaitAsync(ct);
+                var received = await Task.WhenAll(pending).WaitAsync(ct);
+                Assert.All(received, message => Assert.NotNull(message));
+                Assert.Equal(receivers.Length, received.Select(message => message!.MessageId).Distinct().Count());
+                foreach (var (receiver, message) in receivers.Zip(received, (receiver, message) => (receiver, message!)))
+                {
+                    await receiver.CompleteMessageAsync(message, ct);
+                }
+            }
+        }
+        finally
+        {
+            foreach (var receiver in receivers)
+            {
+                if (receiver is not null)
+                {
+                    await receiver.DisposeAsync();
+                }
+            }
+            foreach (var sender in senders)
+            {
+                if (sender is not null)
+                {
+                    await sender.DisposeAsync();
+                }
+            }
+        }
+    }
+
+    [Fact]
+    public async Task Topic_scheduler_pulse_does_not_invert_with_topology_or_queue_locks()
+    {
+        var port = FreePort();
+        using var store = new QueueMetadataStore();
+        store.SeedQueues(ConfigJsonParser.Parse("""
+            {"UserConfig":{"Namespaces":[{"Name":"local","Topics":[
+                {"Name":"events","Subscriptions":[{"Name":"all"}]}
+            ]}]}}
+            """), warning => throw new InvalidOperationException(warning));
+        using var host = new AmqpHost(port, store);
+        host.Start();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var ct = timeout.Token;
+        var reader = host.CreateManagementReader();
+        var topic = Assert.Single((await reader.ListEntitiesAsync(
+            new(ServiceBusLite.Management.EntityKind.Topic), ct)).Items).Id;
+
+        var locked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var release = new ManualResetEventSlim(false);
+        var blocker = new Thread(() =>
+        {
+            lock (store.QueueSync)
+            {
+                locked.SetResult();
+                release.Wait();
+            }
+        }) { IsBackground = true };
+        blocker.Start();
+        await locked.Task.WaitAsync(ct);
+        try
+        {
+            var send = ((ServiceBusLite.Management.IMessageSender)reader).SendAsync(
+                new ServiceBusLite.Management.SendRequest(topic, "scheduled"u8.ToArray(),
+                    ScheduledFor: DateTimeOffset.UtcNow.AddHours(1)), ct);
+            await send.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            var counts = await reader.GetCountsAsync(topic, ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+            Assert.Equal(1, counts.Scheduled);
+            var page = await reader.ListMessagesAsync(
+                new(topic), ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+            Assert.Single(page.Items);
+        }
+        finally
+        {
+            release.Set();
+            blocker.Join();
+        }
+    }
+
     private static ServiceBusClient CreateClient(int port, bool crossEntity = false) => new(
         $"Endpoint=sb://127.0.0.1:{port};SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;",
         new ServiceBusClientOptions

@@ -314,6 +314,10 @@ public sealed partial class AmqpHost
             {
                 throw;
             }
+            catch (ObjectDisposedException)
+            {
+                throw new ManagementException(ManagementError.StaleTarget, "Entity changed. Refresh the entity list.");
+            }
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
                 throw new ManagementException(ManagementError.Uncertain, "Storage outcome unknown. Check the destination before retrying.");

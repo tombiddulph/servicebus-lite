@@ -343,6 +343,11 @@ public sealed partial class MessageQueue : IDisposable
     private readonly int[] _stateCounts = new int[4];
     private readonly DuplicateHistory _duplicateHistory = new();
     private volatile QueueOptions _options;
+    private readonly HashSet<TaskCompletionSource> _waiters = [];
+    private static readonly TimeSpan MaxWait = TimeSpan.FromDays(20);
+    private long _changeVersion;
+    private int _hasScheduled;
+    private long _nextScheduledDueTicks = DateTimeOffset.MaxValue.UtcTicks;
 
     public MessageQueue(string name, QueueOptions? options = null, TimeProvider? timeProvider = null)
         : this(name, options, timeProvider, null, null, null)
@@ -420,6 +425,31 @@ public sealed partial class MessageQueue : IDisposable
     public DiagnosticHistory? History { get; init; }
     internal string? TopicName { get; init; }
 
+    /// <summary>Optional notification used by the host to re-arm scheduled topic delivery.</summary>
+    internal Action? ScheduleChanged { get; set; }
+
+    internal long ChangeVersion
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _changeVersion;
+            }
+        }
+    }
+
+    internal int WaiterCount
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _waiters.Count;
+            }
+        }
+    }
+
     public QueueOptions Options => _options;
 
     /// <summary>Broker routing for messages sent to an entity with <see cref="QueueOptions.ForwardTo"/>.</summary>
@@ -446,6 +476,7 @@ public sealed partial class MessageQueue : IDisposable
         {
             ThrowIfDisposed();
             _options = ValidateOptions(options);
+            Pulse();
         }
     }
 
@@ -849,6 +880,7 @@ public sealed partial class MessageQueue : IDisposable
             ThrowIfDisposed();
             if (_messages.Count == 0)
             {
+                RefreshScheduledSnapshotLocked();
                 return;
             }
 
@@ -869,6 +901,7 @@ public sealed partial class MessageQueue : IDisposable
             }
             if (pending is null)
             {
+                RefreshScheduledSnapshotLocked();
                 return;
             }
 
@@ -907,6 +940,11 @@ public sealed partial class MessageQueue : IDisposable
                 RebuildDeadlines();
             }
             throw;
+        }
+
+        lock (_sync)
+        {
+            RefreshScheduledSnapshotLocked();
         }
     }
 
@@ -987,6 +1025,7 @@ public sealed partial class MessageQueue : IDisposable
             session.LockOwner = owner;
             session.LockedUntil = until;
             _deadlines.Enqueue(Deadline.ForSession(session), until);
+            NotifyDeadLetterWaiters();
             return new SessionAcquisition(sessionId, until);
         }
     }
@@ -1019,6 +1058,7 @@ public sealed partial class MessageQueue : IDisposable
                 session.LockOwner = owner;
                 session.LockedUntil = until;
                 _deadlines.Enqueue(Deadline.ForSession(session), until);
+                NotifyDeadLetterWaiters();
                 return new SessionAcquisition(sessionId, until);
             }
             return null;
@@ -1051,6 +1091,7 @@ public sealed partial class MessageQueue : IDisposable
             session.LockedUntil = null;
             ReleaseSessionMessages(sessionId, abandoned: true);
             CleanupSession(sessionId);
+            Pulse();
             return true;
         }
     }
@@ -1083,6 +1124,7 @@ public sealed partial class MessageQueue : IDisposable
                 _deadlines.Enqueue(Deadline.ForEntry(DeadlineKind.MessageLock, entry.SequenceNumber), until);
                 Record(entry, LockRenewed);
             }
+            NotifyDeadLetterWaiters();
             return until;
         }
     }
@@ -1684,6 +1726,7 @@ public sealed partial class MessageQueue : IDisposable
 
         if (dueEntries is null && expiredSessions is null)
         {
+            RefreshScheduledSnapshotLocked();
             return;
         }
 
@@ -1769,6 +1812,9 @@ public sealed partial class MessageQueue : IDisposable
             RebuildDeadlines();
             throw;
         }
+
+        RefreshScheduledSnapshotLocked();
+        Pulse();
     }
 
     private bool HasSessionLock(string sessionId, string owner) =>
@@ -1826,6 +1872,8 @@ public sealed partial class MessageQueue : IDisposable
         AddStateIndex(entry);
         IncrementSessionCount(entry);
         EnqueueDeadlines(entry);
+        RefreshScheduledSnapshotLocked();
+        Pulse();
     }
 
     private Entry? TrackRemove(long sequenceNumber)
@@ -1835,15 +1883,22 @@ public sealed partial class MessageQueue : IDisposable
             return null;
         }
 
+        var wasScheduled = entry.State == MessageState.Scheduled;
         _orderedMessages.Remove(entry);
         RemoveStateIndex(entry);
         DecrementSessionCount(entry);
         _stateCounts[(int)entry.State]--;
+        if (wasScheduled)
+        {
+            RefreshScheduledSnapshotLocked();
+            Pulse();
+        }
         return entry;
     }
 
     private void Transition(Entry entry, MessageState state, int deliveryCount, string? lockToken, DateTimeOffset? lockedUntil)
     {
+        var wasScheduled = entry.State == MessageState.Scheduled;
         RemoveStateIndex(entry);
         if (entry.State != state)
         {
@@ -1855,9 +1910,22 @@ public sealed partial class MessageQueue : IDisposable
         entry.LockToken = lockToken;
         entry.LockedUntil = lockedUntil;
         AddStateIndex(entry);
-        if (lockedUntil is { } lockDeadline)
+        if (lockToken is not null && lockedUntil is { } lockDeadline)
         {
             _deadlines.Enqueue(Deadline.ForEntry(DeadlineKind.MessageLock, entry.SequenceNumber), lockDeadline);
+        }
+        if (state != MessageState.Locked && entry.ExpiresAt is { } expiresAt)
+        {
+            _deadlines.Enqueue(Deadline.ForEntry(DeadlineKind.MessageExpiry, entry.SequenceNumber), expiresAt);
+        }
+        NotifyDeadLetterWaiters();
+        if (wasScheduled || state == MessageState.Scheduled)
+        {
+            RefreshScheduledSnapshotLocked();
+        }
+        if (state == MessageState.Active)
+        {
+            Pulse();
         }
     }
 
@@ -1937,6 +2005,146 @@ public sealed partial class MessageQueue : IDisposable
         }
     }
 
+    /// <summary>Signals waiting receivers and re-arms scheduled topic delivery when due state changes.</summary>
+    private void Pulse()
+    {
+        _changeVersion++;
+        if (_waiters.Count > 0)
+        {
+            foreach (var waiter in _waiters)
+            {
+                waiter.TrySetResult();
+            }
+
+            _waiters.Clear();
+        }
+
+        ScheduleChanged?.Invoke();
+    }
+
+    private void NotifyDeadLetterWaiters() => _deadLetterQueue?.NotifyWaiters();
+
+    /// <summary>Returns whether scheduled messages exist and the earliest pending scheduled deadline without taking a lock.</summary>
+    internal (bool HasScheduled, DateTimeOffset NextDue) GetScheduledState()
+    {
+        var hasScheduled = Volatile.Read(ref _hasScheduled) != 0;
+        var nextDue = Volatile.Read(ref _nextScheduledDueTicks);
+        return (hasScheduled, new DateTimeOffset(nextDue, TimeSpan.Zero));
+    }
+
+    private void RefreshScheduledSnapshotLocked()
+    {
+        while (_scheduledDeadlines.TryPeek(out var sequence, out var scheduledFor) &&
+               (!_messages.TryGetValue(sequence, out var entry) ||
+                entry.State != MessageState.Scheduled ||
+                entry.ScheduledFor != scheduledFor))
+        {
+            _scheduledDeadlines.Dequeue();
+        }
+
+        Volatile.Write(ref _hasScheduled, _stateCounts[(int)MessageState.Scheduled] > 0 ? 1 : 0);
+        var nextDue = _scheduledDeadlines.TryPeek(out _, out var due)
+            ? due.UtcTicks
+            : DateTimeOffset.MaxValue.UtcTicks;
+        Volatile.Write(ref _nextScheduledDueTicks, nextDue);
+    }
+
+    private DateTimeOffset GetNextDueLocked()
+    {
+        var nextDue = DateTimeOffset.MaxValue;
+        if (_scheduledDeadlines.TryPeek(out _, out var scheduled) && scheduled < nextDue)
+        {
+            nextDue = scheduled;
+        }
+        if (_deadlines.TryPeek(out _, out var deadline) && deadline < nextDue)
+        {
+            nextDue = deadline;
+        }
+        if (_parent is { } parent)
+        {
+            var parentDue = parent.GetNextDueLocked();
+            if (parentDue < nextDue)
+            {
+                nextDue = parentDue;
+            }
+        }
+        return nextDue;
+    }
+
+    /// <summary>
+    /// Waits until the queue changes from <paramref name="observedVersion"/>, the next due deadline arrives,
+    /// <paramref name="timeout"/> elapses, or <paramref name="cancellationToken"/> cancels the wait.
+    /// </summary>
+    internal async Task WaitForChangeAsync(long observedVersion, TimeSpan? timeout = null,
+        CancellationToken cancellationToken = default)
+    {
+        TaskCompletionSource waiter;
+        TimeSpan delay;
+        lock (_sync)
+        {
+            if (_changeVersion != observedVersion)
+            {
+                return;
+            }
+
+            ThrowIfDisposed();
+            if (timeout is { } requested && requested <= TimeSpan.Zero)
+            {
+                return;
+            }
+
+            var nextDue = GetNextDueLocked();
+            delay = Timeout.InfiniteTimeSpan;
+            if (nextDue != DateTimeOffset.MaxValue)
+            {
+                var untilDue = nextDue - _time.GetUtcNow();
+                if (untilDue <= TimeSpan.Zero)
+                {
+                    return;
+                }
+
+                delay = untilDue + TimeSpan.FromMilliseconds(1);
+            }
+
+            if (timeout is { } requestedTimeout && (delay == Timeout.InfiniteTimeSpan || requestedTimeout < delay))
+            {
+                delay = requestedTimeout;
+            }
+
+            if (delay > MaxWait)
+            {
+                delay = MaxWait;
+            }
+
+            waiter = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            _waiters.Add(waiter);
+        }
+
+        try
+        {
+            await waiter.Task.WaitAsync(delay, _time, cancellationToken).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+        }
+        finally
+        {
+            lock (_sync)
+            {
+                _waiters.Remove(waiter);
+            }
+        }
+    }
+
+    /// <summary>Wakes all current waiters after an externally visible state change.</summary>
+    internal void NotifyWaiters()
+    {
+        lock (_sync)
+        {
+            Pulse();
+        }
+    }
+
     private void AddLockedIndex(Entry entry)
     {
         if (entry.LockToken is { } token)
@@ -2007,17 +2215,25 @@ public sealed partial class MessageQueue : IDisposable
 
     private void EnqueueDeadlines(Entry entry)
     {
+        var hasDeadline = false;
         if (entry.ExpiresAt is { } expiresAt)
         {
             _deadlines.Enqueue(Deadline.ForEntry(DeadlineKind.MessageExpiry, entry.SequenceNumber), expiresAt);
+            hasDeadline = true;
         }
         if (entry.LockedUntil is { } lockedUntil)
         {
             _deadlines.Enqueue(Deadline.ForEntry(DeadlineKind.MessageLock, entry.SequenceNumber), lockedUntil);
+            hasDeadline = true;
         }
         if (entry.ScheduledFor is { } scheduledFor)
         {
             _scheduledDeadlines.Enqueue(entry.SequenceNumber, scheduledFor);
+            hasDeadline = true;
+        }
+        if (hasDeadline)
+        {
+            NotifyDeadLetterWaiters();
         }
     }
 
@@ -2036,6 +2252,7 @@ public sealed partial class MessageQueue : IDisposable
                 _deadlines.Enqueue(Deadline.ForSession(session), until);
             }
         }
+        RefreshScheduledSnapshotLocked();
     }
 
     private bool IsLiveEntry(Entry entry) =>
@@ -2497,6 +2714,8 @@ public sealed partial class MessageQueue : IDisposable
         _lockedBySession.Clear();
         _deadlines.Clear();
         _scheduledDeadlines.Clear();
+        Volatile.Write(ref _hasScheduled, 0);
+        Volatile.Write(ref _nextScheduledDueTicks, DateTimeOffset.MaxValue.UtcTicks);
     }
 
     /// <summary>Removes all messages, including the dead-letter queue, from memory and durable storage.</summary>
@@ -2520,6 +2739,8 @@ public sealed partial class MessageQueue : IDisposable
                 Array.Clear(_deadLetterQueue._stateCounts);
                 _deadLetterQueue._duplicateHistory.Clear();
             }
+
+            Pulse();
         }
     }
 
@@ -2533,6 +2754,7 @@ public sealed partial class MessageQueue : IDisposable
             }
 
             _disposed = true;
+            Pulse();
             if (_ownsStore)
             {
                 _store?.Dispose();

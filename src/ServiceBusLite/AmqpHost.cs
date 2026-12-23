@@ -14,6 +14,8 @@ using EventId = Amqp.Handler.EventId;
 namespace ServiceBusLite;
 public sealed partial class AmqpHost : IDisposable
 {
+    private static readonly TimeSpan MaxTopicTimerDelay = TimeSpan.FromDays(20);
+    private static readonly TimeSpan FailedTopicPublishRetry = TimeSpan.FromMilliseconds(50);
     private readonly ContainerHost _host;
     private readonly int? _localAmqpPort;
     private readonly AmqpClientTracker _clients;
@@ -25,10 +27,11 @@ public sealed partial class AmqpHost : IDisposable
     private readonly TimeProvider _timeProvider;
     // Lock order: QueueMetadataStore._gate -> _topologySync (== QueueMetadataStore.QueueSync)
     // -> _transactionSync -> TopicEndpoint.SyncRoot -> sorted MessageQueue locks
-    // (by LockKey, LockId; parent and DLQ share one lock) -> SqliteQueueStore._gate.
-    // Single-entity operations only take the entity lock(s). Forwarding and topic snapshots are
-    // immutable reference swaps so entity locks never acquire topology, topic or transaction locks.
+    // (by LockKey, LockId; parent and DLQ share one lock) -> SqliteQueueStore._gate
+    // and the leaf _schedulerSync timer lock. Scheduled-topic callbacks are lock-free/leaf-only
+    // so queue Pulse never acquires topology, topic, or another queue's lock.
     private readonly Lock _topologySync;
+    private readonly Lock _schedulerSync = new();
     private volatile Dictionary<string, QueueEndpoint> _queues = [with(StringComparer.OrdinalIgnoreCase)];
     private volatile Dictionary<string, TopicRuntime> _topics = [with(StringComparer.OrdinalIgnoreCase)];
     private ITimer? _topicScheduler;
@@ -211,6 +214,11 @@ public sealed partial class AmqpHost : IDisposable
                 throw;
             }
         }
+
+        if (_started)
+        {
+            RescheduleTopicScheduler();
+        }
     }
 
     private void UpdateTopic(TopicMetadata topic, Action commit)
@@ -355,9 +363,14 @@ public sealed partial class AmqpHost : IDisposable
                 {
                     DeleteSubscriptionQueue(queue.Name);
                 }
-                return true;
             }
         }
+
+        if (_started)
+        {
+            RescheduleTopicScheduler();
+        }
+        return true;
     }
 
     private void DeleteSubscriptionQueue(string name)
@@ -388,6 +401,11 @@ public sealed partial class AmqpHost : IDisposable
             Forwarder = ForwardQueueMessage,
             DeadLetterForwarder = TryForwardDeadLetter
         };
+        if (topicName is not null)
+        {
+            queue.ScheduleChanged = RescheduleTopicScheduler;
+        }
+
         return queue;
     }
 
@@ -681,7 +699,11 @@ public sealed partial class AmqpHost : IDisposable
         DrainPendingForwarding();
         _host.Open();
         _started = true;
-        _topicScheduler = _timeProvider.CreateTimer(PublishScheduled, null, TimeSpan.Zero, TimeSpan.FromMilliseconds(50));
+        lock (_schedulerSync)
+        {
+            _topicScheduler = _timeProvider.CreateTimer(PublishScheduled, null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+        }
+        RescheduleTopicScheduler();
     }
 
     internal void AdvanceTime()
@@ -698,27 +720,99 @@ public sealed partial class AmqpHost : IDisposable
             using var queueScope = LockForwardingClosure(queue.Queue);
             queue.Queue.ProcessTimeChange();
         }
+
+        RescheduleTopicScheduler();
     }
 
-    private void PublishScheduled(object? state)
+    private void RescheduleTopicScheduler()
     {
-        if (!_started)
+        if (!_started || _disposed)
         {
             return;
         }
 
         var topics = _topics;
+        var earliest = DateTimeOffset.MaxValue;
+        foreach (var topic in topics.Values)
+        {
+            var (hasScheduled, nextDue) = topic.Scheduled.GetScheduledState();
+            if (hasScheduled && nextDue < earliest)
+            {
+                earliest = nextDue;
+            }
+        }
+
+        var delay = Timeout.InfiniteTimeSpan;
+        if (earliest != DateTimeOffset.MaxValue)
+        {
+            var wait = earliest - _timeProvider.GetUtcNow();
+            if (wait < TimeSpan.Zero)
+            {
+                wait = TimeSpan.Zero;
+            }
+            else if (wait > MaxTopicTimerDelay)
+            {
+                wait = MaxTopicTimerDelay;
+            }
+
+            delay = wait;
+        }
+
+        SetTopicTimer(delay);
+    }
+
+    private void SetTopicTimer(TimeSpan delay)
+    {
+        lock (_schedulerSync)
+        {
+            if (_topicScheduler is null || !_started || _disposed)
+            {
+                return;
+            }
+
+            try
+            {
+                _topicScheduler.Change(delay, Timeout.InfiniteTimeSpan);
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+        }
+    }
+
+    private void PublishScheduled(object? state)
+    {
+        if (!_started || _disposed)
+        {
+            return;
+        }
+
+        var retryFailedPublish = false;
+        var topics = _topics;
         foreach (var topic in topics.Values.ToArray())
         {
             try
             {
-                topic.Publisher.TryPublishDue();
+                if (!topic.Publisher.TryPublishDue())
+                {
+                    retryFailedPublish = true;
+                }
             }
-            catch (Exception ex) when (ex is Microsoft.Data.Sqlite.SqliteException or AmqpException or InvalidDataException or ArgumentException or InvalidOperationException)
+            catch (Exception ex) when (ex is Microsoft.Data.Sqlite.SqliteException or AmqpException or InvalidDataException or ArgumentException or InvalidOperationException or ObjectDisposedException)
             {
                 // Leave the scheduled row in place for retry after a failed publish.
+                retryFailedPublish = true;
                 using var operation = Telemetry.StartOperation("publish", targetKind: "topic", targetIdentity: topic.Configuration.Name);
             }
+        }
+
+        if (retryFailedPublish)
+        {
+            SetTopicTimer(FailedTopicPublishRetry);
+        }
+        else
+        {
+            RescheduleTopicScheduler();
         }
     }
 
@@ -730,7 +824,12 @@ public sealed partial class AmqpHost : IDisposable
         }
 
         _started = false;
-        _topicScheduler?.Dispose();
+        lock (_schedulerSync)
+        {
+            var scheduler = _topicScheduler;
+            _topicScheduler = null;
+            scheduler?.Dispose();
+        }
         if (_store is not null)
         {
             _store.Added -= AddQueue;
@@ -912,6 +1011,8 @@ public sealed partial class AmqpHost : IDisposable
                         _paused.Add(link);
                     }
                 }
+
+                queue.NotifyWaiters();
             }
         }
 
@@ -947,6 +1048,7 @@ public sealed partial class AmqpHost : IDisposable
             {
                 _paused.Remove((ListenerLink)link);
                 _receivers.Remove((ListenerLink)link);
+                queue.NotifyWaiters();
             }
         }
         internal bool DeleteEntity(Func<bool> commitDeletion)
@@ -1065,20 +1167,39 @@ public sealed partial class AmqpHost : IDisposable
             var mode = link.SettleOnSend ? Broker.ReceiveMode.ReceiveAndDelete : Broker.ReceiveMode.PeekLock;
             try
             {
-                var received = TryReceive(link, mode);
-                if (received is null && !link.IsDraining)
+                while (true)
                 {
-                    await Task.Delay(25).ConfigureAwait(false);
-                    if (!link.IsClosed)
+                    long version;
+                    Broker.ReceivedMessage? received;
+                    using (var queueScope = host?.LockForwardingClosure(queue))
                     {
+                        version = queue.ChangeVersion;
                         received = TryReceive(link, mode);
+                        if (received is null && (link.IsClosed || link.IsDraining || !CanWait(link)))
+                        {
+                            return null!;
+                        }
                     }
+
+                    if (received is not null)
+                    {
+                        return Delivery(link, received, queue.Name);
+                    }
+
+                    await queue.WaitForChangeAsync(version).ConfigureAwait(false);
                 }
-                return received is null ? null! : Delivery(link, received, queue.Name);
             }
             catch (ObjectDisposedException)
             {
                 return null!;
+            }
+        }
+
+        private bool CanWait(ListenerLink link)
+        {
+            lock (queue.SyncRoot)
+            {
+                return !Deleted && !_paused.Contains(link) && queue.CanReceive && !link.IsClosed;
             }
         }
 
