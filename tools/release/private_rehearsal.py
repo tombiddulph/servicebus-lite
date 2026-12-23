@@ -1968,20 +1968,22 @@ def check_workflows(repo: Path) -> list[str]:
                         break
                     entries.append(tail.strip())
             for entry in entries:
-                if entry in ("{}", "read-all", "write-all"):
-                    if entry == "write-all":
-                        diagnostics.append(diagnostic("workflow-permission", f"{path.name} requests write-all permissions"))
+                if entry == "{}":
                     continue
                 pair = re.match(r"^([A-Za-z-]+)\s*:\s*([A-Za-z-]+)$", entry)
                 if not pair:
                     diagnostics.append(diagnostic("workflow-permission", f"{path.name} has unparsed permission entry {entry!r}"))
                     continue
                 permission, level = pair.groups()
-                if level != "read" or permission not in ("contents",):
+                # The Linux qualification job reads previous main-run metrics.
+                metrics = (path.name == "native-aot.yml" and indent == "    "
+                           and permission == "actions"
+                           and re.findall(r"(?m)^  ([\w-]+):", text[:match.start()])[-1:] == ["native-aot"])
+                if level != "read" or (permission != "contents" and not metrics):
                     diagnostics.append(
                         diagnostic(
                             "workflow-permission",
-                            f"{path.name} grants {permission}: {level}; PR and push workflows may only read contents",
+                            f"{path.name} grants unexpected permission {permission}: {level}",
                         )
                     )
     return diagnostics

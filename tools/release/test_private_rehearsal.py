@@ -23,6 +23,20 @@ SPEC.loader.exec_module(rehearsal)
 
 
 class LoginWorkflowTests(unittest.TestCase):
+    def test_actions_read_is_scoped_to_native_metrics(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            path = repo / ".github/workflows/native-aot.yml"
+            path.parent.mkdir(parents=True)
+            raw = (rehearsal.ROOT / ".github/workflows/native-aot.yml").read_text()
+            path.write_text(raw)
+            self.assertEqual([], rehearsal.check_workflows(repo))
+            for changed in (raw.replace("actions: read", "actions: write"),
+                            raw.replace("  native-aot:", "  other:"),
+                            raw.replace("permissions:\n  contents: read", "permissions: read-all")):
+                path.write_text(changed)
+                self.assertTrue(rehearsal.has_diagnostic(rehearsal.check_workflows(repo), "workflow-permission"))
+
     def test_only_reviewed_pages_workflow_can_deploy(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp)
