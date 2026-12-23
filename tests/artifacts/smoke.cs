@@ -14,52 +14,96 @@ using Azure.Messaging.ServiceBus.Administration;
 using Microsoft.Playwright;
 using static Microsoft.Playwright.Assertions;
 
-var enabled = bool.Parse(args[0]);
+if (args.Length != 3)
+{
+    Console.Error.WriteLine("Usage: smoke.dll <container-admin> <container-amqp> <version>");
+    return 2;
+}
+
+var containerAdmin = args[0];
+var containerAmqp = args[1];
+var version = args[2];
 var extension = OperatingSystem.IsWindows() ? ".exe" : "";
 var assets = File.ReadAllLines("assets");
-var version = args[3];
-Check(FileVersionInfo.GetVersionInfo("published/ServiceBusLite.dll").ProductVersion?.Split('+')[0] == version,
+
+Check(File.Exists("published/ServiceBusLite.Native.dll"), "Published Native broker is missing.");
+Check(FileVersionInfo.GetVersionInfo("published/ServiceBusLite.Native.dll").ProductVersion?.Split('+')[0] == version,
     "Published version does not match the tool.");
-using var package = ZipFile.OpenRead($"feed/ServiceBusLite.{version}.nupkg");
-Check(package.Entries.All(e => !e.Name.EndsWith(".db", StringComparison.Ordinal) && !e.Name.EndsWith(".sqlite", StringComparison.Ordinal) &&
-    e.Name is not ("Config.json" or ".env" or "secrets.json")), "Unwanted runtime data in tool package.");
-using var dependencies = package.GetEntry("tools/net11.0/any/ServiceBusLite.deps.json")!.Open();
-using var document = JsonDocument.Parse(dependencies);
-foreach (var library in document.RootElement.GetProperty("libraries").EnumerateObject())
+Check(File.Exists("explorer-host" + Path.DirectorySeparatorChar + "ServiceBusLite.Explorer.Host.dll"),
+    "Published Explorer host is missing.");
+Check(File.Exists("explorer-host" + Path.DirectorySeparatorChar + "wwwroot" + Path.DirectorySeparatorChar +
+    "_framework" + Path.DirectorySeparatorChar + "blazor.web.js"), "Published Explorer web assets are missing.");
+Check(File.Exists("explorer-host" + Path.DirectorySeparatorChar + "wwwroot" + Path.DirectorySeparatorChar +
+    "_content" + Path.DirectorySeparatorChar + "ServiceBusLite.Explorer" + Path.DirectorySeparatorChar + "json-editor.js"),
+    "Published offline JSON editor is missing.");
+foreach (var forbidden in new[] { "ServiceBusLite.Native.dll", "ServiceBusLite.Broker.dll", "Microsoft.Azure.Amqp.dll", "Amqp.Net.dll" })
 {
-    if (library.Value.GetProperty("type").GetString() == "package")
+    Check(!File.Exists(Path.Combine("explorer-host", forbidden)), $"Explorer host bundled broker assembly {forbidden}.");
+}
+
+using (var package = ZipFile.OpenRead($"feed/ServiceBusLite.{version}.nupkg"))
+{
+    var names = package.Entries.Select(entry => entry.FullName).ToHashSet(StringComparer.Ordinal);
+    foreach (var required in new[]
     {
-        Check(!library.Name.Split('/')[1].Contains('-'), $"Prerelease dependency: {library.Name}.");
+        "tools/net11.0/any/ServiceBusLite.Tool.dll",
+        "tools/net11.0/any/ServiceBusLite.Tool.runtimeconfig.json",
+        "tools/net11.0/any/ServiceBusLite.Native.dll",
+        "tools/net11.0/any/ServiceBusLite.Broker.dll",
+        "tools/net11.0/any/ServiceBusLite.Management.dll",
+        "tools/net11.0/any/DotnetToolSettings.xml",
+    })
+    {
+        Check(names.Contains(required), $"Tool package missing {required}.");
+    }
+    Check(package.Entries.All(entry => !entry.Name.EndsWith(".db", StringComparison.Ordinal) &&
+        !entry.Name.EndsWith(".sqlite", StringComparison.Ordinal) &&
+        entry.Name is not ("Config.json" or ".env" or "secrets.json")), "Unwanted runtime data in tool package.");
+    Check(!names.Any(name => name.EndsWith("/ServiceBusLite.dll", StringComparison.OrdinalIgnoreCase) ||
+        name.EndsWith("/Amqp.Net.dll", StringComparison.OrdinalIgnoreCase) ||
+        name.Contains("ServiceBusLite.Explorer", StringComparison.OrdinalIgnoreCase) ||
+        name.Contains("/wwwroot/", StringComparison.OrdinalIgnoreCase) ||
+        name.EndsWith(".staticwebassets.endpoints.json", StringComparison.OrdinalIgnoreCase)),
+        "Tool package contains legacy broker or Explorer payload.");
+    using var dependencies = package.GetEntry("tools/net11.0/any/ServiceBusLite.Tool.deps.json")!.Open();
+    using var document = JsonDocument.Parse(dependencies);
+    foreach (var library in document.RootElement.GetProperty("libraries").EnumerateObject())
+    {
+        if (library.Value.GetProperty("type").GetString() == "package")
+        {
+            Check(!library.Name.Split('/')[1].Contains('-'), $"Prerelease dependency: {library.Name}.");
+        }
     }
 }
 
-using var playwright = enabled ? await Playwright.CreateAsync() : null;
-await using var browser = enabled ? await playwright!.Chromium.LaunchAsync(new()
+using var playwright = await Playwright.CreateAsync();
+await using var browser = await playwright.Chromium.LaunchAsync(new()
 {
     // Chromium bypasses the proxy for loopback. Deny external redirects and background traffic too.
     Args = ["--proxy-server=http://127.0.0.1:0"],
     ExecutablePath = Environment.GetEnvironmentVariable("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH")
-}) : null;
-await Verify("container", args[1], args[2]);
-await Launch("published", "published/ServiceBusLite");
-await Launch("tool", $"tool-{args[0]}/servicebus-lite");
-if (enabled)
-{
-    Console.WriteLine($"Artifact host: {RuntimeInformation.RuntimeIdentifier}, .NET {Environment.Version}, Chromium {browser!.Version}");
-}
+});
 
-async Task Launch(string name, string executable)
+await VerifyBroker("container", containerAdmin, containerAmqp);
+await LaunchBroker("published", "published/ServiceBusLite.Native" + extension, localManagement: false, verifyExplorer: false);
+await LaunchBroker("tool", "tool/servicebus-lite" + extension, localManagement: true, verifyExplorer: true);
+await CheckHeadlessUiRejected("published", "published/ServiceBusLite.Native" + extension);
+Console.WriteLine($"Artifact host: {RuntimeInformation.RuntimeIdentifier}, .NET {Environment.Version}, Chromium {browser.Version}");
+
+async Task LaunchBroker(string name, string executable, bool localManagement, bool verifyExplorer)
 {
-    using var http = new TcpListener(IPAddress.Loopback, 0);
-    using var amqp = new TcpListener(IPAddress.Loopback, 0);
-    http.Start();
-    amqp.Start();
-    var admin = (IPEndPoint)http.LocalEndpoint;
-    var messaging = (IPEndPoint)amqp.LocalEndpoint;
-    var start = new ProcessStartInfo(Path.GetFullPath(executable + extension))
+    using var httpPort = new TcpListener(IPAddress.Loopback, 0);
+    using var amqpPort = new TcpListener(IPAddress.Loopback, 0);
+    httpPort.Start();
+    amqpPort.Start();
+    var admin = (IPEndPoint)httpPort.LocalEndpoint;
+    var messaging = (IPEndPoint)amqpPort.LocalEndpoint;
+    var workingDirectory = Directory.CreateDirectory($"{name}-data").FullName;
+    var start = new ProcessStartInfo(Path.GetFullPath(executable))
     {
         RedirectStandardOutput = true,
-        WorkingDirectory = Directory.CreateDirectory($"{name}-{enabled}-data").FullName
+        RedirectStandardError = true,
+        WorkingDirectory = workingDirectory
     };
     foreach (var key in start.Environment.Keys.Where(k => k.StartsWith("SERVICEBUSLITE_", StringComparison.OrdinalIgnoreCase)).ToArray())
     {
@@ -69,15 +113,44 @@ async Task Launch(string name, string executable)
     start.Environment["SERVICEBUSLITE_ADMIN_PORT"] = admin.Port.ToString(CultureInfo.InvariantCulture);
     start.Environment["SERVICEBUSLITE_AMQP_PORT"] = messaging.Port.ToString(CultureInfo.InvariantCulture);
     start.Environment["SERVICEBUSLITE_METADATA_PATH"] = "broker.db";
-    start.Environment["SERVICEBUSLITE_UI_ENABLED"] = args[0];
-    http.Stop();
-    amqp.Stop();
+    start.Environment["SERVICEBUSLITE_UI_ENABLED"] = "false";
+    if (localManagement)
+    {
+        start.Environment["SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED"] = "true";
+    }
+
+    httpPort.Stop();
+    amqpPort.Stop();
     using var broker = Process.Start(start)!;
     try
     {
         broker.BeginOutputReadLine();
-        await Verify(name, admin.ToString(), messaging.ToString(), broker);
-        Check(File.Exists(Path.Combine(start.WorkingDirectory, "broker.db")), "Missing separate SQLite storage.");
+        broker.BeginErrorReadLine();
+        Process? explorer = null;
+        try
+        {
+            await VerifyBroker(name, admin.ToString(), messaging.ToString(), broker);
+            Check(File.Exists(Path.Combine(workingDirectory, "broker.db")), "Missing separate SQLite storage.");
+            if (verifyExplorer)
+            {
+                var started = StartExplorerHost();
+                explorer = started.Process;
+                await VerifyExplorer(started.Process, started.Port);
+            }
+        }
+        finally
+        {
+            if (explorer is not null)
+            {
+                if (!explorer.HasExited)
+                {
+                    explorer.Kill(entireProcessTree: true);
+                }
+
+                await explorer.WaitForExitAsync();
+                explorer.Dispose();
+            }
+        }
     }
     finally
     {
@@ -90,27 +163,96 @@ async Task Launch(string name, string executable)
     }
 }
 
-async Task Verify(string name, string admin, string amqp, Process? broker = null)
+(Process Process, int Port) StartExplorerHost()
+{
+    using var portListener = new TcpListener(IPAddress.Loopback, 0);
+    portListener.Start();
+    var port = ((IPEndPoint)portListener.LocalEndpoint).Port;
+    portListener.Stop();
+    var start = new ProcessStartInfo(Path.GetFullPath("explorer-host/ServiceBusLite.Explorer.Host" + extension))
+    {
+        RedirectStandardOutput = true,
+        RedirectStandardError = true,
+        WorkingDirectory = Directory.CreateDirectory("explorer-host-data").FullName
+    };
+    foreach (var key in start.Environment.Keys.Where(k => k.StartsWith("SERVICEBUSLITE_", StringComparison.OrdinalIgnoreCase)).ToArray())
+    {
+        start.Environment.Remove(key);
+    }
+
+    start.Environment["SERVICEBUSLITE_EXPLORER_PORT"] = port.ToString(CultureInfo.InvariantCulture);
+    var process = Process.Start(start)!;
+    process.BeginOutputReadLine();
+    process.BeginErrorReadLine();
+    return (process, port);
+}
+
+async Task CheckHeadlessUiRejected(string name, string executable)
+{
+    using var httpPort = new TcpListener(IPAddress.Loopback, 0);
+    using var amqpPort = new TcpListener(IPAddress.Loopback, 0);
+    httpPort.Start();
+    amqpPort.Start();
+    var admin = (IPEndPoint)httpPort.LocalEndpoint;
+    var messaging = (IPEndPoint)amqpPort.LocalEndpoint;
+    var start = new ProcessStartInfo(Path.GetFullPath(executable))
+    {
+        RedirectStandardOutput = true,
+        RedirectStandardError = true,
+        WorkingDirectory = Directory.CreateDirectory($"{name}-ui-rejected-data").FullName
+    };
+    foreach (var key in start.Environment.Keys.Where(k => k.StartsWith("SERVICEBUSLITE_", StringComparison.OrdinalIgnoreCase)).ToArray())
+    {
+        start.Environment.Remove(key);
+    }
+
+    start.Environment["SERVICEBUSLITE_ADMIN_PORT"] = admin.Port.ToString(CultureInfo.InvariantCulture);
+    start.Environment["SERVICEBUSLITE_AMQP_PORT"] = messaging.Port.ToString(CultureInfo.InvariantCulture);
+    start.Environment["SERVICEBUSLITE_UI_ENABLED"] = "true";
+    httpPort.Stop();
+    amqpPort.Stop();
+    using var process = Process.Start(start)!;
+    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+    var output = process.StandardOutput.ReadToEndAsync(timeout.Token);
+    var error = process.StandardError.ReadToEndAsync(timeout.Token);
+    await process.WaitForExitAsync(timeout.Token);
+    Check(process.ExitCode != 0, $"{name} accepted in-process Explorer.");
+    var text = (await output) + (await error);
+    Check(text.Contains("headless broker", StringComparison.OrdinalIgnoreCase) ||
+        text.Contains("Run Explorer separately", StringComparison.OrdinalIgnoreCase),
+        $"{name} did not report headless Explorer rejection: {text}");
+}
+
+async Task VerifyBroker(string name, string admin, string amqp, Process? broker = null)
 {
     // Only these fixed stage labels can be forwarded to CI on failure.
     void Stage(string phase) => Console.WriteLine($"Probe: {name} {phase}");
     Stage("startup");
     using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
     var token = timeout.Token;
-    var root = $"http://{admin}/$explorer/";
-    using var http = new HttpClient { BaseAddress = new Uri(root) };
+    using var http = new HttpClient { BaseAddress = new Uri($"http://{admin}/"), Timeout = TimeSpan.FromSeconds(10) };
     while (true)
     {
         Check(broker?.HasExited != true, $"{name} exited during startup.");
         try
         {
-            if (await http.GetStringAsync("/health", token) == """{"ready":true}""")
+            if (await http.GetStringAsync("health", token) == """{"ready":true}""")
             {
                 break;
             }
         }
         catch (HttpRequestException) { }
         await Task.Delay(150, token);
+    }
+    Stage("disabled");
+    foreach (var path in new[]
+    {
+        "$explorer/", "$explorer", "$explorer/api/v1/namespace", "$explorer/_framework/blazor.web.js",
+        "_framework/blazor.web.js", "metrics"
+    })
+    {
+        using var response = await http.GetAsync(path, token);
+        Check(response.StatusCode == HttpStatusCode.NotFound, $"{name} exposed {path} on the headless broker.");
     }
     Stage("administration");
     var sdk = new ServiceBusAdministrationClient(Connection(admin));
@@ -122,21 +264,31 @@ async Task Verify(string name, string admin, string amqp, Process? broker = null
     await sender.SendMessageAsync(new ServiceBusMessage("offline"), token);
     Stage("peek");
     Check((await receiver.PeekMessageAsync(cancellationToken: token))?.Body.ToString() == "offline", "SDK peek failed.");
-    const string entity = "entities?queue=orders";
-    if (!enabled)
-    {
-        Stage("disabled");
-        foreach (var path in new[] { "", entity, "_framework/blazor.web.js", "_blazor", "api/v1/namespace" })
-        {
-            using var response = await http.GetAsync(path, token);
-            Check(response.StatusCode == HttpStatusCode.NotFound, $"Disabled Explorer exposed /$explorer/{path}.");
-        }
-        return;
-    }
+}
 
+async Task VerifyExplorer(Process process, int port)
+{
+    void Stage(string phase) => Console.WriteLine($"Probe: explorer {phase}");
+    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+    var token = timeout.Token;
+    var root = $"http://127.0.0.1:{port}/$explorer/";
+    using var http = new HttpClient { BaseAddress = new Uri(root), Timeout = TimeSpan.FromSeconds(10) };
+    while (true)
+    {
+        Check(!process.HasExited, "Explorer host exited during startup.");
+        try
+        {
+            if (await http.GetStringAsync("/health", token) == """{"ready":true}""")
+            {
+                break;
+            }
+        }
+        catch (HttpRequestException) { }
+        await Task.Delay(150, token);
+    }
     Stage("assets");
     using var info = JsonDocument.Parse(await http.GetStringAsync("api/v1/namespace", token));
-    Check(info.RootElement.GetProperty("version").GetString() == version, $"Unexpected {name} broker version.");
+    Check(info.RootElement.GetProperty("version").GetString() == version, "Unexpected Explorer broker version.");
     foreach (var asset in assets)
     {
         using var response = await http.GetAsync("_content/ServiceBusLite.Explorer/" + asset, token);
@@ -146,7 +298,7 @@ async Task Verify(string name, string admin, string amqp, Process? broker = null
     }
 
     Stage("browser");
-    await using var context = await browser!.NewContextAsync(new() { ServiceWorkers = ServiceWorkerPolicy.Block });
+    await using var context = await browser.NewContextAsync(new() { ServiceWorkers = ServiceWorkerPolicy.Block });
     var page = await context.NewPageAsync();
     var failed = false;
     await context.RouteAsync("**/*", route =>
@@ -159,7 +311,7 @@ async Task Verify(string name, string admin, string amqp, Process? broker = null
         failed = true;
         return route.AbortAsync();
     });
-    var hub = $"ws://{admin}/$explorer/_blazor";
+    var hub = $"ws://127.0.0.1:{port}/$explorer/_blazor";
     await context.RouteWebSocketAsync(url => new Uri(url).GetLeftPart(UriPartial.Path) != hub, _ => failed = true);
     var connected = false;
     page.WebSocket += (_, socket) => connected = new Uri(socket.Url).GetLeftPart(UriPartial.Path) == hub;
@@ -184,7 +336,7 @@ async Task Verify(string name, string admin, string amqp, Process? broker = null
         Stage(i == 0 ? "navigate" : "reload");
         if (i == 0)
         {
-            await page.GotoAsync(root + entity);
+            await page.GotoAsync(root + "entities?queue=orders");
         }
         else
         {
@@ -217,6 +369,8 @@ async Task Verify(string name, string admin, string amqp, Process? broker = null
             """) && connected && !failed, "Missing Explorer assets or hub, script error or off-origin request.");
     }
 }
+
+return 0;
 
 static string Connection(string address) =>
     $"Endpoint=sb://{address};SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;";

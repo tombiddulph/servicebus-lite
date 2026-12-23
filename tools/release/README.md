@@ -9,7 +9,7 @@ Tools for offline candidate verification (`private_rehearsal.py`), multi-arch co
 
 Builds and verifies all four candidate artefacts offline; never publishes, uploads, creates releases, or edits workflows.
 
-**Prerequisites:** Clean git tree, .NET 11 SDK, Docker, and local NuGet cache (`~/.nuget/packages` or `SBL_OFFLINE_NUGET_SOURCE`). Direct .NET builds run offline (`unshare -n` on Linux where available) with NuGet signature verification enabled. The OCI archive builds from the root `Dockerfile` using `docker build --pull=false` (failing closed if cached base images are absent; dependency restore allowed), saves a tar, and removes only its temporary tag. Rehearsal does not replace Test/Integration lanes, container smoke tests, or manual accessibility checks.
+**Prerequisites:** Clean git tree, .NET 11 SDK, Docker, and local NuGet cache (`~/.nuget/packages` or `SBL_OFFLINE_NUGET_SOURCE`). Direct .NET builds run offline (`unshare -n` on Linux where available) with NuGet signature verification enabled. The OCI archive builds the strict Native AOT broker from the root `Dockerfile` using `docker build --pull=false` (failing closed if cached base images are absent; dependency restore allowed), saves a tar, and removes only its temporary tag. Rehearsal also publishes the separate managed Explorer host to verify its offline assets and broker boundary; it is not added to the four release destinations. Rehearsal does not replace Test/Integration lanes, container smoke tests, or manual accessibility checks.
 
 **Staging path guards:** `--staging` must be a **new** path with an existing parent. `prepare` creates it with mode `0700`, rejects existing paths, symlinks (including symlinked parents), repository paths, and repository ancestors, and never deletes or overwrites user paths.
 
@@ -70,4 +70,4 @@ python3 tools/release/multiarch.py build "$stage"
 python3 tools/release/multiarch.py verify "$stage"
 ```
 
-`multiarch.py` publishes one portable app with both SQLite runtimes, omits Buildx attestations (exactly two manifests), and records digests in `multiarch.json`. `copy_image.sh` pushes a verified index to a live registry; test it offline with `test_copy_image.sh`.
+`multiarch.py` builds and verifies native AOT images for `linux/amd64` and `linux/arm64`, omits Buildx attestations (exactly two manifests), requires each image to contain only `/app/ServiceBusLite.Native`, `/app/libe_sqlite3.so`, `/app/LICENSE` and `/app/THIRD-PARTY-NOTICES.md` with matching ELF architectures, and records digests in `multiarch.json`. The chiseled-extra runtime stage may not contain a shell, `dotnet`, or managed or debug runtime files. `copy_image.sh` pushes a verified index to a live registry; test it offline with `test_copy_image.sh`.

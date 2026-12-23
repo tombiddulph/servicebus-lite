@@ -84,13 +84,15 @@ def verify(directory, version, commit, expected):
     report = multiarch.verify(directory / f"servicebus-lite-{version}.multi.oci.tar", commit, version)
     if report != json.loads((directory / "multiarch.json").read_text()):
         raise release.CheckError("Multi-platform index mismatch")
-    for name in packages(version):
+    for key, name in zip(release.PACKAGE_KEYS, packages(version), strict=True):
         path = directory / name
-        meta, _ = release.parse_nuspec(path)
+        meta, names = release.parse_nuspec(path)
         if (meta["version"] != version or f"{meta['id']}.{version}.nupkg" != name
+                or meta["id"] != release.ARTIFACTS[key]["id"]
                 or release.package_repository_diagnostics(name, meta, commit)
                 or release.package_license_diagnostics(name, meta)
-                or release.package_root_file_diagnostics(path, release.ROOT)):
+                or release.package_root_file_diagnostics(path, release.ROOT)
+                or release.package_payload_diagnostics(path, key, names)):
             raise release.CheckError("Package identity or metadata mismatch")
     return report["index"]
 
