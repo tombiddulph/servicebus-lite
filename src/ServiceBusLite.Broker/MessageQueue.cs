@@ -398,9 +398,11 @@ public sealed partial class MessageQueue : IDisposable
     private volatile QueueOptions _options;
     private readonly HashSet<TaskCompletionSource> _waiters = [];
     private static readonly TimeSpan MaxWait = TimeSpan.FromDays(20);
+    // Valid DateTimeOffset UTC ticks are always non-negative, so -1 represents "no scheduled message"
+    // without colliding with any valid timestamp, including DateTimeOffset.MaxValue.
+    private const long NoScheduledSnapshot = -1;
     private long _changeVersion;
-    private int _hasScheduled;
-    private long _nextScheduledDueTicks = DateTimeOffset.MaxValue.UtcTicks;
+    private long _scheduledSnapshot = NoScheduledSnapshot;
 
     public MessageQueue(string name, QueueOptions? options = null, TimeProvider? timeProvider = null)
         : this(name, options, timeProvider, null, null, null)
@@ -1784,8 +1786,10 @@ public sealed partial class MessageQueue : IDisposable
 
         void AddDueEntry(Entry entry) => (dueEntries ??= []).Add(entry);
 
+        var scheduledDeadlinesChanged = false;
         if (_scheduledDeadlines.TryPeek(out _, out var scheduledNext) && scheduledNext <= now)
         {
+            scheduledDeadlinesChanged = true;
             while (_scheduledDeadlines.TryPeek(out var sequence, out var scheduledFor) && scheduledFor <= now)
             {
                 _scheduledDeadlines.Dequeue();
@@ -1834,7 +1838,10 @@ public sealed partial class MessageQueue : IDisposable
 
         if (dueEntries is null && expiredSessions is null)
         {
-            RefreshScheduledSnapshotLocked();
+            if (scheduledDeadlinesChanged)
+            {
+                RefreshScheduledSnapshotLocked();
+            }
             return;
         }
 
@@ -1921,7 +1928,10 @@ public sealed partial class MessageQueue : IDisposable
             throw;
         }
 
-        RefreshScheduledSnapshotLocked();
+        if (scheduledDeadlinesChanged)
+        {
+            RefreshScheduledSnapshotLocked();
+        }
         Pulse();
     }
 
@@ -1980,7 +1990,10 @@ public sealed partial class MessageQueue : IDisposable
         AddStateIndex(entry);
         IncrementSessionCount(entry);
         EnqueueDeadlines(entry);
-        RefreshScheduledSnapshotLocked();
+        if (entry.State == MessageState.Scheduled)
+        {
+            RefreshScheduledSnapshotLocked();
+        }
         Pulse();
     }
 
@@ -2135,9 +2148,10 @@ public sealed partial class MessageQueue : IDisposable
     /// <summary>Returns whether scheduled messages exist and the earliest pending scheduled deadline without taking a lock.</summary>
     internal (bool HasScheduled, DateTimeOffset NextDue) GetScheduledState()
     {
-        var hasScheduled = Volatile.Read(ref _hasScheduled) != 0;
-        var nextDue = Volatile.Read(ref _nextScheduledDueTicks);
-        return (hasScheduled, new DateTimeOffset(nextDue, TimeSpan.Zero));
+        var snapshot = Volatile.Read(ref _scheduledSnapshot);
+        return snapshot == NoScheduledSnapshot
+            ? (false, new DateTimeOffset(DateTimeOffset.MaxValue.UtcTicks, TimeSpan.Zero))
+            : (true, new DateTimeOffset(snapshot, TimeSpan.Zero));
     }
 
     private void RefreshScheduledSnapshotLocked()
@@ -2150,11 +2164,13 @@ public sealed partial class MessageQueue : IDisposable
             _scheduledDeadlines.Dequeue();
         }
 
-        Volatile.Write(ref _hasScheduled, _stateCounts[(int)MessageState.Scheduled] > 0 ? 1 : 0);
-        var nextDue = _scheduledDeadlines.TryPeek(out _, out var due)
-            ? due.UtcTicks
-            : DateTimeOffset.MaxValue.UtcTicks;
-        Volatile.Write(ref _nextScheduledDueTicks, nextDue);
+        var snapshot = _stateCounts[(int)MessageState.Scheduled] > 0
+            ? _scheduledDeadlines.TryPeek(out _, out var due) ? due.UtcTicks : DateTimeOffset.MaxValue.UtcTicks
+            : NoScheduledSnapshot;
+        if (Volatile.Read(ref _scheduledSnapshot) != snapshot)
+        {
+            Volatile.Write(ref _scheduledSnapshot, snapshot);
+        }
     }
 
     private DateTimeOffset GetNextDueLocked()
@@ -2822,8 +2838,7 @@ public sealed partial class MessageQueue : IDisposable
         _lockedBySession.Clear();
         _deadlines.Clear();
         _scheduledDeadlines.Clear();
-        Volatile.Write(ref _hasScheduled, 0);
-        Volatile.Write(ref _nextScheduledDueTicks, DateTimeOffset.MaxValue.UtcTicks);
+        Volatile.Write(ref _scheduledSnapshot, NoScheduledSnapshot);
     }
 
     /// <summary>Removes all messages, including the dead-letter queue, from memory and durable storage.</summary>
