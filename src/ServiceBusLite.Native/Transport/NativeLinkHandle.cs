@@ -59,7 +59,7 @@ internal sealed class NativeLinkHandle
     public uint Available => _link.Available;
     public CancellationToken Closed => _closed;
     public SettleMode SettleType => _link.Settings.SettleType;
-    public bool CanDeliver => IsOpen &&
+    public bool CanDeliver => IsOpen && IsAuthorized &&
         (Entity is not { } entity ||
             (_registry.IsCurrent(entity) && entity.CanReceive && !entity.RequiresSession));
 

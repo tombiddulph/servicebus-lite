@@ -9,6 +9,8 @@ using Microsoft.Extensions.Logging;
 using ServiceBusLite.Broker;
 using ServiceBusLite.Broker.Configuration;
 using ServiceBusLite.Native.Security;
+using ServiceBusLite.Native.Management;
+using ServiceBusLite.Native.QueueDelivery;
 using ServiceBusLite.Native.Transport;
 using ServiceBusLite.Security;
 
@@ -80,11 +82,14 @@ internal static class Program
         using var cbs = !listen ? null : grants is null
             ? NativeCbsEndpoint.CreateUnsecuredLoopback()
             : new NativeCbsEndpoint(grants.Validate);
+        using var delivery = new QueueDeliveryHook();
+        using var management = new NativeManagementEndpoint(registry, (id, entity, operation) =>
+            grants is null || grants.IsAuthorized(id, entity, RequiredRight(operation), DateTimeOffset.UtcNow));
         using var listener = listen ? new NativeListener(new NativeListenerOptions
         {
             Port = configuration.AmqpPort,
             TlsCertificate = credentials?.TlsCertificate,
-        }, registry, new NativeListenerHooks { Delivery = new AttachOnlyDelivery(), Cbs = cbs, Grants = grants }) : null;
+        }, registry, new NativeListenerHooks { Delivery = delivery, Management = management, Cbs = cbs, Grants = grants }) : null;
         if (listener is not null)
         {
             registry.Register(active!.Name, active);
@@ -132,15 +137,15 @@ internal static class Program
         return 0;
     }
 
-    private sealed class AttachOnlyDelivery : NativeDeliveryHook
+    internal static SasRights RequiredRight(string operation) => operation switch
     {
-        public override ValueTask<NativeInboundResult> OnInboundMessageAsync(NativeLinkHandle link,
-            Microsoft.Azure.Amqp.AmqpMessage message, CancellationToken cancellationToken) =>
-            ValueTask.FromResult(NativeInboundResult.Reject(new Microsoft.Azure.Amqp.AmqpException(
-                Microsoft.Azure.Amqp.AmqpErrorCode.NotImplemented, "Queue delivery is not enabled.")));
-
-        public override void OnLinkClosed(NativeLinkHandle link, Exception? error) { }
-    }
+        "com.microsoft:schedule-message" or "com.microsoft:cancel-scheduled-message" => SasRights.Send,
+        "com.microsoft:peek-message" or "com.microsoft:receive-by-sequence-number" or
+            "com.microsoft:renew-lock" or "com.microsoft:update-disposition" or
+            "com.microsoft:renew-session-lock" or "com.microsoft:get-session-state" or
+            "com.microsoft:set-session-state" or "com.microsoft:get-message-sessions" => SasRights.Listen,
+        _ => SasRights.Manage
+    };
 
     private static NativeConfiguration ReadConfiguration()
     {

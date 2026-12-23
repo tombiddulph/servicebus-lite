@@ -558,10 +558,6 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
                 {
                     rejectError = NotFoundError();
                 }
-                else if (!entity.CanSend)
-                {
-                    rejectError = DisabledError();
-                }
                 else if (_hooks.Delivery is null)
                 {
                     rejectError = new Error { Condition = AmqpErrorCode.NotImplemented, Description = "AMQP delivery is not enabled." };
@@ -782,7 +778,9 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
                 throw NotFound();
             }
 
-            if (linkState.LocalReceiver ? !binding.CanSend : !binding.CanReceive)
+            // The SDK expects a disabled sender to attach and reject each transfer.
+            // ProcessInboundDeliveryAsync checks the current status before enqueue.
+            if (!linkState.LocalReceiver && !binding.CanReceive)
             {
                 throw Disabled();
             }
