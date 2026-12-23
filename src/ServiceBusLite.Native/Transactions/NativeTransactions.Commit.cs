@@ -1,0 +1,220 @@
+using Microsoft.Azure.Amqp;
+using Microsoft.Azure.Amqp.Framing;
+using ServiceBusLite.Broker;
+using ServiceBusLite.Native.Transport;
+using BrokerMessage = ServiceBusLite.Broker.Message;
+
+namespace ServiceBusLite.Native.Transactions;
+
+internal sealed partial class NativeTransactions
+{
+    private void CommitTransactionLocked(TransactionState transaction)
+    {
+        foreach (StagedSend send in transaction.Sends)
+        {
+            if (send.Owner is { } owner)
+            {
+                if (owner.IsDeadLetter ||
+                    (_options.Registry is { } registry && !registry.IsCurrent(owner)))
+                {
+                    throw new AmqpException(new Error
+                    {
+                        Condition = AmqpErrorCode.NotFound,
+                        Description = "The messaging entity could not be found.",
+                    });
+                }
+
+                if (!owner.CanSend || !owner.Queue.CanSend)
+                {
+                    throw new AmqpException(DisabledError());
+                }
+            }
+
+            if (send.ValidateAtCommit?.Invoke() is { } validationError)
+            {
+                throw new AmqpException(validationError);
+            }
+        }
+
+        var roots = new HashSet<MessageQueue>();
+        foreach (StagedSend send in transaction.Sends)
+        {
+            foreach (MessageQueue source in send.SourceQueues)
+            {
+                source.CollectTransactionTargets(roots);
+            }
+
+            foreach (NativeTransactionSend item in send.Batch)
+            {
+                item.Queue.CollectTransactionTargets(roots);
+            }
+        }
+
+        foreach (StagedSettlement settlement in transaction.Settlements)
+        {
+            settlement.Queue.CollectTransactionTargets(roots);
+        }
+
+        ExpandForwardingTargets(roots);
+
+        var targets = new HashSet<MessageQueue>();
+        foreach (MessageQueue queue in roots)
+        {
+            queue.CollectTransactionTargets(targets);
+        }
+
+        using var queueScope = MessageQueue.AcquireLocks(targets);
+        foreach (MessageQueue queue in roots)
+        {
+            queue.PrepareTransaction();
+        }
+
+        MessageQueue.TransactionCheckpoint[] checkpoints =
+            [.. targets.Select(queue => queue.CaptureTransactionCheckpoint())];
+        try
+        {
+            void Apply()
+            {
+                // Apply sends before settlements so any later failure restores the
+                // checkpoints, duplicate history and SQLite transaction together.
+                foreach (StagedSend send in transaction.Sends)
+                {
+                    var batch = new (MessageQueue Queue, BrokerMessage Message, DateTimeOffset? ScheduledFor)[send.Batch.Count];
+                    for (int index = 0; index < send.Batch.Count; index++)
+                    {
+                        NativeTransactionSend item = send.Batch[index];
+                        batch[index] = (item.Queue, item.Message, item.ScheduledFor);
+                    }
+
+                    MessageQueue.EnqueueBatch(batch);
+                }
+
+                foreach (StagedSettlement settlement in transaction.Settlements)
+                {
+                    if (!settlement.Queue.HasLockedMessage(settlement.LockToken))
+                    {
+                        throw new AmqpException(LockLostError());
+                    }
+
+                    SettlementResult result = settlement.Kind switch
+                    {
+                        NativeTransactionSettlementKind.Complete => settlement.Queue.Complete(settlement.LockToken),
+                        NativeTransactionSettlementKind.Abandon => settlement.Queue.Abandon(settlement.LockToken),
+                        NativeTransactionSettlementKind.Defer => settlement.Queue.Defer(settlement.LockToken),
+                        NativeTransactionSettlementKind.DeadLetter => settlement.Queue.DeadLetter(
+                            settlement.LockToken,
+                            settlement.Reason ?? "DeadLettered",
+                            settlement.Description),
+                        _ => SettlementResult.InvalidState,
+                    };
+                    if (result == SettlementResult.LockLost)
+                    {
+                        throw new AmqpException(LockLostError());
+                    }
+
+                    if (result != SettlementResult.Success)
+                    {
+                        throw new AmqpException(new Error
+                        {
+                            Condition = AmqpErrorCode.IllegalState,
+                            Description = "The message cannot be settled in its current state.",
+                        });
+                    }
+                }
+            }
+
+            if (_options.MessageStore is { } store)
+            {
+                store.RunInTransaction(Apply);
+            }
+            else
+            {
+                Apply();
+            }
+        }
+        catch
+        {
+            foreach (MessageQueue.TransactionCheckpoint checkpoint in checkpoints)
+            {
+                checkpoint.Queue.RestoreTransactionCheckpoint(checkpoint);
+            }
+
+            throw;
+        }
+    }
+
+    private QueueLockScope LockQueueClosure(MessageQueue root)
+    {
+        var closure = new HashSet<MessageQueue>();
+        CollectReachableQueues([root], closure);
+        return MessageQueue.AcquireLocks(closure);
+    }
+
+    private void ExpandForwardingTargets(HashSet<MessageQueue> roots)
+    {
+        MessageQueue[] seeds = [.. roots];
+        CollectReachableQueues(seeds, roots);
+    }
+
+    private void CollectReachableQueues(IEnumerable<MessageQueue> seeds, HashSet<MessageQueue> result)
+    {
+        var visited = new HashSet<MessageQueue>();
+        var pending = new Queue<MessageQueue>();
+        void Add(MessageQueue? queue)
+        {
+            if (queue is not null && visited.Add(queue))
+            {
+                pending.Enqueue(queue);
+                result.Add(queue);
+            }
+        }
+
+        foreach (MessageQueue seed in seeds)
+        {
+            Add(seed);
+        }
+
+        while (pending.Count > 0)
+        {
+            MessageQueue queue = pending.Dequeue();
+            var discovered = new HashSet<MessageQueue>();
+            queue.CollectTransactionTargets(discovered);
+            _options.Routing?.CollectTargets?.Invoke(queue, discovered);
+            if (!string.IsNullOrEmpty(queue.Options.ForwardTo))
+            {
+                AddResolved(queue.Options.ForwardTo, discovered);
+            }
+
+            if (!string.IsNullOrEmpty(queue.Options.ForwardDeadLetteredMessagesTo))
+            {
+                AddResolved(queue.Options.ForwardDeadLetteredMessagesTo, discovered);
+            }
+
+            foreach (MessageQueue target in discovered)
+            {
+                Add(target);
+            }
+        }
+    }
+
+    private void AddResolved(string target, HashSet<MessageQueue> discovered)
+    {
+        MessageQueue? queue = null;
+        if (_options.Routing?.ResolveTarget is { } resolve)
+        {
+            queue = resolve(target);
+        }
+
+        if (queue is null &&
+            _options.Registry is { } registry &&
+            registry.TryGet(target, out NativeEntityBinding binding))
+        {
+            queue = binding.Queue;
+        }
+
+        if (queue is not null)
+        {
+            discovered.Add(queue);
+        }
+    }
+}
