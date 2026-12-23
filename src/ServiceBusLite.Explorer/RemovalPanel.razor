@@ -1,4 +1,5 @@
 @inject IManagementReader Reader
+@inject IServiceProvider Services
 
 <details class="message-grid">
     <summary>Delete messages</summary>
@@ -53,7 +54,8 @@
     private ElementReference singleButton, purgeButton, cancelButton;
     private bool focus, singleSelection;
 
-    protected override void OnInitialized() => session = ((IMessageRemoval)Reader).CreateRemovalSession();
+    protected override void OnInitialized() =>
+        session = ExplorerServices.Require<IMessageRemoval>(Services, Reader).CreateRemovalSession();
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {

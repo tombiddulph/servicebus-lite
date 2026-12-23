@@ -26,7 +26,8 @@ public partial class ReceivePanel
     private Row? viewing;
     private bool HasLocks => rows.Any(r => r.Active);
 
-    protected override void OnInitialized() => session = ((IManagementReceiver)Reader).CreateSession();
+    protected override void OnInitialized() =>
+        session = ExplorerServices.Require<IManagementReceiver>(Services, Reader).CreateSession();
 
     private void SetConfirmation(bool value)
     {

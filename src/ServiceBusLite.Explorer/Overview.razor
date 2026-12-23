@@ -1,6 +1,7 @@
 @page "/"
 @implements IDisposable
 @inject IManagementReader Reader
+@inject IServiceProvider Services
 @inject NavigationManager Navigation
 
 <div class="heading">
@@ -129,7 +130,7 @@ else if (backlog is not null)
                                     <td><a href="@row.DeadLetterLink" aria-label="@counts.DeadLetter dead letters in @row.Name">@counts.DeadLetter</a></td>
                                 }
                                 <td>
-                                    @if (entity.CanSend && Reader is IMessageSender)
+                                    @if (entity.CanSend && ExplorerServices.Supports<IMessageSender>(Services, Reader))
                                     {
                                         <a href="@(link)&compose=true" aria-label="Send to @row.Name">Send</a>
                                     }
@@ -162,7 +163,7 @@ else if (backlog is not null)
 }
 <section>
     <h2>Metrics</h2>
-    @if (Reader is IMetricReader)
+    @if (ExplorerServices.Supports<IMetricReader>(Services, Reader))
     {
         <p><a href="metrics">View throughput, delivery outcomes and backlog</a></p>
     }

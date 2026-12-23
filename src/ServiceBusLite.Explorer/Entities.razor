@@ -36,12 +36,12 @@
                 <div class="heading">
                     <small>@target.Kind</small>
                     <h2>@(target.Topic is null ? target.Name : $"{target.Topic} / {target.Name}")</h2>
-                    @if (Reader is IMessageSender && target.Kind != EntityKind.Subscription)
+                    @if (ExplorerServices.Supports<IMessageSender>(Services, Reader) && target.Kind != EntityKind.Subscription)
                     {
                         <button class="primary" data-workspace-command aria-keyshortcuts="Control+Enter" title="Send message (Ctrl+Enter)"
                                 @onclick="() => OpenComposer(null)"><Glyph Name="plus" />Send message</button>
                     }
-                    @if (target.Kind != EntityKind.Topic && Reader is IManagementReceiver)
+                    @if (target.Kind != EntityKind.Topic && ExplorerServices.Supports<IManagementReceiver>(Services, Reader))
                     {
                         <ReceivePanel Entity="target" Changed="ReloadAsync" @key="(target, nameof(ReceivePanel))" />
                     }
@@ -58,7 +58,7 @@
                 </dl>
                 <div class="count-meta">
                     <small>Counts at <time datetime="@counts.ObservedAt.ToString("O")">@counts.ObservedAt.UtcDateTime.ToString("HH:mm:ss") UTC</time></small>
-                    @if (Reader is IMetricReader)
+                    @if (ExplorerServices.Supports<IMetricReader>(Services, Reader))
                     {
                         <a href="metrics?instance=@target.InstanceId">Entity metrics</a>
                     }
@@ -70,11 +70,11 @@
             }
             <MessageGrid Entity="target" @key="target" @ref="grid" Changed="RefreshAsync">
                 <SelectionActions Context="row">
-                    @if (Reader is IMessageSender)
+                    @if (ExplorerServices.Supports<IMessageSender>(Services, Reader))
                     {
                         <div class="message-actions">
                             <button data-send-copy @onclick="() => CopyAsync(row.Key)">Send a copy</button>
-                            @if (Reader is IRedrive && row.State == DeliveryState.Active && row.Key.Subqueue == Subqueue.DeadLetter)
+                            @if (ExplorerServices.Supports<IRedrive>(Services, Reader) && row.State == DeliveryState.Active && row.Key.Subqueue == Subqueue.DeadLetter)
                             {
                                 <button @onclick="() => CopyAsync(row.Key, move: true)">Resubmit or move</button>
                             }
@@ -145,7 +145,7 @@
             return;
         }
         await LoadCountsAsync(target);
-        if (current == route && Reader is IMessageSender && Compose == "true" && Subscription is null)
+        if (current == route && ExplorerServices.Supports<IMessageSender>(Services, Reader) && Compose == "true" && Subscription is null)
             OpenComposer(null);
     }
 

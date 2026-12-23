@@ -2,6 +2,7 @@
 @using Microsoft.JSInterop
 @implements IDisposable
 @inject IManagementReader Reader
+@inject IServiceProvider Services
 @inject NavigationManager Navigation
 @inject IJSRuntime JS
 
@@ -86,7 +87,7 @@
                     Download selected (@selected.Count)
                 </button>
                 <small>JSON with typed properties and base64 bodies, up to 8 MiB. Filtering or continuing clears selection.</small>
-                @if (!Busy && selected.Count > 0 && Entity.Kind != EntityKind.Topic && Reader is IMessageRemoval)
+                @if (!Busy && selected.Count > 0 && Entity.Kind != EntityKind.Topic && ExplorerServices.Supports<IMessageRemoval>(Services, Reader))
                 {
                     var selection = SelectedRows();
                     @if (recovery is null)
@@ -187,8 +188,17 @@
             searchBody ? body : null);
         return RunAsync("Searching…", async token =>
         {
-            // The in-process reader can complete synchronously. Keep the circuit free for Cancel.
-            var result = await Task.Run(() => Reader.SearchMessagesAsync(query, start, token), token);
+            // Keep the circuit free for Cancel while the query runs locally or over the IPC channel.
+            var result = await Task.Run(async () =>
+            {
+                if (Reader is IExplorerManagement fast)
+                {
+                    return await fast.SearchMessagesAsync(query, start, token);
+                }
+
+                token.ThrowIfCancellationRequested();
+                return await Reader.SearchMessagesAsync(query, start, token);
+            }, token);
             token.ThrowIfCancellationRequested();
             ResetResults();
             page = result;
@@ -223,7 +233,7 @@
     private Task ReviewAsync()
     {
         if (Busy || selected.Count == 0 || subqueue != Subqueue.DeadLetter) return Task.CompletedTask;
-        session ??= ((IMessageRemoval)Reader).CreateRemovalSession();
+        session ??= ExplorerServices.Require<IMessageRemoval>(Services, Reader).CreateRemovalSession();
         var selection = new RemovalSelection(Entity, subqueue, SelectedRows().Select(r => r.Key.SequenceNumber).ToArray());
         confirmation = "";
         return RunAsync("Reviewing DLQ messages…", async token =>
@@ -265,8 +275,19 @@
         return RunAsync("Preparing download…", async token =>
         {
             using var stream = new MemoryStream();
-            var stale = await Task.Run(() => Reader.ExportSelectedAsync(selection, stream, token), token);
-            token.ThrowIfCancellationRequested();
+            IReadOnlyList<long> stale;
+            if (Reader is IExplorerManagement fast)
+            {
+                var export = await Task.Run(() => fast.ExportSelectedAsync(selection, token), token);
+                token.ThrowIfCancellationRequested();
+                stale = export.StaleSequences;
+                stream.Write(export.Json);
+            }
+            else
+            {
+                stale = await Task.Run(() => Reader.ExportSelectedAsync(selection, stream, token), token);
+                token.ThrowIfCancellationRequested();
+            }
             var count = selection.Length - stale.Count;
             if (count > 0)
             {
