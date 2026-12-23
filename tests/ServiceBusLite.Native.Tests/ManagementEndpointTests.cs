@@ -590,6 +590,45 @@ public sealed class ManagementEndpointTests
         }
     }
 
+    [Theory]
+    [InlineData("com.microsoft:schedule-message")]
+    [InlineData("com.microsoft:cancel-scheduled-message")]
+    public async Task Subscription_rejects_schedule_and_cancel_without_mutating_messages(string operation)
+    {
+        const string path = "events/Subscriptions/all";
+        const string address = path + "/$management";
+        const string replyTo = "reply-sub";
+        var clock = new FixedClock(Now);
+        var registry = new NativeEntityRegistry();
+        using var subscription = new MessageQueue(path, new QueueOptions(), clock);
+        registry.Register(path, subscription, allowSend: false);
+        var due = Now.AddMinutes(5);
+        long sequence = subscription.Schedule(
+            AmqpMessageCodec.DecodeSingle(EncodeScheduledMessage("existing", due)), due);
+        using var endpoint = new NativeManagementEndpoint(registry, (_, _, _) => true);
+        using var fixture = new ListenerFixture(endpoint, registry, clock);
+        var connection = await ConnectAsync(fixture.Port);
+        try
+        {
+            var session = await OpenSessionAsync(connection);
+            var responseLink = await OpenResponseLinkAsync(session, address, replyTo, credit: 1);
+            var requestLink = await OpenRequestLinkAsync(session, address);
+            AmqpMap body = operation == "com.microsoft:schedule-message"
+                ? Map(("messages", new List<AmqpMap> { Map(("message", EncodeScheduledMessage("direct", due))) }))
+                : Map(("sequence-numbers", new List<long> { sequence }));
+            using var request = CreateRequest(body, operation, replyTo, messageId: "sub-request");
+            Assert.IsType<Accepted>(await SendRequestAsync(requestLink, request));
+            (AmqpEnvelope response, _) = await ReceiveResponseAsync(responseLink);
+            AssertStatus(response, 400);
+            Assert.Empty(Body(response));
+            Assert.Equal(sequence, Assert.Single(subscription.Inspect(MessageState.Scheduled).Messages).SequenceNumber);
+        }
+        finally
+        {
+            await CloseConnectionAsync(connection);
+        }
+    }
+
     [Fact]
     public async Task Dead_letter_stale_entity_subscription_and_topic_routing()
     {
@@ -703,7 +742,7 @@ public sealed class ManagementEndpointTests
 
             using var subscription = new MessageQueue("events/Subscriptions/all", new QueueOptions(), new FixedClock(Now));
             Enqueue(subscription, "subscription-message", messageId: "sub-1");
-            registry.Register("events/Subscriptions/all", subscription);
+            registry.Register("events/Subscriptions/all", subscription, allowSend: false);
             const string subReply = "reply-sub";
             var subResponseLink = await OpenResponseLinkAsync(
                 session, "events/Subscriptions/all/$management", subReply, credit: 5);

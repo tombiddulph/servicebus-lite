@@ -81,9 +81,9 @@ internal sealed partial class NativeManagementEndpoint
                     PeekOperation when !scheduleOnly => Peek(queue, body, properties, sessionOwner),
                     ReceiveBySequenceOperation when !scheduleOnly =>
                         queue.CanReceive ? ReceiveBySequenceNumber(queue, body, properties, sessionOwner) : Disabled(properties),
-                    ScheduleOperation when !queue.IsDeadLetterQueue =>
+                    ScheduleOperation when registration.Binding.AllowSend =>
                         queue.CanSend ? Schedule(queue, body, scheduleOnly) : Disabled(properties),
-                    CancelOperation when !queue.IsDeadLetterQueue =>
+                    CancelOperation when registration.Binding.AllowSend =>
                         queue.CanSend ? Cancel(queue, body) : Disabled(properties),
                     RenewLockOperation when !scheduleOnly => RenewLock(queue, body, properties),
                     UpdateDispositionOperation when !scheduleOnly =>
