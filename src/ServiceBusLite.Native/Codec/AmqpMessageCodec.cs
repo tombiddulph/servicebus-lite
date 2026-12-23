@@ -53,6 +53,38 @@ public static class AmqpMessageCodec
         return DecodeBatchPayload(payload);
     }
 
+    /// <summary>
+    /// Decodes an ingress message or batch and assigns a stable string message-id
+    /// to every message that has none, matching the legacy host's send contract.
+    /// Messages that already carry any typed message-id keep their exact canonical
+    /// bytes; only messages missing an id have their properties section rewritten.
+    /// </summary>
+    public static IReadOnlyList<Message> DecodeSend(ReadOnlyMemory<byte> payload, uint messageFormat)
+    {
+        IReadOnlyList<Message> decoded = Decode(payload, messageFormat);
+        var result = new List<Message>(decoded.Count);
+        foreach (Message message in decoded)
+        {
+            AmqpEnvelope envelope = Parse(message.PayloadMemory);
+            if (envelope.Properties?.MessageId is not null)
+            {
+                result.Add(message);
+                continue;
+            }
+
+            string messageId = Guid.NewGuid().ToString("N");
+            byte[] rewritten = AddMessageId(envelope, message.PayloadMemory, messageId);
+            if (rewritten.Length > MaxMessageSize)
+            {
+                throw new InvalidDataException("Encoded AMQP message exceeds 256 KiB.");
+            }
+
+            result.Add(ToBrokerMessage(Parse(rewritten), rewritten));
+        }
+
+        return result;
+    }
+
     public static Message DecodeSingle(ReadOnlyMemory<byte> payload, uint messageFormat = MessageFormat)
     {
         IReadOnlyList<Message> messages = Decode(payload, messageFormat);
@@ -183,6 +215,56 @@ public static class AmqpMessageCodec
         if (output.WrittenCount > MaxMessageSize)
         {
             throw new InvalidDataException("Encoded AMQP message exceeds 256 KiB.");
+        }
+
+        return output.WrittenSpan.ToArray();
+    }
+
+    private static byte[] AddMessageId(AmqpEnvelope envelope, ReadOnlyMemory<byte> payload, string messageId)
+    {
+        AmqpProperties? original = envelope.Properties;
+        var properties = new AmqpProperties
+        {
+            MessageId = messageId,
+            UserId = original?.UserId,
+            To = original?.To,
+            Subject = original?.Subject,
+            ReplyTo = original?.ReplyTo,
+            CorrelationId = original?.CorrelationId,
+            ContentType = original?.ContentType,
+            ContentEncoding = original?.ContentEncoding,
+            AbsoluteExpiryTime = original?.AbsoluteExpiryTime,
+            CreationTime = original?.CreationTime,
+            GroupId = original?.GroupId,
+            GroupSequence = original?.GroupSequence,
+            ReplyToGroupId = original?.ReplyToGroupId,
+            FieldMask = (original?.FieldMask ?? 0) | 1u,
+        };
+        byte[] encodedProperties = EncodePropertiesOrNull(properties)!;
+
+        var output = new ArrayBufferWriter<byte>(payload.Length + encodedProperties.Length + 8);
+        bool wroteProperties = false;
+        foreach (AmqpSectionSpan section in envelope.Sections)
+        {
+            if (section.Kind == AmqpSectionKind.Properties)
+            {
+                WriteBytes(output, encodedProperties);
+                wroteProperties = true;
+                continue;
+            }
+
+            if (!wroteProperties && Rank(section.Kind) > 3)
+            {
+                WriteBytes(output, encodedProperties);
+                wroteProperties = true;
+            }
+
+            WriteBytes(output, payload.Span.Slice(section.Offset, section.Length));
+        }
+
+        if (!wroteProperties)
+        {
+            WriteBytes(output, encodedProperties);
         }
 
         return output.WrittenSpan.ToArray();

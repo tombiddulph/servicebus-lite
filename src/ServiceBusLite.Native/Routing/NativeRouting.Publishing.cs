@@ -15,7 +15,7 @@ internal sealed partial class NativeRouting
     /// </summary>
     internal long[] Publish(string topicName, ReadOnlyMemory<byte> encoded, uint messageFormat = AmqpMessageCodec.MessageFormat)
     {
-        IReadOnlyList<BrokerMessage> messages = AmqpMessageCodec.Decode(encoded, messageFormat);
+        IReadOnlyList<BrokerMessage> messages = AmqpMessageCodec.DecodeSend(encoded, messageFormat);
         return Publish(topicName, messages);
     }
 
@@ -42,7 +42,7 @@ internal sealed partial class NativeRouting
     internal IReadOnlyList<(MessageQueue Queue, BrokerMessage Message, DateTimeOffset? ScheduledFor)>
         PrepareTransactionalSend(string topicName, ReadOnlyMemory<byte> encoded, uint messageFormat = AmqpMessageCodec.MessageFormat)
     {
-        IReadOnlyList<BrokerMessage> messages = AmqpMessageCodec.Decode(encoded, messageFormat);
+        IReadOnlyList<BrokerMessage> messages = AmqpMessageCodec.DecodeSend(encoded, messageFormat);
         return PrepareTransactionalSend(topicName, messages);
     }
 
