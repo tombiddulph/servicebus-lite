@@ -1,0 +1,8 @@
+<Project>
+  <ItemGroup>
+    <!-- Reuse the existing local-metric ring; the native Telemetry.cs is an AOT/AMQPNetLite-free equivalent. -->
+    <PackageReference Include="OpenTelemetry.Exporter.OpenTelemetryProtocol" Version="1.22.0" />
+    <Compile Include="$(MSBuildThisFileDirectory)../../ServiceBusLite/Diagnostics/LocalMetricSampler.cs"
+             Link="Diagnostics/LocalMetricSampler.cs" />
+  </ItemGroup>
+</Project>
