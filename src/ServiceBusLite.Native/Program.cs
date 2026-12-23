@@ -6,12 +6,16 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using ServiceBusLite.Broker;
+using ServiceBusLite.Broker.Configuration;
+using ServiceBusLite.Native.Transport;
 
 namespace ServiceBusLite.Native;
 
 internal static class Program
 {
     private const string FoundationSmokeArgument = "--foundation-smoke";
+    private const string ListenerSmokeArgument = "--listener-smoke";
 
     private static readonly string[] UnsupportedSecurityVariables =
     [
@@ -27,10 +31,11 @@ internal static class Program
 
     public static async Task<int> Main(string[] args)
     {
-        if (args.Length != 1 || !string.Equals(args[0], FoundationSmokeArgument, StringComparison.Ordinal))
+        if (args.Length != 1 || args[0] is not (FoundationSmokeArgument or ListenerSmokeArgument))
         {
-            return Fail($"Usage: ServiceBusLite.Native {FoundationSmokeArgument}", 2);
+            return Fail($"Usage: ServiceBusLite.Native {FoundationSmokeArgument} | {ListenerSmokeArgument}", 2);
         }
+        var listen = args[0] == ListenerSmokeArgument;
 
         NativeConfiguration configuration;
         try
@@ -64,6 +69,25 @@ internal static class Program
             }
         }
 
+        using var active = listen ? new MessageQueue("native-smoke") : null;
+        using var disabled = listen ? new MessageQueue("disabled", new QueueOptions { Status = MessagingStatus.Disabled }) : null;
+        var registry = new NativeEntityRegistry();
+        using var listener = listen ? new NativeListener(new NativeListenerOptions { Port = configuration.AmqpPort },
+            registry, new NativeListenerHooks { Delivery = new AttachOnlyDelivery() }) : null;
+        if (listener is not null)
+        {
+            registry.Register(active!.Name, active);
+            registry.Register(disabled!.Name, disabled);
+            try
+            {
+                listener.Start();
+            }
+            catch (Exception ex) when (ex is IOException or System.Net.Sockets.SocketException or Microsoft.Azure.Amqp.AmqpException)
+            {
+                return Fail($"Cannot bind AMQP listener on 127.0.0.1:{configuration.AmqpPort}: {ex.Message}", 1);
+            }
+        }
+
         var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions
         {
             ContentRootPath = AppContext.BaseDirectory
@@ -77,7 +101,8 @@ internal static class Program
         {
             context.Response.ContentType = "application/json";
             context.Response.Headers.CacheControl = "no-store";
-            return context.Response.WriteAsync("""{"status":"foundation"}""", context.RequestAborted);
+            return context.Response.WriteAsync(listen ? """{"status":"listener"}""" : """{"status":"foundation"}""",
+                context.RequestAborted);
         }));
         try
         {
@@ -88,13 +113,22 @@ internal static class Program
             return Fail($"Cannot bind HTTP health listener on 127.0.0.1:{configuration.AdminPort}: {ex.Message}", 1);
         }
 
-        Console.WriteLine(
-            $"ServiceBusLite native foundation smoke ready. Health: http://127.0.0.1:{configuration.AdminPort}/health. " +
-            $"AMQP port {configuration.AmqpPort} is validated but not listening.");
+        Console.WriteLine($"Health: http://127.0.0.1:{configuration.AdminPort}/health. " +
+            (listen ? $"AMQP attach checks on 127.0.0.1:{configuration.AmqpPort}." : "Foundation checks only."));
         Console.Out.Flush();
 
         await health.WaitForShutdownAsync().ConfigureAwait(false);
         return 0;
+    }
+
+    private sealed class AttachOnlyDelivery : NativeDeliveryHook
+    {
+        public override ValueTask<NativeInboundResult> OnInboundMessageAsync(NativeLinkHandle link,
+            Microsoft.Azure.Amqp.AmqpMessage message, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(NativeInboundResult.Reject(new Microsoft.Azure.Amqp.AmqpException(
+                Microsoft.Azure.Amqp.AmqpErrorCode.NotImplemented, "Queue delivery is not enabled.")));
+
+        public override void OnLinkClosed(NativeLinkHandle link, Exception? error) { }
     }
 
     private static NativeConfiguration ReadConfiguration()

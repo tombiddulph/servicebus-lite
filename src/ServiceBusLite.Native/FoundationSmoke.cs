@@ -2,6 +2,7 @@ using System.Text;
 using Microsoft.Azure.Amqp;
 using Microsoft.Azure.Amqp.Framing;
 using ServiceBusLite.Broker;
+using ServiceBusLite.Native.Codec;
 
 namespace ServiceBusLite.Native;
 
@@ -11,11 +12,10 @@ internal static class FoundationSmoke
 
     public static void Verify(string databasePath)
     {
-        VerifyAmqpCodecRoundTrip();
-        VerifyBrokerAndSqlite(databasePath);
+        VerifyBrokerAndSqlite(databasePath, VerifyAmqpCodecRoundTrip());
     }
 
-    private static void VerifyAmqpCodecRoundTrip()
+    private static byte[] VerifyAmqpCodecRoundTrip()
     {
         byte[] payload = Encoding.UTF8.GetBytes("servicebus-lite-amqp-foundation-smoke");
         byte[] wire;
@@ -56,20 +56,15 @@ internal static class FoundationSmoke
         {
             throw new InvalidOperationException("AMQP codec round trip did not preserve the data body.");
         }
+        return wire;
     }
 
-    private static void VerifyBrokerAndSqlite(string databasePath)
+    private static void VerifyBrokerAndSqlite(string databasePath, byte[] payload)
     {
-        byte[] payload = Encoding.UTF8.GetBytes("servicebus-lite-broker-foundation-smoke");
         long sequenceNumber;
         using (MessageQueue queue = new(QueueName, databasePath))
         {
-            sequenceNumber = queue.Enqueue(new Message
-            {
-                Payload = payload,
-                MessageId = "foundation-smoke",
-                Subject = "foundation",
-            });
+            sequenceNumber = queue.Enqueue(AmqpMessageCodec.Decode(payload, AmqpMessageCodec.MessageFormat).Single());
             if (sequenceNumber <= 0)
             {
                 throw new InvalidOperationException("Broker queue did not assign a sequence number.");
@@ -88,6 +83,14 @@ internal static class FoundationSmoke
             if (received.SequenceNumber != sequenceNumber || !received.Payload.AsSpan().SequenceEqual(payload))
             {
                 throw new InvalidOperationException("SQLite broker smoke returned different message content.");
+            }
+
+            using var delivery = AmqpMessageCodec.CreateDelivery(received);
+            delivery.Deserialize(SectionFlag.All);
+            if (delivery.Properties?.MessageId?.ToString() != "foundation-smoke" ||
+                delivery.ApplicationProperties?.Map["foundation"] as string != "smoke")
+            {
+                throw new InvalidOperationException("AMQP delivery lost persisted message properties.");
             }
 
             string lockToken = received.LockToken

@@ -12,6 +12,7 @@
     <Project Path="tests/identity/IdentityProbe.csproj" />
     <Project Path="tests/ServiceBusLite.Conformance/ServiceBusLite.Conformance.csproj" />
     <Project Path="tests/ServiceBusLite.Management.Tests/ServiceBusLite.Management.Tests.csproj" />
+    <Project Path="tests/ServiceBusLite.Native.Tests/ServiceBusLite.Native.Tests.csproj" />
     <Project Path="tests/ServiceBusLite.Tests/ServiceBusLite.Tests.csproj" />
     <Project Path="tests/ServiceBusLite.Aspire.Hosting.Tests/ServiceBusLite.Aspire.Hosting.Tests.csproj" />
   </Folder>
