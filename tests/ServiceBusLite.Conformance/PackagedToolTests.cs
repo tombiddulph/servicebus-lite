@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.IO.Compression;
 using System.Net;
 using System.Net.Sockets;
 using System.Runtime.CompilerServices;
@@ -29,11 +30,11 @@ public sealed class PackagedToolTests
             await CheckFailure("SERVICEBUSLITE_AMQP_PORT", "0", "1 to 65535");
             await CheckFailure("SERVICEBUSLITE_ADMIN_PORT", "65536", "1 to 65535");
             await CheckFailure("SERVICEBUSLITE_UI_ENABLED", "secret", "true or false");
-            await CheckFailure("SERVICEBUSLITE_PROMETHEUS_ENABLED", "secret", "true or false");
+            await CheckFailure("SERVICEBUSLITE_UI_ENABLED", "true", "headless broker", namesVariable: false);
             await CheckFailure("SERVICEBUSLITE_AMQP_PORT", "secret", "1 to 65535");
-            await CheckFailure("SERVICEBUSLITE_AMQP_PORT", adminPort.ToString(System.Globalization.CultureInfo.InvariantCulture), "different");
-            await CheckFailure("SERVICEBUSLITE_CONFIG_PATH", "secret.json", "readable");
-            await CheckFailure("SERVICEBUSLITE_METADATA_PATH", "secret/missing.db", "writable");
+            await CheckFailure("SERVICEBUSLITE_AMQP_PORT", adminPort.ToString(System.Globalization.CultureInfo.InvariantCulture), "distinct", namesVariable: false);
+            await CheckFailure("SERVICEBUSLITE_CONFIG_PATH", "secret.json", "configuration", namesVariable: false);
+            await CheckFailure("SERVICEBUSLITE_METADATA_PATH", "secret/missing.db", "SERVICEBUSLITE_METADATA_PATH");
             await CheckFailure("SERVICEBUSLITE_SAS_POLICIES_PATH", "secret.json", "SERVICEBUSLITE_TLS_CERT_PATH");
             await CheckFailure("SERVICEBUSLITE_SAS_NAMESPACE_HOST", "secret.host", "SERVICEBUSLITE_TLS_CERT_PATH");
             await CheckFailure("SERVICEBUSLITE_TLS_KEY_PATH", "secret.key", "SERVICEBUSLITE_TLS_CERT_PATH");
@@ -42,8 +43,6 @@ public sealed class PackagedToolTests
             const string database = "first broker.db";
             var first = Broker(tool, directory.FullName, amqp, adminPort);
             first.Environment["SERVICEBUSLITE_METADATA_PATH"] = database;
-            first.Environment["SERVICEBUSLITE_PROMETHEUS_ENABLED"] = "true";
-            first.Environment["SERVICEBUSLITE_OTEL_ENABLED"] = "false";
             var second = Broker(tool, directory.FullName, otherAmqp, otherAdminPort);
             second.Environment["SERVICEBUSLITE_UI_ENABLED"] = "false";
             File.Copy(Path.Combine(AppContext.BaseDirectory, "Config.json"), Path.Combine(directory.FullName, "test config.json"));
@@ -60,20 +59,10 @@ public sealed class PackagedToolTests
             using (var original = new Child(first))
             {
                 await original.WaitForHealthAsync(adminPort, ct);
-                var explorer = new Uri($"http://127.0.0.1:{adminPort}/$explorer/");
-                var html = await http.GetStringAsync(explorer, ct);
-                var script = System.Text.RegularExpressions.Regex.Match(html, "src=\"([^\"]*blazor\\.web[^\"]*\\.js)\"");
-                Assert.True(script.Success);
-                using var asset = await http.GetAsync(new Uri(explorer, script.Groups[1].Value), ct);
-                asset.EnsureSuccessStatusCode();
-                Assert.Contains("javascript", asset.Content.Headers.ContentType?.MediaType);
+                using var explorer = await http.GetAsync($"http://127.0.0.1:{adminPort}/$explorer/", ct);
+                Assert.Equal(HttpStatusCode.NotFound, explorer.StatusCode);
                 using var metrics = await http.GetAsync($"http://127.0.0.1:{adminPort}/metrics", ct);
-                Assert.Equal(HttpStatusCode.OK, metrics.StatusCode);
-                Assert.Equal("text/plain", metrics.Content.Headers.ContentType?.MediaType);
-                var metricsText = await metrics.Content.ReadAsStringAsync(ct);
-                Assert.Contains("# TYPE servicebuslite_operations_total counter", metricsText);
-                Assert.Contains("# TYPE servicebuslite_operation_duration_seconds histogram", metricsText);
-                Assert.Contains("# TYPE servicebuslite_dlq_depth gauge", metricsText);
+                Assert.Equal(HttpStatusCode.NotFound, metrics.StatusCode);
                 var admin = new ServiceBusAdministrationClient(ConnectionString(adminPort));
                 await admin.CreateQueueAsync("durable", ct);
                 Assert.False((await otherAdmin.QueueExistsAsync("durable", ct)).Value);
@@ -136,13 +125,16 @@ public sealed class PackagedToolTests
                 Assert.DoesNotContain("SharedAccessSignature", shutdown.Output + shutdown.Error, StringComparison.Ordinal);
             }
 
-            async Task CheckFailure(string variable, string value, string hint)
+            async Task CheckFailure(string variable, string value, string hint, bool namesVariable = true)
             {
                 var start = Broker(tool, directory.FullName, amqp, adminPort);
                 start.Environment[variable] = value;
                 using var child = new Child(start);
                 var (output, error) = await child.WaitForExitAsync(1, ct);
-                Assert.Contains(variable, error);
+                if (namesVariable)
+                {
+                    Assert.Contains(variable, error);
+                }
                 Assert.Contains(hint, error);
                 Assert.DoesNotContain("secret", output + error);
             }
@@ -161,12 +153,26 @@ public sealed class PackagedToolTests
         var pack = new ProcessStartInfo("dotnet")
         {
             WorkingDirectory = root,
-            ArgumentList = { "pack", "src/ServiceBusLite/ServiceBusLite.csproj", "-c", "Release", "-o", feed,
+            ArgumentList = { "pack", "src/ServiceBusLite.Tool/ServiceBusLite.Tool.csproj", "-c", "Release", "-o", feed,
                 "--disable-build-servers", "--artifacts-path", Path.Combine(directory.FullName, "artifacts"), $"-p:RestoreSources={feed}" }
         };
         using (var build = new Child(pack))
         {
             await build.WaitForExitAsync(0, ct);
+        }
+
+        var package = Directory.GetFiles(feed, "ServiceBusLite.*.nupkg").Single();
+        using (var archive = ZipFile.OpenRead(package))
+        {
+            var entries = archive.Entries.Select(entry => entry.FullName).ToArray();
+            Assert.Contains("tools/net11.0/any/ServiceBusLite.Tool.dll", entries);
+            Assert.Contains("tools/net11.0/any/ServiceBusLite.Native.dll", entries);
+            Assert.Contains("tools/net11.0/any/DotnetToolSettings.xml", entries);
+            Assert.DoesNotContain(entries, entry => entry.EndsWith("/Amqp.Net.dll", StringComparison.OrdinalIgnoreCase));
+            Assert.DoesNotContain(entries, entry => entry.Contains("ServiceBusLite.Explorer", StringComparison.OrdinalIgnoreCase));
+            Assert.DoesNotContain(entries, entry => entry.EndsWith("/ServiceBusLite.dll", StringComparison.OrdinalIgnoreCase));
+            using var settings = new StreamReader(archive.GetEntry("tools/net11.0/any/DotnetToolSettings.xml")!.Open());
+            Assert.Contains("Name=\"servicebus-lite\"", await settings.ReadToEndAsync(ct));
         }
 
         var install = new ProcessStartInfo("dotnet")
