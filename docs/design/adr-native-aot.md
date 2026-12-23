@@ -114,6 +114,8 @@ and redistributing the binaries.
 The [epic](https://github.com/tombiddulph/servicebus-lite/issues/51) tracks
 the dependency graph and evidence required for each work item. Start with
 [build and baseline verification](https://github.com/tombiddulph/servicebus-lite/issues/52).
+The [foundation guide](../maintainers/native-foundation.md) defines the first
+integration gate, component ownership and proposed release inventory.
 Use [native conformance](https://github.com/tombiddulph/servicebus-lite/issues/65)
 and [release rehearsal](https://github.com/tombiddulph/servicebus-lite/issues/66)
 as the final gates. Publication requires separate approval.

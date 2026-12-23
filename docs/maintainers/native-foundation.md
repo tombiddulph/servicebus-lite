@@ -1,0 +1,93 @@
+# Native broker: foundation and cutover
+
+This is the implementation plan for [#52](https://github.com/tombiddulph/servicebus-lite/issues/52)
+on `feature/native-aot`, starting from `fee79f6`. It implements the
+[Native AOT decision](../design/adr-native-aot.md). The release process still
+uses the [current four-artifact policy](release-policy.md).
+
+## Executable boundary
+
+The initial `ServiceBusLite.Native` target is a development check. A successful
+foundation health response means the initialization checks ran. It does not
+mean AMQP clients can connect. Do not package this target, route clients to it
+or use it as the released image's readiness probe. Keep the default tool,
+embedded host and Dockerfile on the known working build until cutover.
+
+The target grows into the headless broker. Put transport code in a single
+place that the managed and native entry points can both use. The existing
+listener is the baseline to replace; never start two listeners for comparison
+in one host. Keep the reference observations tied to `fee79f6`. Independently
+run clients against a fresh process with disposable synthetic data.
+
+| Owner | Input | Output and lifetime |
+| --- | --- | --- |
+| [Listener](https://github.com/tombiddulph/servicebus-lite/issues/53) | Bind settings, entity registry, cancellation | One listener per host. Own each connection, session and link until close. Bind accepted links to the entity generation; notify diagnostics and release outstanding work exactly once. |
+| [Codec](https://github.com/tombiddulph/servicebus-lite/issues/54) | AMQP transfer payload and message format | Decode to `ServiceBusLite.Broker.Message` values backed by owned, immutable bytes. Preserve AMQP type identity in the original bytes. Dispose temporary AMQP objects after acquiring ownership. Encode a delivery from `ReceivedMessage` without mutating stored bytes. |
+| [Queue links](https://github.com/tombiddulph/servicebus-lite/issues/55) | Authorized entity, link credit and decoded messages | Coordinate asynchronous receive and settlement. The link owns delivery tag to lock token associations and releases them on terminal disposition or close. Broker owns locks, indexes, persistence and deadline processing. |
+
+Use the library's public `IRuntimeProvider` connection/session/link factories
+and `BeginOpenLink`/`EndOpenLink` pair. Start with internal methods shaped as
+`Decode(ReadOnlyMemory<byte> payload, uint messageFormat)` returning a bounded
+collection of broker messages, and `CreateDelivery(ReceivedMessage received)`
+returning an owned `AmqpMessage`. Keep transfer format separate from the bytes
+so batch detection does not depend on guessing from message contents.
+Do not hold borrowed segments after the transfer is disposed. Validate a whole
+batch before enqueue and acknowledge only after successful acceptance. Confirm
+the ownership rules with disposal and malformed batch tests before integrating.
+
+**First integration gate:** demonstrate attach rejection and credit/drain on
+the pinned stable package, including an independent client. Exercise a real
+queue round trip on the published executable. Only advertise message readiness
+after the listener and storage recovery succeed. Unsupported security settings
+must fail startup. A prototype that accepts arbitrary tokens cannot satisfy
+authenticated scenarios. Gate those on [#56](https://github.com/tombiddulph/servicebus-lite/issues/56).
+
+## Build and runtime inventory
+
+| Component | Required evidence |
+| --- | --- |
+| Build toolchain | .NET SDK 11.0.101, runtime/ILC pack versions and RID, native OS and architecture, clang, linker and zlib development package. Record actual versions for each job. |
+| Transport | Stable `Microsoft.Azure.Amqp` 2.7.5. Use public listener and wire APIs. No dependency on a preview branch or reflection-based contract serializers. |
+| Storage | `Microsoft.Data.Sqlite` 11.0.1 and its resolved SQLitePCLRaw provider and native `libe_sqlite3.so` for each Linux target. Exercise real SQL in the published process. |
+| Native environment | Check executable and library architecture, dynamic loader dependencies and successful startup on the matching native runner. Exercise platform TLS, trust roots, globalization and time-zone data as features land. Do not assume a single static binary. |
+| Managed distribution | Verify framework requirements from the packaged runtime configuration. Keep Explorer assets, Blazor and the managed UI runtime out of the native broker payload. |
+
+Use native Linux x64 and ARM64 runners. Cross-compilation, the old
+[ARM64 test results](arm64.md) and Docker Desktop on macOS do not establish
+native execution of the new binary. Keep macOS ARM64 qualification separate.
+
+## Candidate inventory for release engineering
+
+Proposed handoff for [#66](https://github.com/tombiddulph/servicebus-lite/issues/66);
+release-owner review is required before the staging or promotion tools change.
+Use one source commit and version for the entire candidate.
+
+| Logical destination | Proposed file or existing package | Required verification |
+| --- | --- | --- |
+| `nuget-tool` | `ServiceBusLite` | Install and invoke the managed tool from a local feed; boot the same messaging implementation. |
+| `nuget-aspire` | `ServiceBusLite.Aspire.Hosting` | Packed broker endpoint, explicit UI resource opt-in, pinned origin and matched versions. |
+| `nuget-testing` | `ServiceBusLite.Testing` | Embedded startup, manual clock, concurrent isolation, persistence and disposal. |
+| `oci-image` | `servicebus-lite-{version}.oci.tar` | One index with native `linux/amd64` and `linux/arm64` images. Verify per-platform digest, architecture, non-root execution, signals, volume recovery and SQLite. |
+| `native-linux-x64`, `native-linux-arm64` | `servicebus-lite-{version}-{rid}.tar.gz` | Execute without an installed shared .NET runtime; include the matching SQLite library, notices and usage instructions. |
+| Explorer, pending [#63](https://github.com/tombiddulph/servicebus-lite/issues/63) | Separate managed application with offline assets | Agree its package and container destinations before staging. Test private channel isolation, version mismatch, disabled state and lifecycle. |
+
+### Staging contract
+
+1. Retain the outside-checkout staging guards in the
+   [rehearsal tools](../../tools/release/README.md). Extend the destination
+   allowlist only after approval. Each archive gets a unique destination and
+   exact filename. Reject missing, extra, duplicate or substituted targets.
+2. Version the expanded inventory and approval configuration. For each
+   destination record `artifact`, `version`, `commit`, `artifact_sha256`,
+   RID or platform list, content inventory, notice report, test evidence and
+   provenance. Bind the OCI index digest to its per-platform manifests.
+   Add compiler, linker, runtime packs, base-image digests and native library
+   versions to provenance. Keep `publicationAuthorized: false`.
+3. Require exact configured approval records per destination. Never reuse an
+   older four-artifact record to authorize new archives. Verify checksums,
+   executable permissions, licenses, absence of secrets, databases and debug
+   artifacts, and protected workflow hashes. Rehearse negative cases offline.
+4. Rehearse restoring the matching previous release and stopped-broker backup
+   including SQLite WAL sidecars. Reject incompatible formats before writing.
+   A runtime security update requires rebuilding native artifacts. No
+   registry upload or release approval is part of this milestone.
