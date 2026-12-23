@@ -21,3 +21,28 @@ class MultiarchTests(unittest.TestCase):
         archive.extractfile.return_value = io.BytesIO(b"changed")
         with self.assertRaises(multiarch.release.CheckError):
             multiarch.blob(archive, {"size": 7, "digest": "sha256:" + "0" * 64})
+
+    def test_architecture_independent_app_files(self):
+        amd = {
+            "app/ServiceBusLite.dll": "amd-assembly",
+            "app/Amqp.Net.dll": "amd-amqp",
+            "app/libe_sqlite3.so": "amd-sqlite",
+            "app/ServiceBusLite.deps.json": "amd-deps",
+            "app/ServiceBusLite.staticwebassets.endpoints.json": "amd-assets",
+            "app/wwwroot/app.js": "asset",
+            "app/nested/helper.dll": "nested-asset",
+        }
+        arm = dict(amd)
+        arm.update({
+            "app/ServiceBusLite.dll": "arm-assembly",
+            "app/Amqp.Net.dll": "arm-amqp",
+            "app/libe_sqlite3.so": "arm-sqlite",
+            "app/ServiceBusLite.deps.json": "arm-deps",
+            "app/ServiceBusLite.staticwebassets.endpoints.json": "arm-assets",
+        })
+        self.assertEqual(
+            multiarch.architecture_independent_app_files(amd),
+            multiarch.architecture_independent_app_files(arm))
+        self.assertEqual(
+            {"app/wwwroot/app.js": "asset", "app/nested/helper.dll": "nested-asset"},
+            multiarch.architecture_independent_app_files(amd))
