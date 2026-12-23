@@ -1,17 +1,31 @@
 // Expects a broker listening on IPv4 loopback with AMQP on 5672 (including an
-// "orders" queue) and HTTP administration on 5300.
+// "orders" queue) and HTTP administration on 5300. With --port, runs only the
+// messaging roundtrip against the native listener fresh "native-smoke" queue.
 
 const assert = require("node:assert/strict");
 const { randomUUID } = require("node:crypto");
 const { ServiceBusAdministrationClient, ServiceBusClient } = require("@azure/service-bus");
 
+const args = process.argv.slice(2);
+let nativePort = null;
+if (args.length > 0) {
+  if (args.length !== 2 || args[0] !== "--port" || !/^[0-9]+$/.test(args[1])) {
+    console.error("Usage: node smoke.js [--port PORT]");
+    process.exit(2);
+  }
+  nativePort = Number(args[1]);
+  if (nativePort < 1 || nativePort > 65535) {
+    console.error("Usage: node smoke.js [--port PORT]");
+    process.exit(2);
+  }
+}
 const MESSAGING_CONNECTION_STRING =
-  "Endpoint=sb://127.0.0.1:5672;SharedAccessKeyName=RootManageSharedAccessKey;" +
+  `Endpoint=sb://127.0.0.1:${nativePort ?? 5672};SharedAccessKeyName=RootManageSharedAccessKey;` +
   "SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;";
 const ADMIN_CONNECTION_STRING =
   "Endpoint=sb://127.0.0.1:5300;SharedAccessKeyName=RootManageSharedAccessKey;" +
   "SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;";
-const QUEUE = "orders";
+const QUEUE = nativePort === null ? "orders" : "native-smoke";
 const RECEIVE_WAIT_MS = 10000;
 const EMPTY_CHECK_WAIT_MS = 2000;
 const OVERALL_TIMEOUT_MS = 60000;
@@ -137,7 +151,9 @@ async function main() {
   watchdog.unref();
   try {
     await exerciseMessaging();
-    await exerciseAdministration();
+    if (nativePort === null) {
+      await exerciseAdministration();
+    }
   } finally {
     clearTimeout(watchdog);
   }
