@@ -1,0 +1,5460 @@
+{
+  "schema": "servicebus-lite/native-legacy-corpus/v1",
+  "encoder": "AMQPNetLite 2.5.5 (NuGet; the package src/ServiceBusLite references at fee79f6)",
+  "caseCount": 63,
+  "cases": [
+    {
+      "id": "mid-string",
+      "category": "message-id",
+      "description": "string message-id and correlation-id",
+      "kind": "message",
+      "length": 47,
+      "sha256": "fa4a0eb85d795085e1667177b83b1410c7113e10692b166e7412e7fca45aadc8",
+      "hex": "005373c01e06a10a6f726465722d303030314040a1017340a109636f72722d30303031005375a0077061796c6f6164",
+      "sections": [
+        {
+          "name": "properties",
+          "hex": "005373c01e06a10a6f726465722d303030314040a1017340a109636f72722d30303031"
+        },
+        {
+          "name": "data",
+          "hex": "005375a0077061796c6f6164"
+        }
+      ],
+      "expected": {
+        "header": {
+          "durable": {
+            "type": "boolean",
+            "value": false
+          },
+          "priority": {
+            "type": "ubyte",
+            "value": "4"
+          },
+          "ttl": null,
+          "firstAcquirer": {
+            "type": "boolean",
+            "value": false
+          },
+          "deliveryCount": {
+            "type": "uint",
+            "value": "0"
+          }
+        },
+        "deliveryAnnotations": null,
+        "messageAnnotations": null,
+        "properties": {
+          "message-id": {
+            "type": "string",
+            "value": "order-0001"
+          },
+          "user-id": null,
+          "to": null,
+          "subject": {
+            "type": "string",
+            "value": "s"
+          },
+          "reply-to": null,
+          "correlation-id": {
+            "type": "string",
+            "value": "corr-0001"
+          },
+          "content-type": null,
+          "content-encoding": null,
+          "absolute-expiry-time": null,
+          "creation-time": null,
+          "group-id": null,
+          "group-sequence": null,
+          "reply-to-group-id": null
+        },
+        "applicationProperties": null,
+        "body": {
+          "kind": "data",
+          "sections": [
+            "7061796c6f6164"
+          ]
+        },
+        "footer": null
+      },
+      "legacy": {
+        "decode": "matches-expected",
+        "reencodeIdentical": true
+      }
+    },
+    {
+      "id": "mid-numeric-string",
+      "category": "message-id",
+      "description": "numeric-looking string IDs are not coerced",
+      "kind": "message",
+      "length": 35,
+      "sha256": "06d285cec88c43539a2267e1c55007b787c066df43bcda30d6811523c4acba8c",
+      "hex": "005373c01206a10530303034324040a1017340a1023432005375a0077061796c6f6164",
+      "sections": [
+        {
+          "name": "properties",
+          "hex": "005373c01206a10530303034324040a1017340a1023432"
+        },
+        {
+          "name": "data",
+          "hex": "005375a0077061796c6f6164"
+        }
+      ],
+      "expected": {
+        "header": {
+          "durable": {
+            "type": "boolean",
+            "value": false
+          },
+          "priority": {
+            "type": "ubyte",
+            "value": "4"
+          },
+          "ttl": null,
+          "firstAcquirer": {
+            "type": "boolean",
+            "value": false
+          },
+          "deliveryCount": {
+            "type": "uint",
+            "value": "0"
+          }
+        },
+        "deliveryAnnotations": null,
+        "messageAnnotations": null,
+        "properties": {
+          "message-id": {
+            "type": "string",
+            "value": "00042"
+          },
+          "user-id": null,
+          "to": null,
+          "subject": {
+            "type": "string",
+            "value": "s"
+          },
+          "reply-to": null,
+          "correlation-id": {
+            "type": "string",
+            "value": "42"
+          },
+          "content-type": null,
+          "content-encoding": null,
+          "absolute-expiry-time": null,
+          "creation-time": null,
+          "group-id": null,
+          "group-sequence": null,
+          "reply-to-group-id": null
+        },
+        "applicationProperties": null,
+        "body": {
+          "kind": "data",
+          "sections": [
+            "7061796c6f6164"
+          ]
+        },
+        "footer": null
+      },
+      "legacy": {
+        "decode": "matches-expected",
+        "reencodeIdentical": true
+      }
+    },
+    {
+      "id": "mid-ulong",
+      "category": "message-id",
+      "description": "ulong message-id 42 and ulong correlation-id 0",
+      "kind": "message",
+      "length": 27,
+      "sha256": "edf8d9c3cb6c27f8a429cbc032494af412088be9315e835f4b21155f89a1c269",
+      "hex": "005373c00a06532a4040a101734044005375a0077061796c6f6164",
+      "sections": [
+        {
+          "name": "properties",
+          "hex": "005373c00a06532a4040a101734044"
+        },
+        {
+          "name": "data",
+          "hex": "005375a0077061796c6f6164"
+        }
+      ],
+      "expected": {
+        "header": {
+          "durable": {
+            "type": "boolean",
+            "value": false
+          },
+          "priority": {
+            "type": "ubyte",
+            "value": "4"
+          },
+          "ttl": null,
+          "firstAcquirer": {
+            "type": "boolean",
+            "value": false
+          },
+          "deliveryCount": {
+            "type": "uint",
+            "value": "0"
+          }
+        },
+        "deliveryAnnotations": null,
+        "messageAnnotations": null,
+        "properties": {
+          "message-id": {
+            "type": "ulong",
+            "value": "42"
+          },
+          "user-id": null,
+          "to": null,
+          "subject": {
+            "type": "string",
+            "value": "s"
+          },
+          "reply-to": null,
+          "correlation-id": {
+            "type": "ulong",
+            "value": "0"
+          },
+          "content-type": null,
+          "content-encoding": null,
+          "absolute-expiry-time": null,
+          "creation-time": null,
+          "group-id": null,
+          "group-sequence": null,
+          "reply-to-group-id": null
+        },
+        "applicationProperties": null,
+        "body": {
+          "kind": "data",
+          "sections": [
+            "7061796c6f6164"
+          ]
+        },
+        "footer": null
+      },
+      "legacy": {
+        "decode": "matches-expected",
+        "reencodeIdentical": true
+      }
+    },
+    {
+      "id": "mid-ulong-max",
+      "category": "message-id",
+      "description": "ulong maximum and 2^53+1 keep full width",
+      "kind": "message",
+      "length": 42,
+      "sha256": "c22ffff8dc55b35d9c827bdd0245718dfd87b1d671555c08800c34f8d287c5a9",
+      "hex": "005373c0190680ffffffffffffffff4040a1017340800020000000000001005375a0077061796c6f6164",
+      "sections": [
+        {
+          "name": "properties",
+          "hex": "005373c0190680ffffffffffffffff4040a1017340800020000000000001"
+        },
+        {
+          "name": "data",
+          "hex": "005375a0077061796c6f6164"
+        }
+      ],
+      "expected": {
+        "header": {
+          "durable": {
+            "type": "boolean",
+            "value": false
+          },
+          "priority": {
+            "type": "ubyte",
+            "value": "4"
+          },
+          "ttl": null,
+          "firstAcquirer": {
+            "type": "boolean",
+            "value": false
+          },
+          "deliveryCount": {
+            "type": "uint",
+            "value": "0"
+          }
+        },
+        "deliveryAnnotations": null,
+        "messageAnnotations": null,
+        "properties": {
+          "message-id": {
+            "type": "ulong",
+            "value": "18446744073709551615"
+          },
+          "user-id": null,
+          "to": null,
+          "subject": {
+            "type": "string",
+            "value": "s"
+          },
+          "reply-to": null,
+          "correlation-id": {
+            "type": "ulong",
+            "value": "9007199254740993"
+          },
+          "content-type": null,
+          "content-encoding": null,
+          "absolute-expiry-time": null,
+          "creation-time": null,
+          "group-id": null,
+          "group-sequence": null,
+          "reply-to-group-id": null
+        },
+        "applicationProperties": null,
+        "body": {
+          "kind": "data",
+          "sections": [
+            "7061796c6f6164"
+          ]
+        },
+        "footer": null
+      },
+      "legacy": {
+        "decode": "matches-expected",
+        "reencodeIdentical": true
+      }
+    },
+    {
+      "id": "mid-uuid",
+      "category": "message-id",
+      "description": "uuid message-id (RFC 4122 example) and uuid correlation-id",
+      "kind": "message",
+      "length": 58,
+      "sha256": "f415858c7037defe11a0eb2cd8865a986ec6b1341fba867f636dae907e0615cc",
+      "hex": "005373c029069800112233445566778899aabbccddeeff4040a1017340986ba7b8109dad11d180b400c04fd430c8005375a0077061796c6f6164",
+      "sections": [
+        {
+          "name": "properties",
+          "hex": "005373c029069800112233445566778899aabbccddeeff4040a1017340986ba7b8109dad11d180b400c04fd430c8"
+        },
+        {
+          "name": "data",
+          "hex": "005375a0077061796c6f6164"
+        }
+      ],
+      "expected": {
+        "header": {
+          "durable": {
+            "type": "boolean",
+            "value": false
+          },
+          "priority": {
+            "type": "ubyte",
+            "value": "4"
+          },
+          "ttl": null,
+          "firstAcquirer": {
+            "type": "boolean",
+            "value": false
+          },
+          "deliveryCount": {
+            "type": "uint",
+            "value": "0"
+          }
+        },
+        "deliveryAnnotations": null,
+        "messageAnnotations": null,
+        "properties": {
+          "message-id": {
+            "type": "uuid",
+            "value": "00112233-4455-6677-8899-aabbccddeeff"
+          },
+          "user-id": null,
+          "to": null,
+          "subject": {
+            "type": "string",
+            "value": "s"
+          },
+          "reply-to": null,
+          "correlation-id": {
+            "type": "uuid",
+            "value": "6ba7b810-9dad-11d1-80b4-00c04fd430c8"
+          },
+          "content-type": null,
+          "content-encoding": null,
+          "absolute-expiry-time": null,
+          "creation-time": null,
+          "group-id": null,
+          "group-sequence": null,
+          "reply-to-group-id": null
+        },
+        "applicationProperties": null,
+        "body": {
+          "kind": "data",
+          "sections": [
+            "7061796c6f6164"
+          ]
+        },
+        "footer": null
+      },
+      "legacy": {
+        "decode": "matches-expected",
+        "reencodeIdentical": true
+      }
+    },
+    {
+      "id": "mid-binary",
+      "category": "message-id",
+      "description": "binary message-id and empty binary correlation-id",
+      "kind": "message",
+      "length": 31,
+      "sha256": "3a237e6c29e00d0224e29487b97b900336635a5edf4c00fb63f266ea24ccdb83",
+      "hex": "005373c00e06a0030001ff4040a1017340a000005375a0077061796c6f6164",
+      "sections": [
+        {
+          "name": "properties",
+          "hex": "005373c00e06a0030001ff4040a1017340a000"
+        },
+        {
+          "name": "data",
+          "hex": "005375a0077061796c6f6164"
+        }
+      ],
+      "expected": {
+        "header": {
+          "durable": {
+            "type": "boolean",
+            "value": false
+          },
+          "priority": {
+            "type": "ubyte",
+            "value": "4"
+          },
+          "ttl": null,
+          "firstAcquirer": {
+            "type": "boolean",
+            "value": false
+          },
+          "deliveryCount": {
+            "type": "uint",
+            "value": "0"
+          }
+        },
+        "deliveryAnnotations": null,
+        "messageAnnotations": null,
+        "properties": {
+          "message-id": {
+            "type": "binary",
+            "hex": "0001ff"
+          },
+          "user-id": null,
+          "to": null,
+          "subject": {
+            "type": "string",
+            "value": "s"
+          },
+          "reply-to": null,
+          "correlation-id": {
+            "type": "binary",
+            "hex": ""
+          },
+          "content-type": null,
+          "content-encoding": null,
+          "absolute-expiry-time": null,
+          "creation-time": null,
+          "group-id": null,
+          "group-sequence": null,
+          "reply-to-group-id": null
+        },
+        "applicationProperties": null,
+        "body": {
+          "kind": "data",
+          "sections": [
+            "7061796c6f6164"
+          ]
+        },
+        "footer": null
+      },
+      "legacy": {
+        "decode": "matches-expected",
+        "reencodeIdentical": true
+      }
+    },
+    {
+      "id": "mid-absent",
+      "category": "message-id",
+      "description": "properties section without message-id or correlation-id",
+      "kind": "message",
+      "length": 28,
+      "sha256": "e6ed15ce08cb2fac3cde1e29c1a42896190183401131dabbdf7013dc9c3ac7c9",
+      "hex": "005373c00b04404040a1056e6f2d6964005375a0077061796c6f6164",
+      "sections": [
+        {
+          "name": "properties",
+          "hex": "005373c00b04404040a1056e6f2d6964"
+        },
+        {
+          "name": "data",
+          "hex": "005375a0077061796c6f6164"
+        }
+      ],
+      "expected": {
+        "header": {
+          "durable": {
+            "type": "boolean",
+            "value": false
+          },
+          "priority": {
+            "type": "ubyte",
+            "value": "4"
+          },
+          "ttl": null,
+          "firstAcquirer": {
+            "type": "boolean",
+            "value": false
+          },
+          "deliveryCount": {
+            "type": "uint",
+            "value": "0"
+          }
+        },
+        "deliveryAnnotations": null,
+        "messageAnnotations": null,
+        "properties": {
+          "message-id": null,
+          "user-id": null,
+          "to": null,
+          "subject": {
+            "type": "string",
+            "value": "no-id"
+          },
+          "reply-to": null,
+          "correlation-id": null,
+          "content-type": null,
+          "content-encoding": null,
+          "absolute-expiry-time": null,
+          "creation-time": null,
+          "group-id": null,
+          "group-sequence": null,
+          "reply-to-group-id": null
+        },
+        "applicationProperties": null,
+        "body": {
+          "kind": "data",
+          "sections": [
+            "7061796c6f6164"
+          ]
+        },
+        "footer": null
+      },
+      "legacy": {
+        "decode": "matches-expected",
+        "reencodeIdentical": true
+      }
+    },
+    {
+      "id": "mid-explicit-null",
+      "category": "message-id",
+      "description": "message-id written as explicit null ahead of subject",
+      "kind": "message",
+      "length": 30,
+      "sha256": "99f0f594f963658a0fbfc972ea9fb53f9f2cd18ccfcddc264f846e54dfce423d",
+      "hex": "005373c00d04404040a1076e756c6c2d6964005375a0077061796c6f6164",
+      "sections": [
+        {
+          "name": "properties",
+          "hex": "005373c00d04404040a1076e756c6c2d6964"
+        },
+        {
+          "name": "data",
+          "hex": "005375a0077061796c6f6164"
+        }
+      ],
+      "expected": {
+        "header": {
+          "durable": {
+            "type": "boolean",
+            "value": false
+          },
+          "priority": {
+            "type": "ubyte",
+            "value": "4"
+          },
+          "ttl": null,
+          "firstAcquirer": {
+            "type": "boolean",
+            "value": false
+          },
+          "deliveryCount": {
+            "type": "uint",
+            "value": "0"
+          }
+        },
+        "deliveryAnnotations": null,
+        "messageAnnotations": null,
+        "properties": {
+          "message-id": null,
+          "user-id": null,
+          "to": null,
+          "subject": {
+            "type": "string",
+            "value": "null-id"
+          },
+          "reply-to": null,
+          "correlation-id": null,
+          "content-type": null,
+          "content-encoding": null,
+          "absolute-expiry-time": null,
+          "creation-time": null,
+          "group-id": null,
+          "group-sequence": null,
+          "reply-to-group-id": null
+        },
+        "applicationProperties": null,
+        "body": {
+          "kind": "data",
+          "sections": [
+            "7061796c6f6164"
+          ]
+        },
+        "footer": null
+      },
+      "legacy": {
+        "decode": "matches-expected",
+        "reencodeIdentical": true
+      }
+    },
+    {
+      "id": "mgmt-request-peek",
+      "category": "management",
+      "description": "peek request with operation, body map and ulong message-id",
+      "kind": "message",
+      "length": 149,
+      "sha256": "2f6285affb20f39851de5db4459a0817f14361764897da50b59c3b324df067a6",
+      "hex": "005373c01305532a404040a10b246d616e6167656d656e74005374c14904a1096f7065726174696f6ea11a636f6d2e6d6963726f736f66743a7065656b2d6d657373616765a1146173736f6369617465642d6c696e6b2d6e616d65a1097065656b2d6c696e6b005377c12a04a11466726f6d2d73657175656e63652d6e756d6265725501a10d6d6573736167652d636f756e74540a",
+      "sections": [
+        {
+          "name": "properties",
+          "hex": "005373c01305532a404040a10b246d616e6167656d656e74"
+        },
+        {
+          "name": "application-properties",
+          "hex": "005374c14904a1096f7065726174696f6ea11a636f6d2e6d6963726f736f66743a7065656b2d6d657373616765a1146173736f6369617465642d6c696e6b2d6e616d65a1097065656b2d6c696e6b"
+        },
+        {
+          "name": "amqp-value",
+          "hex": "005377c12a04a11466726f6d2d73657175656e63652d6e756d6265725501a10d6d6573736167652d636f756e74540a"
+        }
+      ],
+      "expected": {
+        "header": {
+          "durable": {
+            "type": "boolean",
+            "value": false
+          },
+          "priority": {
+            "type": "ubyte",
+            "value": "4"
+          },
+          "ttl": null,
+          "firstAcquirer": {
+            "type": "boolean",
+            "value": false
+          },
+          "deliveryCount": {
+            "type": "uint",
+            "value": "0"
+          }
+        },
+        "deliveryAnnotations": null,
+        "messageAnnotations": null,
+        "properties": {
+          "message-id": {
+            "type": "ulong",
+            "value": "42"
+          },
+          "user-id": null,
+          "to": null,
+          "subject": null,
+          "reply-to": {
+            "type": "string",
+            "value": "$management"
+          },
+          "correlation-id": null,
+          "content-type": null,
+          "content-encoding": null,
+          "absolute-expiry-time": null,
+          "creation-time": null,
+          "group-id": null,
+          "group-sequence": null,
+          "reply-to-group-id": null
+        },
+        "applicationProperties": {
+          "type": "map",
+          "entries": [
+            [
+              {
+                "type": "string",
+                "value": "operation"
+              },
+              {
+                "type": "string",
+                "value": "com.microsoft:peek-message"
+              }
+            ],
+            [
+              {
+                "type": "string",
+                "value": "associated-link-name"
+              },
+              {
+                "type": "string",
+                "value": "peek-link"
+              }
+            ]
+          ]
+        },
+        "body": {
+          "kind": "amqp-value",
+          "value": {
+            "type": "map",
+            "entries": [
+              [
+                {
+                  "type": "string",
+                  "value": "from-sequence-number"
+                },
+                {
+                  "type": "long",
+                  "value": "1"
+                }
+              ],
+              [
+                {
+                  "type": "string",
+                  "value": "message-count"
+                },
+                {
+                  "type": "int",
+                  "value": "10"
+                }
+              ]
+            ]
+          }
+        },
+        "footer": null
+      },
+      "legacy": {
+        "decode": "matches-expected",
+        "reencodeIdentical": true
+      }
+    },
+    {
+      "id": "mgmt-response-peek-ok",
+      "category": "management",
+      "description": "peek response with nested message bytes and int status",
+      "kind": "message",
+      "length": 120,
+      "sha256": "d00665e0f39c088ad65049edd29577fb366a67cfb09222b69fcbbce54a3fb41a",
+      "hex": "005373c0080640404040405307005374c12904a10a737461747573436f646571000000c8a1117374617475734465736372697074696f6ea1024f4b005377c13802a1086d65737361676573c02b01c12802a1076d657373616765a01c005373c00c04a1067065656b2d31404040005375a0067065656b6564",
+      "sections": [
+        {
+          "name": "properties",
+          "hex": "005373c0080640404040405307"
+        },
+        {
+          "name": "application-properties",
+          "hex": "005374c12904a10a737461747573436f646571000000c8a1117374617475734465736372697074696f6ea1024f4b"
+        },
+        {
+          "name": "amqp-value",
+          "hex": "005377c13802a1086d65737361676573c02b01c12802a1076d657373616765a01c005373c00c04a1067065656b2d31404040005375a0067065656b6564"
+        }
+      ],
+      "expected": {
+        "header": {
+          "durable": {
+            "type": "boolean",
+            "value": false
+          },
+          "priority": {
+            "type": "ubyte",
+            "value": "4"
+          },
+          "ttl": null,
+          "firstAcquirer": {
+            "type": "boolean",
+            "value": false
+          },
+          "deliveryCount": {
+            "type": "uint",
+            "value": "0"
+          }
+        },
+        "deliveryAnnotations": null,
+        "messageAnnotations": null,
+        "properties": {
+          "message-id": null,
+          "user-id": null,
+          "to": null,
+          "subject": null,
+          "reply-to": null,
+          "correlation-id": {
+            "type": "ulong",
+            "value": "7"
+          },
+          "content-type": null,
+          "content-encoding": null,
+          "absolute-expiry-time": null,
+          "creation-time": null,
+          "group-id": null,
+          "group-sequence": null,
+          "reply-to-group-id": null
+        },
+        "applicationProperties": {
+          "type": "map",
+          "entries": [
+            [
+              {
+                "type": "string",
+                "value": "statusCode"
+              },
+              {
+                "type": "int",
+                "value": "200"
+              }
+            ],
+            [
+              {
+                "type": "string",
+                "value": "statusDescription"
+              },
+              {
+                "type": "string",
+                "value": "OK"
+              }
+            ]
+          ]
+        },
+        "body": {
+          "kind": "amqp-value",
+          "value": {
+            "type": "map",
+            "entries": [
+              [
+                {
+                  "type": "string",
+                  "value": "messages"
+                },
+                {
+                  "type": "list",
+                  "items": [
+                    {
+                      "type": "map",
+                      "entries": [
+                        [
+                          {
+                            "type": "string",
+                            "value": "message"
+                          },
+                          {
+                            "type": "binary",
+                            "hex": "005373c00c04a1067065656b2d31404040005375a0067065656b6564"
+                          }
+                        ]
+                      ]
+                    }
+                  ]
+                }
+              ]
+            ]
+          }
+        },
+        "footer": null
+      },
+      "legacy": {
+        "decode": "matches-expected",
+        "reencodeIdentical": true
+      }
+    },
+    {
+      "id": "mgmt-response-no-content",
+      "category": "management",
+      "description": "empty peek response with status 204",
+      "kind": "message",
+      "length": 75,
+      "sha256": "9ca6b821e58bc963573376aaf72183f5c39f32a541d66ebbc6e0e879f33bdc44",
+      "hex": "00537345005374c13104a10a737461747573436f646571000000cca1117374617475734465736372697074696f6ea10a4e6f20636f6e74656e74005377c10c02a1086d6573736167657345",
+      "sections": [
+        {
+          "name": "properties",
+          "hex": "00537345"
+        },
+        {
+          "name": "application-properties",
+          "hex": "005374c13104a10a737461747573436f646571000000cca1117374617475734465736372697074696f6ea10a4e6f20636f6e74656e74"
+        },
+        {
+          "name": "amqp-value",
+          "hex": "005377c10c02a1086d6573736167657345"
+        }
+      ],
+      "expected": {
+        "header": {
+          "durable": {
+            "type": "boolean",
+            "value": false
+          },
+          "priority": {
+            "type": "ubyte",
+            "value": "4"
+          },
+          "ttl": null,
+          "firstAcquirer": {
+            "type": "boolean",
+            "value": false
+          },
+          "deliveryCount": {
+            "type": "uint",
+            "value": "0"
+          }
+        },
+        "deliveryAnnotations": null,
+        "messageAnnotations": null,
+        "properties": {
+          "message-id": null,
+          "user-id": null,
+          "to": null,
+          "subject": null,
+          "reply-to": null,
+          "correlation-id": null,
+          "content-type": null,
+          "content-encoding": null,
+          "absolute-expiry-time": null,
+          "creation-time": null,
+          "group-id": null,
+          "group-sequence": null,
+          "reply-to-group-id": null
+        },
+        "applicationProperties": {
+          "type": "map",
+          "entries": [
+            [
+              {
+                "type": "string",
+                "value": "statusCode"
+              },
+              {
+                "type": "int",
+                "value": "204"
+              }
+            ],
+            [
+              {
+                "type": "string",
+                "value": "statusDescription"
+              },
+              {
+                "type": "string",
+                "value": "No content"
+              }
+            ]
+          ]
+        },
+        "body": {
+          "kind": "amqp-value",
+          "value": {
+            "type": "map",
+            "entries": [
+              [
+                {
+                  "type": "string",
+                  "value": "messages"
+                },
+                {
+                  "type": "list",
+                  "items": []
+                }
+              ]
+            ]
+          }
+        },
+        "footer": null
+      },
+      "legacy": {
+        "decode": "matches-expected",
+        "reencodeIdentical": true
+      }
+    },
+    {
+      "id": "mgmt-response-not-found",
+      "category": "management",
+      "description": "not-found reply with errorCondition symbol",
+      "kind": "message",
+      "length": 163,
+      "sha256": "4b25ad78a82310123b141970cef38132dead703d195c9cd1713693d7d67c10e5",
+      "hex": "005373c00d064040404040a1057265712d37005374c17b06a10a737461747573436f64657100000194a1117374617475734465736372697074696f6ea123546865206465666572726564206d65737361676520776173206e6f7420666f756e642ea10e6572726f72436f6e646974696f6ea31f636f6d2e6d6963726f736f66743a6d6573736167652d6e6f742d666f756e64005377c10c02a1086d6573736167657345",
+      "sections": [
+        {
+          "name": "properties",
+          "hex": "005373c00d064040404040a1057265712d37"
+        },
+        {
+          "name": "application-properties",
+          "hex": "005374c17b06a10a737461747573436f64657100000194a1117374617475734465736372697074696f6ea123546865206465666572726564206d65737361676520776173206e6f7420666f756e642ea10e6572726f72436f6e646974696f6ea31f636f6d2e6d6963726f736f66743a6d6573736167652d6e6f742d666f756e64"
+        },
+        {
+          "name": "amqp-value",
+          "hex": "005377c10c02a1086d6573736167657345"
+        }
+      ],
+      "expected": {
+        "header": {
+          "durable": {
+            "type": "boolean",
+            "value": false
+          },
+          "priority": {
+            "type": "ubyte",
+            "value": "4"
+          },
+          "ttl": null,
+          "firstAcquirer": {
+            "type": "boolean",
+            "value": false
+          },
+          "deliveryCount": {
+            "type": "uint",
+            "value": "0"
+          }
+        },
+        "deliveryAnnotations": null,
+        "messageAnnotations": null,
+        "properties": {
+          "message-id": null,
+          "user-id": null,
+          "to": null,
+          "subject": null,
+          "reply-to": null,
+          "correlation-id": {
+            "type": "string",
+            "value": "req-7"
+          },
+          "content-type": null,
+          "content-encoding": null,
+          "absolute-expiry-time": null,
+          "creation-time": null,
+          "group-id": null,
+          "group-sequence": null,
+          "reply-to-group-id": null
+        },
+        "applicationProperties": {
+          "type": "map",
+          "entries": [
+            [
+              {
+                "type": "string",
+                "value": "statusCode"
+              },
+              {
+                "type": "int",
+                "value": "404"
+              }
+            ],
+            [
+              {
+                "type": "string",
+                "value": "statusDescription"
+              },
+              {
+                "type": "string",
+                "value": "The deferred message was not found."
+              }
+            ],
+            [
+              {
+                "type": "string",
+                "value": "errorCondition"
+              },
+              {
+                "type": "symbol",
+                "value": "com.microsoft:message-not-found"
+              }
+            ]
+          ]
+        },
+        "body": {
+          "kind": "amqp-value",
+          "value": {
+            "type": "map",
+            "entries": [
+              [
+                {
+                  "type": "string",
+                  "value": "messages"
+                },
+                {
+                  "type": "list",
+                  "items": []
+                }
+              ]
+            ]
+          }
+        },
+        "footer": null
+      },
+      "legacy": {
+        "decode": "matches-expected",
+        "reencodeIdentical": true
+      }
+    },
+    {
+      "id": "mgmt-response-lock-lost",
+      "category": "management",
+      "description": "update-disposition lock-lost reply with uuid correlation-id and status 410",
+      "kind": "message",
+      "length": 100,
+      "sha256": "7fc71d68c2601cb953022d582cfcd569716636484f2b6d17446d15b025f03281",
+      "hex": "005373c017064040404040980f0e0d0c0b0a09080706050403020100005374c13d04a10a737461747573436f6465710000019aa1117374617475734465736372697074696f6ea1164d657373616765206c6f636b20776173206c6f73742e005377c10100",
+      "sections": [
+        {
+          "name": "properties",
+          "hex": "005373c017064040404040980f0e0d0c0b0a09080706050403020100"
+        },
+        {
+          "name": "application-properties",
+          "hex": "005374c13d04a10a737461747573436f6465710000019aa1117374617475734465736372697074696f6ea1164d657373616765206c6f636b20776173206c6f73742e"
+        },
+        {
+          "name": "amqp-value",
+          "hex": "005377c10100"
+        }
+      ],
+      "expected": {
+        "header": {
+          "durable": {
+            "type": "boolean",
+            "value": false
+          },
+          "priority": {
+            "type": "ubyte",
+            "value": "4"
+          },
+          "ttl": null,
+          "firstAcquirer": {
+            "type": "boolean",
+            "value": false
+          },
+          "deliveryCount": {
+            "type": "uint",
+            "value": "0"
+          }
+        },
+        "deliveryAnnotations": null,
+        "messageAnnotations": null,
+        "properties": {
+          "message-id": null,
+          "user-id": null,
+          "to": null,
+          "subject": null,
+          "reply-to": null,
+          "correlation-id": {
+            "type": "uuid",
+            "value": "0f0e0d0c-0b0a-0908-0706-050403020100"
+          },
+          "content-type": null,
+          "content-encoding": null,
+          "absolute-expiry-time": null,
+          "creation-time": null,
+          "group-id": null,
+          "group-sequence": null,
+          "reply-to-group-id": null
+        },
+        "applicationProperties": {
+          "type": "map",
+          "entries": [
+            [
+              {
+                "type": "string",
+                "value": "statusCode"
+              },
+              {
+                "type": "int",
+                "value": "410"
+              }
+            ],
+            [
+              {
+                "type": "string",
+                "value": "statusDescription"
+              },
+              {
+                "type": "string",
+                "value": "Message lock was lost."
+              }
+            ]
+          ]
+        },
+        "body": {
+          "kind": "amqp-value",
+          "value": {
+            "type": "map",
+            "entries": []
+          }
+        },
+        "footer": null
+      },
+      "legacy": {
+        "decode": "matches-expected",
+        "reencodeIdentical": true
+      }
+    },
+    {
+      "id": "mgmt-response-receive-by-sequence",
+      "category": "management",
+      "description": "receive-by-sequence reply with message bytes and uuid lock-token",
+      "kind": "message",
+      "length": 126,
+      "sha256": "275cf5186a6cb4f396c48e3e82e6d57bc2e40457053b1623425b144f0bc26200",
+      "hex": "005373c0080640404040405307005374c11202a10a737461747573436f646571000000c8005377c15502a1086d65737361676573c04801c14504a1076d657373616765a01c005373c00c04a1067065656b2d31404040005375a0067065656b6564a10a6c6f636b2d746f6b656e9811111111222233334444555555555555",
+      "sections": [
+        {
+          "name": "properties",
+          "hex": "005373c0080640404040405307"
+        },
+        {
+          "name": "application-properties",
+          "hex": "005374c11202a10a737461747573436f646571000000c8"
+        },
+        {
+          "name": "amqp-value",
+          "hex": "005377c15502a1086d65737361676573c04801c14504a1076d657373616765a01c005373c00c04a1067065656b2d31404040005375a0067065656b6564a10a6c6f636b2d746f6b656e9811111111222233334444555555555555"
+        }
+      ],
+      "expected": {
+        "header": {
+          "durable": {
+            "type": "boolean",
+            "value": false
+          },
+          "priority": {
+            "type": "ubyte",
+            "value": "4"
+          },
+          "ttl": null,
+          "firstAcquirer": {
+            "type": "boolean",
+            "value": false
+          },
+          "deliveryCount": {
+            "type": "uint",
+            "value": "0"
+          }
+        },
+        "deliveryAnnotations": null,
+        "messageAnnotations": null,
+        "properties": {
+          "message-id": null,
+          "user-id": null,
+          "to": null,
+          "subject": null,
+          "reply-to": null,
+          "correlation-id": {
+            "type": "ulong",
+            "value": "7"
+          },
+          "content-type": null,
+          "content-encoding": null,
+          "absolute-expiry-time": null,
+          "creation-time": null,
+          "group-id": null,
+          "group-sequence": null,
+          "reply-to-group-id": null
+        },
+        "applicationProperties": {
+          "type": "map",
+          "entries": [
+            [
+              {
+                "type": "string",
+                "value": "statusCode"
+              },
+              {
+                "type": "int",
+                "value": "200"
+              }
+            ]
+          ]
+        },
+        "body": {
+          "kind": "amqp-value",
+          "value": {
+            "type": "map",
+            "entries": [
+              [
+                {
+                  "type": "string",
+                  "value": "messages"
+                },
+                {
+                  "type": "list",
+                  "items": [
+                    {
+                      "type": "map",
+                      "entries": [
+                        [
+                          {
+                            "type": "string",
+                            "value": "message"
+                          },
+                          {
+                            "type": "binary",
+                            "hex": "005373c00c04a1067065656b2d31404040005375a0067065656b6564"
+                          }
+                        ],
+                        [
+                          {
+                            "type": "string",
+                            "value": "lock-token"
+                          },
+                          {
+                            "type": "uuid",
+                            "value": "11111111-2222-3333-4444-555555555555"
+                          }
+                        ]
+                      ]
+                    }
+                  ]
+                }
+              ]
+            ]
+          }
+        },
+        "footer": null
+      },
+      "legacy": {
+        "decode": "matches-expected",
+        "reencodeIdentical": true
+      }
+    },
+    {
+      "id": "mgmt-response-schedule",
+      "category": "management",
+      "description": "schedule reply with ulong sequence-number list",
+      "kind": "message",
+      "length": 58,
+      "sha256": "ba41393cf6aacd57a4d71a884ffb848702612b78e259573a057b6fbe9833010e",
+      "hex": "00537345005374c11202a10a737461747573436f646571000000c8005377c11a02a11073657175656e63652d6e756d62657273c0050253655366",
+      "sections": [
+        {
+          "name": "properties",
+          "hex": "00537345"
+        },
+        {
+          "name": "application-properties",
+          "hex": "005374c11202a10a737461747573436f646571000000c8"
+        },
+        {
+          "name": "amqp-value",
+          "hex": "005377c11a02a11073657175656e63652d6e756d62657273c0050253655366"
+        }
+      ],
+      "expected": {
+        "header": {
+          "durable": {
+            "type": "boolean",
+            "value": false
+          },
+          "priority": {
+            "type": "ubyte",
+            "value": "4"
+          },
+          "ttl": null,
+          "firstAcquirer": {
+            "type": "boolean",
+            "value": false
+          },
+          "deliveryCount": {
+            "type": "uint",
+            "value": "0"
+          }
+        },
+        "deliveryAnnotations": null,
+        "messageAnnotations": null,
+        "properties": {
+          "message-id": null,
+          "user-id": null,
+          "to": null,
+          "subject": null,
+          "reply-to": null,
+          "correlation-id": null,
+          "content-type": null,
+          "content-encoding": null,
+          "absolute-expiry-time": null,
+          "creation-time": null,
+          "group-id": null,
+          "group-sequence": null,
+          "reply-to-group-id": null
+        },
+        "applicationProperties": {
+          "type": "map",
+          "entries": [
+            [
+              {
+                "type": "string",
+                "value": "statusCode"
+              },
+              {
+                "type": "int",
+                "value": "200"
+              }
+            ]
+          ]
+        },
+        "body": {
+          "kind": "amqp-value",
+          "value": {
+            "type": "map",
+            "entries": [
+              [
+                {
+                  "type": "string",
+                  "value": "sequence-numbers"
+                },
+                {
+                  "type": "list",
+                  "items": [
+                    {
+                      "type": "ulong",
+                      "value": "101"
+                    },
+                    {
+                      "type": "ulong",
+                      "value": "102"
+                    }
+                  ]
+                }
+              ]
+            ]
+          }
+        },
+        "footer": null
+      },
+      "legacy": {
+        "decode": "matches-expected",
+        "reencodeIdentical": true
+      }
+    },
+    {
+      "id": "mgmt-response-renew-expiration",
+      "category": "management",
+      "description": "renew-lock reply with timestamp expiration",
+      "kind": "message",
+      "length": 54,
+      "sha256": "d3c81f0b5d3e93430075db1044e4c79883e8a3065b154c1c0ac810e0df2fcf54",
+      "hex": "00537345005374c11202a10a737461747573436f646571000000c8005377c11602a10a65787069726174696f6e830000018cc820db2e",
+      "sections": [
+        {
+          "name": "properties",
+          "hex": "00537345"
+        },
+        {
+          "name": "application-properties",
+          "hex": "005374c11202a10a737461747573436f646571000000c8"
+        },
+        {
+          "name": "amqp-value",
+          "hex": "005377c11602a10a65787069726174696f6e830000018cc820db2e"
+        }
+      ],
+      "expected": {
+        "header": {
+          "durable": {
+            "type": "boolean",
+            "value": false
+          },
+          "priority": {
+            "type": "ubyte",
+            "value": "4"
+          },
+          "ttl": null,
+          "firstAcquirer": {
+            "type": "boolean",
+            "value": false
+          },
+          "deliveryCount": {
+            "type": "uint",
+            "value": "0"
+          }
+        },
+        "deliveryAnnotations": null,
+        "messageAnnotations": null,
+        "properties": {
+          "message-id": null,
+          "user-id": null,
+          "to": null,
+          "subject": null,
+          "reply-to": null,
+          "correlation-id": null,
+          "content-type": null,
+          "content-encoding": null,
+          "absolute-expiry-time": null,
+          "creation-time": null,
+          "group-id": null,
+          "group-sequence": null,
+          "reply-to-group-id": null
+        },
+        "applicationProperties": {
+          "type": "map",
+          "entries": [
+            [
+              {
+                "type": "string",
+                "value": "statusCode"
+              },
+              {
+                "type": "int",
+                "value": "200"
+              }
+            ]
+          ]
+        },
+        "body": {
+          "kind": "amqp-value",
+          "value": {
+            "type": "map",
+            "entries": [
+              [
+                {
+                  "type": "string",
+                  "value": "expiration"
+                },
+                {
+                  "type": "timestamp",
+                  "value": "1704164645678"
+                }
+              ]
+            ]
+          }
+        },
+        "footer": null
+      },
+      "legacy": {
+        "decode": "matches-expected",
+        "reencodeIdentical": true
+      }
+    },
+    {
+      "id": "mgmt-response-disabled",
+      "category": "management",
+      "description": "entity-disabled reply with status 400",
+      "kind": "message",
+      "length": 153,
+      "sha256": "d85d0ba01365e861f1f2b1e82e9af98490954abe195a9375f053c55568c4642d",
+      "hex": "00537345005374c18a06a10a737461747573436f64657100000190a10e6572726f72436f6e646974696f6ea31d636f6d2e6d6963726f736f66743a656e746974792d64697361626c6564a1117374617475734465736372697074696f6ea134546865206d6573736167696e6720656e746974792069732064697361626c656420666f722074686973206f7065726174696f6e2e005377c10100",
+      "sections": [
+        {
+          "name": "properties",
+          "hex": "00537345"
+        },
+        {
+          "name": "application-properties",
+          "hex": "005374c18a06a10a737461747573436f64657100000190a10e6572726f72436f6e646974696f6ea31d636f6d2e6d6963726f736f66743a656e746974792d64697361626c6564a1117374617475734465736372697074696f6ea134546865206d6573736167696e6720656e746974792069732064697361626c656420666f722074686973206f7065726174696f6e2e"
+        },
+        {
+          "name": "amqp-value",
+          "hex": "005377c10100"
+        }
+      ],
+      "expected": {
+        "header": {
+          "durable": {
+            "type": "boolean",
+            "value": false
+          },
+          "priority": {
+            "type": "ubyte",
+            "value": "4"
+          },
+          "ttl": null,
+          "firstAcquirer": {
+            "type": "boolean",
+            "value": false
+          },
+          "deliveryCount": {
+            "type": "uint",
+            "value": "0"
+          }
+        },
+        "deliveryAnnotations": null,
+        "messageAnnotations": null,
+        "properties": {
+          "message-id": null,
+          "user-id": null,
+          "to": null,
+          "subject": null,
+          "reply-to": null,
+          "correlation-id": null,
+          "content-type": null,
+          "content-encoding": null,
+          "absolute-expiry-time": null,
+          "creation-time": null,
+          "group-id": null,
+          "group-sequence": null,
+          "reply-to-group-id": null
+        },
+        "applicationProperties": {
+          "type": "map",
+          "entries": [
+            [
+              {
+                "type": "string",
+                "value": "statusCode"
+              },
+              {
+                "type": "int",
+                "value": "400"
+              }
+            ],
+            [
+              {
+                "type": "string",
+                "value": "errorCondition"
+              },
+              {
+                "type": "symbol",
+                "value": "com.microsoft:entity-disabled"
+              }
+            ],
+            [
+              {
+                "type": "string",
+                "value": "statusDescription"
+              },
+              {
+                "type": "string",
+                "value": "The messaging entity is disabled for this operation."
+              }
+            ]
+          ]
+        },
+        "body": {
+          "kind": "amqp-value",
+          "value": {
+            "type": "map",
+            "entries": []
+          }
+        },
+        "footer": null
+      },
+      "legacy": {
+        "decode": "matches-expected",
+        "reencodeIdentical": true
+      }
+    },
+    {
+      "id": "mgmt-cbs-response-no-body",
+      "category": "management",
+      "description": "CBS put-token style response with int status and no body section",
+      "kind": "message",
+      "length": 62,
+      "sha256": "0774b7b642368d3eff18d44641d18b6eaead07ee5383cc8929ef2afcec4b638c",
+      "hex": "00537345005374c13104a10b7374617475732d636f646571000000caa1127374617475732d6465736372697074696f6ea108416363657074656400537740",
+      "encoderNote": "AMQPNetLite writes an absent body as an empty amqp-value null section",
+      "sections": [
+        {
+          "name": "properties",
+          "hex": "00537345"
+        },
+        {
+          "name": "application-properties",
+          "hex": "005374c13104a10b7374617475732d636f646571000000caa1127374617475732d6465736372697074696f6ea1084163636570746564"
+        },
+        {
+          "name": "amqp-value",
+          "hex": "00537740"
+        }
+      ],
+      "expected": {
+        "header": {
+          "durable": {
+            "type": "boolean",
+            "value": false
+          },
+          "priority": {
+            "type": "ubyte",
+            "value": "4"
+          },
+          "ttl": null,
+          "firstAcquirer": {
+            "type": "boolean",
+            "value": false
+          },
+          "deliveryCount": {
+            "type": "uint",
+            "value": "0"
+          }
+        },
+        "deliveryAnnotations": null,
+        "messageAnnotations": null,
+        "properties": {
+          "message-id": null,
+          "user-id": null,
+          "to": null,
+          "subject": null,
+          "reply-to": null,
+          "correlation-id": null,
+          "content-type": null,
+          "content-encoding": null,
+          "absolute-expiry-time": null,
+          "creation-time": null,
+          "group-id": null,
+          "group-sequence": null,
+          "reply-to-group-id": null
+        },
+        "applicationProperties": {
+          "type": "map",
+          "entries": [
+            [
+              {
+                "type": "string",
+                "value": "status-code"
+              },
+              {
+                "type": "int",
+                "value": "202"
+              }
+            ],
+            [
+              {
+                "type": "string",
+                "value": "status-description"
+              },
+              {
+                "type": "string",
+                "value": "Accepted"
+              }
+            ]
+          ]
+        },
+        "body": {
+          "kind": "amqp-value",
+          "value": {
+            "type": "null"
+          }
+        },
+        "footer": null
+      },
+      "legacy": {
+        "decode": "matches-expected",
+        "reencodeIdentical": true
+      }
+    },
+    {
+      "id": "dlq-message-full",
+      "category": "dead-letter",
+      "description": "dead-lettered message with reason, description and sequence/enqueue annotations",
+      "kind": "message",
+      "length": 238,
+      "sha256": "ed4719e565cc9e7e5a30f60b81ad4e3cfb747fb7c100058c050da92931488291",
+      "hex": "005370c00c05415004700000ea6042520a005372c13804a315782d6f70742d73657175656e63652d6e756d6265725311a313782d6f70742d656e7175657565642d74696d65830000018cc820d888005373c01204a105646c712d314040a1066f7264657273005374c17b04a110446561644c6574746572526561736f6ea1184d617844656c6976657279436f756e744578636565646564a11a446561644c65747465724572726f724465736372697074696f6ea1304d65737361676520636f756c64206e6f7420626520636f6e73756d656420616674657220313020617474656d7074732e005375a00464656164",
+      "sections": [
+        {
+          "name": "header",
+          "hex": "005370c00c05415004700000ea6042520a"
+        },
+        {
+          "name": "message-annotations",
+          "hex": "005372c13804a315782d6f70742d73657175656e63652d6e756d6265725311a313782d6f70742d656e7175657565642d74696d65830000018cc820d888"
+        },
+        {
+          "name": "properties",
+          "hex": "005373c01204a105646c712d314040a1066f7264657273"
+        },
+        {
+          "name": "application-properties",
+          "hex": "005374c17b04a110446561644c6574746572526561736f6ea1184d617844656c6976657279436f756e744578636565646564a11a446561644c65747465724572726f724465736372697074696f6ea1304d65737361676520636f756c64206e6f7420626520636f6e73756d656420616674657220313020617474656d7074732e"
+        },
+        {
+          "name": "data",
+          "hex": "005375a00464656164"
+        }
+      ],
+      "expected": {
+        "header": {
+          "durable": {
+            "type": "boolean",
+            "value": true
+          },
+          "priority": {
+            "type": "ubyte",
+            "value": "4"
+          },
+          "ttl": {
+            "type": "uint",
+            "value": "60000"
+          },
+          "firstAcquirer": {
+            "type": "boolean",
+            "value": false
+          },
+          "deliveryCount": {
+            "type": "uint",
+            "value": "10"
+          }
+        },
+        "deliveryAnnotations": null,
+        "messageAnnotations": {
+          "type": "map",
+          "entries": [
+            [
+              {
+                "type": "symbol",
+                "value": "x-opt-sequence-number"
+              },
+              {
+                "type": "ulong",
+                "value": "17"
+              }
+            ],
+            [
+              {
+                "type": "symbol",
+                "value": "x-opt-enqueued-time"
+              },
+              {
+                "type": "timestamp",
+                "value": "1704164645000"
+              }
+            ]
+          ]
+        },
+        "properties": {
+          "message-id": {
+            "type": "string",
+            "value": "dlq-1"
+          },
+          "user-id": null,
+          "to": null,
+          "subject": {
+            "type": "string",
+            "value": "orders"
+          },
+          "reply-to": null,
+          "correlation-id": null,
+          "content-type": null,
+          "content-encoding": null,
+          "absolute-expiry-time": null,
+          "creation-time": null,
+          "group-id": null,
+          "group-sequence": null,
+          "reply-to-group-id": null
+        },
+        "applicationProperties": {
+          "type": "map",
+          "entries": [
+            [
+              {
+                "type": "string",
+                "value": "DeadLetterReason"
+              },
+              {
+                "type": "string",
+                "value": "MaxDeliveryCountExceeded"
+              }
+            ],
+            [
+              {
+                "type": "string",
+                "value": "DeadLetterErrorDescription"
+              },
+              {
+                "type": "string",
+                "value": "Message could not be consumed after 10 attempts."
+              }
+            ]
+          ]
+        },
+        "body": {
+          "kind": "data",
+          "sections": [
+            "64656164"
+          ]
+        },
+        "footer": null
+      },
+      "legacy": {
+        "decode": "matches-expected",
+        "reencodeIdentical": true
+      }
+    },
+    {
+      "id": "dlq-reason-only",
+      "category": "dead-letter",
+      "description": "dead-letter metadata with reason but no description",
+      "kind": "message",
+      "length": 68,
+      "sha256": "b2426fce46ac6f3b9f6faa0bb435e21de869aed86150b15689791ae346140ca8",
+      "hex": "005373c006045303404040005374c12802a110446561644c6574746572526561736f6ea11354544c45787069726564457863657074696f6e005375a00765787069726564",
+      "sections": [
+        {
+          "name": "properties",
+          "hex": "005373c006045303404040"
+        },
+        {
+          "name": "application-properties",
+          "hex": "005374c12802a110446561644c6574746572526561736f6ea11354544c45787069726564457863657074696f6e"
+        },
+        {
+          "name": "data",
+          "hex": "005375a00765787069726564"
+        }
+      ],
+      "expected": {
+        "header": {
+          "durable": {
+            "type": "boolean",
+            "value": false
+          },
+          "priority": {
+            "type": "ubyte",
+            "value": "4"
+          },
+          "ttl": null,
+          "firstAcquirer": {
+            "type": "boolean",
+            "value": false
+          },
+          "deliveryCount": {
+            "type": "uint",
+            "value": "0"
+          }
+        },
+        "deliveryAnnotations": null,
+        "messageAnnotations": null,
+        "properties": {
+          "message-id": {
+            "type": "ulong",
+            "value": "3"
+          },
+          "user-id": null,
+          "to": null,
+          "subject": null,
+          "reply-to": null,
+          "correlation-id": null,
+          "content-type": null,
+          "content-encoding": null,
+          "absolute-expiry-time": null,
+          "creation-time": null,
+          "group-id": null,
+          "group-sequence": null,
+          "reply-to-group-id": null
+        },
+        "applicationProperties": {
+          "type": "map",
+          "entries": [
+            [
+              {
+                "type": "string",
+                "value": "DeadLetterReason"
+              },
+              {
+                "type": "string",
+                "value": "TTLExpiredException"
+              }
+            ]
+          ]
+        },
+        "body": {
+          "kind": "data",
+          "sections": [
+            "65787069726564"
+          ]
+        },
+        "footer": null
+      },
+      "legacy": {
+        "decode": "matches-expected",
+        "reencodeIdentical": false
+      }
+    },
+    {
+      "id": "action-accepted",
+      "category": "action",
+      "description": "accepted outcome",
+      "kind": "delivery-state",
+      "length": 4,
+      "sha256": "0f9e4b810ff1ef023528f33bbd28c50d4bda2372df2acc90a3327a7f3fe595c7",
+      "hex": "00532445",
+      "expected": {
+        "outcome": "accepted"
+      },
+      "legacy": {
+        "decode": "matches-expected",
+        "reencodeIdentical": null
+      }
+    },
+    {
+      "id": "action-released",
+      "category": "action",
+      "description": "released outcome",
+      "kind": "delivery-state",
+      "length": 4,
+      "sha256": "8d43fabac7fc8a270c23ef1fb0fa722bb4a38f8697290caffeeed6d3694531a8",
+      "hex": "00532645",
+      "expected": {
+        "outcome": "released"
+      },
+      "legacy": {
+        "decode": "matches-expected",
+        "reencodeIdentical": null
+      }
+    },
+    {
+      "id": "action-rejected-empty",
+      "category": "action",
+      "description": "rejected outcome without error",
+      "kind": "delivery-state",
+      "length": 4,
+      "sha256": "59d4170796ceb4d1c7efb70e9567577ebc05bc4f155f538418169750d3b5c1de",
+      "hex": "00532545",
+      "expected": {
+        "outcome": "rejected",
+        "error": null
+      },
+      "legacy": {
+        "decode": "matches-expected",
+        "reencodeIdentical": null
+      }
+    },
+    {
+      "id": "action-rejected-dead-letter",
+      "category": "action",
+      "description": "rejected with error info carrying DeadLetterReason and DeadLetterErrorDescription",
+      "kind": "delivery-state",
+      "length": 141,
+      "sha256": "6fd06ccba123ee86eabae23dcf822dac643519e84971528eb84c43e86ad8e046",
+      "hex": "005325c0880100531dc08203a321636f6d2e6578616d706c653a73796e7468657469632d646561642d6c6574746572a10973796e746865746963c15104a310446561644c6574746572526561736f6ea10953796e746865746963a31a446561644c65747465724572726f724465736372697074696f6ea11573796e746865746963206465736372697074696f6e",
+      "expected": {
+        "outcome": "rejected",
+        "error": {
+          "condition": {
+            "type": "symbol",
+            "value": "com.example:synthetic-dead-letter"
+          },
+          "description": {
+            "type": "string",
+            "value": "synthetic"
+          },
+          "info": {
+            "type": "map",
+            "entries": [
+              [
+                {
+                  "type": "symbol",
+                  "value": "DeadLetterReason"
+                },
+                {
+                  "type": "string",
+                  "value": "Synthetic"
+                }
+              ],
+              [
+                {
+                  "type": "symbol",
+                  "value": "DeadLetterErrorDescription"
+                },
+                {
+                  "type": "string",
+                  "value": "synthetic description"
+                }
+              ]
+            ]
+          }
+        }
+      },
+      "legacy": {
+        "decode": "matches-expected",
+        "reencodeIdentical": null
+      }
+    },
+    {
+      "id": "action-rejected-lock-lost",
+      "category": "action",
+      "description": "rejected with message-lock-lost condition",
+      "kind": "delivery-state",
+      "length": 45,
+      "sha256": "fd48ff3ac74746e91600086d7a347575f9ef7cbd337ae4f41ddbc57e8765189e",
+      "hex": "005325c0280100531dc02201a31f636f6d2e6d6963726f736f66743a6d6573736167652d6c6f636b2d6c6f7374",
+      "expected": {
+        "outcome": "rejected",
+        "error": {
+          "condition": {
+            "type": "symbol",
+            "value": "com.microsoft:message-lock-lost"
+          },
+          "description": null,
+          "info": null
+        }
+      },
+      "legacy": {
+        "decode": "matches-expected",
+        "reencodeIdentical": null
+      }
+    },
+    {
+      "id": "action-modified",
+      "category": "action",
+      "description": "modified outcome with delivery-failed and annotations",
+      "kind": "delivery-state",
+      "length": 28,
+      "sha256": "299e56074858c46c30955004feb088ada940f50300074dcf47869b39b16477ac",
+      "hex": "005327c017034142c11202a30d782d6f70742d617474656d70745202",
+      "expected": {
+        "outcome": "modified",
+        "deliveryFailed": {
+          "type": "boolean",
+          "value": true
+        },
+        "undeliverableHere": {
+          "type": "boolean",
+          "value": false
+        },
+        "messageAnnotations": {
+          "type": "map",
+          "entries": [
+            [
+              {
+                "type": "symbol",
+                "value": "x-opt-attempt"
+              },
+              {
+                "type": "uint",
+                "value": "2"
+              }
+            ]
+          ]
+        }
+      },
+      "legacy": {
+        "decode": "matches-expected",
+        "reencodeIdentical": null
+      }
+    },
+    {
+      "id": "action-modified-undeliverable",
+      "category": "action",
+      "description": "modified outcome with undeliverable-here",
+      "kind": "delivery-state",
+      "length": 8,
+      "sha256": "c034259c85401002385fc72ba5e2ed1e7de824eaef713ea67a4321d7eb1f3af0",
+      "hex": "005327c003024241",
+      "expected": {
+        "outcome": "modified",
+        "deliveryFailed": {
+          "type": "boolean",
+          "value": false
+        },
+        "undeliverableHere": {
+          "type": "boolean",
+          "value": true
+        },
+        "messageAnnotations": null
+      },
+      "legacy": {
+        "decode": "matches-expected",
+        "reencodeIdentical": null
+      }
+    },
+    {
+      "id": "action-rewrite-dead-letter-original",
+      "category": "action-rewrite",
+      "description": "message before a dead-letter rewrite",
+      "kind": "message",
+      "length": 121,
+      "sha256": "de16355718aaf50e0fed1ce0280b85d4d2ced38ce1a50d0a2e192cadbbad2a59",
+      "hex": "005370c00c0541500470000493e0405201005372c12002a313782d6f70742d706172746974696f6e2d6b6579a10874656e616e742d31005373c01b06a10472772d314040a1066f726465727340a107636f72722d7277005374c10a02a1056f726465725407005375a00f726577726974652d7061796c6f6164",
+      "sections": [
+        {
+          "name": "header",
+          "hex": "005370c00c0541500470000493e0405201"
+        },
+        {
+          "name": "message-annotations",
+          "hex": "005372c12002a313782d6f70742d706172746974696f6e2d6b6579a10874656e616e742d31"
+        },
+        {
+          "name": "properties",
+          "hex": "005373c01b06a10472772d314040a1066f726465727340a107636f72722d7277"
+        },
+        {
+          "name": "application-properties",
+          "hex": "005374c10a02a1056f726465725407"
+        },
+        {
+          "name": "data",
+          "hex": "005375a00f726577726974652d7061796c6f6164"
+        }
+      ],
+      "expected": {
+        "header": {
+          "durable": {
+            "type": "boolean",
+            "value": true
+          },
+          "priority": {
+            "type": "ubyte",
+            "value": "4"
+          },
+          "ttl": {
+            "type": "uint",
+            "value": "300000"
+          },
+          "firstAcquirer": {
+            "type": "boolean",
+            "value": false
+          },
+          "deliveryCount": {
+            "type": "uint",
+            "value": "1"
+          }
+        },
+        "deliveryAnnotations": null,
+        "messageAnnotations": {
+          "type": "map",
+          "entries": [
+            [
+              {
+                "type": "symbol",
+                "value": "x-opt-partition-key"
+              },
+              {
+                "type": "string",
+                "value": "tenant-1"
+              }
+            ]
+          ]
+        },
+        "properties": {
+          "message-id": {
+            "type": "string",
+            "value": "rw-1"
+          },
+          "user-id": null,
+          "to": null,
+          "subject": {
+            "type": "string",
+            "value": "orders"
+          },
+          "reply-to": null,
+          "correlation-id": {
+            "type": "string",
+            "value": "corr-rw"
+          },
+          "content-type": null,
+          "content-encoding": null,
+          "absolute-expiry-time": null,
+          "creation-time": null,
+          "group-id": null,
+          "group-sequence": null,
+          "reply-to-group-id": null
+        },
+        "applicationProperties": {
+          "type": "map",
+          "entries": [
+            [
+              {
+                "type": "string",
+                "value": "order"
+              },
+              {
+                "type": "int",
+                "value": "7"
+              }
+            ]
+          ]
+        },
+        "body": {
+          "kind": "data",
+          "sections": [
+            "726577726974652d7061796c6f6164"
+          ]
+        },
+        "footer": null
+      },
+      "legacy": {
+        "decode": "matches-expected",
+        "reencodeIdentical": true
+      }
+    },
+    {
+      "id": "action-rewrite-dead-letter-added",
+      "category": "action-rewrite",
+      "description": "dead-letter rewrite adds reason and description; header, message-annotations, properties and body are unchanged",
+      "kind": "message",
+      "length": 193,
+      "sha256": "eccdb244d0f7dc8a1efe1a618b3e3b0007c049b722e015a45b1439f301f07f6e",
+      "hex": "005370c00c0541500470000493e0405201005372c12002a313782d6f70742d706172746974696f6e2d6b6579a10874656e616e742d31005373c01b06a10472772d314040a1066f726465727340a107636f72722d7277005374c15206a1056f726465725407a110446561644c6574746572526561736f6ea10772657772697465a11a446561644c65747465724572726f724465736372697074696f6ea10f616464656420627920616374696f6e005375a00f726577726974652d7061796c6f6164",
+      "sections": [
+        {
+          "name": "header",
+          "hex": "005370c00c0541500470000493e0405201"
+        },
+        {
+          "name": "message-annotations",
+          "hex": "005372c12002a313782d6f70742d706172746974696f6e2d6b6579a10874656e616e742d31"
+        },
+        {
+          "name": "properties",
+          "hex": "005373c01b06a10472772d314040a1066f726465727340a107636f72722d7277"
+        },
+        {
+          "name": "application-properties",
+          "hex": "005374c15206a1056f726465725407a110446561644c6574746572526561736f6ea10772657772697465a11a446561644c65747465724572726f724465736372697074696f6ea10f616464656420627920616374696f6e"
+        },
+        {
+          "name": "data",
+          "hex": "005375a00f726577726974652d7061796c6f6164"
+        }
+      ],
+      "expected": {
+        "header": {
+          "durable": {
+            "type": "boolean",
+            "value": true
+          },
+          "priority": {
+            "type": "ubyte",
+            "value": "4"
+          },
+          "ttl": {
+            "type": "uint",
+            "value": "300000"
+          },
+          "firstAcquirer": {
+            "type": "boolean",
+            "value": false
+          },
+          "deliveryCount": {
+            "type": "uint",
+            "value": "1"
+          }
+        },
+        "deliveryAnnotations": null,
+        "messageAnnotations": {
+          "type": "map",
+          "entries": [
+            [
+              {
+                "type": "symbol",
+                "value": "x-opt-partition-key"
+              },
+              {
+                "type": "string",
+                "value": "tenant-1"
+              }
+            ]
+          ]
+        },
+        "properties": {
+          "message-id": {
+            "type": "string",
+            "value": "rw-1"
+          },
+          "user-id": null,
+          "to": null,
+          "subject": {
+            "type": "string",
+            "value": "orders"
+          },
+          "reply-to": null,
+          "correlation-id": {
+            "type": "string",
+            "value": "corr-rw"
+          },
+          "content-type": null,
+          "content-encoding": null,
+          "absolute-expiry-time": null,
+          "creation-time": null,
+          "group-id": null,
+          "group-sequence": null,
+          "reply-to-group-id": null
+        },
+        "applicationProperties": {
+          "type": "map",
+          "entries": [
+            [
+              {
+                "type": "string",
+                "value": "order"
+              },
+              {
+                "type": "int",
+                "value": "7"
+              }
+            ],
+            [
+              {
+                "type": "string",
+                "value": "DeadLetterReason"
+              },
+              {
+                "type": "string",
+                "value": "rewrite"
+              }
+            ],
+            [
+              {
+                "type": "string",
+                "value": "DeadLetterErrorDescription"
+              },
+              {
+                "type": "string",
+                "value": "added by action"
+              }
+            ]
+          ]
+        },
+        "body": {
+          "kind": "data",
+          "sections": [
+            "726577726974652d7061796c6f6164"
+          ]
+        },
+        "footer": null
+      },
+      "rewriteOf": "action-rewrite-dead-letter-original",
+      "unchangedSections": [
+        "header",
+        "message-annotations",
+        "properties",
+        "body"
+      ],
+      "legacy": {
+        "decode": "matches-expected",
+        "reencodeIdentical": true
+      }
+    },
+    {
+      "id": "action-rewrite-scheduled-original",
+      "category": "action-rewrite",
+      "description": "message with scheduled enqueue annotation before redrive",
+      "kind": "message",
+      "length": 116,
+      "sha256": "e4f4d7d602bc869a87489b7743c7dd7279bd50a501c3362e57c2a3b1303ecccf",
+      "hex": "005370c00b0541500470000493e04043005372c12802a31c782d6f70742d7363686564756c65642d656e71756575652d74696d65830000018cc821af60005373c00d04a10773636865642d31404040005374c10a02a1056f726465725408005375a0117363686564756c65642d7061796c6f6164",
+      "sections": [
+        {
+          "name": "header",
+          "hex": "005370c00b0541500470000493e04043"
+        },
+        {
+          "name": "message-annotations",
+          "hex": "005372c12802a31c782d6f70742d7363686564756c65642d656e71756575652d74696d65830000018cc821af60"
+        },
+        {
+          "name": "properties",
+          "hex": "005373c00d04a10773636865642d31404040"
+        },
+        {
+          "name": "application-properties",
+          "hex": "005374c10a02a1056f726465725408"
+        },
+        {
+          "name": "data",
+          "hex": "005375a0117363686564756c65642d7061796c6f6164"
+        }
+      ],
+      "expected": {
+        "header": {
+          "durable": {
+            "type": "boolean",
+            "value": true
+          },
+          "priority": {
+            "type": "ubyte",
+            "value": "4"
+          },
+          "ttl": {
+            "type": "uint",
+            "value": "300000"
+          },
+          "firstAcquirer": {
+            "type": "boolean",
+            "value": false
+          },
+          "deliveryCount": {
+            "type": "uint",
+            "value": "0"
+          }
+        },
+        "deliveryAnnotations": null,
+        "messageAnnotations": {
+          "type": "map",
+          "entries": [
+            [
+              {
+                "type": "symbol",
+                "value": "x-opt-scheduled-enqueue-time"
+              },
+              {
+                "type": "timestamp",
+                "value": "1704164700000"
+              }
+            ]
+          ]
+        },
+        "properties": {
+          "message-id": {
+            "type": "string",
+            "value": "sched-1"
+          },
+          "user-id": null,
+          "to": null,
+          "subject": null,
+          "reply-to": null,
+          "correlation-id": null,
+          "content-type": null,
+          "content-encoding": null,
+          "absolute-expiry-time": null,
+          "creation-time": null,
+          "group-id": null,
+          "group-sequence": null,
+          "reply-to-group-id": null
+        },
+        "applicationProperties": {
+          "type": "map",
+          "entries": [
+            [
+              {
+                "type": "string",
+                "value": "order"
+              },
+              {
+                "type": "int",
+                "value": "8"
+              }
+            ]
+          ]
+        },
+        "body": {
+          "kind": "data",
+          "sections": [
+            "7363686564756c65642d7061796c6f6164"
+          ]
+        },
+        "footer": null
+      },
+      "legacy": {
+        "decode": "matches-expected",
+        "reencodeIdentical": false
+      }
+    },
+    {
+      "id": "action-rewrite-scheduled-removed",
+      "category": "action-rewrite",
+      "description": "scheduled enqueue annotation removed by redrive; header, properties, application properties and body are unchanged",
+      "kind": "message",
+      "length": 71,
+      "sha256": "ea81f50ffc7b176ab7c74d86a66a52be7ce00d938cd0acba008d2f62d675c735",
+      "hex": "005370c00b0541500470000493e04043005373c00d04a10773636865642d31404040005374c10a02a1056f726465725408005375a0117363686564756c65642d7061796c6f6164",
+      "sections": [
+        {
+          "name": "header",
+          "hex": "005370c00b0541500470000493e04043"
+        },
+        {
+          "name": "properties",
+          "hex": "005373c00d04a10773636865642d31404040"
+        },
+        {
+          "name": "application-properties",
+          "hex": "005374c10a02a1056f726465725408"
+        },
+        {
+          "name": "data",
+          "hex": "005375a0117363686564756c65642d7061796c6f6164"
+        }
+      ],
+      "expected": {
+        "header": {
+          "durable": {
+            "type": "boolean",
+            "value": true
+          },
+          "priority": {
+            "type": "ubyte",
+            "value": "4"
+          },
+          "ttl": {
+            "type": "uint",
+            "value": "300000"
+          },
+          "firstAcquirer": {
+            "type": "boolean",
+            "value": false
+          },
+          "deliveryCount": {
+            "type": "uint",
+            "value": "0"
+          }
+        },
+        "deliveryAnnotations": null,
+        "messageAnnotations": null,
+        "properties": {
+          "message-id": {
+            "type": "string",
+            "value": "sched-1"
+          },
+          "user-id": null,
+          "to": null,
+          "subject": null,
+          "reply-to": null,
+          "correlation-id": null,
+          "content-type": null,
+          "content-encoding": null,
+          "absolute-expiry-time": null,
+          "creation-time": null,
+          "group-id": null,
+          "group-sequence": null,
+          "reply-to-group-id": null
+        },
+        "applicationProperties": {
+          "type": "map",
+          "entries": [
+            [
+              {
+                "type": "string",
+                "value": "order"
+              },
+              {
+                "type": "int",
+                "value": "8"
+              }
+            ]
+          ]
+        },
+        "body": {
+          "kind": "data",
+          "sections": [
+            "7363686564756c65642d7061796c6f6164"
+          ]
+        },
+        "footer": null
+      },
+      "rewriteOf": "action-rewrite-scheduled-original",
+      "unchangedSections": [
+        "header",
+        "properties",
+        "application-properties",
+        "body"
+      ],
+      "legacy": {
+        "decode": "matches-expected",
+        "reencodeIdentical": false
+      }
+    },
+    {
+      "id": "width-min",
+      "category": "property-width",
+      "description": "minimum values of every integer width in application properties",
+      "kind": "message",
+      "length": 158,
+      "sha256": "f482f098402b718db08d1803ed1f16186cfbc1b914fc79f1574fff1e8a7a06f4",
+      "hex": "005373c00c04a106776964746873404040005374c17d12a10973627974652d6d696e5180a10975627974652d6d696e5000a10973686f72742d6d696e618000a10a7573686f72742d6d696e600000a107696e742d6d696e7180000000a10875696e742d6d696e43a1086c6f6e672d6d696e818000000000000000a109756c6f6e672d6d696e44a10a626f6f6c2d66616c736542005375a006776964746873",
+      "sections": [
+        {
+          "name": "properties",
+          "hex": "005373c00c04a106776964746873404040"
+        },
+        {
+          "name": "application-properties",
+          "hex": "005374c17d12a10973627974652d6d696e5180a10975627974652d6d696e5000a10973686f72742d6d696e618000a10a7573686f72742d6d696e600000a107696e742d6d696e7180000000a10875696e742d6d696e43a1086c6f6e672d6d696e818000000000000000a109756c6f6e672d6d696e44a10a626f6f6c2d66616c736542"
+        },
+        {
+          "name": "data",
+          "hex": "005375a006776964746873"
+        }
+      ],
+      "expected": {
+        "header": {
+          "durable": {
+            "type": "boolean",
+            "value": false
+          },
+          "priority": {
+            "type": "ubyte",
+            "value": "4"
+          },
+          "ttl": null,
+          "firstAcquirer": {
+            "type": "boolean",
+            "value": false
+          },
+          "deliveryCount": {
+            "type": "uint",
+            "value": "0"
+          }
+        },
+        "deliveryAnnotations": null,
+        "messageAnnotations": null,
+        "properties": {
+          "message-id": {
+            "type": "string",
+            "value": "widths"
+          },
+          "user-id": null,
+          "to": null,
+          "subject": null,
+          "reply-to": null,
+          "correlation-id": null,
+          "content-type": null,
+          "content-encoding": null,
+          "absolute-expiry-time": null,
+          "creation-time": null,
+          "group-id": null,
+          "group-sequence": null,
+          "reply-to-group-id": null
+        },
+        "applicationProperties": {
+          "type": "map",
+          "entries": [
+            [
+              {
+                "type": "string",
+                "value": "sbyte-min"
+              },
+              {
+                "type": "byte",
+                "value": "-128"
+              }
+            ],
+            [
+              {
+                "type": "string",
+                "value": "ubyte-min"
+              },
+              {
+                "type": "ubyte",
+                "value": "0"
+              }
+            ],
+            [
+              {
+                "type": "string",
+                "value": "short-min"
+              },
+              {
+                "type": "short",
+                "value": "-32768"
+              }
+            ],
+            [
+              {
+                "type": "string",
+                "value": "ushort-min"
+              },
+              {
+                "type": "ushort",
+                "value": "0"
+              }
+            ],
+            [
+              {
+                "type": "string",
+                "value": "int-min"
+              },
+              {
+                "type": "int",
+                "value": "-2147483648"
+              }
+            ],
+            [
+              {
+                "type": "string",
+                "value": "uint-min"
+              },
+              {
+                "type": "uint",
+                "value": "0"
+              }
+            ],
+            [
+              {
+                "type": "string",
+                "value": "long-min"
+              },
+              {
+                "type": "long",
+                "value": "-9223372036854775808"
+              }
+            ],
+            [
+              {
+                "type": "string",
+                "value": "ulong-min"
+              },
+              {
+                "type": "ulong",
+                "value": "0"
+              }
+            ],
+            [
+              {
+                "type": "string",
+                "value": "bool-false"
+              },
+              {
+                "type": "boolean",
+                "value": false
+              }
+            ]
+          ]
+        },
+        "body": {
+          "kind": "data",
+          "sections": [
+            "776964746873"
+          ]
+        },
+        "footer": null
+      },
+      "legacy": {
+        "decode": "matches-expected",
+        "reencodeIdentical": false
+      }
+    },
+    {
+      "id": "width-max",
+      "category": "property-width",
+      "description": "maximum values of every integer width in application properties",
+      "kind": "message",
+      "length": 169,
+      "sha256": "aa325edd87e9e661d6ada698d565eade3971df8d576c3d0c8fdd6cf4d4ecba97",
+      "hex": "005373c00c04a106776964746873404040005374c18812a10973627974652d6d6178517fa10975627974652d6d617850ffa10973686f72742d6d6178617fffa10a7573686f72742d6d617860ffffa107696e742d6d6178717fffffffa10875696e742d6d617870ffffffffa1086c6f6e672d6d6178817fffffffffffffffa109756c6f6e672d6d617880ffffffffffffffffa109626f6f6c2d7472756541005375a006776964746873",
+      "sections": [
+        {
+          "name": "properties",
+          "hex": "005373c00c04a106776964746873404040"
+        },
+        {
+          "name": "application-properties",
+          "hex": "005374c18812a10973627974652d6d6178517fa10975627974652d6d617850ffa10973686f72742d6d6178617fffa10a7573686f72742d6d617860ffffa107696e742d6d6178717fffffffa10875696e742d6d617870ffffffffa1086c6f6e672d6d6178817fffffffffffffffa109756c6f6e672d6d617880ffffffffffffffffa109626f6f6c2d7472756541"
+        },
+        {
+          "name": "data",
+          "hex": "005375a006776964746873"
+        }
+      ],
+      "expected": {
+        "header": {
+          "durable": {
+            "type": "boolean",
+            "value": false
+          },
+          "priority": {
+            "type": "ubyte",
+            "value": "4"
+          },
+          "ttl": null,
+          "firstAcquirer": {
+            "type": "boolean",
+            "value": false
+          },
+          "deliveryCount": {
+            "type": "uint",
+            "value": "0"
+          }
+        },
+        "deliveryAnnotations": null,
+        "messageAnnotations": null,
+        "properties": {
+          "message-id": {
+            "type": "string",
+            "value": "widths"
+          },
+          "user-id": null,
+          "to": null,
+          "subject": null,
+          "reply-to": null,
+          "correlation-id": null,
+          "content-type": null,
+          "content-encoding": null,
+          "absolute-expiry-time": null,
+          "creation-time": null,
+          "group-id": null,
+          "group-sequence": null,
+          "reply-to-group-id": null
+        },
+        "applicationProperties": {
+          "type": "map",
+          "entries": [
+            [
+              {
+                "type": "string",
+                "value": "sbyte-max"
+              },
+              {
+                "type": "byte",
+                "value": "127"
+              }
+            ],
+            [
+              {
+                "type": "string",
+                "value": "ubyte-max"
+              },
+              {
+                "type": "ubyte",
+                "value": "255"
+              }
+            ],
+            [
+              {
+                "type": "string",
+                "value": "short-max"
+              },
+              {
+                "type": "short",
+                "value": "32767"
+              }
+            ],
+            [
+              {
+                "type": "string",
+                "value": "ushort-max"
+              },
+              {
+                "type": "ushort",
+                "value": "65535"
+              }
+            ],
+            [
+              {
+                "type": "string",
+                "value": "int-max"
+              },
+              {
+                "type": "int",
+                "value": "2147483647"
+              }
+            ],
+            [
+              {
+                "type": "string",
+                "value": "uint-max"
+              },
+              {
+                "type": "uint",
+                "value": "4294967295"
+              }
+            ],
+            [
+              {
+                "type": "string",
+                "value": "long-max"
+              },
+              {
+                "type": "long",
+                "value": "9223372036854775807"
+              }
+            ],
+            [
+              {
+                "type": "string",
+                "value": "ulong-max"
+              },
+              {
+                "type": "ulong",
+                "value": "18446744073709551615"
+              }
+            ],
+            [
+              {
+                "type": "string",
+                "value": "bool-true"
+              },
+              {
+                "type": "boolean",
+                "value": true
+              }
+            ]
+          ]
+        },
+        "body": {
+          "kind": "data",
+          "sections": [
+            "776964746873"
+          ]
+        },
+        "footer": null
+      },
+      "legacy": {
+        "decode": "matches-expected",
+        "reencodeIdentical": false
+      }
+    },
+    {
+      "id": "width-small",
+      "category": "property-width",
+      "description": "small values that use the compact encodings",
+      "kind": "message",
+      "length": 106,
+      "sha256": "7ef791a3e72040f47921bd22e3b928ee7c2e89759bd29c04c860a83dd29164e2",
+      "hex": "005373c00c04a106776964746873404040005374c1490aa10d696e742d6d696e75732d6f6e6554ffa10e6c6f6e672d6d696e75732d6f6e6555ffa10875696e742d6f6e655201a109756c6f6e672d6f6e655301a108696e742d7a65726f5400005375a006776964746873",
+      "sections": [
+        {
+          "name": "properties",
+          "hex": "005373c00c04a106776964746873404040"
+        },
+        {
+          "name": "application-properties",
+          "hex": "005374c1490aa10d696e742d6d696e75732d6f6e6554ffa10e6c6f6e672d6d696e75732d6f6e6555ffa10875696e742d6f6e655201a109756c6f6e672d6f6e655301a108696e742d7a65726f5400"
+        },
+        {
+          "name": "data",
+          "hex": "005375a006776964746873"
+        }
+      ],
+      "expected": {
+        "header": {
+          "durable": {
+            "type": "boolean",
+            "value": false
+          },
+          "priority": {
+            "type": "ubyte",
+            "value": "4"
+          },
+          "ttl": null,
+          "firstAcquirer": {
+            "type": "boolean",
+            "value": false
+          },
+          "deliveryCount": {
+            "type": "uint",
+            "value": "0"
+          }
+        },
+        "deliveryAnnotations": null,
+        "messageAnnotations": null,
+        "properties": {
+          "message-id": {
+            "type": "string",
+            "value": "widths"
+          },
+          "user-id": null,
+          "to": null,
+          "subject": null,
+          "reply-to": null,
+          "correlation-id": null,
+          "content-type": null,
+          "content-encoding": null,
+          "absolute-expiry-time": null,
+          "creation-time": null,
+          "group-id": null,
+          "group-sequence": null,
+          "reply-to-group-id": null
+        },
+        "applicationProperties": {
+          "type": "map",
+          "entries": [
+            [
+              {
+                "type": "string",
+                "value": "int-minus-one"
+              },
+              {
+                "type": "int",
+                "value": "-1"
+              }
+            ],
+            [
+              {
+                "type": "string",
+                "value": "long-minus-one"
+              },
+              {
+                "type": "long",
+                "value": "-1"
+              }
+            ],
+            [
+              {
+                "type": "string",
+                "value": "uint-one"
+              },
+              {
+                "type": "uint",
+                "value": "1"
+              }
+            ],
+            [
+              {
+                "type": "string",
+                "value": "ulong-one"
+              },
+              {
+                "type": "ulong",
+                "value": "1"
+              }
+            ],
+            [
+              {
+                "type": "string",
+                "value": "int-zero"
+              },
+              {
+                "type": "int",
+                "value": "0"
+              }
+            ]
+          ]
+        },
+        "body": {
+          "kind": "data",
+          "sections": [
+            "776964746873"
+          ]
+        },
+        "footer": null
+      },
+      "legacy": {
+        "decode": "matches-expected",
+        "reencodeIdentical": false
+      }
+    },
+    {
+      "id": "width-misc",
+      "category": "property-width",
+      "description": "BMP char, finite float and double, strings, symbol, timestamps, binary and uuid",
+      "kind": "message",
+      "length": 323,
+      "sha256": "19d219eefb741a812b1278bb6d4564b6db8ff5ca6153faed99b277033beaaf18",
+      "hex": "005373c00c04a106776964746873404040005374d10000011f00000018a10c636861722d652d616375746573000000e9a109666c6f61742d312e35723fc00000a10f646f75626c652d6e65672d7a65726f828000000000000000a10b737472696e672d75746638a10b68c3a96c6c6f20f09f9982a10c737472696e672d656d707479a100a10673796d626f6ca31d636f6d2e6d6963726f736f66743a6461746574696d652d6f6666736574a11274696d657374616d702d706f736974697665830000018cc820db2ea11274696d657374616d702d6e6567617469766583ffffffffffffffffa10e74696d657374616d702d7a65726f830000000000000000a10c62696e6172792d656d707479a000a10c62696e6172792d7468726565a0030102ffa10475756964986ba7b8109dad11d180b400c04fd430c8005375a006776964746873",
+      "sections": [
+        {
+          "name": "properties",
+          "hex": "005373c00c04a106776964746873404040"
+        },
+        {
+          "name": "application-properties",
+          "hex": "005374d10000011f00000018a10c636861722d652d616375746573000000e9a109666c6f61742d312e35723fc00000a10f646f75626c652d6e65672d7a65726f828000000000000000a10b737472696e672d75746638a10b68c3a96c6c6f20f09f9982a10c737472696e672d656d707479a100a10673796d626f6ca31d636f6d2e6d6963726f736f66743a6461746574696d652d6f6666736574a11274696d657374616d702d706f736974697665830000018cc820db2ea11274696d657374616d702d6e6567617469766583ffffffffffffffffa10e74696d657374616d702d7a65726f830000000000000000a10c62696e6172792d656d707479a000a10c62696e6172792d7468726565a0030102ffa10475756964986ba7b8109dad11d180b400c04fd430c8"
+        },
+        {
+          "name": "data",
+          "hex": "005375a006776964746873"
+        }
+      ],
+      "expected": {
+        "header": {
+          "durable": {
+            "type": "boolean",
+            "value": false
+          },
+          "priority": {
+            "type": "ubyte",
+            "value": "4"
+          },
+          "ttl": null,
+          "firstAcquirer": {
+            "type": "boolean",
+            "value": false
+          },
+          "deliveryCount": {
+            "type": "uint",
+            "value": "0"
+          }
+        },
+        "deliveryAnnotations": null,
+        "messageAnnotations": null,
+        "properties": {
+          "message-id": {
+            "type": "string",
+            "value": "widths"
+          },
+          "user-id": null,
+          "to": null,
+          "subject": null,
+          "reply-to": null,
+          "correlation-id": null,
+          "content-type": null,
+          "content-encoding": null,
+          "absolute-expiry-time": null,
+          "creation-time": null,
+          "group-id": null,
+          "group-sequence": null,
+          "reply-to-group-id": null
+        },
+        "applicationProperties": {
+          "type": "map",
+          "entries": [
+            [
+              {
+                "type": "string",
+                "value": "char-e-acute"
+              },
+              {
+                "type": "char",
+                "value": "233"
+              }
+            ],
+            [
+              {
+                "type": "string",
+                "value": "float-1.5"
+              },
+              {
+                "type": "float",
+                "bits": "0x3fc00000"
+              }
+            ],
+            [
+              {
+                "type": "string",
+                "value": "double-neg-zero"
+              },
+              {
+                "type": "double",
+                "bits": "0x8000000000000000"
+              }
+            ],
+            [
+              {
+                "type": "string",
+                "value": "string-utf8"
+              },
+              {
+                "type": "string",
+                "value": "héllo \uD83D\uDE42"
+              }
+            ],
+            [
+              {
+                "type": "string",
+                "value": "string-empty"
+              },
+              {
+                "type": "string",
+                "value": ""
+              }
+            ],
+            [
+              {
+                "type": "string",
+                "value": "symbol"
+              },
+              {
+                "type": "symbol",
+                "value": "com.microsoft:datetime-offset"
+              }
+            ],
+            [
+              {
+                "type": "string",
+                "value": "timestamp-positive"
+              },
+              {
+                "type": "timestamp",
+                "value": "1704164645678"
+              }
+            ],
+            [
+              {
+                "type": "string",
+                "value": "timestamp-negative"
+              },
+              {
+                "type": "timestamp",
+                "value": "-1"
+              }
+            ],
+            [
+              {
+                "type": "string",
+                "value": "timestamp-zero"
+              },
+              {
+                "type": "timestamp",
+                "value": "0"
+              }
+            ],
+            [
+              {
+                "type": "string",
+                "value": "binary-empty"
+              },
+              {
+                "type": "binary",
+                "hex": ""
+              }
+            ],
+            [
+              {
+                "type": "string",
+                "value": "binary-three"
+              },
+              {
+                "type": "binary",
+                "hex": "0102ff"
+              }
+            ],
+            [
+              {
+                "type": "string",
+                "value": "uuid"
+              },
+              {
+                "type": "uuid",
+                "value": "6ba7b810-9dad-11d1-80b4-00c04fd430c8"
+              }
+            ]
+          ]
+        },
+        "body": {
+          "kind": "data",
+          "sections": [
+            "776964746873"
+          ]
+        },
+        "footer": null
+      },
+      "legacy": {
+        "decode": "matches-expected",
+        "reencodeIdentical": false
+      }
+    },
+    {
+      "id": "width-nonfinite",
+      "category": "property-width",
+      "description": "NaN and infinity bit patterns for float and double",
+      "kind": "message",
+      "length": 108,
+      "sha256": "37a0c2995305ec75687643809978ece4c7a800582ca1b37de0e4209d7ee91adf",
+      "hex": "005373c00c04a106776964746873404040005374c14b08a109666c6f61742d6e616e727fc00001a109666c6f61742d696e66727f800000a10a646f75626c652d6e616e827ff8000000000001a10a646f75626c652d696e6682fff0000000000000005375a006776964746873",
+      "sections": [
+        {
+          "name": "properties",
+          "hex": "005373c00c04a106776964746873404040"
+        },
+        {
+          "name": "application-properties",
+          "hex": "005374c14b08a109666c6f61742d6e616e727fc00001a109666c6f61742d696e66727f800000a10a646f75626c652d6e616e827ff8000000000001a10a646f75626c652d696e6682fff0000000000000"
+        },
+        {
+          "name": "data",
+          "hex": "005375a006776964746873"
+        }
+      ],
+      "expected": {
+        "header": {
+          "durable": {
+            "type": "boolean",
+            "value": false
+          },
+          "priority": {
+            "type": "ubyte",
+            "value": "4"
+          },
+          "ttl": null,
+          "firstAcquirer": {
+            "type": "boolean",
+            "value": false
+          },
+          "deliveryCount": {
+            "type": "uint",
+            "value": "0"
+          }
+        },
+        "deliveryAnnotations": null,
+        "messageAnnotations": null,
+        "properties": {
+          "message-id": {
+            "type": "string",
+            "value": "widths"
+          },
+          "user-id": null,
+          "to": null,
+          "subject": null,
+          "reply-to": null,
+          "correlation-id": null,
+          "content-type": null,
+          "content-encoding": null,
+          "absolute-expiry-time": null,
+          "creation-time": null,
+          "group-id": null,
+          "group-sequence": null,
+          "reply-to-group-id": null
+        },
+        "applicationProperties": {
+          "type": "map",
+          "entries": [
+            [
+              {
+                "type": "string",
+                "value": "float-nan"
+              },
+              {
+                "type": "float",
+                "bits": "0x7fc00001"
+              }
+            ],
+            [
+              {
+                "type": "string",
+                "value": "float-inf"
+              },
+              {
+                "type": "float",
+                "bits": "0x7f800000"
+              }
+            ],
+            [
+              {
+                "type": "string",
+                "value": "double-nan"
+              },
+              {
+                "type": "double",
+                "bits": "0x7ff8000000000001"
+              }
+            ],
+            [
+              {
+                "type": "string",
+                "value": "double-inf"
+              },
+              {
+                "type": "double",
+                "bits": "0xfff0000000000000"
+              }
+            ]
+          ]
+        },
+        "body": {
+          "kind": "data",
+          "sections": [
+            "776964746873"
+          ]
+        },
+        "footer": null
+      },
+      "legacy": {
+        "decode": "matches-expected",
+        "reencodeIdentical": false
+      }
+    },
+    {
+      "id": "width-decimal",
+      "category": "property-width",
+      "description": "decimal32, decimal64 and decimal128 raw bytes",
+      "kind": "message",
+      "length": 99,
+      "sha256": "b4474ab8fd4962858d5dc04bc232b61832ce3536676de4afdaf57f8b34517089",
+      "hex": "005373c00c04a106776964746873404040005374c14206a109646563696d616c3332740000007ba109646563696d616c36348400000000000001c8a10a646563696d616c313238940102030405060708090a0b0c0d0e0f10005375a006776964746873",
+      "sections": [
+        {
+          "name": "properties",
+          "hex": "005373c00c04a106776964746873404040"
+        },
+        {
+          "name": "application-properties",
+          "hex": "005374c14206a109646563696d616c3332740000007ba109646563696d616c36348400000000000001c8a10a646563696d616c313238940102030405060708090a0b0c0d0e0f10"
+        },
+        {
+          "name": "data",
+          "hex": "005375a006776964746873"
+        }
+      ],
+      "expected": {
+        "header": {
+          "durable": {
+            "type": "boolean",
+            "value": false
+          },
+          "priority": {
+            "type": "ubyte",
+            "value": "4"
+          },
+          "ttl": null,
+          "firstAcquirer": {
+            "type": "boolean",
+            "value": false
+          },
+          "deliveryCount": {
+            "type": "uint",
+            "value": "0"
+          }
+        },
+        "deliveryAnnotations": null,
+        "messageAnnotations": null,
+        "properties": {
+          "message-id": {
+            "type": "string",
+            "value": "widths"
+          },
+          "user-id": null,
+          "to": null,
+          "subject": null,
+          "reply-to": null,
+          "correlation-id": null,
+          "content-type": null,
+          "content-encoding": null,
+          "absolute-expiry-time": null,
+          "creation-time": null,
+          "group-id": null,
+          "group-sequence": null,
+          "reply-to-group-id": null
+        },
+        "applicationProperties": {
+          "type": "map",
+          "entries": [
+            [
+              {
+                "type": "string",
+                "value": "decimal32"
+              },
+              {
+                "type": "decimal32",
+                "hex": "0000007b"
+              }
+            ],
+            [
+              {
+                "type": "string",
+                "value": "decimal64"
+              },
+              {
+                "type": "decimal64",
+                "hex": "00000000000001c8"
+              }
+            ],
+            [
+              {
+                "type": "string",
+                "value": "decimal128"
+              },
+              {
+                "type": "decimal128",
+                "hex": "0102030405060708090a0b0c0d0e0f10"
+              }
+            ]
+          ]
+        },
+        "body": {
+          "kind": "data",
+          "sections": [
+            "776964746873"
+          ]
+        },
+        "footer": null
+      },
+      "legacy": {
+        "decode": "matches-expected",
+        "reencodeIdentical": false
+      }
+    },
+    {
+      "id": "width-null-and-nested",
+      "category": "property-width",
+      "description": "null value, list and map values inside application properties",
+      "kind": "message",
+      "length": 75,
+      "sha256": "e1801ec2c372cf603ce65c27371566a466066be5904bbda4a8ed9717674ac0d2",
+      "hex": "005373c00c04a106776964746873404040005374c12a06a1086e756c6c61626c6540a1046c697374c009035401a10374776f41a1036d6170c10602a1016b5303005375a006776964746873",
+      "sections": [
+        {
+          "name": "properties",
+          "hex": "005373c00c04a106776964746873404040"
+        },
+        {
+          "name": "application-properties",
+          "hex": "005374c12a06a1086e756c6c61626c6540a1046c697374c009035401a10374776f41a1036d6170c10602a1016b5303"
+        },
+        {
+          "name": "data",
+          "hex": "005375a006776964746873"
+        }
+      ],
+      "expected": {
+        "header": {
+          "durable": {
+            "type": "boolean",
+            "value": false
+          },
+          "priority": {
+            "type": "ubyte",
+            "value": "4"
+          },
+          "ttl": null,
+          "firstAcquirer": {
+            "type": "boolean",
+            "value": false
+          },
+          "deliveryCount": {
+            "type": "uint",
+            "value": "0"
+          }
+        },
+        "deliveryAnnotations": null,
+        "messageAnnotations": null,
+        "properties": {
+          "message-id": {
+            "type": "string",
+            "value": "widths"
+          },
+          "user-id": null,
+          "to": null,
+          "subject": null,
+          "reply-to": null,
+          "correlation-id": null,
+          "content-type": null,
+          "content-encoding": null,
+          "absolute-expiry-time": null,
+          "creation-time": null,
+          "group-id": null,
+          "group-sequence": null,
+          "reply-to-group-id": null
+        },
+        "applicationProperties": {
+          "type": "map",
+          "entries": [
+            [
+              {
+                "type": "string",
+                "value": "nullable"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            [
+              {
+                "type": "string",
+                "value": "list"
+              },
+              {
+                "type": "list",
+                "items": [
+                  {
+                    "type": "int",
+                    "value": "1"
+                  },
+                  {
+                    "type": "string",
+                    "value": "two"
+                  },
+                  {
+                    "type": "boolean",
+                    "value": true
+                  }
+                ]
+              }
+            ],
+            [
+              {
+                "type": "string",
+                "value": "map"
+              },
+              {
+                "type": "map",
+                "entries": [
+                  [
+                    {
+                      "type": "string",
+                      "value": "k"
+                    },
+                    {
+                      "type": "ulong",
+                      "value": "3"
+                    }
+                  ]
+                ]
+              }
+            ]
+          ]
+        },
+        "body": {
+          "kind": "data",
+          "sections": [
+            "776964746873"
+          ]
+        },
+        "footer": null
+      },
+      "legacy": {
+        "decode": "matches-expected",
+        "reencodeIdentical": false
+      }
+    },
+    {
+      "id": "body-data-single",
+      "category": "body",
+      "description": "single data section",
+      "kind": "message",
+      "length": 27,
+      "sha256": "e5b4457567c8087f3c41bbe44927a4550cbc0a110928e654168af85cd73d8e90",
+      "hex": "005373c00a04a10262314040a10173005375a0077061796c6f6164",
+      "sections": [
+        {
+          "name": "properties",
+          "hex": "005373c00a04a10262314040a10173"
+        },
+        {
+          "name": "data",
+          "hex": "005375a0077061796c6f6164"
+        }
+      ],
+      "expected": {
+        "header": {
+          "durable": {
+            "type": "boolean",
+            "value": false
+          },
+          "priority": {
+            "type": "ubyte",
+            "value": "4"
+          },
+          "ttl": null,
+          "firstAcquirer": {
+            "type": "boolean",
+            "value": false
+          },
+          "deliveryCount": {
+            "type": "uint",
+            "value": "0"
+          }
+        },
+        "deliveryAnnotations": null,
+        "messageAnnotations": null,
+        "properties": {
+          "message-id": {
+            "type": "string",
+            "value": "b1"
+          },
+          "user-id": null,
+          "to": null,
+          "subject": {
+            "type": "string",
+            "value": "s"
+          },
+          "reply-to": null,
+          "correlation-id": null,
+          "content-type": null,
+          "content-encoding": null,
+          "absolute-expiry-time": null,
+          "creation-time": null,
+          "group-id": null,
+          "group-sequence": null,
+          "reply-to-group-id": null
+        },
+        "applicationProperties": null,
+        "body": {
+          "kind": "data",
+          "sections": [
+            "7061796c6f6164"
+          ]
+        },
+        "footer": null
+      },
+      "legacy": {
+        "decode": "matches-expected",
+        "reencodeIdentical": true
+      }
+    },
+    {
+      "id": "body-data-multiple",
+      "category": "body",
+      "description": "two data sections in one message",
+      "kind": "message",
+      "length": 34,
+      "sha256": "21915f53a71a1759edf35a5fbe558a9a2e22c58101345695f9f965aa144a42e8",
+      "hex": "005373c00804a1026232404040005375a0056669727374005375a0067365636f6e64",
+      "sections": [
+        {
+          "name": "properties",
+          "hex": "005373c00804a1026232404040"
+        },
+        {
+          "name": "data",
+          "hex": "005375a0056669727374"
+        },
+        {
+          "name": "data",
+          "hex": "005375a0067365636f6e64"
+        }
+      ],
+      "expected": {
+        "header": {
+          "durable": {
+            "type": "boolean",
+            "value": false
+          },
+          "priority": {
+            "type": "ubyte",
+            "value": "4"
+          },
+          "ttl": null,
+          "firstAcquirer": {
+            "type": "boolean",
+            "value": false
+          },
+          "deliveryCount": {
+            "type": "uint",
+            "value": "0"
+          }
+        },
+        "deliveryAnnotations": null,
+        "messageAnnotations": null,
+        "properties": {
+          "message-id": {
+            "type": "string",
+            "value": "b2"
+          },
+          "user-id": null,
+          "to": null,
+          "subject": null,
+          "reply-to": null,
+          "correlation-id": null,
+          "content-type": null,
+          "content-encoding": null,
+          "absolute-expiry-time": null,
+          "creation-time": null,
+          "group-id": null,
+          "group-sequence": null,
+          "reply-to-group-id": null
+        },
+        "applicationProperties": null,
+        "body": {
+          "kind": "data",
+          "sections": [
+            "6669727374",
+            "7365636f6e64"
+          ]
+        },
+        "footer": null
+      },
+      "legacy": {
+        "decode": "matches-expected",
+        "reencodeIdentical": false
+      }
+    },
+    {
+      "id": "body-data-empty",
+      "category": "body",
+      "description": "zero-length data section",
+      "kind": "message",
+      "length": 18,
+      "sha256": "b9f62b7f41e186ab16c5685659d1a3570cf93535092a9cb31d1a47a70e5ee6d1",
+      "hex": "005373c00804a1026233404040005375a000",
+      "sections": [
+        {
+          "name": "properties",
+          "hex": "005373c00804a1026233404040"
+        },
+        {
+          "name": "data",
+          "hex": "005375a000"
+        }
+      ],
+      "expected": {
+        "header": {
+          "durable": {
+            "type": "boolean",
+            "value": false
+          },
+          "priority": {
+            "type": "ubyte",
+            "value": "4"
+          },
+          "ttl": null,
+          "firstAcquirer": {
+            "type": "boolean",
+            "value": false
+          },
+          "deliveryCount": {
+            "type": "uint",
+            "value": "0"
+          }
+        },
+        "deliveryAnnotations": null,
+        "messageAnnotations": null,
+        "properties": {
+          "message-id": {
+            "type": "string",
+            "value": "b3"
+          },
+          "user-id": null,
+          "to": null,
+          "subject": null,
+          "reply-to": null,
+          "correlation-id": null,
+          "content-type": null,
+          "content-encoding": null,
+          "absolute-expiry-time": null,
+          "creation-time": null,
+          "group-id": null,
+          "group-sequence": null,
+          "reply-to-group-id": null
+        },
+        "applicationProperties": null,
+        "body": {
+          "kind": "data",
+          "sections": [
+            ""
+          ]
+        },
+        "footer": null
+      },
+      "legacy": {
+        "decode": "matches-expected",
+        "reencodeIdentical": false
+      }
+    },
+    {
+      "id": "body-amqp-value-string",
+      "category": "body",
+      "description": "amqp-value holding a string",
+      "kind": "message",
+      "length": 27,
+      "sha256": "9cd35ba1992afd2a84bd6d0d550e078cd1875e303961af6332d75744b3be4571",
+      "hex": "005373c00804a1026234404040005377a1097465787420626f6479",
+      "sections": [
+        {
+          "name": "properties",
+          "hex": "005373c00804a1026234404040"
+        },
+        {
+          "name": "amqp-value",
+          "hex": "005377a1097465787420626f6479"
+        }
+      ],
+      "expected": {
+        "header": {
+          "durable": {
+            "type": "boolean",
+            "value": false
+          },
+          "priority": {
+            "type": "ubyte",
+            "value": "4"
+          },
+          "ttl": null,
+          "firstAcquirer": {
+            "type": "boolean",
+            "value": false
+          },
+          "deliveryCount": {
+            "type": "uint",
+            "value": "0"
+          }
+        },
+        "deliveryAnnotations": null,
+        "messageAnnotations": null,
+        "properties": {
+          "message-id": {
+            "type": "string",
+            "value": "b4"
+          },
+          "user-id": null,
+          "to": null,
+          "subject": null,
+          "reply-to": null,
+          "correlation-id": null,
+          "content-type": null,
+          "content-encoding": null,
+          "absolute-expiry-time": null,
+          "creation-time": null,
+          "group-id": null,
+          "group-sequence": null,
+          "reply-to-group-id": null
+        },
+        "applicationProperties": null,
+        "body": {
+          "kind": "amqp-value",
+          "value": {
+            "type": "string",
+            "value": "text body"
+          }
+        },
+        "footer": null
+      },
+      "legacy": {
+        "decode": "matches-expected",
+        "reencodeIdentical": false
+      }
+    },
+    {
+      "id": "body-amqp-value-binary",
+      "category": "body",
+      "description": "amqp-value holding binary",
+      "kind": "message",
+      "length": 20,
+      "sha256": "b8851c59a18cc28b65dae94b2030787045e65f3fd04214b1fc223049018efc92",
+      "hex": "005373c00804a1026235404040005377a0020102",
+      "sections": [
+        {
+          "name": "properties",
+          "hex": "005373c00804a1026235404040"
+        },
+        {
+          "name": "amqp-value",
+          "hex": "005377a0020102"
+        }
+      ],
+      "expected": {
+        "header": {
+          "durable": {
+            "type": "boolean",
+            "value": false
+          },
+          "priority": {
+            "type": "ubyte",
+            "value": "4"
+          },
+          "ttl": null,
+          "firstAcquirer": {
+            "type": "boolean",
+            "value": false
+          },
+          "deliveryCount": {
+            "type": "uint",
+            "value": "0"
+          }
+        },
+        "deliveryAnnotations": null,
+        "messageAnnotations": null,
+        "properties": {
+          "message-id": {
+            "type": "string",
+            "value": "b5"
+          },
+          "user-id": null,
+          "to": null,
+          "subject": null,
+          "reply-to": null,
+          "correlation-id": null,
+          "content-type": null,
+          "content-encoding": null,
+          "absolute-expiry-time": null,
+          "creation-time": null,
+          "group-id": null,
+          "group-sequence": null,
+          "reply-to-group-id": null
+        },
+        "applicationProperties": null,
+        "body": {
+          "kind": "amqp-value",
+          "value": {
+            "type": "binary",
+            "hex": "0102"
+          }
+        },
+        "footer": null
+      },
+      "legacy": {
+        "decode": "matches-expected",
+        "reencodeIdentical": false
+      }
+    },
+    {
+      "id": "body-amqp-value-null",
+      "category": "body",
+      "description": "amqp-value holding null",
+      "kind": "message",
+      "length": 17,
+      "sha256": "acef3604faf57919ef62e6ab187df0e9df04902faae72100c336cbe370b24153",
+      "hex": "005373c00804a102623640404000537740",
+      "sections": [
+        {
+          "name": "properties",
+          "hex": "005373c00804a1026236404040"
+        },
+        {
+          "name": "amqp-value",
+          "hex": "00537740"
+        }
+      ],
+      "expected": {
+        "header": {
+          "durable": {
+            "type": "boolean",
+            "value": false
+          },
+          "priority": {
+            "type": "ubyte",
+            "value": "4"
+          },
+          "ttl": null,
+          "firstAcquirer": {
+            "type": "boolean",
+            "value": false
+          },
+          "deliveryCount": {
+            "type": "uint",
+            "value": "0"
+          }
+        },
+        "deliveryAnnotations": null,
+        "messageAnnotations": null,
+        "properties": {
+          "message-id": {
+            "type": "string",
+            "value": "b6"
+          },
+          "user-id": null,
+          "to": null,
+          "subject": null,
+          "reply-to": null,
+          "correlation-id": null,
+          "content-type": null,
+          "content-encoding": null,
+          "absolute-expiry-time": null,
+          "creation-time": null,
+          "group-id": null,
+          "group-sequence": null,
+          "reply-to-group-id": null
+        },
+        "applicationProperties": null,
+        "body": {
+          "kind": "amqp-value",
+          "value": {
+            "type": "null"
+          }
+        },
+        "footer": null
+      },
+      "legacy": {
+        "decode": "matches-expected",
+        "reencodeIdentical": false
+      }
+    },
+    {
+      "id": "body-amqp-sequence",
+      "category": "body",
+      "description": "amqp-sequence of int, string and boolean",
+      "kind": "message",
+      "length": 25,
+      "sha256": "85f2052d51dc67320b6a3072da6d7202719806f11bffaa80ba0090af403ddba9",
+      "hex": "005373c00804a1026237404040005376c007035401a1017841",
+      "sections": [
+        {
+          "name": "properties",
+          "hex": "005373c00804a1026237404040"
+        },
+        {
+          "name": "amqp-sequence",
+          "hex": "005376c007035401a1017841"
+        }
+      ],
+      "expected": {
+        "header": {
+          "durable": {
+            "type": "boolean",
+            "value": false
+          },
+          "priority": {
+            "type": "ubyte",
+            "value": "4"
+          },
+          "ttl": null,
+          "firstAcquirer": {
+            "type": "boolean",
+            "value": false
+          },
+          "deliveryCount": {
+            "type": "uint",
+            "value": "0"
+          }
+        },
+        "deliveryAnnotations": null,
+        "messageAnnotations": null,
+        "properties": {
+          "message-id": {
+            "type": "string",
+            "value": "b7"
+          },
+          "user-id": null,
+          "to": null,
+          "subject": null,
+          "reply-to": null,
+          "correlation-id": null,
+          "content-type": null,
+          "content-encoding": null,
+          "absolute-expiry-time": null,
+          "creation-time": null,
+          "group-id": null,
+          "group-sequence": null,
+          "reply-to-group-id": null
+        },
+        "applicationProperties": null,
+        "body": {
+          "kind": "amqp-sequence",
+          "items": [
+            {
+              "type": "int",
+              "value": "1"
+            },
+            {
+              "type": "string",
+              "value": "x"
+            },
+            {
+              "type": "boolean",
+              "value": true
+            }
+          ]
+        },
+        "footer": null
+      },
+      "legacy": {
+        "decode": "matches-expected",
+        "reencodeIdentical": false
+      }
+    },
+    {
+      "id": "body-absent",
+      "category": "body",
+      "description": "no body section and no properties",
+      "kind": "message",
+      "length": 25,
+      "sha256": "fe696dc4aca602b1792bb6a808c3e879d822e2acd565b3d43dd2b6016a4551d4",
+      "hex": "005374c11002a1046f6e6c79a1076865616465727300537740",
+      "encoderNote": "AMQPNetLite writes an absent body as an empty amqp-value null section",
+      "sections": [
+        {
+          "name": "application-properties",
+          "hex": "005374c11002a1046f6e6c79a10768656164657273"
+        },
+        {
+          "name": "amqp-value",
+          "hex": "00537740"
+        }
+      ],
+      "expected": {
+        "header": {
+          "durable": {
+            "type": "boolean",
+            "value": false
+          },
+          "priority": {
+            "type": "ubyte",
+            "value": "4"
+          },
+          "ttl": null,
+          "firstAcquirer": {
+            "type": "boolean",
+            "value": false
+          },
+          "deliveryCount": {
+            "type": "uint",
+            "value": "0"
+          }
+        },
+        "deliveryAnnotations": null,
+        "messageAnnotations": null,
+        "properties": {
+          "message-id": null,
+          "user-id": null,
+          "to": null,
+          "subject": null,
+          "reply-to": null,
+          "correlation-id": null,
+          "content-type": null,
+          "content-encoding": null,
+          "absolute-expiry-time": null,
+          "creation-time": null,
+          "group-id": null,
+          "group-sequence": null,
+          "reply-to-group-id": null
+        },
+        "applicationProperties": {
+          "type": "map",
+          "entries": [
+            [
+              {
+                "type": "string",
+                "value": "only"
+              },
+              {
+                "type": "string",
+                "value": "headers"
+              }
+            ]
+          ]
+        },
+        "body": {
+          "kind": "amqp-value",
+          "value": {
+            "type": "null"
+          }
+        },
+        "footer": null
+      },
+      "legacy": {
+        "decode": "matches-expected",
+        "reencodeIdentical": true
+      }
+    },
+    {
+      "id": "annotations-header-full",
+      "category": "annotations",
+      "description": "full header with explicit values",
+      "kind": "message",
+      "length": 36,
+      "sha256": "44cdb1524fbfb6f00e40b206b239ec63ac8da6dc6a63a624261418ca4cf2f42b",
+      "hex": "005370c00c05415009700000ea60415203005373c00804a1026831404040005375a00168",
+      "sections": [
+        {
+          "name": "header",
+          "hex": "005370c00c05415009700000ea60415203"
+        },
+        {
+          "name": "properties",
+          "hex": "005373c00804a1026831404040"
+        },
+        {
+          "name": "data",
+          "hex": "005375a00168"
+        }
+      ],
+      "expected": {
+        "header": {
+          "durable": {
+            "type": "boolean",
+            "value": true
+          },
+          "priority": {
+            "type": "ubyte",
+            "value": "9"
+          },
+          "ttl": {
+            "type": "uint",
+            "value": "60000"
+          },
+          "firstAcquirer": {
+            "type": "boolean",
+            "value": true
+          },
+          "deliveryCount": {
+            "type": "uint",
+            "value": "3"
+          }
+        },
+        "deliveryAnnotations": null,
+        "messageAnnotations": null,
+        "properties": {
+          "message-id": {
+            "type": "string",
+            "value": "h1"
+          },
+          "user-id": null,
+          "to": null,
+          "subject": null,
+          "reply-to": null,
+          "correlation-id": null,
+          "content-type": null,
+          "content-encoding": null,
+          "absolute-expiry-time": null,
+          "creation-time": null,
+          "group-id": null,
+          "group-sequence": null,
+          "reply-to-group-id": null
+        },
+        "applicationProperties": null,
+        "body": {
+          "kind": "data",
+          "sections": [
+            "68"
+          ]
+        },
+        "footer": null
+      },
+      "legacy": {
+        "decode": "matches-expected",
+        "reencodeIdentical": false
+      }
+    },
+    {
+      "id": "annotations-delivery-and-footer",
+      "category": "annotations",
+      "description": "delivery-annotations and footer maps",
+      "kind": "message",
+      "length": 80,
+      "sha256": "fab0161c9678697cad35b81d8f7015f657f76724aa1df1edecb154a9bab4b6fd",
+      "hex": "005371c11c02a313782d6f70742d64656c69766572792d68696e74a10468696e74005373c00804a1026431404040005375a00164005378c11702a312782d6f70742d666f6f7465722d636865636b5205",
+      "sections": [
+        {
+          "name": "delivery-annotations",
+          "hex": "005371c11c02a313782d6f70742d64656c69766572792d68696e74a10468696e74"
+        },
+        {
+          "name": "properties",
+          "hex": "005373c00804a1026431404040"
+        },
+        {
+          "name": "data",
+          "hex": "005375a00164"
+        },
+        {
+          "name": "footer",
+          "hex": "005378c11702a312782d6f70742d666f6f7465722d636865636b5205"
+        }
+      ],
+      "expected": {
+        "header": {
+          "durable": {
+            "type": "boolean",
+            "value": false
+          },
+          "priority": {
+            "type": "ubyte",
+            "value": "4"
+          },
+          "ttl": null,
+          "firstAcquirer": {
+            "type": "boolean",
+            "value": false
+          },
+          "deliveryCount": {
+            "type": "uint",
+            "value": "0"
+          }
+        },
+        "deliveryAnnotations": {
+          "type": "map",
+          "entries": [
+            [
+              {
+                "type": "symbol",
+                "value": "x-opt-delivery-hint"
+              },
+              {
+                "type": "string",
+                "value": "hint"
+              }
+            ]
+          ]
+        },
+        "messageAnnotations": null,
+        "properties": {
+          "message-id": {
+            "type": "string",
+            "value": "d1"
+          },
+          "user-id": null,
+          "to": null,
+          "subject": null,
+          "reply-to": null,
+          "correlation-id": null,
+          "content-type": null,
+          "content-encoding": null,
+          "absolute-expiry-time": null,
+          "creation-time": null,
+          "group-id": null,
+          "group-sequence": null,
+          "reply-to-group-id": null
+        },
+        "applicationProperties": null,
+        "body": {
+          "kind": "data",
+          "sections": [
+            "64"
+          ]
+        },
+        "footer": {
+          "type": "map",
+          "entries": [
+            [
+              {
+                "type": "symbol",
+                "value": "x-opt-footer-check"
+              },
+              {
+                "type": "uint",
+                "value": "5"
+              }
+            ]
+          ]
+        }
+      },
+      "legacy": {
+        "decode": "matches-expected",
+        "reencodeIdentical": false
+      }
+    },
+    {
+      "id": "annotations-service-typed",
+      "category": "annotations",
+      "description": "service annotations with ulong, timestamp and string values",
+      "kind": "message",
+      "length": 187,
+      "sha256": "38ced7f8115253932e0912ed3d8dfb7f5f1aa3def0157afb8a0e2345a3919b15",
+      "hex": "005372c1a30aa315782d6f70742d73657175656e63652d6e756d626572800000000100000000a313782d6f70742d656e7175657565642d74696d65830000018cc820db2ea312782d6f70742d6c6f636b65642d756e74696c830000018cc821c58ea31c782d6f70742d7363686564756c65642d656e71756575652d74696d65830000018cc8233600a313782d6f70742d706172746974696f6e2d6b6579a10974656e616e742d3432005373c00804a1026d31404040005375a0016d",
+      "sections": [
+        {
+          "name": "message-annotations",
+          "hex": "005372c1a30aa315782d6f70742d73657175656e63652d6e756d626572800000000100000000a313782d6f70742d656e7175657565642d74696d65830000018cc820db2ea312782d6f70742d6c6f636b65642d756e74696c830000018cc821c58ea31c782d6f70742d7363686564756c65642d656e71756575652d74696d65830000018cc8233600a313782d6f70742d706172746974696f6e2d6b6579a10974656e616e742d3432"
+        },
+        {
+          "name": "properties",
+          "hex": "005373c00804a1026d31404040"
+        },
+        {
+          "name": "data",
+          "hex": "005375a0016d"
+        }
+      ],
+      "expected": {
+        "header": {
+          "durable": {
+            "type": "boolean",
+            "value": false
+          },
+          "priority": {
+            "type": "ubyte",
+            "value": "4"
+          },
+          "ttl": null,
+          "firstAcquirer": {
+            "type": "boolean",
+            "value": false
+          },
+          "deliveryCount": {
+            "type": "uint",
+            "value": "0"
+          }
+        },
+        "deliveryAnnotations": null,
+        "messageAnnotations": {
+          "type": "map",
+          "entries": [
+            [
+              {
+                "type": "symbol",
+                "value": "x-opt-sequence-number"
+              },
+              {
+                "type": "ulong",
+                "value": "4294967296"
+              }
+            ],
+            [
+              {
+                "type": "symbol",
+                "value": "x-opt-enqueued-time"
+              },
+              {
+                "type": "timestamp",
+                "value": "1704164645678"
+              }
+            ],
+            [
+              {
+                "type": "symbol",
+                "value": "x-opt-locked-until"
+              },
+              {
+                "type": "timestamp",
+                "value": "1704164705678"
+              }
+            ],
+            [
+              {
+                "type": "symbol",
+                "value": "x-opt-scheduled-enqueue-time"
+              },
+              {
+                "type": "timestamp",
+                "value": "1704164800000"
+              }
+            ],
+            [
+              {
+                "type": "symbol",
+                "value": "x-opt-partition-key"
+              },
+              {
+                "type": "string",
+                "value": "tenant-42"
+              }
+            ]
+          ]
+        },
+        "properties": {
+          "message-id": {
+            "type": "string",
+            "value": "m1"
+          },
+          "user-id": null,
+          "to": null,
+          "subject": null,
+          "reply-to": null,
+          "correlation-id": null,
+          "content-type": null,
+          "content-encoding": null,
+          "absolute-expiry-time": null,
+          "creation-time": null,
+          "group-id": null,
+          "group-sequence": null,
+          "reply-to-group-id": null
+        },
+        "applicationProperties": null,
+        "body": {
+          "kind": "data",
+          "sections": [
+            "6d"
+          ]
+        },
+        "footer": null
+      },
+      "legacy": {
+        "decode": "matches-expected",
+        "reencodeIdentical": false
+      }
+    },
+    {
+      "id": "described-symbol-descriptor",
+      "category": "described",
+      "description": "application property with an unknown symbol-described value",
+      "kind": "message",
+      "length": 77,
+      "sha256": "120cf1681e9e287c60197ba9529b92c4a3758eccba9ca02efc82cb678304896a",
+      "hex": "005373c00c04a106776964746873404040005374c12c02a10676656e646f7200a317636f6d2e6578616d706c653a76656e646f722d74797065a1077061796c6f6164005375a006776964746873",
+      "sections": [
+        {
+          "name": "properties",
+          "hex": "005373c00c04a106776964746873404040"
+        },
+        {
+          "name": "application-properties",
+          "hex": "005374c12c02a10676656e646f7200a317636f6d2e6578616d706c653a76656e646f722d74797065a1077061796c6f6164"
+        },
+        {
+          "name": "data",
+          "hex": "005375a006776964746873"
+        }
+      ],
+      "expected": {
+        "header": {
+          "durable": {
+            "type": "boolean",
+            "value": false
+          },
+          "priority": {
+            "type": "ubyte",
+            "value": "4"
+          },
+          "ttl": null,
+          "firstAcquirer": {
+            "type": "boolean",
+            "value": false
+          },
+          "deliveryCount": {
+            "type": "uint",
+            "value": "0"
+          }
+        },
+        "deliveryAnnotations": null,
+        "messageAnnotations": null,
+        "properties": {
+          "message-id": {
+            "type": "string",
+            "value": "widths"
+          },
+          "user-id": null,
+          "to": null,
+          "subject": null,
+          "reply-to": null,
+          "correlation-id": null,
+          "content-type": null,
+          "content-encoding": null,
+          "absolute-expiry-time": null,
+          "creation-time": null,
+          "group-id": null,
+          "group-sequence": null,
+          "reply-to-group-id": null
+        },
+        "applicationProperties": {
+          "type": "map",
+          "entries": [
+            [
+              {
+                "type": "string",
+                "value": "vendor"
+              },
+              {
+                "type": "described",
+                "descriptor": {
+                  "type": "symbol",
+                  "value": "com.example:vendor-type"
+                },
+                "value": {
+                  "type": "string",
+                  "value": "payload"
+                }
+              }
+            ]
+          ]
+        },
+        "body": {
+          "kind": "data",
+          "sections": [
+            "776964746873"
+          ]
+        },
+        "footer": null
+      },
+      "legacy": {
+        "decode": "matches-expected",
+        "reencodeIdentical": false
+      }
+    },
+    {
+      "id": "described-ulong-descriptor",
+      "category": "described",
+      "description": "application property with an unknown ulong-described list",
+      "kind": "message",
+      "length": 60,
+      "sha256": "adc929d22ba3371627f985de89b12451cd0b36cc16a2c2179512b387b9362a6f",
+      "hex": "005373c00c04a106776964746873404040005374c11b02a10676656e646f7200800000000000000abcc006025401a10178005375a006776964746873",
+      "sections": [
+        {
+          "name": "properties",
+          "hex": "005373c00c04a106776964746873404040"
+        },
+        {
+          "name": "application-properties",
+          "hex": "005374c11b02a10676656e646f7200800000000000000abcc006025401a10178"
+        },
+        {
+          "name": "data",
+          "hex": "005375a006776964746873"
+        }
+      ],
+      "expected": {
+        "header": {
+          "durable": {
+            "type": "boolean",
+            "value": false
+          },
+          "priority": {
+            "type": "ubyte",
+            "value": "4"
+          },
+          "ttl": null,
+          "firstAcquirer": {
+            "type": "boolean",
+            "value": false
+          },
+          "deliveryCount": {
+            "type": "uint",
+            "value": "0"
+          }
+        },
+        "deliveryAnnotations": null,
+        "messageAnnotations": null,
+        "properties": {
+          "message-id": {
+            "type": "string",
+            "value": "widths"
+          },
+          "user-id": null,
+          "to": null,
+          "subject": null,
+          "reply-to": null,
+          "correlation-id": null,
+          "content-type": null,
+          "content-encoding": null,
+          "absolute-expiry-time": null,
+          "creation-time": null,
+          "group-id": null,
+          "group-sequence": null,
+          "reply-to-group-id": null
+        },
+        "applicationProperties": {
+          "type": "map",
+          "entries": [
+            [
+              {
+                "type": "string",
+                "value": "vendor"
+              },
+              {
+                "type": "described",
+                "descriptor": {
+                  "type": "ulong",
+                  "value": "2748"
+                },
+                "value": {
+                  "type": "list",
+                  "items": [
+                    {
+                      "type": "int",
+                      "value": "1"
+                    },
+                    {
+                      "type": "string",
+                      "value": "x"
+                    }
+                  ]
+                }
+              }
+            ]
+          ]
+        },
+        "body": {
+          "kind": "data",
+          "sections": [
+            "776964746873"
+          ]
+        },
+        "footer": null
+      },
+      "legacy": {
+        "decode": "matches-expected",
+        "reencodeIdentical": false
+      }
+    },
+    {
+      "id": "described-message-annotation",
+      "category": "described",
+      "description": "unknown described value in message annotations",
+      "kind": "message",
+      "length": 62,
+      "sha256": "e31b47092dee9a81287653c517d85223ddb9849cf820330b6e3234a44acc3538",
+      "hex": "005372c12402a30c782d76656e646f722d6b657900a31075726e3a6578616d706c653a6b696e64532a005373c00904a103647631404040005375a0026476",
+      "sections": [
+        {
+          "name": "message-annotations",
+          "hex": "005372c12402a30c782d76656e646f722d6b657900a31075726e3a6578616d706c653a6b696e64532a"
+        },
+        {
+          "name": "properties",
+          "hex": "005373c00904a103647631404040"
+        },
+        {
+          "name": "data",
+          "hex": "005375a0026476"
+        }
+      ],
+      "expected": {
+        "header": {
+          "durable": {
+            "type": "boolean",
+            "value": false
+          },
+          "priority": {
+            "type": "ubyte",
+            "value": "4"
+          },
+          "ttl": null,
+          "firstAcquirer": {
+            "type": "boolean",
+            "value": false
+          },
+          "deliveryCount": {
+            "type": "uint",
+            "value": "0"
+          }
+        },
+        "deliveryAnnotations": null,
+        "messageAnnotations": {
+          "type": "map",
+          "entries": [
+            [
+              {
+                "type": "symbol",
+                "value": "x-vendor-key"
+              },
+              {
+                "type": "described",
+                "descriptor": {
+                  "type": "symbol",
+                  "value": "urn:example:kind"
+                },
+                "value": {
+                  "type": "ulong",
+                  "value": "42"
+                }
+              }
+            ]
+          ]
+        },
+        "properties": {
+          "message-id": {
+            "type": "string",
+            "value": "dv1"
+          },
+          "user-id": null,
+          "to": null,
+          "subject": null,
+          "reply-to": null,
+          "correlation-id": null,
+          "content-type": null,
+          "content-encoding": null,
+          "absolute-expiry-time": null,
+          "creation-time": null,
+          "group-id": null,
+          "group-sequence": null,
+          "reply-to-group-id": null
+        },
+        "applicationProperties": null,
+        "body": {
+          "kind": "data",
+          "sections": [
+            "6476"
+          ]
+        },
+        "footer": null
+      },
+      "legacy": {
+        "decode": "matches-expected",
+        "reencodeIdentical": false
+      }
+    },
+    {
+      "id": "described-amqp-value-body",
+      "category": "described",
+      "description": "amqp-value body holding an unknown described value",
+      "kind": "message",
+      "length": 38,
+      "sha256": "2d0aad915d9584ea0e8969d85345eb194e968d005bac1941dd17771b3a6d82bd",
+      "hex": "005373c00904a10364763240404000537700a31075726e3a6578616d706c653a626f6479542a",
+      "sections": [
+        {
+          "name": "properties",
+          "hex": "005373c00904a103647632404040"
+        },
+        {
+          "name": "amqp-value",
+          "hex": "00537700a31075726e3a6578616d706c653a626f6479542a"
+        }
+      ],
+      "expected": {
+        "header": {
+          "durable": {
+            "type": "boolean",
+            "value": false
+          },
+          "priority": {
+            "type": "ubyte",
+            "value": "4"
+          },
+          "ttl": null,
+          "firstAcquirer": {
+            "type": "boolean",
+            "value": false
+          },
+          "deliveryCount": {
+            "type": "uint",
+            "value": "0"
+          }
+        },
+        "deliveryAnnotations": null,
+        "messageAnnotations": null,
+        "properties": {
+          "message-id": {
+            "type": "string",
+            "value": "dv2"
+          },
+          "user-id": null,
+          "to": null,
+          "subject": null,
+          "reply-to": null,
+          "correlation-id": null,
+          "content-type": null,
+          "content-encoding": null,
+          "absolute-expiry-time": null,
+          "creation-time": null,
+          "group-id": null,
+          "group-sequence": null,
+          "reply-to-group-id": null
+        },
+        "applicationProperties": null,
+        "body": {
+          "kind": "amqp-value",
+          "value": {
+            "type": "described",
+            "descriptor": {
+              "type": "symbol",
+              "value": "urn:example:body"
+            },
+            "value": {
+              "type": "int",
+              "value": "42"
+            }
+          }
+        },
+        "footer": null
+      },
+      "legacy": {
+        "decode": "matches-expected",
+        "reencodeIdentical": false
+      }
+    },
+    {
+      "id": "batch-three-messages",
+      "category": "batch",
+      "description": "three messages in one batch transfer with mixed IDs and properties",
+      "kind": "batch",
+      "length": 225,
+      "sha256": "efca5db0a4e4661b85db629e975938cf52e8502c94ccf6ca0d146f93f588b5f4",
+      "hex": "005375a03f005373c00c0453014040a105616c706861005374c11a04a10873657175656e63655401a1046b696e64a105616c706861005375a00a666972737420626f6479005375a058005373c02006a10374776f4040a10462657461409800000000000000000000000000000002005374c11904a10873657175656e63655402a1046b696e64a10462657461005375a0106120646966666572656e7420626f6479005375a03b005373c00f06530340404040a106636f72722d33005374c11404a10873657175656e63655403a104666c616741005377a1096c61737420626f6479",
+      "expected": {
+        "messages": [
+          {
+            "header": {
+              "durable": {
+                "type": "boolean",
+                "value": false
+              },
+              "priority": {
+                "type": "ubyte",
+                "value": "4"
+              },
+              "ttl": null,
+              "firstAcquirer": {
+                "type": "boolean",
+                "value": false
+              },
+              "deliveryCount": {
+                "type": "uint",
+                "value": "0"
+              }
+            },
+            "deliveryAnnotations": null,
+            "messageAnnotations": null,
+            "properties": {
+              "message-id": {
+                "type": "ulong",
+                "value": "1"
+              },
+              "user-id": null,
+              "to": null,
+              "subject": {
+                "type": "string",
+                "value": "alpha"
+              },
+              "reply-to": null,
+              "correlation-id": null,
+              "content-type": null,
+              "content-encoding": null,
+              "absolute-expiry-time": null,
+              "creation-time": null,
+              "group-id": null,
+              "group-sequence": null,
+              "reply-to-group-id": null
+            },
+            "applicationProperties": {
+              "type": "map",
+              "entries": [
+                [
+                  {
+                    "type": "string",
+                    "value": "sequence"
+                  },
+                  {
+                    "type": "int",
+                    "value": "1"
+                  }
+                ],
+                [
+                  {
+                    "type": "string",
+                    "value": "kind"
+                  },
+                  {
+                    "type": "string",
+                    "value": "alpha"
+                  }
+                ]
+              ]
+            },
+            "body": {
+              "kind": "data",
+              "sections": [
+                "666972737420626f6479"
+              ]
+            },
+            "footer": null
+          },
+          {
+            "header": {
+              "durable": {
+                "type": "boolean",
+                "value": false
+              },
+              "priority": {
+                "type": "ubyte",
+                "value": "4"
+              },
+              "ttl": null,
+              "firstAcquirer": {
+                "type": "boolean",
+                "value": false
+              },
+              "deliveryCount": {
+                "type": "uint",
+                "value": "0"
+              }
+            },
+            "deliveryAnnotations": null,
+            "messageAnnotations": null,
+            "properties": {
+              "message-id": {
+                "type": "string",
+                "value": "two"
+              },
+              "user-id": null,
+              "to": null,
+              "subject": {
+                "type": "string",
+                "value": "beta"
+              },
+              "reply-to": null,
+              "correlation-id": {
+                "type": "uuid",
+                "value": "00000000-0000-0000-0000-000000000002"
+              },
+              "content-type": null,
+              "content-encoding": null,
+              "absolute-expiry-time": null,
+              "creation-time": null,
+              "group-id": null,
+              "group-sequence": null,
+              "reply-to-group-id": null
+            },
+            "applicationProperties": {
+              "type": "map",
+              "entries": [
+                [
+                  {
+                    "type": "string",
+                    "value": "sequence"
+                  },
+                  {
+                    "type": "int",
+                    "value": "2"
+                  }
+                ],
+                [
+                  {
+                    "type": "string",
+                    "value": "kind"
+                  },
+                  {
+                    "type": "string",
+                    "value": "beta"
+                  }
+                ]
+              ]
+            },
+            "body": {
+              "kind": "data",
+              "sections": [
+                "6120646966666572656e7420626f6479"
+              ]
+            },
+            "footer": null
+          },
+          {
+            "header": {
+              "durable": {
+                "type": "boolean",
+                "value": false
+              },
+              "priority": {
+                "type": "ubyte",
+                "value": "4"
+              },
+              "ttl": null,
+              "firstAcquirer": {
+                "type": "boolean",
+                "value": false
+              },
+              "deliveryCount": {
+                "type": "uint",
+                "value": "0"
+              }
+            },
+            "deliveryAnnotations": null,
+            "messageAnnotations": null,
+            "properties": {
+              "message-id": {
+                "type": "ulong",
+                "value": "3"
+              },
+              "user-id": null,
+              "to": null,
+              "subject": null,
+              "reply-to": null,
+              "correlation-id": {
+                "type": "string",
+                "value": "corr-3"
+              },
+              "content-type": null,
+              "content-encoding": null,
+              "absolute-expiry-time": null,
+              "creation-time": null,
+              "group-id": null,
+              "group-sequence": null,
+              "reply-to-group-id": null
+            },
+            "applicationProperties": {
+              "type": "map",
+              "entries": [
+                [
+                  {
+                    "type": "string",
+                    "value": "sequence"
+                  },
+                  {
+                    "type": "int",
+                    "value": "3"
+                  }
+                ],
+                [
+                  {
+                    "type": "string",
+                    "value": "flag"
+                  },
+                  {
+                    "type": "boolean",
+                    "value": true
+                  }
+                ]
+              ]
+            },
+            "body": {
+              "kind": "amqp-value",
+              "value": {
+                "type": "string",
+                "value": "last body"
+              }
+            },
+            "footer": null
+          }
+        ]
+      },
+      "legacy": {
+        "decode": "matches-expected",
+        "reencodeIdentical": null
+      }
+    },
+    {
+      "id": "batch-single-data",
+      "category": "batch",
+      "description": "batch with one byte[] body (BatchDecoder single-binary branch)",
+      "kind": "batch",
+      "length": 68,
+      "sha256": "e608553eff5728fd4d8ffdef29f2addcf736d8cb3d9323f9d8bd35090ccf5f56",
+      "hex": "005375a03f005373c00c0453014040a105616c706861005374c11a04a10873657175656e63655401a1046b696e64a105616c706861005375a00a666972737420626f6479",
+      "expected": {
+        "messages": [
+          {
+            "header": {
+              "durable": {
+                "type": "boolean",
+                "value": false
+              },
+              "priority": {
+                "type": "ubyte",
+                "value": "4"
+              },
+              "ttl": null,
+              "firstAcquirer": {
+                "type": "boolean",
+                "value": false
+              },
+              "deliveryCount": {
+                "type": "uint",
+                "value": "0"
+              }
+            },
+            "deliveryAnnotations": null,
+            "messageAnnotations": null,
+            "properties": {
+              "message-id": {
+                "type": "ulong",
+                "value": "1"
+              },
+              "user-id": null,
+              "to": null,
+              "subject": {
+                "type": "string",
+                "value": "alpha"
+              },
+              "reply-to": null,
+              "correlation-id": null,
+              "content-type": null,
+              "content-encoding": null,
+              "absolute-expiry-time": null,
+              "creation-time": null,
+              "group-id": null,
+              "group-sequence": null,
+              "reply-to-group-id": null
+            },
+            "applicationProperties": {
+              "type": "map",
+              "entries": [
+                [
+                  {
+                    "type": "string",
+                    "value": "sequence"
+                  },
+                  {
+                    "type": "int",
+                    "value": "1"
+                  }
+                ],
+                [
+                  {
+                    "type": "string",
+                    "value": "kind"
+                  },
+                  {
+                    "type": "string",
+                    "value": "alpha"
+                  }
+                ]
+              ]
+            },
+            "body": {
+              "kind": "data",
+              "sections": [
+                "666972737420626f6479"
+              ]
+            },
+            "footer": null
+          }
+        ]
+      },
+      "legacy": {
+        "decode": "matches-expected",
+        "reencodeIdentical": null
+      }
+    },
+    {
+      "id": "batch-error-empty-section",
+      "category": "batch",
+      "description": "batch containing an empty data section",
+      "kind": "batch",
+      "length": 5,
+      "sha256": "5d3b07b3fb3835246efdf68a8dcab3fe331886ed2bd2fe49a395f25138bcb45d",
+      "hex": "005375a000",
+      "expected": {
+        "outcome": "error"
+      },
+      "legacy": {
+        "decode": "error",
+        "reencodeIdentical": null
+      }
+    },
+    {
+      "id": "batch-error-malformed-inner",
+      "category": "batch",
+      "description": "batch containing a truncated inner message",
+      "kind": "batch",
+      "length": 8,
+      "sha256": "3ac91cfa6db75d58d3b272392abb36437fa550fd2c49bf5d814221b80776b5a1",
+      "hex": "005375a003005370",
+      "expected": {
+        "outcome": "error"
+      },
+      "legacy": {
+        "decode": "error",
+        "reencodeIdentical": null
+      }
+    },
+    {
+      "id": "batch-error-trailing-byte",
+      "category": "batch",
+      "description": "batch inner message followed by an extra byte",
+      "kind": "batch",
+      "length": 69,
+      "sha256": "22048621e31bb3aba79b8b88babd33d92fd385685cecb1b3628dcc8643a85313",
+      "hex": "005375a040005373c00c0453014040a105616c706861005374c11a04a10873657175656e63655401a1046b696e64a105616c706861005375a00a666972737420626f647900",
+      "expected": {
+        "outcome": "error"
+      },
+      "legacy": {
+        "decode": "error",
+        "reencodeIdentical": null
+      }
+    },
+    {
+      "id": "malformed-truncated-body",
+      "category": "malformed",
+      "description": "message cut inside the data section",
+      "kind": "error",
+      "length": 62,
+      "sha256": "b4083b9eb7d0d1fa85c91cb8181fd4c211859c33aa06c3d7c70f40e32cff6a91",
+      "hex": "005373c01804a1057472756e634040a10c7375626a6563742d74657874005374c11002a1016ba10a76616c75652d74657874005375a00b7472756e636174",
+      "expected": {
+        "outcome": "error"
+      },
+      "legacy": {
+        "decode": "error",
+        "reencodeIdentical": null
+      }
+    },
+    {
+      "id": "malformed-truncated-property",
+      "category": "malformed",
+      "description": "message cut inside a property string",
+      "kind": "error",
+      "length": 40,
+      "sha256": "ad6f1bae718f29207e6e4bb18c7ad9c5e1a965087d1c344555199fbe40a23480",
+      "hex": "005373c01804a1057472756e634040a10c7375626a6563742d74657874005374c11002a1016ba10a",
+      "expected": {
+        "outcome": "error"
+      },
+      "legacy": {
+        "decode": "error",
+        "reencodeIdentical": null
+      }
+    },
+    {
+      "id": "malformed-unknown-section",
+      "category": "malformed",
+      "description": "section with an unknown described descriptor",
+      "kind": "error",
+      "length": 4,
+      "sha256": "65d39e4e65d329a5a2a50df338440345452332e4348f65645b09886ea65a3192",
+      "hex": "00537f40",
+      "expected": {
+        "outcome": "error"
+      },
+      "legacy": {
+        "decode": "error",
+        "reencodeIdentical": null
+      }
+    },
+    {
+      "id": "size-256k-exact",
+      "category": "size",
+      "description": "encoded message exactly at the 256 KiB limit is accepted; body is 262112 bytes of (i*31+7) & 0xff",
+      "kind": "size-boundary",
+      "length": 262144,
+      "sha256": "fa23a96ee434337633854299b85c19e34b4a196fad9e5afcaafdb6e1f791c21c",
+      "expected": {
+        "outcome": "accepted",
+        "bodyLength": 262112,
+        "limitBytes": 262144
+      },
+      "legacy": {
+        "decode": "matches-expected",
+        "reencodeIdentical": null
+      }
+    },
+    {
+      "id": "size-256k-plus-one",
+      "category": "size",
+      "description": "encoded message one byte over the 256 KiB limit is rejected by size; body is 262113 bytes of (i*31+7) & 0xff",
+      "kind": "size-boundary",
+      "length": 262145,
+      "sha256": "c2e2cad2b474e4cf81ecc6174d640f6a348f3edd2a6a09824cc3e2e0d15aa52c",
+      "expected": {
+        "outcome": "rejected-size",
+        "bodyLength": 262113,
+        "limitBytes": 262144
+      },
+      "legacy": {
+        "decode": "matches-expected",
+        "reencodeIdentical": null
+      }
+    }
+  ]
+}
