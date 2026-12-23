@@ -11,6 +11,11 @@ there is no reflection-based contract serialization and no AMQPNetLite reference
 - `Decode(ReadOnlyMemory<byte> payload, uint messageFormat)` decodes a single
   message (`format = 0`) or a Service Bus batch (`0x80013700`) into
   `ServiceBusLite.Broker.Message` values backed by owned canonical bytes.
+- `DecodeSend(ReadOnlyMemory<byte> payload, uint messageFormat)` is the ingress
+  wrapper: it preserves exact canonical bytes and typed ids for messages that
+  already have a message-id, and assigns a stable GUID `"N"` string id by
+  rewriting only the properties section (including every batch item) when the
+  id is missing. The rewritten message must still fit the 256 KiB limit.
 - `DecodeSingle(...)` and `DecodeBatch(...)` are focused wrappers.
 - `DecodeEnvelope(...)` returns an `AmqpEnvelope` typed view of one message
   (header, properties with typed IDs, annotations, application properties, body

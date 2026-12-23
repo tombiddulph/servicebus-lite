@@ -310,7 +310,9 @@ internal sealed partial class NativeManagementEndpoint
                 throw new ArgumentException("Invalid scheduled message payload.");
             }
 
-            AmqpEnvelope decoded = AmqpMessageCodec.DecodeEnvelope(payload);
+            Broker.Message ensured = AmqpMessageCodec.DecodeSend(payload, AmqpMessageCodec.MessageFormat)[0];
+            byte[] storedPayload = ensured.Payload;
+            AmqpEnvelope decoded = AmqpMessageCodec.DecodeEnvelope(storedPayload);
             if (queue.RequiresSession && string.IsNullOrWhiteSpace(decoded.Properties?.GroupId))
             {
                 throw new ArgumentException("SessionId is required when scheduling to a session-enabled entity.");
@@ -323,13 +325,13 @@ internal sealed partial class NativeManagementEndpoint
                 : null;
             var stored = new Broker.Message
             {
-                PayloadMemory = payload,
+                PayloadMemory = storedPayload,
                 TimeToLive = ttl,
-                MessageId = AmqpMessageCodec.StringIdentifier(decoded.Properties?.MessageId),
-                CorrelationId = AmqpMessageCodec.StringIdentifier(decoded.Properties?.CorrelationId),
-                Subject = decoded.Properties?.Subject,
-                ContentType = decoded.Properties?.ContentType?.Value,
-                SessionId = decoded.Properties?.GroupId,
+                MessageId = ensured.MessageId,
+                CorrelationId = ensured.CorrelationId,
+                Subject = ensured.Subject,
+                ContentType = ensured.ContentType,
+                SessionId = ensured.SessionId,
             };
             pending.Add((queue, stored, scheduledFor));
         }

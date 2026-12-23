@@ -281,18 +281,6 @@ internal static class QueueDeliveryClient
     }
 }
 
-internal sealed class FixedTimeProvider(DateTimeOffset now) : TimeProvider
-{
-    private DateTimeOffset _now = now;
-
-    public override DateTimeOffset GetUtcNow() => _now;
-
-    public void Advance(TimeSpan delta)
-    {
-        _now += delta;
-    }
-}
-
 internal sealed class CountingTimeProvider : TimeProvider
 {
     private int _timers;

@@ -226,6 +226,69 @@ public sealed class ManagementEndpointTests
     }
 
     [Fact]
+    public async Task Schedule_assigns_stable_ids_to_missing_ids_and_preserves_typed_ids()
+    {
+        var clock = new FixedClock(Now);
+        var registry = new NativeEntityRegistry();
+        using var queue = new MessageQueue("orders", new QueueOptions(), clock);
+        registry.Register("orders", queue);
+        using var endpoint = new NativeManagementEndpoint(registry, (_, _, _) => true);
+        using var fixture = new ListenerFixture(endpoint, registry, clock);
+        var connection = await ConnectAsync(fixture.Port);
+        try
+        {
+            var session = await OpenSessionAsync(connection);
+            const string replyTo = "reply-schedule-ids";
+            var responseLink = await OpenResponseLinkAsync(session, "orders/$management", replyTo, credit: 10);
+            var requestLink = await OpenRequestLinkAsync(session, "orders/$management");
+
+            DateTimeOffset due = Now.AddMinutes(5);
+            var typedId = Guid.Parse("11111111-2222-3333-4444-555555555555");
+            byte[] missingWire = EncodeScheduledMessage("missing-id", due, ttl: null, sessionId: null, messageId: null);
+            byte[] typedWire = EncodeScheduledMessage("typed-id", due, ttl: null, sessionId: null, messageId: typedId);
+            using var schedule = CreateRequest(
+                Map(("messages", new List<AmqpMap>
+                {
+                    Map(("message", missingWire)),
+                    Map(("message", typedWire)),
+                })),
+                "com.microsoft:schedule-message",
+                replyTo,
+                messageId: "schedule-ids");
+            Assert.IsType<Accepted>(await SendRequestAsync(requestLink, schedule));
+            (AmqpEnvelope response, _) = await ReceiveResponseAsync(responseLink);
+            AssertStatus(response, 200);
+            Assert.Equal(2, Values(response, "sequence-numbers").Count);
+
+            IReadOnlyList<MessageSnapshot> scheduled =
+                queue.Inspect(MessageState.Scheduled).Messages;
+            Assert.Equal(2, scheduled.Count);
+            MessageSnapshot missing = scheduled.Single(message => message.MessageId != typedId.ToString());
+            MessageSnapshot typed = scheduled.Single(message => message.MessageId == typedId.ToString());
+            Assert.Equal(typedId.ToString(), typed.MessageId);
+            Assert.Equal(typedWire, typed.Payload);
+            AmqpEnvelope typedEnvelope = AmqpMessageCodec.DecodeEnvelope(typed.Payload!);
+            Assert.Equal(typedId, Assert.IsType<Guid>(typedEnvelope.MessageId));
+            Assert.Equal("typed-id", typedEnvelope.Body.Value);
+
+            string generated = Assert.IsType<string>(missing.MessageId);
+            Assert.True(Guid.TryParseExact(generated, "N", out _), $"Unexpected generated id '{generated}'.");
+            Assert.NotEqual(missingWire, missing.Payload);
+            AmqpEnvelope missingEnvelope = AmqpMessageCodec.DecodeEnvelope(missing.Payload!);
+            Assert.Equal(generated, Assert.IsType<string>(missingEnvelope.MessageId));
+            Assert.Equal("missing-id", missingEnvelope.Body.Value);
+            Assert.Equal(due.UtcDateTime, missingEnvelope.MessageAnnotations!["x-opt-scheduled-enqueue-time"]);
+
+            await requestLink.CloseAsync(CallTimeout);
+            await responseLink.CloseAsync(CallTimeout);
+        }
+        finally
+        {
+            await CloseConnectionAsync(connection);
+        }
+    }
+
+    [Fact]
     public async Task Errors_authorization_and_bounds_fail_closed()
     {
         const string secret = "secret-credential-must-not-be-echoed";
@@ -960,7 +1023,15 @@ public sealed class ManagementEndpointTests
         string body,
         DateTimeOffset due,
         uint? ttl = null,
-        string? sessionId = null)
+        string? sessionId = null) =>
+        EncodeScheduledMessage(body, due, ttl, sessionId, "scheduled-message");
+
+    private static byte[] EncodeScheduledMessage(
+        string body,
+        DateTimeOffset due,
+        uint? ttl,
+        string? sessionId,
+        object? messageId)
     {
         var content = new AmqpMessageContent
         {
@@ -969,7 +1040,7 @@ public sealed class ManagementEndpointTests
                 [new(new AmqpSymbol("x-opt-scheduled-enqueue-time"), due.UtcDateTime)]),
             Properties = new AmqpProperties
             {
-                MessageId = "scheduled-message",
+                MessageId = messageId,
                 GroupId = sessionId,
             },
             Body = AmqpBody.FromValue(body),
