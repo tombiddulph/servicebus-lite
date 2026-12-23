@@ -1,35 +1,121 @@
 # Local browser trust boundary
 
-Kestrel serves `/health`, Atom XML, optional Prometheus `/metrics`, and optional Explorer UI and [JSON API](management-api.md) routes. Because Explorer can create/delete entities and receive, settle, or delete messages, run it only where every process able to reach the broker is trusted.
+The system has two separate HTTP listeners with different jobs:
 
-Browser-facing controls protect against untrusted web pages (CSRF forms, cross-origin sockets, framing, DNS rebinding, and malicious message payloads rendered in the inspector). **Host and Origin checks do not authenticate local clients:** any local process or reachable peer can forge headers or connect via the SDK. Use synthetic data only (see [SECURITY.md](../SECURITY.md)).
+- The **headless broker** serves `/health`, Atom XML, optional Prometheus
+  `/metrics`, and SDK administration on its administration port (`5300` by
+  default). It never serves Explorer or its JSON API; `/$explorer` always
+  returns `404`.
+- The **separate managed Explorer host** serves the offline Blazor shell, deep
+  links, static assets, SignalR hub, `/health`, and the [JSON API](management-api.md)
+  on its own loopback port (`5301` by default). It reaches the broker only
+  through the opt-in private per-user local management channel.
+
+Because Explorer can create/delete entities and receive, settle, or delete
+messages, run it only where every process able to reach the listener is trusted.
+Browser-facing controls protect against untrusted web pages (CSRF forms,
+cross-origin sockets, framing, DNS rebinding, and malicious message payloads
+rendered in the inspector). **Host and Origin checks do not authenticate local
+clients:** any local process or reachable peer can forge headers or connect via
+the SDK, and processes running as the same OS user can use the local channel.
+Use synthetic data only (see [SECURITY.md](../SECURITY.md)).
 
 ## Launch policy
 
-| Host mode | Default | Explicit override |
+| Component | Default | Explicit control |
 | --- | --- | --- |
-| Standalone executable or .NET tool on loopback | Explorer on | `SERVICEBUSLITE_UI_ENABLED=false` disables it |
-| Wildcard bind (including `SERVICEBUSLITE_CONTAINER_BIND=true`) | Explorer off | `SERVICEBUSLITE_UI_ENABLED=true` opts in and logs a warning |
-| Admin-only host without a management service | Explorer off | Explorer routes are never registered |
-| Prometheus `/metrics` scrape | Off | `SERVICEBUSLITE_PROMETHEUS_ENABLED=true` enables only `/metrics` (same request checks apply) |
+| Headless broker (Docker image, .NET tool, `src/ServiceBusLite.Native`, Testing, Aspire) | Always headless | Serves AMQP, `/health`, Atom administration, and optional `/metrics`; `/$explorer` is always `404`; `SERVICEBUSLITE_UI_ENABLED=true` fails startup |
+| Broker local management channel | Off | `SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED=true` opts into the private per-user channel for a separately managed Explorer |
+| Separate Explorer host (`src/ServiceBusLite.Explorer.Host`) | Not running unless started | Serves Explorer and its JSON API on `127.0.0.1:5301` (`SERVICEBUSLITE_EXPLORER_PORT` changes the port); fails startup if the broker channel is unavailable; stop the process to remove the UI and API |
+| Prometheus `/metrics` scrape (broker) | Off | `SERVICEBUSLITE_PROMETHEUS_ENABLED=true` enables only `/metrics` (same broker authority/origin checks apply) |
 
-Disabling Explorer removes the shell, deep links, static assets, JSON API, SignalR negotiation, and hub together while leaving `/health`, AMQP, and SDK Atom administration working. Opt-in is never inferred from port mappings, forwarded headers, or dashboard links. When `/metrics` is disabled, a queue named `metrics` keeps its normal Atom route.
+Stopping the Explorer host removes the shell, deep links, static assets, JSON
+API, SignalR negotiation, and hub together while leaving `/health`, AMQP, and SDK
+Atom administration working. Explorer opt-in is never inferred from port
+mappings, forwarded headers, or dashboard links. When `/metrics` is disabled, a
+queue named `metrics` keeps its normal Atom route.
 
 ## Request checks
 
-- **Authority first:** Validate `Host` (HTTP/2 `:authority`) before serving assets, redirecting, or dispatching. Allow only literal `localhost` (case-insensitive), `127.0.0.1`, or `[::1]` (when IPv6 is bound) on the browser-facing port. Reject malformed or duplicate headers, suffixes, trailing dots, alternative IP encodings, and non-loopback DNS names even if they resolve to loopback. Ignore untrusted `Forwarded` and `X-Forwarded-*` headers.
-- **Exact origin matching:** Match scheme, host, and effective port against the validated public endpoint on every write and connection (including reconnects). Reject foreign, `null`, malformed, or duplicate `Origin` headers and keep CORS disabled. Navigation and reads may omit `Origin`, and `GET` requests or deep links never mutate state.
-- **Route isolation:** Reserve `/$explorer` ahead of `QueueAdministrationServer`'s Atom catch-all and scope Blazor routing, fallback, `_framework`, `_content`, `_blazor`, and `/api/v1` beneath it. Reject unknown API/hub paths and unsupported methods without falling back to the shell or XML. Apply the same checks after Kestrel path normalisation and reject ambiguous separators or double encoding.
-- **Atom protection:** Even with Explorer disabled, `/explorer` and `/$Resources/queues` stay on Atom. Validate Atom authorities against DNS rebinding (allowing configured SDK-only aliases), reject writes carrying browser `Origin` or `Sec-Fetch-*` headers, and keep headerless SDK XML requests working without antiforgery tokens.
-- **JSON commands:** Require matching `Origin`, `application/json` (optional UTF-8 charset), and a validated ASP.NET Core antiforgery header paired with its cookie from a same-origin `no-store` bootstrap. Reject missing or mismatched proof before invoking services, and validate targets, ownership, and delete confirmations server-side on every transport.
-- **SignalR and Blazor circuits:** Require matching HTTP(S) `Origin` on negotiation `POST`, WebSocket upgrades (including direct upgrades, reconnects, and HTTP/2 extended `CONNECT`), and any enabled transport fallbacks (require `Sec-Fetch-Site: same-origin` for originless polls or disable that fallback). JSON command headers do not apply to hub traffic.
-- **Framing, caching, and inert content:** Serve the shell with CSP `frame-ancestors 'none'` and `X-Frame-Options: DENY`, send `Cache-Control: no-store` on sensitive pages, API responses, negotiation, and errors, set `X-Content-Type-Options: nosniff`, and render message content as inert text or bounded base64 without echoing bodies or lock tokens into URLs, logs, traces, or browser storage.
+- **Authority first:** Validate `Host` (HTTP/2 `:authority`) before serving
+  assets, redirecting, or dispatching. Both listeners allow only literal
+  `localhost` (case-insensitive), `127.0.0.1`, or `[::1]` when IPv6 is bound
+  (the Explorer host binds loopback only). The broker additionally accepts a
+  configured `SERVICEBUSLITE_ADMIN_ALIAS` for headerless SDK Atom requests from
+  another container network. Reject malformed or duplicate headers, suffixes,
+  trailing dots, alternative IP encodings, and non-loopback DNS names even if
+  they resolve to loopback. Ignore untrusted `Forwarded` and `X-Forwarded-*`
+  headers.
+- **Exact origin matching:** On Explorer, match scheme, host, and effective port
+  against the validated loopback listener on every write and connection
+  (including reconnects). Reject foreign, `null`, malformed, or duplicate
+  `Origin` headers and keep CORS disabled. Navigation and reads may omit
+  `Origin`, and `GET` requests or deep links never mutate state. If
+  `SERVICEBUSLITE_EXPLORER_ORIGIN` is set, accept only that exact
+  `http(s)://localhost:<port>` or `http(s)://127.0.0.1:<port>` origin matching
+  the listener scheme.
+- **Route isolation:** The broker reserves `/$explorer`, returns `404`, and keeps
+  `/explorer` and `/$Resources/queues` on the Atom catch-all. Explorer maps its
+  shell, routing, fallback, `_framework`, `_content`, `_blazor`, and `/api/v1`
+  only beneath its `/$explorer` prefix. Reject unknown API/hub paths and
+  unsupported methods without falling back to the shell or XML. Apply the same
+  checks after Kestrel path normalisation and reject ambiguous separators or
+  double encoding.
+- **Atom protection:** Validate Atom authorities against DNS rebinding (allowing
+  the configured SDK-only alias), reject writes carrying browser `Origin` or
+  `Sec-Fetch-*` headers, and keep headerless SDK XML requests working without
+  antiforgery tokens. Explorer routes are never registered on the broker.
+- **JSON commands (Explorer):** Require matching `Origin`, `application/json`
+  (optional UTF-8 charset), and a validated ASP.NET Core antiforgery header
+  paired with its cookie from a same-origin `no-store` bootstrap. Reject missing
+  or mismatched proof before invoking services, and validate targets, ownership,
+  and delete confirmations server-side on every transport.
+- **SignalR and Blazor circuits (Explorer):** Require matching HTTP(S) `Origin`
+  on negotiation `POST`, WebSocket upgrades (including direct upgrades,
+  reconnects, and HTTP/2 extended `CONNECT`), and any enabled transport fallbacks
+  (require `Sec-Fetch-Site: same-origin` for originless polls or disable that
+  fallback). JSON command headers do not apply to hub traffic.
+- **Framing, caching, and inert content:** Serve the Explorer shell with CSP
+  `frame-ancestors 'none'` and `X-Frame-Options: DENY`, send `Cache-Control:
+  no-store` on sensitive pages, API responses, negotiation, and errors, set
+  `X-Content-Type-Options: nosniff`, and render message content as inert text or
+  bounded base64 without echoing bodies or lock tokens into URLs, logs, traces,
+  or browser storage.
+- **Private local channel:** The broker channel is fixed to the .NET named pipe
+  `ServiceBusLite.Broker.Management.v1` with `PipeOptions.CurrentUserOnly`. A
+  per-process capability is published only in the current user's local
+  descriptor file; protocol version 1 is negotiated with bounded capabilities
+  and time-limited requests. It is not a browser endpoint, does not trust
+  loopback headers, and is not exposed under `/$explorer`. The capability and
+  pipe restrict access to the same OS user and namespace; they are not an
+  authentication boundary between processes running as that user. Only one
+  channel is active per user, and pipes cannot cross container boundaries (see
+  [management-ui.md](management-ui.md) and [aspire.md](aspire.md)).
 
-## Mapped endpoints
+## Mapped endpoints and container limits
 
-- **[Docker](docker.md):** Publish AMQP and admin ports on host loopback only. With `-p 127.0.0.1:15300:5300`, Explorer accepts `Host: 127.0.0.1:15300` with `Origin: http://127.0.0.1:15300` based on the validated external authority (never reconstructing origin from the container's internal port). `0.0.0.0`, container DNS names, and `host.docker.internal` are rejected as browser hosts.
-- **Aspire:** [`.WithManagementUi()`](aspire-dashboard.md) sets `SERVICEBUSLITE_UI_ORIGIN` to `http://localhost:<allocated-port>` and exposes a dashboard link. Only that exact host and port are accepted; the dashboard origin, sibling AppHost ports, and SDK-only container aliases are rejected. Outside Aspire, `SERVICEBUSLITE_UI_ORIGIN` accepts `http://localhost:<port>` or `http://127.0.0.1:<port>` (or `https://` with matching scheme when [HTTPS administration](https.md) is enabled).
+- **[Docker](docker.md):** Publish AMQP and administration ports on host
+  loopback only. With `-p 127.0.0.1:15300:5300`, the broker administration
+  listener accepts the mapped loopback authority `Host: 127.0.0.1:15300` for
+  SDK Atom traffic; `0.0.0.0`, container DNS names without the explicit alias,
+  and `host.docker.internal` are rejected as browser hosts. The image is
+  headless and never serves Explorer or the JSON API. The per-user local
+  management channel does not cross the container boundary; run Explorer only
+  against a host-process broker on the same OS user and namespace.
+- **Aspire:** [`.WithManagementUi()`](aspire-dashboard.md) only sets
+  `SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED=true` on the headless container
+  broker (or `false` when disabled). It adds no Explorer URL or dashboard link
+  and does not start Explorer; `WithExplorerLink()` is a source-compatibility
+  no-op. The named pipe cannot reach a host Explorer across the container
+  boundary. See [Aspire hosting](aspire.md).
+- **Standalone Explorer host:** `SERVICEBUSLITE_EXPLORER_ORIGIN` accepts
+  `http://localhost:<port>` or `http://127.0.0.1:<port>` (or the matching
+  `https://` scheme when [HTTPS is enabled](https.md) for Explorer). The
+  listener does not accept wildcard, container-DNS, or forwarded-host
+  authorities. The legacy `SERVICEBUSLITE_UI_ORIGIN` fallback is read only when
+  the new variable is absent.
 
 ## Verification
 
-See [tests/browser-safety/README.md](../tests/browser-safety/README.md) for the request fixtures and acceptance matrix.
+See [tests/browser-safety/README.md](../tests/browser-safety/README.md) for the
+request fixtures and acceptance matrix.

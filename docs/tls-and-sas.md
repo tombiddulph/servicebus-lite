@@ -5,10 +5,11 @@ When none of the variables below are set, the broker runs its default plaintext
 loopback listener with unvalidated development credentials.
 
 > [!NOTE]
-> These settings apply to AMQP only. Administration and Explorer default to
-> plaintext HTTP and remain unauthenticated; opt-in transit encryption is
-> configured separately via [HTTPS administration](https.md). See
-> [SECURITY.md](../SECURITY.md) for local safety limits.
+> These settings apply to AMQP only. Broker administration (`5300`) and the
+> separate Explorer host (`5301`) default to plaintext HTTP and remain
+> unauthenticated; opt-in transit encryption is configured separately via
+> [HTTPS administration](https.md). See [SECURITY.md](../SECURITY.md) for local
+> safety limits.
 
 ## Environment variables
 
@@ -101,9 +102,10 @@ connection string.
 
 ## Limitations
 
-- **AMQP only:** administration and Explorer default to plaintext HTTP and
-  remain unauthenticated (opt-in [HTTPS administration](https.md) encrypts
-  transit separately without adding authentication).
+- **AMQP only:** broker administration and the separate Explorer host default
+  to plaintext HTTP and remain unauthenticated (opt-in
+  [HTTPS administration](https.md) encrypts each listener separately without
+  adding authentication).
 - **Static local SAS only:** Microsoft Entra ID, JWTs, RBAC, entity-level admin
   UI, mTLS / client certificates, and hot-reload are not supported. Restart the
   broker to apply policy changes.

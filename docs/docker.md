@@ -3,6 +3,12 @@
 To run without Docker, see the [.NET tool guide](dotnet-tool.md). Migrating from
 Microsoft's SQL-backed emulator? See [migration and troubleshooting](migration.md).
 
+The published image is a **headless Native AOT broker** for Linux AMD64 and
+ARM64. It contains the native executable and SQLite library, with no Explorer,
+Blazor, shell, package manager, or `dotnet`. The administration port serves
+`/health`, SDK Atom administration, and optional Prometheus `/metrics` only;
+`/$explorer` and `/$explorer/api/v1` always return `404`.
+
 ## Run the published image
 
 Multi-architecture Linux images (`linux/amd64` and `linux/arm64`) are published
@@ -12,8 +18,8 @@ to both GitHub Container Registry and Docker Hub:
 - Docker Hub: `tombiddulph/servicebus-lite:0.1.0-preview.2`
 
 Listeners bind to loopback by default. Set `SERVICEBUSLITE_CONTAINER_BIND=true`
-inside a container to bind AMQP (`5672`) and HTTP (`5300`) to `0.0.0.0`, and
-publish both ports to host loopback only:
+inside a container to bind AMQP (`5672`) and HTTP administration (`5300`) to
+`0.0.0.0`, and publish both ports to host loopback only:
 
 ```sh
 docker run --rm --name servicebus-lite \
@@ -32,27 +38,32 @@ Check readiness with `curl http://127.0.0.1:5300/health` — it returns
 
 For SDK administration from another container, set `SERVICEBUSLITE_ADMIN_ALIAS`
 to the broker's container DNS name (for example `messaging` permits
-`messaging:5300` on an internal network). This alias cannot be used to open
-Explorer.
+`messaging:5300` on an internal network). Browser-origin requests are rejected,
+and this alias cannot be used to open Explorer. Explorer is a separate managed
+application, described below.
 
-## Explorer (opt-in)
+## Explorer is separate from the container
 
-Explorer is off by default when `SERVICEBUSLITE_CONTAINER_BIND=true`. Add
-`-e SERVICEBUSLITE_UI_ENABLED=true` before the image argument and open
-`http://127.0.0.1:5300/$explorer/` (or your mapped admin port) in a browser with
-WebSockets enabled:
+Explorer is not included in the image and cannot be enabled with
+`SERVICEBUSLITE_UI_ENABLED=true` (the headless broker rejects that setting at
+startup). The offline Blazor Explorer is a separate managed application started
+from the repository root with `dotnet run --project src/ServiceBusLite.Explorer.Host`;
+it watches the broker's private per-user named-pipe management channel. Start the
+broker with `SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED=true` to opt in.
 
-```sh
-docker run --rm --name servicebus-lite \
-  -e SERVICEBUSLITE_CONTAINER_BIND=true \
-  -e SERVICEBUSLITE_UI_ENABLED=true \
-  -p 127.0.0.1:5672:5672 -p 127.0.0.1:5300:5300 \
-  ghcr.io/tombiddulph/servicebus-lite:0.1.0-preview.2
-```
-
-For a fixed host port, `-e SERVICEBUSLITE_UI_ORIGIN=http://127.0.0.1:5300`
-pins the allowed browser origin. See [browser safety](browser-safety.md) and
-the [Explorer guide](management-ui.md).
+The channel uses a per-user named pipe and descriptor in the current OS user's
+local application data (or a user-specific temporary fallback). Both processes
+must run as the **same OS user in the same OS namespace**. A broker container
+has its own filesystem, pipe namespace, and user home, so an Explorer host on
+the host machine, in another container, or in a sidecar cannot connect across
+that boundary; publishing loopback ports does not bridge the private channel.
+Enabling the flag inside a container is useful only with a custom image that
+also runs Explorer as the same user in that container. For local Explorer work,
+run a host-process broker (the [.NET tool](dotnet-tool.md) or
+`dotnet run --project src/ServiceBusLite.Native`) and the
+[Explorer host](management-ui.md) on the same machine. See the
+[Aspire guide](aspire.md#explorer-and-the-private-management-channel) for the
+same limitation in Aspire.
 
 ## Persist messages with SQLite
 
@@ -71,7 +82,9 @@ docker run --rm \
 ```
 
 Stop and re-run with the same volume and configuration to recover messages. Run
-only one emulator per database.
+only one emulator per database: the broker takes an exclusive file lock on the
+configured SQLite metadata path at startup and refuses a second writer. The
+native image has no `flock` or `dotnet`, so no wrapper process is involved.
 
 The container runs as the non-root .NET `app` user (UID 1654). Docker
 initialises an empty named volume from `/data` with that ownership; existing
@@ -90,6 +103,12 @@ docker run --rm --pull=never --name servicebus-lite \
   -p 127.0.0.1:15672:5672 -p 127.0.0.1:15300:5300 \
   servicebus-lite:local
 ```
+
+The Dockerfile compiles the broker with strict Native AOT for the target
+platform (`TARGETARCH` `amd64` or `arm64`) and copies only the native executable,
+`libe_sqlite3.so`, licence, and notices into the chiseled runtime-dependencies
+stage. The resulting image has no shell or .NET runtime. This local tag is the
+default image used by `AddServiceBusLite` in [Aspire](aspire.md).
 
 ## Telemetry
 

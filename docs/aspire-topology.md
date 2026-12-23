@@ -50,9 +50,8 @@ builder.Build().Run();
 - Omit rules for a match-all subscription, or chain `WithSqlRule` /
   `WithCorrelationRule` calls. Correlation filters match supplied system fields
   and scalar application properties.
-- Aspire writes the generated `Config.json` at container startup; the broker
-  validates all declarations (including SQL rules) before `/health` reports
-  healthy.
+- Aspire generates `Config.json` under `/app`; the broker validates all
+  declarations (including SQL rules) before `/health` reports healthy.
 
 ## Existing `Config.json`
 
@@ -75,3 +74,9 @@ SQLite persistence under `/data` in an Aspire-named volume, or
 `.WithDataVolume("orders-data")` for a fixed name. Restart with the same volume
 and configuration to recover messages (stored queue settings override new seed
 values). Use one volume per broker; duplicate volume names are rejected.
+
+The native image has no `flock` or `dotnet`, so Aspire does not override its
+entrypoint or arguments: the broker itself takes an exclusive file lock on the
+configured SQLite metadata path at startup and refuses a second writer. The
+container image is a headless Native AOT broker; see
+[Aspire hosting](aspire.md) for the separate Explorer limitation.
