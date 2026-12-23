@@ -1936,7 +1936,7 @@ def verify_staging(staging: Path, repo: Path, expected_commit: str | None = None
 # Review action updates and other changes before refreshing these UTF-8 hashes.
 PROTECTED_WORKFLOW_SHA256 = {
     "docs.yml": "78d99d4fbceb2002aac411031c471025d3fa5a39879a5e4986d767592bd36966",
-    "nuget.yml": "7226abc329dcff8c391bd9333686aee40cbf614344966551358ddf6648cd4b64",
+    "nuget.yml": "1356e7307a324413712b8c8ff2102a368abffe7ca971c25cec12d4497b2da90a",
     "registries.yml": "fc3c94ca63d920c5010aaa6a7fddca5f36e024ca8505e4ece55be19c36035e28",
 }
 

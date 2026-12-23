@@ -166,7 +166,7 @@ jobs:
       matrix:
         include:
           - rid: osx-arm64
-            runner: macos-15
+            runner: macos-26
           - rid: win-x64
             runner: windows-2025
           - rid: win-arm64
