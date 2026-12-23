@@ -293,6 +293,9 @@ def read_dockerfile(repo: Path) -> tuple[str, str]:
 
 def read_versions(repo: Path) -> tuple[str, ...]:
     versions = [parse_csproj_version(repo / PROJECTS[key]) for key in PACKAGE_KEYS]
+    for project in (NATIVE_PROJECT, EXPLORER_HOST_PROJECT):
+        if [node.text for node in ET.parse(repo / project).iter("Version")] != [versions[0]]:
+            raise CheckError(f"{project} must declare the same Version as the tool")
     return (*versions, read_dockerfile(repo)[0])
 
 
@@ -1543,6 +1546,8 @@ def prepare(staging: Path, repo: Path, expected_commit: str | None = None) -> No
             "--disable-build-servers",
             "-o",
             str(explorer_publish),
+            "-p:UseAppHost=false",
+            "-p:IsTransformWebConfigDisabled=true",
             "-p:DebugType=None",
             "-p:ContinuousIntegrationBuild=true",
         ],
@@ -1913,7 +1918,7 @@ def verify_staging(staging: Path, repo: Path, expected_commit: str | None = None
 # Review action updates and other changes before refreshing these UTF-8 hashes.
 PROTECTED_WORKFLOW_SHA256 = {
     "docs.yml": "78d99d4fbceb2002aac411031c471025d3fa5a39879a5e4986d767592bd36966",
-    "nuget.yml": "6572c6f1dc10af84a40c86860d879846b2593f173c8564a208178ac72cf9dca2",
+    "nuget.yml": "2e56fc81d668cb00460a8477a7e13deec67373506e4a697b500be821ac2ce58c",
     "registries.yml": "fc3c94ca63d920c5010aaa6a7fddca5f36e024ca8505e4ece55be19c36035e28",
 }
 

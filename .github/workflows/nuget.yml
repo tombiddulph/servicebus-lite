@@ -60,10 +60,50 @@ jobs:
     steps:
       - run: echo "Approved staging for $GITHUB_SHA"
 
-  build:
+  native:
     needs: [preflight, authorize]
     if: >-
       !cancelled() && needs.preflight.result == 'success' &&
+      (inputs.mode == 'rehearse' || (inputs.mode == 'publish' && needs.authorize.result == 'success'))
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { rid: linux-x64, runner: ubuntu-24.04 }
+          - { rid: linux-arm64, runner: ubuntu-24.04-arm }
+          - { rid: osx-arm64, runner: macos-15 }
+          - { rid: win-x64, runner: windows-2025 }
+          - { rid: win-arm64, runner: windows-11-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/dotnet
+        with:
+          dotnet-version: 11.0.101
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang zlib1g-dev
+      - run: dotnet run --file tests/native/archive.cs -c Release -- --release ${{ matrix.rid }} bin/candidate
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: candidate-${{ matrix.rid }}
+          path: bin/candidate/servicebus-lite-*
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+  build:
+    needs: [native, authorize]
+    if: >-
+      !cancelled() && needs.native.result == 'success' &&
       (inputs.mode == 'rehearse' || (inputs.mode == 'publish' && needs.authorize.result == 'success'))
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -97,6 +137,10 @@ jobs:
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
           cache-binary: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: candidate-*
+          path: ${{ runner.temp }}/native
       - name: Build both Linux platforms and stage allowlisted assets
         id: bundle
         run: |

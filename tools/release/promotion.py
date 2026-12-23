@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import subprocess
 
+import downloads
 import multiarch
 import private_rehearsal as release
 
@@ -64,7 +65,7 @@ def packages(version):
 
 
 def filenames(version):
-    return (*packages(version), f"servicebus-lite-{version}.multi.oci.tar", "multiarch.json", "LICENSE",
+    return (*downloads.names(version), *packages(version), f"servicebus-lite-{version}.multi.oci.tar", "multiarch.json", "LICENSE",
             "THIRD-PARTY-NOTICES.md", "release-notes.md")
 
 
@@ -106,8 +107,9 @@ def bundle(temp, version, commit):
     if not all(notices[key]["distributionNoticeReady"] is True for key in release.ARTIFACTS):
         raise release.CheckError("Missing distribution notices")
     assets.mkdir()
-    *nugets, image, report, license_file, third_party, notes = filenames(version)
-    for name in nugets:
+    downloads.stage(temp, assets, version)
+    image, report, license_file, third_party, notes = filenames(version)[-5:]
+    for name in packages(version):
         shutil.copyfile(stage / "artifacts" / name, assets / name)
     for source in (multi / image, multi / report, release.ROOT / license_file, release.ROOT / third_party):
         shutil.copyfile(source, assets / source.name)

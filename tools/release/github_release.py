@@ -18,6 +18,7 @@ import sys
 from pathlib import Path
 from urllib.parse import quote
 
+import downloads
 import private_rehearsal as release
 
 HOST = "github.com"
@@ -29,6 +30,7 @@ _UNSET = object()
 
 def artifact_names(version: str) -> tuple[str, ...]:
     return (
+        *downloads.names(version),
         f"ServiceBusLite.{version}.nupkg",
         f"ServiceBusLite.Aspire.Hosting.{version}.nupkg",
         f"ServiceBusLite.Testing.{version}.nupkg",

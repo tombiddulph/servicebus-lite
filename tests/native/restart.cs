@@ -177,7 +177,12 @@ async Task<HttpClient> OpenOwnerAsync(string origin, string api)
 
 Process Start(string executable, int amqp, int admin, int ui, bool management = true)
 {
-    var info = new ProcessStartInfo(executable) { WorkingDirectory = Path.GetDirectoryName(executable)! };
+    var dll = executable.EndsWith(".dll", StringComparison.OrdinalIgnoreCase);
+    var info = new ProcessStartInfo(dll ? "dotnet" : executable) { WorkingDirectory = Path.GetDirectoryName(executable)! };
+    if (dll)
+    {
+        info.ArgumentList.Add(executable);
+    }
     foreach (var key in info.Environment.Keys.Where(k => k.StartsWith("SERVICEBUSLITE_", StringComparison.Ordinal)).ToArray())
     {
         info.Environment.Remove(key);

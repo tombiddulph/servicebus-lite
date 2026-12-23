@@ -42,7 +42,9 @@ class PromotionTests(unittest.TestCase):
             sums.write_text(p.checksums(root, VERSION))
             digest = p.release.sha256_file(sums)
             assets, _ = github_release.inspect_directory(root, VERSION)
-            self.assertEqual(len(assets), 9)
+            self.assertEqual(len(assets), 15)
+            self.assertIn(f"servicebus-lite-{VERSION}-explorer.zip", assets)
+            self.assertIn(f"servicebus-lite-{VERSION}-win-arm64.zip", assets)
             self.assertIn(f"ServiceBusLite.Testing.{VERSION}.nupkg", assets)
             (root / "extra").touch()
             with self.assertRaisesRegex(p.release.CheckError, "Unexpected"):

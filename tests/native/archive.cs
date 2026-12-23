@@ -7,12 +7,14 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Xml.Linq;
 
-var build = args.Length == 0;
+var build = args.Length == 0 || args is ["--release", _, _];
 if (build)
 {
     var host = RuntimeInformation.RuntimeIdentifier;
     var output = Path.GetFullPath(Path.Combine("bin", "native", host, Guid.NewGuid().ToString("N")[..8]));
-    args = [host, Path.Combine(output, "publish"), Path.Combine(output, "package")];
+    args = args is ["--release", var expected, var package]
+        ? [expected, Path.Combine(output, "publish"), package]
+        : [host, Path.Combine(output, "publish"), Path.Combine(output, "package")];
 }
 if (args is not [var rid, var publish, var destination])
 {
@@ -63,7 +65,7 @@ try
         File.Copy(file, Path.Combine(staging.FullName, file));
     }
     File.WriteAllText(Path.Combine(staging.FullName, "README.txt"), $"""
-        Service Bus Lite {version} ({rid}) — unsigned local development build
+        Service Bus Lite {version} ({rid})
         Keep {sqlite} beside {broker}. No shared .NET runtime is needed.
         Run {(windows ? @".\" : "./")}{broker} from a terminal. Stop with Ctrl+C.
         Use synthetic data only. AMQP: 127.0.0.1:5672. HTTP: http://127.0.0.1:5300/health
