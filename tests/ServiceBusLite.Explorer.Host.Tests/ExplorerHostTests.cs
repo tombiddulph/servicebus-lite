@@ -4,6 +4,10 @@ using System.Net.Sockets;
 using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
+using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Components.Web;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using ServiceBusLite.Explorer.Host;
 using ServiceBusLite.Fixtures;
 using ServiceBusLite.Management;
@@ -390,6 +394,119 @@ public sealed class ExplorerHostTests
         Assert.All(services.Sessions, item => Assert.True(item.IsDisposed));
         var error = await Assert.ThrowsAsync<ManagementException>(() => client.GetBrokerAsync(default));
         Assert.Equal(ManagementError.Unavailable, error.Error);
+    }
+
+    [Fact]
+    public async Task Rendering_removal_panels_does_not_create_review_sessions()
+    {
+        var services = new LocalTestServices();
+        await using var provider = new ServiceCollection().AddLogging()
+            .AddSingleton<IManagementReader>(services).BuildServiceProvider();
+        await using var renderer = new HtmlRenderer(provider, provider.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            foreach (var message in services.Examples.Messages)
+            {
+                var panel = await renderer.RenderComponentAsync<RemovalPanel>(ParameterView.FromDictionary(
+                    new Dictionary<string, object?>
+                    {
+                        [nameof(RemovalPanel.Rows)] = new[] { message.Summary },
+                        [nameof(RemovalPanel.Selected)] = message.Summary.Key,
+                        [nameof(RemovalPanel.Scope)] = "current page"
+                    }));
+                Assert.Contains("Review deletion", panel.ToHtmlString(), StringComparison.Ordinal);
+            }
+        });
+        Assert.Empty(services.RemovalSessions);
+    }
+
+    [Fact]
+    public async Task Repeated_review_disposal_releases_connections_and_preserves_other_pending_reviews()
+    {
+        await using var server = await LocalManagementServer.StartAsync(new LocalManagementServerOptions
+        {
+            Enabled = true, Reader = new LocalTestServices(), MaxConnections = 5
+        });
+        await using var client = new ScopedManagementClient(ClientOptions(server));
+        var orders = ManagementExamples.Orders;
+        var selection = new RemovalSelection(orders, Subqueue.Main, [1, 2]);
+        var first = client.CreateRemovalSession();
+        var review = first.Preview(selection, default);
+        for (var i = 0; i < 20; i++)
+        {
+            var session = client.CreateRemovalSession();
+            session.Preview(selection, default);
+            var lifetime = Assert.IsAssignableFrom<IDisposable>(session);
+            lifetime.Dispose();
+            lifetime.Dispose();
+            Assert.Throws<ManagementException>(() => session.Preview(selection, default));
+            Assert.True((await client.GetBrokerAsync(default)).Ready);
+        }
+
+        Assert.Single(first.Remove(new(review.ReviewId, orders, Subqueue.Main, orders.Name), default).Removed);
+        await client.DisposeAsync();
+        Assert.Throws<ManagementException>(() => first.Preview(selection, default));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Disposal_does_not_interrupt_an_in_flight_removal(bool disposeCircuit)
+    {
+        using var release = new ManualResetEventSlim();
+        var removal = new BlockingRemoval(release);
+        await using var server = await LocalManagementServer.StartAsync(new LocalManagementServerOptions
+        {
+            Enabled = true, Reader = new LocalTestServices(), Removal = removal
+        });
+        await using var client = new ScopedManagementClient(ClientOptions(server));
+        var session = client.CreateRemovalSession();
+        var orders = ManagementExamples.Orders;
+        var selection = new RemovalSelection(orders, Subqueue.Main, [1, 2]);
+        var review = session.Preview(selection, default);
+        var pending = Task.Run(() => session.Remove(new(review.ReviewId, orders, Subqueue.Main, orders.Name), default));
+        try
+        {
+            await removal.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            if (disposeCircuit)
+            {
+                await client.DisposeAsync();
+            }
+            else
+            {
+                Assert.IsAssignableFrom<IDisposable>(session).Dispose();
+            }
+            Assert.Throws<ManagementException>(() => session.Preview(selection, default));
+        }
+        finally
+        {
+            release.Set();
+        }
+
+        Assert.Single((await pending).Removed);
+    }
+
+    private sealed class BlockingRemoval(ManualResetEventSlim release) : IMessageRemoval, IRemovalSession
+    {
+        private readonly LocalTestRemovalSession _inner = new();
+        public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public IRemovalSession CreateRemovalSession() => this;
+
+        public RemovalReview Preview(RemovalSelection selection, CancellationToken cancellationToken) =>
+            _inner.Preview(selection, cancellationToken);
+
+        public RemovalOutcome Remove(ConfirmRemoval confirmation, CancellationToken cancellationToken)
+        {
+            Entered.SetResult();
+            release.Wait(cancellationToken);
+            return _inner.Remove(confirmation, cancellationToken);
+        }
+
+        public RedriveReview PreviewRedrive(RemovalSelection selection, CancellationToken cancellationToken) =>
+            throw new NotSupportedException();
+
+        public IReadOnlyList<RedriveResult> Redrive(ConfirmRemoval confirmation, CancellationToken cancellationToken,
+            Action<RedriveResult>? progress = null) => throw new NotSupportedException();
     }
 
     private static LocalManagementClientOptions ClientOptions(LocalManagementServer server) => new()

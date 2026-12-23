@@ -158,7 +158,14 @@
     private void ClearSelection()
     {
         selected.Clear();
+        EndReview();
+    }
+
+    private void EndReview()
+    {
         recovery = null;
+        (session as IDisposable)?.Dispose();
+        session = null;
     }
 
     private void ResetResults()
@@ -226,21 +233,29 @@
 
     private void CancelReview()
     {
-        recovery = null;
+        EndReview();
         focus = true;
     }
 
     private Task ReviewAsync()
     {
-        if (Busy || selected.Count == 0 || subqueue != Subqueue.DeadLetter) return Task.CompletedTask;
-        session ??= ExplorerServices.Require<IMessageRemoval>(Services, Reader).CreateRemovalSession();
+        if (Busy || recovery is not null || selected.Count == 0 || subqueue != Subqueue.DeadLetter) return Task.CompletedTask;
         var selection = new RemovalSelection(Entity, subqueue, SelectedRows().Select(r => r.Key.SequenceNumber).ToArray());
         confirmation = "";
         return RunAsync("Reviewing DLQ messages…", async token =>
         {
-            var review = await Task.Run(() => session.PreviewRedrive(selection, token), token);
-            token.ThrowIfCancellationRequested();
-            recovery = review;
+            var current = ExplorerServices.Require<IMessageRemoval>(Services, Reader).CreateRemovalSession();
+            try
+            {
+                var review = await Task.Run(() => current.PreviewRedrive(selection, token), token);
+                token.ThrowIfCancellationRequested();
+                session = current;
+                recovery = review;
+            }
+            finally
+            {
+                if (recovery is null) (current as IDisposable)?.Dispose();
+            }
             status = "";
             focus = true;
         });
@@ -248,14 +263,17 @@
 
     private Task RecoverAsync()
     {
-        if (Busy || recovery is null || confirmation != Entity.Name) return Task.CompletedTask;
+        if (Busy || recovery is null || session is null || confirmation != Entity.Name) return Task.CompletedTask;
         var command = new ConfirmRemoval(recovery.ReviewId, Entity, subqueue, confirmation);
         var total = recovery.Items.Count;
+        var current = session;
+        session = null;
         recovery = null;
         return RunAsync("Moving DLQ messages…", async token =>
         {
+            using var connection = current as IDisposable;
             var count = 0;
-            var results = await Task.Run(() => session!.Redrive(command, token, item =>
+            var results = await Task.Run(() => current.Redrive(command, token, item =>
             {
                 _ = InvokeAsync(() =>
                 {
@@ -334,7 +352,7 @@
 
     private void Select(long number, object? value)
     {
-        recovery = null;
+        EndReview();
         if (value is true) selected.Add(number);
         else selected.Remove(number);
     }
@@ -351,5 +369,9 @@
     private static string? Optional(string text) => text == "" ? null : text;
     private static DateTimeOffset? Utc(DateTime? date) => date is null ? null : new(date.Value, TimeSpan.Zero);
     private void Cancel() => pending?.Cancel();
-    public void Dispose() => Cancel();
+    public void Dispose()
+    {
+        Cancel();
+        EndReview();
+    }
 }

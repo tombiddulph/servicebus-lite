@@ -1,5 +1,6 @@
 @inject IManagementReader Reader
 @inject IServiceProvider Services
+@implements IDisposable
 
 <details class="message-grid">
     <summary>Delete messages</summary>
@@ -47,15 +48,21 @@
     [Parameter] public EventCallback<string> Changed { get; set; }
 
     private MessageKey Target => Rows[0].Key;
-    private IRemovalSession session = default!;
+    private IRemovalSession? session;
     private RemovalReview? review;
     private string confirmation = "", label = "";
     private string? error;
     private ElementReference singleButton, purgeButton, cancelButton;
     private bool focus, singleSelection;
 
-    protected override void OnInitialized() =>
-        session = ExplorerServices.Require<IMessageRemoval>(Services, Reader).CreateRemovalSession();
+    private void EndReview()
+    {
+        review = null;
+        (session as IDisposable)?.Dispose();
+        session = null;
+    }
+
+    public void Dispose() => EndReview();
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
@@ -68,30 +75,32 @@
 
     private void Cancel()
     {
-        review = null;
+        EndReview();
         focus = true;
     }
 
     private void Preview(bool single)
     {
+        if (review is not null) return;
         error = null;
         confirmation = "";
         label = single ? "Selected message" : $"Purge: {Scope}";
         long[] numbers = single ? [Selected!.SequenceNumber] : Rows.Select(row => row.Key.SequenceNumber).ToArray();
         try
         {
+            session = ExplorerServices.Require<IMessageRemoval>(Services, Reader).CreateRemovalSession();
             review = session.Preview(new(Target.Entity, Target.Subqueue, numbers), default);
             singleSelection = single;
             focus = true;
         }
         catch (ManagementException) { error = "Cannot review these messages. Refresh the list."; }
+        finally { if (review is null) EndReview(); }
     }
 
     private async Task RemoveAsync()
     {
-        if (review is null) return;
+        if (review is null || session is null) return;
         var id = review.ReviewId;
-        review = null;
         RemovalOutcome result;
         try
         {
@@ -104,6 +113,7 @@
                 : "Cannot delete these messages. Refresh and review them again.";
             return;
         }
+        finally { EndReview(); }
         await Changed.InvokeAsync($"Deleted {result.Removed.Count}: {string.Join(", ", result.Removed)}. " +
             $"Skipped {result.Skipped.Count}: {string.Join(", ", result.Skipped)}. Stale {result.Stale.Count}: {string.Join(", ", result.Stale)}.");
     }

@@ -7,7 +7,8 @@ using ServiceBusLite.Management.Local;
 namespace ServiceBusLite.Explorer.Host;
 
 /// <summary>
-/// Owns one local management IPC connection per Blazor circuit or HTTP request. The connection is
+/// Owns a shared local management IPC connection per Blazor circuit or HTTP request, plus a
+/// dedicated connection per active removal review to keep pending reviews isolated. The shared connection is
 /// created lazily, never retried after a transport fault, and disposed with the scope so the
 /// broker releases that owner's leases, receive session and pending locks.
 /// </summary>
@@ -18,7 +19,7 @@ internal sealed class ScopedManagementClient : IManagementReader, IMessageSender
     private readonly LocalManagementClientOptions _options;
     private readonly Lock _gate = new();
     private readonly List<IReceiveSession> _sessions = [];
-    private readonly List<LocalManagementClient> _ownedClients = [];
+    private readonly HashSet<ScopedRemovalSession> _removals = [];
     private LocalManagementClient? _client;
     private bool _disposed;
 
@@ -167,26 +168,32 @@ internal sealed class ScopedManagementClient : IManagementReader, IMessageSender
 
     public IRemovalSession CreateRemovalSession()
     {
-        var client = Connect();
+        LocalManagementClient? client = null;
         try
         {
-            var session = new ScopedRemovalSession(client.CreateRemovalSession());
             lock (_gate)
             {
                 ObjectDisposedException.ThrowIf(_disposed, this);
-                _ownedClients.Add(client);
+            }
+
+            client = Connect();
+            var session = new ScopedRemovalSession(this, client, client.CreateRemovalSession());
+            lock (_gate)
+            {
+                ObjectDisposedException.ThrowIf(_disposed, this);
+                _removals.Add(session);
             }
 
             return session;
         }
         catch (Exception ex) when (LocalChannelErrors.ShouldMap(ex))
         {
-            client.Dispose();
+            client?.Dispose();
             throw LocalChannelErrors.Map(ex);
         }
         catch
         {
-            client.Dispose();
+            client?.Dispose();
             throw;
         }
     }
@@ -250,7 +257,7 @@ internal sealed class ScopedManagementClient : IManagementReader, IMessageSender
     {
         LocalManagementClient? client;
         IReceiveSession[] sessions;
-        LocalManagementClient[] owned;
+        ScopedRemovalSession[] removals;
         lock (_gate)
         {
             if (_disposed)
@@ -263,8 +270,7 @@ internal sealed class ScopedManagementClient : IManagementReader, IMessageSender
             _client = null;
             sessions = [.. _sessions];
             _sessions.Clear();
-            owned = [.. _ownedClients];
-            _ownedClients.Clear();
+            removals = [.. _removals];
         }
 
         foreach (var session in sessions)
@@ -273,9 +279,9 @@ internal sealed class ScopedManagementClient : IManagementReader, IMessageSender
             catch (Exception ex) when (ex is not OutOfMemoryException) { }
         }
 
-        foreach (var extra in owned)
+        foreach (var removal in removals)
         {
-            try { await extra.DisposeAsync().ConfigureAwait(false); }
+            try { removal.Dispose(); }
             catch (Exception ex) when (ex is not OutOfMemoryException) { }
         }
 
@@ -340,43 +346,69 @@ internal sealed class ScopedManagementClient : IManagementReader, IMessageSender
         }
     }
 
-    private sealed class ScopedRemovalSession(IRemovalSession inner) : IRemovalSession
+    private sealed class ScopedRemovalSession(ScopedManagementClient owner, LocalManagementClient client,
+        IRemovalSession inner) : IRemovalSession, IDisposable
     {
-        public RemovalReview Preview(RemovalSelection selection, CancellationToken cancellationToken)
-        {
-            try { return inner.Preview(selection, cancellationToken); }
-            catch (Exception ex) when (LocalChannelErrors.ShouldMap(ex))
-            {
-                throw LocalChannelErrors.Map(ex);
-            }
-        }
+        private int _active;
 
-        public RemovalOutcome Remove(ConfirmRemoval confirmation, CancellationToken cancellationToken)
-        {
-            try { return inner.Remove(confirmation, cancellationToken); }
-            catch (Exception ex) when (LocalChannelErrors.ShouldMap(ex))
-            {
-                throw LocalChannelErrors.Map(ex);
-            }
-        }
+        public RemovalReview Preview(RemovalSelection selection, CancellationToken cancellationToken) =>
+            Run(() => inner.Preview(selection, cancellationToken));
 
-        public RedriveReview PreviewRedrive(RemovalSelection selection, CancellationToken cancellationToken)
-        {
-            try { return inner.PreviewRedrive(selection, cancellationToken); }
-            catch (Exception ex) when (LocalChannelErrors.ShouldMap(ex))
-            {
-                throw LocalChannelErrors.Map(ex);
-            }
-        }
+        public RemovalOutcome Remove(ConfirmRemoval confirmation, CancellationToken cancellationToken) =>
+            Run(() => inner.Remove(confirmation, cancellationToken));
+
+        public RedriveReview PreviewRedrive(RemovalSelection selection, CancellationToken cancellationToken) =>
+            Run(() => inner.PreviewRedrive(selection, cancellationToken));
 
         public IReadOnlyList<RedriveResult> Redrive(ConfirmRemoval confirmation, CancellationToken cancellationToken,
-            Action<RedriveResult>? progress = null)
+            Action<RedriveResult>? progress = null) =>
+            Run(() => inner.Redrive(confirmation, cancellationToken, progress));
+
+        private T Run<T>(Func<T> action)
         {
-            try { return inner.Redrive(confirmation, cancellationToken, progress); }
+            lock (owner._gate)
+            {
+                if (owner._disposed || !owner._removals.Contains(this))
+                {
+                    throw new ManagementException(ManagementError.Unavailable, "The removal session has ended.");
+                }
+
+                _active++;
+            }
+
+            try { return action(); }
             catch (Exception ex) when (LocalChannelErrors.ShouldMap(ex))
             {
                 throw LocalChannelErrors.Map(ex);
             }
+            finally
+            {
+                bool close;
+                lock (owner._gate)
+                {
+                    _active--;
+                    close = _active == 0 && !owner._removals.Contains(this);
+                }
+
+                if (close)
+                {
+                    client.Dispose();
+                }
+            }
+        }
+
+        public void Dispose()
+        {
+            // Stop accepting calls immediately. An in-flight mutation must keep its pipe until it returns.
+            lock (owner._gate)
+            {
+                if (!owner._removals.Remove(this) || _active != 0)
+                {
+                    return;
+                }
+            }
+
+            client.Dispose();
         }
     }
 }
