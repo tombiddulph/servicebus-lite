@@ -28,7 +28,7 @@ if [[ "${1:-}" == version ]]; then
   exit 0
 fi
 if [[ "${1:-}" == image && "${2:-}" == inspect ]]; then
-  printf '%s|%s|%s\n' "${FAKE_IMAGE_PLATFORM:-linux/$HOST_ARCH}" "${FAKE_IMAGE_ID:-sha256:test}" "${FAKE_IMAGE_VERSION:-0.1.0-preview.2}"
+  printf '%s|%s|%s\n' "${FAKE_IMAGE_PLATFORM:-linux/$HOST_ARCH}" "${FAKE_IMAGE_ID:-sha256:test}" "${FAKE_IMAGE_VERSION:-0.1.0-preview.3}"
   exit 0
 fi
 printf 'unexpected docker call: %s\n' "$*" >&2

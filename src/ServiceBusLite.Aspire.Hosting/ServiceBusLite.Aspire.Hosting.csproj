@@ -6,7 +6,7 @@
     <Nullable>enable</Nullable>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <EnableAspireIntegrationAnalyzers>true</EnableAspireIntegrationAnalyzers>
-    <PackageVersion>0.1.0-preview.2</PackageVersion>
+    <PackageVersion>0.1.0-preview.3</PackageVersion>
     <Version>$(PackageVersion)</Version>
     <Authors>Tom Biddulph</Authors>
     <PackageTags>aspire integration hosting polyglot servicebus emulator</PackageTags>

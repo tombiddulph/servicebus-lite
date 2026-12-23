@@ -10,9 +10,9 @@ const base = import.meta.env.BASE_URL.endsWith('/')
 const href = (path: string) => `${base}${path.replace(/^\/+/, '')}`;
 const repoUrl = 'https://github.com/tombiddulph/servicebus-lite';
 
-const toolRun = 'dnx ServiceBusLite@0.1.0-preview.2';
+const toolRun = 'dnx ServiceBusLite@0.1.0-preview.3';
 const toolInstall = [
-  'dotnet tool install -g ServiceBusLite --version 0.1.0-preview.2',
+  'dotnet tool install -g ServiceBusLite --version 0.1.0-preview.3',
   'servicebus-lite',
 ].join('\n');
 const dotnetHealth = 'curl -fsS http://127.0.0.1:5300/health';
@@ -20,7 +20,7 @@ const dockerRun = [
   'docker run --rm --name servicebus-lite \\',
   '  -e SERVICEBUSLITE_CONTAINER_BIND=true \\',
   '  -p 127.0.0.1:5672:5672 -p 127.0.0.1:5300:5300 \\',
-  '  ghcr.io/tombiddulph/servicebus-lite:0.1.0-preview.2',
+  '  ghcr.io/tombiddulph/servicebus-lite:0.1.0-preview.3',
 ].join('\n');
 const sourceStart = [
   'git clone https://github.com/tombiddulph/servicebus-lite.git',
@@ -166,9 +166,9 @@ const moreGuides = [
             <p class="eyebrow">Quick start</p>
             <h2 id="quick-start-title">Up and running in seconds.</h2>
             <p class="section-lede">
-              Start the published <code>0.1.0-preview.2</code> broker with the .NET 11 tool or
-              multi-arch Docker image — no repository clone or SQL Server needed. Both start with a
-              default <code>orders</code> queue and bind only to loopback.
+              Build from source to try <code>0.1.0-preview.3</code> before publication.
+              The tool and Docker commands below are for use after release.
+              See the <a href={href('release-notes/0.1.0-preview.3/')}>planned native downloads</a>.
             </p>
           </header>
 
@@ -192,8 +192,8 @@ const moreGuides = [
                 </TabItem>
                 <TabItem label="Docker" icon="seti:docker">
                   <p class="tab-note">
-                    Published for Linux AMD64 and ARM64 on GHCR and Docker Hub
-                    (<code>tombiddulph/servicebus-lite:0.1.0-preview.2</code>). The container runs the headless broker.
+                    Planned for Linux AMD64 and ARM64 on GHCR and Docker Hub
+                    (<code>tombiddulph/servicebus-lite:0.1.0-preview.3</code>). The container runs the headless broker.
                   </p>
                   <p class="step-label"><span class="step-num">1</span>Run the container</p>
                   <Code code={dockerRun} lang="sh" />
@@ -245,7 +245,7 @@ const moreGuides = [
                 </div>
               </dl>
               <p class="aside-note">
-                Also on NuGet.org: <code>ServiceBusLite.Testing</code> for in-process .NET tests
+                Related packages: <code>ServiceBusLite.Testing</code> for in-process .NET tests
                 and <code>ServiceBusLite.Aspire.Hosting</code> for Aspire AppHosts.
               </p>
               <div class="aside-links">

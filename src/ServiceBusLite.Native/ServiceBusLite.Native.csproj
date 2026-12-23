@@ -5,7 +5,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <AssemblyName>ServiceBusLite.Native</AssemblyName>
-    <Version>0.1.0-preview.2</Version>
+    <Version>0.1.0-preview.3</Version>
     <RootNamespace>ServiceBusLite.Native</RootNamespace>
     <IsPackable>false</IsPackable>
     <PublishAot>true</PublishAot>

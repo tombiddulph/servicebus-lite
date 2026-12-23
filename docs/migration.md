@@ -35,18 +35,22 @@ broker always returns `404` for `/$explorer` and rejects
 
 ## Ways to run
 
+The examples target `0.1.0-preview.3`. Use source builds until the packages
+and images are published. For standalone broker and Explorer archives, see
+the [draft release notes](release-notes/0.1.0-preview.3.md).
+
 To run alongside Microsoft’s emulator during migration, override host ports with
 `SERVICEBUSLITE_AMQP_PORT=15672` and `SERVICEBUSLITE_ADMIN_PORT=15300` (or
 Docker port mappings) and wait for `/health` before connecting clients:
 
 - **.NET tool:** run the headless broker directly from NuGet.org with
-  `dnx ServiceBusLite@0.1.0-preview.2` or install globally via
+  `dnx ServiceBusLite@0.1.0-preview.3` or install globally via
   [docs/dotnet-tool.md](dotnet-tool.md).
 - **Docker:** pull the headless Native AOT broker image
-  `ghcr.io/tombiddulph/servicebus-lite:0.1.0-preview.2` (or
-  `tombiddulph/servicebus-lite:0.1.0-preview.2` on Docker Hub) via
+  `ghcr.io/tombiddulph/servicebus-lite:0.1.0-preview.3` (or
+  `tombiddulph/servicebus-lite:0.1.0-preview.3` on Docker Hub) via
   [docs/docker.md](docker.md). Explorer is not in the image.
-- **Aspire 17:** use the published `ServiceBusLite.Aspire.Hosting` package
+- **Aspire 17:** use the `ServiceBusLite.Aspire.Hosting` package
   ([Aspire hosting](../src/ServiceBusLite.Aspire.Hosting/README.md)),
   Docker-free [Aspire tool launcher](aspire-tool.md), or
   [orders sample](../samples/Aspire/README.md). The container broker is

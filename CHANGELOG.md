@@ -5,6 +5,14 @@ Unreleased entries describe work merged on `main`; published releases follow
 
 ## [Unreleased]
 
+## [0.1.0-preview.3] - Draft
+
+### Added
+
+- Planned GitHub downloads include standalone brokers for Windows and Linux
+  (x64 and Arm64), macOS (Arm64), and a separate Explorer archive.
+  See the [draft release notes](docs/release-notes/0.1.0-preview.3.md).
+
 ### Changed
 
 - The headless container now runs a .NET 11 Native AOT broker. The managed

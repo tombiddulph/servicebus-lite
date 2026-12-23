@@ -22,7 +22,7 @@ builder.Build().Run();
 `AddServiceBusLite` is run-mode only and rejects publish. By default it uses the
 locally built `servicebus-lite:local` image with `ImagePullPolicy.Never`; chain
 `.WithImage(...)` and `.WithImagePullPolicy(ImagePullPolicy.Missing)` to pull a
-published native image, or build locally via [Docker](docker.md). The image is
+native image after publication, or build locally via [Docker](docker.md). The image is
 headless: it contains the native broker, not the managed Explorer, Razor, SignalR,
 a shell or `dotnet`.
 

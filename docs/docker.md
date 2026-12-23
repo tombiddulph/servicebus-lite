@@ -3,19 +3,19 @@
 To run without Docker, see the [.NET tool guide](dotnet-tool.md). Migrating from
 Microsoft's SQL-backed emulator? See [migration and troubleshooting](migration.md).
 
-The published image is a **headless Native AOT broker** for Linux AMD64 and
+The image is a **headless Native AOT broker** for Linux AMD64 and
 ARM64. It contains the native executable and SQLite library, with no Explorer,
 Blazor, shell, package manager, or `dotnet`. The administration port serves
 `/health`, SDK Atom administration, and optional Prometheus `/metrics` only;
 `/$explorer` and `/$explorer/api/v1` always return `404`.
 
-## Run the published image
+## Run the image
 
-Multi-architecture Linux images (`linux/amd64` and `linux/arm64`) are published
-to both GitHub Container Registry and Docker Hub:
+Before publication, build `servicebus-lite:local` from source and substitute it
+in the examples below. Planned tags for `linux/amd64` and `linux/arm64`:
 
-- GHCR: `ghcr.io/tombiddulph/servicebus-lite:0.1.0-preview.2`
-- Docker Hub: `tombiddulph/servicebus-lite:0.1.0-preview.2`
+- GHCR: `ghcr.io/tombiddulph/servicebus-lite:0.1.0-preview.3`
+- Docker Hub: `tombiddulph/servicebus-lite:0.1.0-preview.3`
 
 Listeners bind to loopback by default. Set `SERVICEBUSLITE_CONTAINER_BIND=true`
 inside a container to bind AMQP (`5672`) and HTTP administration (`5300`) to
@@ -25,7 +25,7 @@ inside a container to bind AMQP (`5672`) and HTTP administration (`5300`) to
 docker run --rm --name servicebus-lite \
   -e SERVICEBUSLITE_CONTAINER_BIND=true \
   -p 127.0.0.1:5672:5672 -p 127.0.0.1:5300:5300 \
-  ghcr.io/tombiddulph/servicebus-lite:0.1.0-preview.2
+  ghcr.io/tombiddulph/servicebus-lite:0.1.0-preview.3
 ```
 
 To run alongside another broker on ports `5672`/`5300`, map different host ports
@@ -78,7 +78,7 @@ docker run --rm \
   -v "$PWD/samples/Config.json:/app/Config.json:ro" \
   -v servicebus-lite-data:/data \
   -p 127.0.0.1:5672:5672 -p 127.0.0.1:5300:5300 \
-  ghcr.io/tombiddulph/servicebus-lite:0.1.0-preview.2
+  ghcr.io/tombiddulph/servicebus-lite:0.1.0-preview.3
 ```
 
 Stop and re-run with the same volume and configuration to recover messages. Run

@@ -87,17 +87,17 @@ test('uses tree links for repo directories and maps repo README to getting-start
 
 test('preserves dotted document routes in rewritten links', () => {
   const output = transformMarkdown(
-    '# Notes\n\n[preview](release-notes/0.1.0-preview.2.md#changes)\n',
+    '# Notes\n\n[preview](release-notes/0.1.0-preview.3.md#changes)\n',
     'roadmap.md',
   );
   assert.match(
     output,
-    /\[preview\]\(\/servicebus-lite\/release-notes\/0\.1\.0-preview\.2\/#changes\)/,
+    /\[preview\]\(\/servicebus-lite\/release-notes\/0\.1\.0-preview\.3\/#changes\)/,
   );
 });
 
 test('derives fallback titles for release-note files without an H1', () => {
-  const output = transformMarkdown('Body only.\n', 'release-notes/0.1.0-preview.2.github.md');
-  assert.match(output, /^---\ntitle: "0\.1\.0-preview\.2 \(GitHub\)"\n/);
+  const output = transformMarkdown('Body only.\n', 'release-notes/0.1.0-preview.3.github.md');
+  assert.match(output, /^---\ntitle: "0\.1\.0-preview\.3 \(GitHub\)"\n/);
   assert.ok(!output.includes('# '));
 });

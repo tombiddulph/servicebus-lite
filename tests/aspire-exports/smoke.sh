@@ -46,7 +46,7 @@ XML
 JSON
     npm install --ignore-scripts --no-audit --no-fund typescript@5.9.3 @types/node@24 vscode-jsonrpc@8.2.1
     aspire integration search ServiceBusLite --non-interactive | grep -F ServiceBusLite.Aspire.Hosting
-    aspire add ServiceBusLite.Aspire.Hosting --version 0.1.0-preview.2 --non-interactive
+    aspire add ServiceBusLite.Aspire.Hosting --version 0.1.0-preview.3 --non-interactive
     aspire restore --non-interactive
     node node_modules/typescript/bin/tsc --strict --skipLibCheck --noEmit --module nodenext --target es2022 apphost.mts
 )

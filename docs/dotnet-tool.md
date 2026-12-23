@@ -1,6 +1,7 @@
 # Run as a .NET tool
 
-Run the `ServiceBusLite` .NET tool directly from NuGet.org without Docker.
+Run the `ServiceBusLite` .NET tool without Docker. Before `0.1.0-preview.3`
+reaches NuGet.org, use the local build instructions below.
 The tool is packed from `src/ServiceBusLite.Tool` and runs the same headless
 broker host as the Docker image and `src/ServiceBusLite.Native`, as a
 framework-dependent .NET application. It requires the .NET 11 SDK (which
@@ -18,13 +19,13 @@ Explorer assets or AMQPNetLite dependency.
 Run without a separate install step using `dnx` (included with the .NET 11 SDK):
 
 ```sh
-dnx ServiceBusLite@0.1.0-preview.2
+dnx ServiceBusLite@0.1.0-preview.3
 ```
 
 Or install globally:
 
 ```sh
-dotnet tool install -g ServiceBusLite --version 0.1.0-preview.2
+dotnet tool install -g ServiceBusLite --version 0.1.0-preview.3
 servicebus-lite
 ```
 
@@ -32,7 +33,7 @@ Or pin it in a repository tool manifest:
 
 ```sh
 dotnet new tool-manifest
-dotnet tool install ServiceBusLite --version 0.1.0-preview.2
+dotnet tool install ServiceBusLite --version 0.1.0-preview.3
 dotnet tool run servicebus-lite
 ```
 
@@ -87,7 +88,7 @@ Use only a trusted local folder. Install the exact version into a private tool
 directory:
 
 ```sh
-dotnet tool install ServiceBusLite --version 0.1.0-preview.2 \
+dotnet tool install ServiceBusLite --version 0.1.0-preview.3 \
   --source "./local feed" --tool-path "./local tools"
 "./local tools/servicebus-lite"
 ```
