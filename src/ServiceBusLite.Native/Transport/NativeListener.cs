@@ -272,7 +272,7 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
         }
     }
 
-    internal Diagnostics.AmqpSnapshot GetClientSnapshot()
+    internal ServiceBusLite.Diagnostics.AmqpSnapshot GetClientSnapshot()
     {
         const int limit = 1024;
         lock (_gate)
@@ -281,15 +281,15 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
             var sessions = _sessions.Values.Take(limit + 1).ToArray();
             var links = _links.Values.Where(l => l.Opened != 0 && l.Kind is NativeLinkKind.Entity or NativeLinkKind.Session)
                 .Take(limit + 1).ToArray();
-            var active = links.Take(limit).Select(l => new Diagnostics.AmqpLinkSnapshot(
+            var active = links.Take(limit).Select(l => new ServiceBusLite.Diagnostics.AmqpLinkSnapshot(
                 l.Id, l.SessionId, l.ClientRole.ToString(), l.EntityPath?.ToUpperInvariant(), l.StartedUtc,
                 l.Handle.LastDelivery > l.StartedUtc ? l.Handle.LastDelivery : l.StartedUtc, l.Handle.DeliveryCount)).ToArray();
             var sessionTimes = active.GroupBy(l => l.AmqpSessionId).ToDictionary(g => g.Key, g => g.Max(l => l.LastActivityUtc));
-            var sessionRows = sessions.Take(limit).Select(s => new Diagnostics.AmqpSessionSnapshot(
+            var sessionRows = sessions.Take(limit).Select(s => new ServiceBusLite.Diagnostics.AmqpSessionSnapshot(
                 s.Id, s.ConnectionId, s.StartedUtc, sessionTimes.GetValueOrDefault(s.Id, s.StartedUtc))).ToArray();
             var connectionTimes = sessionRows.GroupBy(s => s.ConnectionId).ToDictionary(g => g.Key, g => g.Max(s => s.LastActivityUtc));
-            return new Diagnostics.AmqpSnapshot(
-                [.. connections.Take(limit).Select(c => new Diagnostics.AmqpConnectionSnapshot(c.Id, c.ContainerIdHash,
+            return new ServiceBusLite.Diagnostics.AmqpSnapshot(
+                [.. connections.Take(limit).Select(c => new ServiceBusLite.Diagnostics.AmqpConnectionSnapshot(c.Id, c.ContainerIdHash,
                     c.RemoteEndpoint, c.StartedUtc, connectionTimes.GetValueOrDefault(c.Id, c.StartedUtc)))],
                 sessionRows, active, links.Length > limit || sessions.Length > limit || connections.Length > limit);
         }
