@@ -3,8 +3,12 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 work=$(mktemp -d "${TMPDIR:-/tmp}/sbl-identity.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
-dotnet publish src/ServiceBusLite -c Release -o "$work/broker" -warnaserror
-dotnet publish tests/identity -c Release -o "$work/client" -warnaserror
+publish=(-c Release -warnaserror)
+if [[ ${2:-} == --no-build ]]; then
+  publish+=(--no-build)
+fi
+dotnet publish src/ServiceBusLite "${publish[@]}" -o "$work/broker"
+dotnet publish tests/identity "${publish[@]}" -o "$work/client"
 cp tests/identity/probe.sh "$work/"
 (
   cd "$work"

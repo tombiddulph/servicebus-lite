@@ -276,10 +276,24 @@ public sealed class ForwardingTransactionTests
             try
             {
                 store.SeedQueues(config, _ => { });
-                var port = GetFreeLoopbackPort();
-                var host = new AmqpHost(port, store);
-                host.Start();
-                return Task.FromResult(new Broker(directory, store, host, port));
+                // Another test host can take the port between selection and Start.
+                for (var attempt = 0; ; attempt++)
+                {
+                    var port = GetFreeLoopbackPort();
+                    var host = new AmqpHost(port, store);
+                    try
+                    {
+                        host.Start();
+                        return Task.FromResult(new Broker(directory, store, host, port));
+                    }
+                    catch (Exception ex)
+                    {
+                        host.Dispose();
+                        if (attempt >= 4 || ex.GetBaseException() is not SocketException
+                            { SocketErrorCode: SocketError.AddressAlreadyInUse })
+                            throw;
+                    }
+                }
             }
             catch
             {

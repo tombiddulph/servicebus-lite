@@ -72,8 +72,18 @@ jobs:
       - run: bash .github/scripts/test-architecture-guard.sh
       - run: python3 -m unittest discover -s tools/release -p 'test_*.py'
       - run: bash tools/release/test_copy_image.sh
-      - run: bash .github/scripts/test-dotnet.sh
-      - run: bash tests/identity/run.sh docker
+      - run: python3 -m unittest discover -s .github/scripts -p 'test_test_report.py'
+      - name: Run .NET tests and isolated identity probe
+        id: tests
+        run: bash .github/scripts/test-ci.sh
+      - name: Keep sanitised test summary on failure
+        if: failure() && steps.tests.outcome == 'failure'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dotnet-summary-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/test-report.md
+          retention-days: 1
+          if-no-files-found: warn
 
   pack:
     needs: changes
