@@ -23,9 +23,14 @@ public sealed class OwnedResourceCleanupTests
             {
                 var admin = new FakeAdmin();
                 if (topic)
+                {
                     admin.TopicCreateFailure = failure;
+                }
                 else
+                {
                     admin.QueueCreateFailure = failure;
+                }
+
                 var target = DifferentialTarget.CreateReferenceForTest(ReferenceTargetKind.Azure, admin);
 
                 var thrown = topic
@@ -79,7 +84,10 @@ public sealed class OwnedResourceCleanupTests
         public Task CreateQueueAsync(CreateQueueOptions options, CancellationToken cancellationToken)
         {
             if (QueueCreateFailure is { } failure)
+            {
                 return Task.FromException(failure);
+            }
+
             CreatedQueues.Add(options.Name);
             return Task.CompletedTask;
         }
@@ -87,7 +95,10 @@ public sealed class OwnedResourceCleanupTests
         public Task CreateTopicAsync(CreateTopicOptions options, CancellationToken cancellationToken)
         {
             if (TopicCreateFailure is { } failure)
+            {
                 return Task.FromException(failure);
+            }
+
             CreatedTopics.Add(options.Name);
             return Task.CompletedTask;
         }

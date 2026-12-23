@@ -142,8 +142,11 @@ public sealed class EntityManagerTests
         Assert.Equal("Active", subscription.Settings.Status);
 
         foreach (var invalid in new[] { "active", "DISABLED", "SystemOnly", "", "Active " })
+        {
             await Reject(ManagementError.InvalidRequest, () =>
                 manager.UpdateAsync(new(Queue, queue.Version, new(Status: invalid)), default));
+        }
+
         foreach (var status in new[] { "SendDisabled", "ReceiveDisabled", "Disabled", "Active" })
         {
             queue = await manager.UpdateAsync(new(Queue, queue.Version, new(Status: status)), default);
@@ -380,8 +383,11 @@ public sealed class EntityManagerTests
         await Reject(ManagementError.InvalidRequest, () => manager.CreateAsync(new(new(EntityKind.Queue, "a/b")), default));
         foreach (var settings in new EntitySettings[]
             { new(TimeSpan.Zero), new(null, 0), new(null, LockDuration: TimeSpan.FromSeconds(-1)) })
+        {
             await Reject(ManagementError.InvalidRequest, () =>
                 manager.UpdateAsync(new(Queue, current.Version, settings), default));
+        }
+
         Assert.Equal(current, await manager.GetAsync(Queue, default));
         Assert.Equal(xml.ToString(), store.Get("orders")!.DescriptionXml);
         await manager.UpdateAsync(new(Queue, current.Version, new(null, 11)), default);

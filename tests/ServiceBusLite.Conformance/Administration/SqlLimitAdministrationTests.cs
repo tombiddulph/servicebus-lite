@@ -1,8 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
-using Azure.Messaging.ServiceBus;
 using Azure.Messaging.ServiceBus.Administration;
-using ServiceBusLite;
 using ServiceBusLite.Administration;
 using ServiceBusLite.Broker.Configuration;
 using ServiceBusLite.Broker.Filters;

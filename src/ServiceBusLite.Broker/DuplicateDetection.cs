@@ -3,20 +3,24 @@ namespace ServiceBusLite.Broker;
 /// <summary>Process-local duplicate history used by in-memory queues and standalone topics.</summary>
 internal sealed class DuplicateHistory
 {
-    private readonly Dictionary<string, DateTimeOffset> _entries = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, DateTimeOffset> _entries = [with(StringComparer.Ordinal)];
     private int _writes;
 
     public bool TryAccept(string key, string messageId, DateTimeOffset now, DateTimeOffset expiresAt)
     {
         var composite = key + "\0" + messageId;
         if (_entries.TryGetValue(composite, out var existing) && existing > now)
+        {
             return false;
+        }
 
         _entries[composite] = expiresAt;
         if (_entries.Count > 1024 && (++_writes & 63) == 0)
         {
             foreach (var expired in _entries.Where(pair => pair.Value <= now).Select(pair => pair.Key).ToArray())
+            {
                 _entries.Remove(expired);
+            }
         }
         return true;
     }
@@ -32,7 +36,10 @@ internal sealed class DuplicateHistory
     {
         _entries.Clear();
         foreach (var pair in snapshot.Entries)
+        {
             _entries.Add(pair.Key, pair.Value);
+        }
+
         _writes = snapshot.Writes;
     }
 }

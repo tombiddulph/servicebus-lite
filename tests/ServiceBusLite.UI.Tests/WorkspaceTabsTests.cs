@@ -124,7 +124,11 @@ public sealed class WorkspaceTabsTests(ITestOutputHelper output)
             await page.OpenExplorerAsync("/$explorer/entities");
             await ReadyAsync(page);
             var admin = Admin(page);
-            for (var i = 0; i < 10; i++) await admin.CreateQueueAsync($"synthetic-test-queue-{i}");
+            for (var i = 0; i < 10; i++)
+            {
+                await admin.CreateQueueAsync($"synthetic-test-queue-{i}");
+            }
+
             await page.GetByLabel("Refresh entities").ClickAsync();
             await page.SetViewportSizeAsync(320, 640);
             for (var i = 0; i < 10; i++)

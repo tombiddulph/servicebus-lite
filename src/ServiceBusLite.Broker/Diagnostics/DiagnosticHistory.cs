@@ -37,11 +37,26 @@ public sealed class DiagnosticHistory
     public Guid BrokerInstanceId { get; } = Guid.NewGuid();
 
     /// <summary>Current retained-body budget. Zero means bodies are not captured.</summary>
-    public int BodyByteBudget { get { lock (_sync) return _bodyByteBudget; } }
+    public int BodyByteBudget
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _bodyByteBudget;
+            }
+        }
+    }
 
     public bool Enabled
     {
-        get { lock (_sync) return _enabled; }
+        get
+        {
+            lock (_sync)
+            {
+                return _enabled;
+            }
+        }
         set
         {
             lock (_sync)
@@ -63,18 +78,36 @@ public sealed class DiagnosticHistory
     /// </summary>
     public bool CaptureBodies
     {
-        get { lock (_sync) return _bodyByteBudget > 0; }
+        get
+        {
+            lock (_sync)
+            {
+                return _bodyByteBudget > 0;
+            }
+        }
         set
         {
             lock (_sync)
             {
-                if (!_enabled || value == (_bodyByteBudget > 0)) return;
+                if (!_enabled || value == (_bodyByteBudget > 0))
+                {
+                    return;
+                }
+
                 _bodyByteBudget = value ? MaxBodyByteBudget : 0;
-                if (value) return;
+                if (value)
+                {
+                    return;
+                }
+
                 for (long position = _first; position <= _last; position++)
                 {
                     int index = Index(position);
-                    if (_entries[index] is not { } entry || entry.Body is null) continue;
+                    if (_entries[index] is not { } entry || entry.Body is null)
+                    {
+                        continue;
+                    }
+
                     _entries[index] = new(entry.Event with { CapturedBodyBytes = null }, null);
                 }
                 _bodyBytes = 0;
@@ -111,10 +144,16 @@ public sealed class DiagnosticHistory
 
             var now = _time.GetUtcNow();
             Expire(now);
-            if (_bodyByteBudget == 0 || body?.Length > _bodyByteBudget) body = null;
+            if (_bodyByteBudget == 0 || body?.Length > _bodyByteBudget)
+            {
+                body = null;
+            }
+
             int size = body?.Length ?? 0;
             while (_last - _first + 1 == _entries.Length || size > _bodyByteBudget - _bodyBytes)
+            {
                 EvictFirst();
+            }
 
             var cursor = new DiagnosticCursor(BrokerInstanceId, ++_last);
             var item = new DiagnosticEvent(cursor, now, kind, message,
@@ -138,14 +177,19 @@ public sealed class DiagnosticHistory
             Expire(now);
             bool changed = after is { } cursor && cursor.BrokerInstanceId != BrokerInstanceId;
             long position = changed ? 0 : after?.Position ?? 0;
-            if (position < 0 || position > _last) throw new ArgumentOutOfRangeException(nameof(after));
+            if (position < 0 || position > _last)
+            {
+                throw new ArgumentOutOfRangeException(nameof(after));
+            }
 
             DiagnosticGap? gap = position + 1 < _first ? new(position + 1, _first - 1) : null;
             long start = Math.Max(position + 1, _first);
             int count = (int)Math.Min(_last - start + 1, Math.Min(limit, 256));
             var events = new DiagnosticEvent[count];
             for (int i = 0; i < count; i++)
+            {
                 events[i] = _entries[Index(start + i)]!.Event;
+            }
 
             return new(events, new(BrokerInstanceId, start + count - 1), gap, changed, _enabled);
         }
@@ -160,7 +204,10 @@ public sealed class DiagnosticHistory
         {
             Expire(now);
             if (cursor.BrokerInstanceId != BrokerInstanceId || cursor.Position < _first || cursor.Position > _last)
+            {
                 return null;
+            }
+
             body = _entries[Index(cursor.Position)]!.Body;
         }
         return body?.ToArray();
@@ -171,7 +218,9 @@ public sealed class DiagnosticHistory
     private void Expire(DateTimeOffset now)
     {
         while (_first <= _last && now - _entries[Index(_first)]!.Event.TimestampUtc >= _retention)
+        {
             EvictFirst();
+        }
     }
 
     private void EvictFirst()

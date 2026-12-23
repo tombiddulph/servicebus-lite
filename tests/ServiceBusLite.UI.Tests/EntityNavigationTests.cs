@@ -67,13 +67,19 @@ public sealed class EntityNavigationTests(ITestOutputHelper output)
             await Expect(active).ToHaveTextAsync("0");
             var original = page.Url;
             await using (var sender = broker.Client.CreateSender("changes"))
+            {
                 await sender.SendMessageAsync(new ServiceBusMessage("first"));
+            }
+
             await page.GetByLabel("Refresh lists and counts").CheckAsync();
             await page.Clock.FastForwardAsync(15000);
             await Expect(active).ToHaveTextAsync("1");
             await page.GetByLabel("Refresh lists and counts").UncheckAsync();
             await using (var receiver = broker.Client.CreateReceiver("changes"))
+            {
                 await receiver.DeadLetterMessageAsync(await receiver.ReceiveMessageAsync(), "rejected");
+            }
+
             await refresh.ClickAsync();
             await Expect(active).ToHaveTextAsync("0");
             await Expect(page.Locator(".counts div").Filter(new() { HasText = "Dead-letter" }).Locator("dd")).ToHaveTextAsync("1");

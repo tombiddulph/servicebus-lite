@@ -36,12 +36,16 @@ internal static class BenchmarkApplication
             return 2;
         }
         if (options is null)
+        {
             return 0;
+        }
 
         try
         {
             if (options.Target == "docker")
+            {
                 await DockerRequirements.CheckImageAsync(options.Image!, CancellationToken.None);
+            }
 
             var workRoot = Directory.CreateTempSubdirectory("sbl-bench-").FullName;
             try
@@ -60,7 +64,7 @@ internal static class BenchmarkApplication
                 Console.CancelKeyPress += cancel;
                 try
                 {
-                    var runner = new BenchmarkRunner(options, workRoot, configPath);
+                    using var runner = new BenchmarkRunner(options, workRoot, configPath);
                     var report = await runner.RunAsync(shutdown.Token);
                     var json = JsonSerializer.Serialize(report, JsonOptions);
                     if (!string.IsNullOrWhiteSpace(options.Output))
@@ -68,7 +72,10 @@ internal static class BenchmarkApplication
                         var output = Path.GetFullPath(options.Output);
                         var directory = Path.GetDirectoryName(output);
                         if (!string.IsNullOrEmpty(directory))
+                        {
                             Directory.CreateDirectory(directory);
+                        }
+
                         await File.WriteAllTextAsync(output, json + Environment.NewLine, shutdown.Token);
                     }
                     PrintReport(report, options.Output);
@@ -88,7 +95,10 @@ internal static class BenchmarkApplication
         {
             Console.Error.WriteLine($"Benchmark failed: {ex.Message}");
             if (ex.InnerException is not null)
+            {
                 Console.Error.WriteLine($"Inner: {ex.InnerException.Message}");
+            }
+
             return 1;
         }
     }
@@ -126,13 +136,16 @@ internal static class BenchmarkApplication
                 }
             }
         };
-        return JsonSerializer.Serialize(config, new JsonSerializerOptions { WriteIndented = true });
+        return JsonSerializer.Serialize(config, JsonOptions);
     }
 
     private static void MakeDirectoryWorldReadable(string path)
     {
         if (OperatingSystem.IsWindows())
+        {
             return;
+        }
+
         File.SetUnixFileMode(path,
             UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute |
             UnixFileMode.GroupRead | UnixFileMode.GroupExecute |
@@ -142,7 +155,10 @@ internal static class BenchmarkApplication
     private static void MakeFileWorldReadable(string path)
     {
         if (OperatingSystem.IsWindows())
+        {
             return;
+        }
+
         File.SetUnixFileMode(path,
             UnixFileMode.UserRead | UnixFileMode.UserWrite |
             UnixFileMode.GroupRead | UnixFileMode.OtherRead);
@@ -151,7 +167,10 @@ internal static class BenchmarkApplication
     private static void DeleteDirectoryWithRetries(string path)
     {
         if (!Directory.Exists(path))
+        {
             return;
+        }
+
         for (var retry = 0; ; retry++)
         {
             try
@@ -175,22 +194,38 @@ internal static class BenchmarkApplication
         Console.WriteLine($"Benchmark target={report.Options.Target} ui={report.Options.Ui} samples={report.Options.Samples} idleMs={report.Options.IdleMs} timeoutSeconds={report.Options.TimeoutSeconds}");
         Console.WriteLine($"Environment: {report.Environment.Os}; arch={report.Environment.OsArchitecture}; processArch={report.Environment.ProcessArchitecture}; {report.Environment.Framework}; runtime={report.Environment.RuntimeVersion}; sdk={report.Environment.DotnetSdkVersion ?? "unavailable"}; logicalCpus={report.Environment.ProcessorCount}; cpu={report.Environment.CpuModel ?? "unknown"}");
         if (report.Environment.GitRevision is not null)
+        {
             Console.WriteLine($"Source revision: {report.Environment.GitRevision}");
+        }
+
         if (report.Artifact.Image is not null)
+        {
             Console.WriteLine($"Image: {report.Artifact.Image} id={report.Artifact.ImageId} platform={report.Artifact.ImageOs}/{report.Artifact.ImageArchitecture} digests={string.Join(",", report.Artifact.ImageRepoDigests ?? [])}");
+        }
+
         if (report.Artifact.BrokerPath is not null)
+        {
             Console.WriteLine($"Broker: {report.Artifact.BrokerPath} bytes={report.Artifact.BrokerBytes}");
+        }
+
         if (report.Environment.DockerServerVersion is not null)
+        {
             Console.WriteLine($"Docker server: {report.Environment.DockerServerVersion}");
+        }
 
         foreach (var item in report.Cases)
         {
             Console.WriteLine();
             Console.WriteLine($"Case {item.Name}: storage={item.Storage} entities={item.EntityCount} config={item.Config} ui={item.Ui} samples={item.Samples.Count}");
             if (item.Setup is not null)
+            {
                 PrintSample("  setup", item.Setup);
+            }
+
             foreach (var sample in item.Samples)
+            {
                 PrintSample($"  sample {sample.Index}", sample);
+            }
 
             var s = item.Summary;
             Console.WriteLine(
@@ -203,7 +238,9 @@ internal static class BenchmarkApplication
         }
 
         if (!string.IsNullOrWhiteSpace(output))
+        {
             Console.WriteLine($"\nJSON written to {Path.GetFullPath(output)}");
+        }
     }
 
     private static void PrintSample(string label, RunSample sample)
@@ -316,9 +353,15 @@ internal sealed record BenchmarkOptions(
             string NextValue()
             {
                 if (inlineValue is not null)
+                {
                     return inlineValue;
+                }
+
                 if (i + 1 >= args.Length)
+                {
                     throw new ArgumentException($"{name} requires a value.");
+                }
+
                 return args[++i];
             }
 
@@ -327,7 +370,10 @@ internal sealed record BenchmarkOptions(
                 case "--target":
                     target = NextValue().Trim().ToLowerInvariant();
                     if (target is not ("native" or "tool" or "docker"))
+                    {
                         throw new ArgumentException("--target must be native, tool or docker.");
+                    }
+
                     break;
                 case "--broker":
                     broker = NextValue();
@@ -371,27 +417,41 @@ internal sealed record BenchmarkOptions(
                     var executable = OperatingSystem.IsWindows() ? "ServiceBusLite.exe" : "ServiceBusLite";
                     var candidate = repoRoot is null ? null : Path.Combine(repoRoot, "src", "ServiceBusLite", "bin", "Release", "net11.0", "publish", executable);
                     if (candidate is not null && File.Exists(candidate))
+                    {
                         broker = candidate;
+                    }
                 }
                 if (string.IsNullOrWhiteSpace(broker))
+                {
                     throw new ArgumentException("--broker is required for native/tool targets. Publish or install the broker first.");
+                }
             }
             broker = Path.GetFullPath(broker);
             if (!File.Exists(broker))
+            {
                 throw new ArgumentException($"Broker not found: {broker}");
+            }
+
             if (target == "tool" && !broker.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) &&
                 !OperatingSystem.IsWindows() && !IsExecutable(broker))
+            {
                 throw new ArgumentException($"Installed tool is not executable: {broker}");
+            }
         }
         else
         {
             if (string.IsNullOrWhiteSpace(image))
+            {
                 throw new ArgumentException("--image is required for docker target.");
+            }
+
             image = image.Trim();
         }
 
         if (string.IsNullOrWhiteSpace(casesValue))
+        {
             throw new ArgumentException("--cases must contain at least one case.");
+        }
 
         var cases = new List<string>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
@@ -406,7 +466,9 @@ internal sealed record BenchmarkOptions(
                 _ => throw new ArgumentException($"Unknown case '{raw}'. Use --help.")
             };
             if (seen.Add(normalized))
+            {
                 cases.Add(normalized);
+            }
         }
 
         return new BenchmarkOptions(target, broker, image, cases, samples, idleMs, timeoutSeconds, pollMs, ui, output);
@@ -415,7 +477,10 @@ internal sealed record BenchmarkOptions(
     private static int ParseInt(string name, string value, int min, int max)
     {
         if (!int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var parsed) || parsed < min || parsed > max)
+        {
             throw new ArgumentException($"{name} must be an integer from {min} to {max}.");
+        }
+
         return parsed;
     }
 
@@ -432,7 +497,10 @@ internal sealed record BenchmarkOptions(
     private static bool IsExecutable(string path)
     {
         if (!OperatingSystem.IsLinux() && !OperatingSystem.IsMacOS())
+        {
             return true;
+        }
+
         try
         {
             return (File.GetUnixFileMode(path) & (UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute)) != 0;
@@ -449,7 +517,10 @@ internal sealed record BenchmarkOptions(
         while (directory is not null)
         {
             if (File.Exists(Path.Combine(directory.FullName, "ServiceBusLite.slnx")))
+            {
                 return directory.FullName;
+            }
+
             directory = directory.Parent;
         }
         return null;
@@ -468,7 +539,7 @@ internal sealed record CaseSpec(string Name, string Storage, int EntityCount, bo
     };
 }
 
-internal sealed class BenchmarkRunner
+internal sealed class BenchmarkRunner : IDisposable
 {
     private readonly BenchmarkOptions _options;
     private readonly string _workRoot;
@@ -491,6 +562,8 @@ internal sealed class BenchmarkRunner
             Timeout = TimeSpan.FromSeconds(2)
         };
     }
+
+    public void Dispose() => _http.Dispose();
 
     public async Task<BenchmarkReport> RunAsync(CancellationToken cancellationToken)
     {
@@ -572,15 +645,21 @@ internal sealed class BenchmarkRunner
 
             var samples = new List<RunSample>();
             for (var index = 1; index <= _options.Samples; index++)
+            {
                 samples.Add(await RunSampleAsync(spec, caseDirectory, databasePath, volumeName, isSetup: false, index, cancellationToken));
+            }
 
             long? databaseFootprint = null;
             if (spec.Storage == "sqlite")
             {
                 if (_options.Target != "docker" && databasePath is not null)
+                {
                     databaseFootprint = SumSqliteFiles(databasePath);
+                }
                 else
+                {
                     databaseFootprint = samples.LastOrDefault()?.SqliteBytes ?? setup?.SqliteBytes;
+                }
             }
 
             return new CaseReport
@@ -599,7 +678,9 @@ internal sealed class BenchmarkRunner
         finally
         {
             if (volumeCreated)
+            {
                 await DockerRequirements.RemoveVolumeAsync(volumeName!, CancellationToken.None);
+            }
         }
     }
 
@@ -624,11 +705,15 @@ internal sealed class BenchmarkRunner
             var postHealthAmqpMs = firstAmqpMs - healthMs;
 
             if (_options.IdleMs > 0)
+            {
                 await Task.Delay(_options.IdleMs, cancellationToken);
+            }
 
             var metrics = await handle.ReadMetricsAsync(databasePath, spec.Storage == "sqlite", cancellationToken);
             if (spec.EntityCount == 100)
+            {
                 await VerifyHundredEntitiesAsync(handle.AdminPort, cancellationToken);
+            }
 
             var stop = await handle.StopAsync(cancellationToken);
             return new RunSample
@@ -665,7 +750,9 @@ internal sealed class BenchmarkRunner
         finally
         {
             if (handle is not null)
+            {
                 await handle.CleanupAsync();
+            }
         }
     }
 
@@ -693,16 +780,23 @@ internal sealed class BenchmarkRunner
         foreach (var key in startInfo.Environment.Keys
                      .Where(key => key.StartsWith("SERVICEBUSLITE_", StringComparison.OrdinalIgnoreCase))
                      .ToArray())
+        {
             startInfo.Environment.Remove(key);
+        }
 
         startInfo.Environment["SERVICEBUSLITE_AMQP_PORT"] = ports.AmqpPort.ToString(CultureInfo.InvariantCulture);
         startInfo.Environment["SERVICEBUSLITE_ADMIN_PORT"] = ports.AdminPort.ToString(CultureInfo.InvariantCulture);
         startInfo.Environment["SERVICEBUSLITE_UI_ENABLED"] = _options.Ui ? "true" : "false";
         startInfo.Environment["DOTNET_NOLOGO"] = "1";
         if (spec.UseHundredEntities)
+        {
             startInfo.Environment["SERVICEBUSLITE_CONFIG_PATH"] = _configPath;
+        }
+
         if (databasePath is not null)
+        {
             startInfo.Environment["SERVICEBUSLITE_METADATA_PATH"] = databasePath;
+        }
 
         ports.Release();
         return new ProcessBrokerHandle(ports.AmqpPort, ports.AdminPort, startInfo);
@@ -740,7 +834,10 @@ internal sealed class BenchmarkRunner
         if (spec.Storage == "sqlite")
         {
             if (volumeName is null)
+            {
                 throw new InvalidOperationException("Docker SQLite case is missing an owned volume.");
+            }
+
             createArguments.Add("-e");
             createArguments.Add("SERVICEBUSLITE_METADATA_PATH=/data/broker.db");
             createArguments.Add("-v");
@@ -753,7 +850,9 @@ internal sealed class BenchmarkRunner
         var createMs = createWatch.Elapsed.TotalMilliseconds;
         var containerId = createOutput.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries).FirstOrDefault()?.Trim();
         if (string.IsNullOrEmpty(containerId))
+        {
             throw new InvalidOperationException("docker create did not return a container id.");
+        }
 
         var handle = new DockerBrokerHandle(containerId, containerName, ports.AmqpPort, ports.AdminPort, createMs);
         try
@@ -782,7 +881,9 @@ internal sealed class BenchmarkRunner
             {
                 token.ThrowIfCancellationRequested();
                 if (handle.HasExited)
+                {
                     throw new InvalidOperationException($"Broker exited before health. {await handle.DescribeFailureAsync()}");
+                }
 
                 try
                 {
@@ -791,7 +892,9 @@ internal sealed class BenchmarkRunner
                     {
                         var body = (await response.Content.ReadAsStringAsync(token)).Trim();
                         if (body == "{\"ready\":true}")
+                        {
                             return Stopwatch.GetElapsedTime(handle.LaunchTimestamp).TotalMilliseconds;
+                        }
                     }
                 }
                 catch (HttpRequestException) { }
@@ -808,7 +911,7 @@ internal sealed class BenchmarkRunner
         }
     }
 
-    private async Task<double> FirstAmqpAsync(int amqpPort, long launchTimestamp, CancellationToken cancellationToken)
+    private static async Task<double> FirstAmqpAsync(int amqpPort, long launchTimestamp, CancellationToken cancellationToken)
     {
         var options = new ServiceBusClientOptions();
         options.RetryOptions.MaxRetries = 0;
@@ -820,7 +923,10 @@ internal sealed class BenchmarkRunner
         await sender.SendMessageAsync(new ServiceBusMessage(body) { MessageId = "startup-probe" }, cancellationToken);
         var message = await receiver.ReceiveMessageAsync(TimeSpan.FromSeconds(5), cancellationToken);
         if (message is null || message.Body.ToString() != body)
+        {
             throw new InvalidOperationException("First AMQP operation did not return the synthetic startup message.");
+        }
+
         await receiver.CompleteMessageAsync(message, cancellationToken);
         return Stopwatch.GetElapsedTime(launchTimestamp).TotalMilliseconds;
     }
@@ -833,9 +939,14 @@ internal sealed class BenchmarkRunner
         var admin = new ServiceBusAdministrationClient(ConnectionString(adminPort), options);
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         await foreach (var queue in admin.GetQueuesAsync(cancellationToken))
+        {
             names.Add(queue.Name);
+        }
+
         if (names.Count != 100 || !names.Contains("orders") || !names.Contains("bench-001") || !names.Contains("bench-099"))
+        {
             throw new InvalidOperationException($"Expected 100 configured queues, observed {names.Count}.");
+        }
     }
 
     private static string ConnectionString(int port) =>
@@ -844,7 +955,10 @@ internal sealed class BenchmarkRunner
     private static void MakeTraversable(string path)
     {
         if (OperatingSystem.IsWindows())
+        {
             return;
+        }
+
         File.SetUnixFileMode(path,
             UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute |
             UnixFileMode.GroupRead | UnixFileMode.GroupExecute |
@@ -861,7 +975,10 @@ internal sealed class BenchmarkRunner
             {
                 var file = new FileInfo(path);
                 if (!file.Exists)
+                {
                     continue;
+                }
+
                 total += file.Length;
                 found = true;
             }
@@ -943,7 +1060,10 @@ internal sealed class ProcessBrokerHandle : BrokerHandle
     public override async Task<StopInfo> StopAsync(CancellationToken cancellationToken)
     {
         if (_stopped)
+        {
             return _stopInfo!;
+        }
+
         _stopped = true;
         var watch = Stopwatch.StartNew();
         var forced = false;
@@ -957,7 +1077,7 @@ internal sealed class ProcessBrokerHandle : BrokerHandle
             }
             else
             {
-                NativeMethods.Kill(_process.Id, 15);
+                _ = NativeMethods.Kill(_process.Id, 15);
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                 timeout.CancelAfter(TimeSpan.FromSeconds(10));
                 try
@@ -982,11 +1102,13 @@ internal sealed class ProcessBrokerHandle : BrokerHandle
         try
         {
             if (_process.HasExited)
+            {
                 exitCode = _process.ExitCode;
+            }
         }
         catch (InvalidOperationException) { }
 
-        await Task.WhenAny(Task.WhenAll(_stdout, _stderr), Task.Delay(250));
+        await Task.WhenAny(Task.WhenAll(_stdout, _stderr), Task.Delay(250, CancellationToken.None));
         _stopInfo = new StopInfo
         {
             ProcessStopMs = stopMs,
@@ -1001,7 +1123,10 @@ internal sealed class ProcessBrokerHandle : BrokerHandle
     public override async Task CleanupAsync()
     {
         if (_disposed)
+        {
             return;
+        }
+
         try
         {
             if (!HasExited)
@@ -1022,7 +1147,14 @@ internal sealed class ProcessBrokerHandle : BrokerHandle
         var output = _stdout.IsCompletedSuccessfully ? await _stdout : "";
         var error = _stderr.IsCompletedSuccessfully ? await _stderr : "";
         string? exit = null;
-        try { if (_process.HasExited) exit = _process.ExitCode.ToString(CultureInfo.InvariantCulture); } catch { }
+        try
+        {
+            if (_process.HasExited)
+            {
+                exit = _process.ExitCode.ToString(CultureInfo.InvariantCulture);
+            }
+        }
+        catch { }
         return $"exit={exit ?? "running"}; stdout={Truncate(output)}; stderr={Truncate(error)}";
     }
 
@@ -1052,7 +1184,10 @@ internal sealed class ProcessBrokerHandle : BrokerHandle
     {
         var path = $"/proc/{pid}/status";
         if (OperatingSystem.IsWindows() || !File.Exists(path))
+        {
             return default;
+        }
+
         try
         {
             var text = await File.ReadAllTextAsync(path, cancellationToken);
@@ -1061,16 +1196,24 @@ internal sealed class ProcessBrokerHandle : BrokerHandle
             foreach (var line in text.Split('\n', StringSplitOptions.RemoveEmptyEntries))
             {
                 if (line.StartsWith("VmRSS:", StringComparison.Ordinal))
+                {
                     rss = ParseKilobytes(line);
+                }
                 else if (line.StartsWith("VmHWM:", StringComparison.Ordinal))
+                {
                     peak = ParseKilobytes(line);
+                }
                 else if (line.StartsWith("VmSize:", StringComparison.Ordinal))
+                {
                     virt = ParseKilobytes(line);
+                }
                 else if (line.StartsWith("Threads:", StringComparison.Ordinal))
                 {
                     var parts = line.Split(':', 2, StringSplitOptions.TrimEntries);
                     if (parts.Length == 2 && int.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out var parsed))
+                    {
                         threads = parsed;
+                    }
                 }
             }
             return new ProcStatus(rss, peak, virt, threads);
@@ -1083,7 +1226,10 @@ internal sealed class ProcessBrokerHandle : BrokerHandle
     {
         var parts = line.Split(':', 2, StringSplitOptions.TrimEntries);
         if (parts.Length != 2)
+        {
             return null;
+        }
+
         var number = parts[1].Split(' ', StringSplitOptions.RemoveEmptyEntries)[0];
         return long.TryParse(number, NumberStyles.None, CultureInfo.InvariantCulture, out var value)
             ? value * 1024
@@ -1094,13 +1240,20 @@ internal sealed class ProcessBrokerHandle : BrokerHandle
     {
         var path = $"/proc/{pid}/smaps_rollup";
         if (OperatingSystem.IsWindows() || !File.Exists(path))
+        {
             return null;
+        }
+
         try
         {
             var text = await File.ReadAllTextAsync(path, cancellationToken);
             foreach (var line in text.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+            {
                 if (line.StartsWith("Pss:", StringComparison.Ordinal))
+                {
                     return ParseKilobytes(line);
+                }
+            }
         }
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }
@@ -1170,7 +1323,9 @@ internal sealed class DockerBrokerHandle : BrokerHandle
                     }
                 }
                 if (found)
+                {
                     sqliteBytes = sum;
+                }
             }
         }
 
@@ -1195,7 +1350,10 @@ internal sealed class DockerBrokerHandle : BrokerHandle
     public override async Task<StopInfo> StopAsync(CancellationToken cancellationToken)
     {
         if (_stopped)
+        {
             return _stopInfo!;
+        }
+
         _stopped = true;
         var stopWatch = Stopwatch.StartNew();
         var stop = await DockerRequirements.RunDockerAllowFailureAsync(["stop", "--time", "10", _containerId], cancellationToken, 15000);
@@ -1210,9 +1368,14 @@ internal sealed class DockerBrokerHandle : BrokerHandle
         int? exitCode = null;
         var inspect = await DockerRequirements.TryDockerAsync(["inspect", "-f", "{{.State.ExitCode}}", _containerId], CancellationToken.None);
         if (inspect is not null && int.TryParse(inspect.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed))
+        {
             exitCode = parsed;
+        }
+
         if (exitCode == 137)
+        {
             forced = true;
+        }
 
         var cleanupWatch = Stopwatch.StartNew();
         await DockerRequirements.RunDockerAllowFailureAsync(["rm", "-f", _containerId], CancellationToken.None, 15000);
@@ -1232,7 +1395,10 @@ internal sealed class DockerBrokerHandle : BrokerHandle
     public override async Task CleanupAsync()
     {
         if (_removed)
+        {
             return;
+        }
+
         _removed = true;
         await DockerRequirements.RunDockerAllowFailureAsync(["rm", "-f", _containerId], CancellationToken.None, 15000);
     }
@@ -1243,30 +1409,51 @@ internal sealed class DockerBrokerHandle : BrokerHandle
         var status = await DockerRequirements.TryDockerAsync(["inspect", "-f", "{{.State.Status}} exit={{.State.ExitCode}}", _containerId], CancellationToken.None, 5000);
         var text = string.IsNullOrWhiteSpace(logs) ? "" : logs.Trim();
         if (text.Length > 1500)
+        {
             text = text[..1500] + "...";
+        }
+
         return $"container={_containerName} state={status?.Trim() ?? "unknown"}; logs={text}";
     }
 
     private static long? ParseLong(string? value)
     {
         if (value is null)
+        {
             return null;
+        }
+
         return long.TryParse(value.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var parsed) ? parsed : null;
     }
 
     private static (long? Anon, long? File, long? Slab) ParseMemoryStat(string? text)
     {
         if (text is null)
+        {
             return (null, null, null);
+        }
+
         long? anon = null, file = null, slab = null;
         foreach (var line in text.Split('\n', StringSplitOptions.RemoveEmptyEntries))
         {
             var parts = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
             if (parts.Length != 2 || !long.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out var value))
+            {
                 continue;
-            if (parts[0] == "anon") anon = value;
-            else if (parts[0] == "file") file = value;
-            else if (parts[0] == "slab") slab = value;
+            }
+
+            if (parts[0] == "anon")
+            {
+                anon = value;
+            }
+            else if (parts[0] == "file")
+            {
+                file = value;
+            }
+            else if (parts[0] == "slab")
+            {
+                slab = value;
+            }
         }
         return (anon, file, slab);
     }
@@ -1274,16 +1461,31 @@ internal sealed class DockerBrokerHandle : BrokerHandle
     private static (double? Total, double? User, double? System) ParseCpuStat(string? text)
     {
         if (text is null)
+        {
             return (null, null, null);
+        }
+
         double? total = null, user = null, system = null;
         foreach (var line in text.Split('\n', StringSplitOptions.RemoveEmptyEntries))
         {
             var parts = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
             if (parts.Length != 2 || !long.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out var micros))
+            {
                 continue;
-            if (parts[0] == "usage_usec") total = micros / 1_000_000.0;
-            else if (parts[0] == "user_usec") user = micros / 1_000_000.0;
-            else if (parts[0] == "system_usec") system = micros / 1_000_000.0;
+            }
+
+            if (parts[0] == "usage_usec")
+            {
+                total = micros / 1_000_000.0;
+            }
+            else if (parts[0] == "user_usec")
+            {
+                user = micros / 1_000_000.0;
+            }
+            else if (parts[0] == "system_usec")
+            {
+                system = micros / 1_000_000.0;
+            }
         }
         return (total, user, system);
     }
@@ -1291,10 +1493,16 @@ internal sealed class DockerBrokerHandle : BrokerHandle
     private static long? ParseHumanBytes(string? text)
     {
         if (string.IsNullOrWhiteSpace(text))
+        {
             return null;
+        }
+
         var tokens = text.Split(' ', StringSplitOptions.RemoveEmptyEntries);
         if (tokens.Length < 2 || !double.TryParse(tokens[0], NumberStyles.Float, CultureInfo.InvariantCulture, out var value))
+        {
             return null;
+        }
+
         var multiplier = tokens[1] switch
         {
             "B" => 1d,
@@ -1312,22 +1520,33 @@ internal sealed class DockerBrokerHandle : BrokerHandle
     private static ProcStatus ParseStatus(string? text)
     {
         if (text is null)
+        {
             return default;
+        }
+
         long? rss = null, peak = null, virt = null;
         int? threads = null;
         foreach (var line in text.Split('\n', StringSplitOptions.RemoveEmptyEntries))
         {
             if (line.StartsWith("VmRSS:", StringComparison.Ordinal))
+            {
                 rss = ParseKilobytes(line);
+            }
             else if (line.StartsWith("VmHWM:", StringComparison.Ordinal))
+            {
                 peak = ParseKilobytes(line);
+            }
             else if (line.StartsWith("VmSize:", StringComparison.Ordinal))
+            {
                 virt = ParseKilobytes(line);
+            }
             else if (line.StartsWith("Threads:", StringComparison.Ordinal))
             {
                 var parts = line.Split(':', 2, StringSplitOptions.TrimEntries);
                 if (parts.Length == 2 && int.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out var parsed))
+                {
                     threads = parsed;
+                }
             }
         }
         return new ProcStatus(rss, peak, virt, threads);
@@ -1337,7 +1556,10 @@ internal sealed class DockerBrokerHandle : BrokerHandle
     {
         var parts = line.Split(':', 2, StringSplitOptions.TrimEntries);
         if (parts.Length != 2)
+        {
             return null;
+        }
+
         var number = parts[1].Split(' ', StringSplitOptions.RemoveEmptyEntries)[0];
         return long.TryParse(number, NumberStyles.None, CultureInfo.InvariantCulture, out var value)
             ? value * 1024
@@ -1405,7 +1627,9 @@ internal sealed class PortReservation : IDisposable
                 admin.Start();
                 var reservation = new PortReservation(amqp, admin);
                 if (reservation.AmqpPort != reservation.AdminPort && reservation.AmqpPort > 0 && reservation.AdminPort > 0)
+                {
                     return reservation;
+                }
             }
             catch
             {
@@ -1421,7 +1645,10 @@ internal sealed class PortReservation : IDisposable
     public void Release()
     {
         if (_released)
+        {
             return;
+        }
+
         _released = true;
         try { _amqp.Stop(); } catch { }
         try { _admin.Stop(); } catch { }
@@ -1432,31 +1659,38 @@ internal sealed class PortReservation : IDisposable
 
 internal static class DockerRequirements
 {
+    private static readonly JsonSerializerOptions ImageJsonOptions = new() { PropertyNameCaseInsensitive = true };
+
     public static async Task CheckImageAsync(string image, CancellationToken cancellationToken)
     {
         var result = await RunDockerAllowFailureAsync(["image", "inspect", "--format", "{{.Id}}", image], cancellationToken, 15000);
         if (result.ExitCode != 0)
+        {
             throw new InvalidOperationException($"Local Docker image '{image}' was not found. Build or load it locally first; this benchmark never pulls images.");
+        }
     }
 
     public static async Task<DockerImageInfo> InspectImageAsync(string image, CancellationToken cancellationToken)
     {
         var shape = await RunDockerAsync(["image", "inspect", "--format", "{{json .}}", image], cancellationToken);
-        var info = JsonSerializer.Deserialize<DockerImageInfo>(shape, new JsonSerializerOptions { PropertyNameCaseInsensitive = true })
+        var info = JsonSerializer.Deserialize<DockerImageInfo>(shape, ImageJsonOptions)
                    ?? throw new InvalidOperationException($"Could not read metadata for image '{image}'.");
         info.RepoDigests ??= [];
-        info.Labels ??= new Dictionary<string, string>();
+        info.Labels ??= [];
         return info;
     }
 
     public static Task<string> RunDockerAsync(IEnumerable<string> arguments, CancellationToken cancellationToken) =>
-        RunDockerAsync(arguments, cancellationToken, 120000);
+        RunDockerAsync(arguments, 120000, cancellationToken);
 
-    private static async Task<string> RunDockerAsync(IEnumerable<string> arguments, CancellationToken cancellationToken, int timeoutMs)
+    private static async Task<string> RunDockerAsync(IEnumerable<string> arguments, int timeoutMs, CancellationToken cancellationToken)
     {
         var result = await RunDockerAllowFailureAsync(arguments, cancellationToken, timeoutMs);
         if (result.ExitCode != 0)
+        {
             throw new InvalidOperationException($"docker {arguments.FirstOrDefault()} failed ({result.ExitCode}): {Trim(result.Stderr + result.Stdout)}");
+        }
+
         return result.Stdout;
     }
 
@@ -1471,7 +1705,9 @@ internal static class DockerRequirements
             CreateNoWindow = true
         };
         foreach (var argument in list)
+        {
             startInfo.ArgumentList.Add(argument);
+        }
 
         Process process;
         try
@@ -1526,7 +1762,9 @@ internal static class DockerRequirements
     {
         var result = await RunDockerAllowFailureAsync(["volume", "rm", volumeName], cancellationToken, 15000);
         if (result.ExitCode != 0 && !(result.Stderr + result.Stdout).Contains("no such volume", StringComparison.OrdinalIgnoreCase))
+        {
             throw new InvalidOperationException($"Could not remove owned Docker volume '{volumeName}': {Trim(result.Stderr + result.Stdout)}");
+        }
     }
 
     private static string Trim(string value)
@@ -1561,9 +1799,11 @@ internal static class HostEnvironment
         string? sdk = null;
         try
         {
-            var result = await RunAsync("dotnet", ["--version"], cancellationToken, 5000);
+            var result = await RunAsync("dotnet", ["--version"], 5000, cancellationToken);
             if (result.ExitCode == 0)
+            {
                 sdk = result.Stdout.Trim();
+            }
         }
         catch { }
 
@@ -1572,9 +1812,11 @@ internal static class HostEnvironment
         {
             try
             {
-                var result = await RunAsync("docker", ["version", "--format", "{{.Server.Version}}"], cancellationToken, 5000);
+                var result = await RunAsync("docker", ["version", "--format", "{{.Server.Version}}"], 5000, cancellationToken);
                 if (result.ExitCode == 0)
+                {
                     docker = result.Stdout.Trim();
+                }
             }
             catch { }
         }
@@ -1582,9 +1824,11 @@ internal static class HostEnvironment
         string? kernel = null;
         try
         {
-            var result = await RunAsync("uname", ["-srm"], cancellationToken, 5000);
+            var result = await RunAsync("uname", ["-srm"], 5000, cancellationToken);
             if (result.ExitCode == 0)
+            {
                 kernel = result.Stdout.Trim();
+            }
         }
         catch { }
 
@@ -1592,10 +1836,12 @@ internal static class HostEnvironment
         try
         {
             if (File.Exists("/proc/cpuinfo"))
+            {
                 cpuModel = File.ReadLines("/proc/cpuinfo")
                     .FirstOrDefault(line => line.StartsWith("model name", StringComparison.Ordinal))
                     ?.Split(':', 2, StringSplitOptions.TrimEntries)
                     .LastOrDefault();
+            }
         }
         catch { }
 
@@ -1605,9 +1851,11 @@ internal static class HostEnvironment
         {
             try
             {
-                var result = await RunAsync("git", ["-C", repoRoot, "rev-parse", "HEAD"], cancellationToken, 5000);
+                var result = await RunAsync("git", ["-C", repoRoot, "rev-parse", "HEAD"], 5000, cancellationToken);
                 if (result.ExitCode == 0)
+                {
                     gitRevision = result.Stdout.Trim();
+                }
             }
             catch { }
         }
@@ -1628,7 +1876,7 @@ internal static class HostEnvironment
         };
     }
 
-    private static async Task<CommandResult> RunAsync(string file, IReadOnlyList<string> arguments, CancellationToken cancellationToken, int timeoutMs)
+    private static async Task<CommandResult> RunAsync(string file, IReadOnlyList<string> arguments, int timeoutMs, CancellationToken cancellationToken)
     {
         var startInfo = new ProcessStartInfo(file)
         {
@@ -1638,10 +1886,13 @@ internal static class HostEnvironment
             CreateNoWindow = true
         };
         foreach (var argument in arguments)
+        {
             startInfo.ArgumentList.Add(argument);
+        }
+
         using var process = Process.Start(startInfo) ?? throw new InvalidOperationException($"Could not start {file}.");
-        var stdout = process.StandardOutput.ReadToEndAsync();
-        var stderr = process.StandardError.ReadToEndAsync();
+        var stdout = process.StandardOutput.ReadToEndAsync(CancellationToken.None);
+        var stderr = process.StandardError.ReadToEndAsync(CancellationToken.None);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(timeoutMs);
         await process.WaitForExitAsync(timeout.Token);
@@ -1654,7 +1905,10 @@ internal static class HostEnvironment
         while (directory is not null)
         {
             if (File.Exists(Path.Combine(directory.FullName, "ServiceBusLite.slnx")))
+            {
                 return directory.FullName;
+            }
+
             directory = directory.Parent;
         }
         return null;
@@ -1679,7 +1933,10 @@ internal sealed class Stats
     {
         var list = values.Where(value => value.HasValue).Select(value => value!.Value).OrderBy(value => value).ToArray();
         if (list.Length == 0)
+        {
             return null;
+        }
+
         var median = list.Length % 2 == 1
             ? list[list.Length / 2]
             : (list[list.Length / 2 - 1] + list[list.Length / 2]) / 2.0;

@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Diagnostics.Metrics;
+using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
 using Azure.Messaging.ServiceBus;
@@ -25,7 +26,9 @@ public sealed class ManagementPerformance(ITestOutputHelper output)
         public BenchmarkAttribute()
         {
             if (Environment.GetEnvironmentVariable("SBL_BENCHMARK") is not ("1" or "small"))
+            {
                 Skip = "Opt in with SBL_BENCHMARK=1 (or =small for the scaled harness check); see docs/maintainers/management-performance.md.";
+            }
         }
     }
 
@@ -70,7 +73,11 @@ public sealed class ManagementPerformance(ITestOutputHelper output)
 
             async Task MeasureAsync(string mode, Func<Task>? browse = null)
             {
-                for (int i = 0; i < 10; i++) await PairAsync();
+                for (int i = 0; i < 10; i++)
+                {
+                    await PairAsync();
+                }
+
                 List<double> pairs = [];
                 var total = Stopwatch.StartNew();
                 var viewer = browse?.Invoke();
@@ -80,14 +87,20 @@ public sealed class ManagementPerformance(ITestOutputHelper output)
                     await PairAsync();
                     pairs.Add(Stopwatch.GetElapsedTime(start).TotalMilliseconds);
                 } while (viewer is null ? pairs.Count < Pairs : !viewer.IsCompleted);
-                if (viewer is not null) await viewer;
+                if (viewer is not null)
+                {
+                    await viewer;
+                }
+
                 output.WriteLine($"{mode}: {pairs.Count / total.Elapsed.TotalSeconds:F1} completed/s");
                 Report("pair", pairs);
                 Assert.Equal(Total, (await reader.GetCountsAsync(id, default)).Active);
             }
 
             await using (var disabled = await QueueAdministrationServer.StartAsync(store))
+            {
                 await MeasureAsync("disabled");
+            }
 
             long circuits = 0, opened = 0;
             var disposed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -95,12 +108,21 @@ public sealed class ManagementPerformance(ITestOutputHelper output)
             listener.InstrumentPublished = (instrument, meter) =>
             {
                 if (instrument.Name == "aspnetcore.components.circuit.active")
+                {
                     meter.EnableMeasurementEvents(instrument);
+                }
             };
             listener.SetMeasurementEventCallback<long>((_, delta, _, _) =>
             {
-                if (delta > 0) Interlocked.Add(ref opened, delta);
-                if (Interlocked.Add(ref circuits, delta) == 0) disposed.TrySetResult();
+                if (delta > 0)
+                {
+                    Interlocked.Add(ref opened, delta);
+                }
+
+                if (Interlocked.Add(ref circuits, delta) == 0)
+                {
+                    disposed.TrySetResult();
+                }
             });
             listener.Start();
             await using var admin = await QueueAdministrationServer.StartAsync(store, reader: reader, isReady: () => host.IsReady);
@@ -223,7 +245,10 @@ public sealed class ManagementPerformance(ITestOutputHelper output)
             bool nearLimit = end % 1000 == 0;
             await sender.SendMessagesAsync(Enumerable.Range(end - 199, nearLimit ? 199 : 200)
                 .Select(i => new ServiceBusMessage(small) { MessageId = $"m{i}" }));
-            if (nearLimit) await sender.SendMessageAsync(new ServiceBusMessage(large) { MessageId = $"m{end}" });
+            if (nearLimit)
+            {
+                await sender.SendMessageAsync(new ServiceBusMessage(large) { MessageId = $"m{end}" });
+            }
         }
     }
 
@@ -235,7 +260,7 @@ public sealed class ManagementPerformance(ITestOutputHelper output)
         var pagesToRead = singlePage ? 1 : _small ? 3 : 20;
         for (int sequence = first; sequence < first + pagesToRead * 1000; sequence += 1000)
         {
-            await from.FillAsync(sequence.ToString());
+            await from.FillAsync(sequence.ToString(CultureInfo.InvariantCulture));
             var start = Stopwatch.GetTimestamp();
             await from.PressAsync("Enter");
             await using var rows = await page.WaitForFunctionAsync(
@@ -250,7 +275,11 @@ public sealed class ManagementPerformance(ITestOutputHelper output)
                 (i == 0 ? large : details).Add(Stopwatch.GetElapsedTime(start).TotalMilliseconds);
             }
         }
-        if (singlePage) return;
+        if (singlePage)
+        {
+            return;
+        }
+
         Report("100 rows", pages);
         Report("256 B detail", details);
         Report("250 KiB detail", large);

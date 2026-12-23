@@ -11,7 +11,9 @@ public static class ForwardingTarget
     {
         error = null;
         if (string.IsNullOrWhiteSpace(value))
+        {
             return null;
+        }
 
         string candidate;
         if (value.Contains("://", StringComparison.Ordinal) || value.StartsWith('/'))
@@ -93,7 +95,9 @@ public static class ForwardingValidator
         ArgumentNullException.ThrowIfNull(nodes);
         var indexByName = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         for (var index = 0; index < nodes.Count; index++)
+        {
             indexByName[nodes[index].Name] = index;
+        }
 
         var edges = new List<(int To, ForwardingLink Link)>[nodes.Count];
         for (var index = 0; index < nodes.Count; index++)
@@ -102,7 +106,10 @@ public static class ForwardingValidator
             foreach (var link in nodes[index].Links)
             {
                 if (!indexByName.TryGetValue(link.Target, out var target))
+                {
                     return new(nodes[index].Name, link.Property, link.Target, false, []);
+                }
+
                 edges[index].Add((target, link));
             }
         }
@@ -112,7 +119,9 @@ public static class ForwardingValidator
         for (var index = 0; index < nodes.Count; index++)
         {
             if (state[index] == 0 && Visit(index, out var problem))
+            {
                 return problem;
+            }
         }
         return null;
 
@@ -131,7 +140,9 @@ public static class ForwardingValidator
                 }
 
                 if (state[to] == 0 && Visit(to, out problem))
+                {
                     return true;
+                }
             }
             stack.RemoveAt(stack.Count - 1);
             state[index] = 2;

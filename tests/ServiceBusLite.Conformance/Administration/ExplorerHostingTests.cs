@@ -74,7 +74,9 @@ public sealed class ExplorerHostingTests
             using var response = await http.GetAsync(path);
             Assert.Equal(enabled ? HttpStatusCode.OK : HttpStatusCode.NotFound, response.StatusCode);
             if (!enabled)
+            {
                 continue;
+            }
 
             Assert.True(response.Headers.CacheControl?.NoStore);
             Assert.Equal("DENY", response.Headers.GetValues("X-Frame-Options").Single());
@@ -87,7 +89,9 @@ public sealed class ExplorerHostingTests
             }
         }
         if (!enabled)
+        {
             Assert.Equal(HttpStatusCode.NotFound, (await http.PostAsync(Negotiate, null)).StatusCode);
+        }
 
         foreach (var header in new[] { "Origin", "Sec-Fetch-Site" })
         {
@@ -127,7 +131,10 @@ public sealed class ExplorerHostingTests
         {
             using var request = new HttpRequestMessage(HttpMethod.Post, Negotiate);
             if (invalid is not null)
+            {
                 request.Headers.Add("Origin", invalid);
+            }
+
             Assert.Equal(HttpStatusCode.Forbidden, (await http.SendAsync(request)).StatusCode);
         }
 
@@ -144,7 +151,10 @@ public sealed class ExplorerHostingTests
             using var rejected = new ClientWebSocket();
             rejected.Options.CollectHttpResponseDetails = true;
             if (invalid is not null)
+            {
                 rejected.Options.SetRequestHeader("Origin", invalid);
+            }
+
             await Assert.ThrowsAsync<WebSocketException>(() => rejected.ConnectAsync(uri, timeout.Token));
             Assert.Equal(HttpStatusCode.Forbidden, rejected.HttpStatusCode);
         }

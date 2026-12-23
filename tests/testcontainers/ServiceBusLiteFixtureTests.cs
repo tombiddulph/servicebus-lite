@@ -293,7 +293,9 @@ public sealed class ServiceBusLiteFixtureTests
         }
 
         if (!OperatingSystem.IsLinux())
+        {
             return;
+        }
 
         var directory = Directory.CreateTempSubdirectory("sbl-fifo-config-");
         var fifo = Path.Combine(directory.FullName, "Config.json");
@@ -384,9 +386,7 @@ public sealed class ServiceBusLiteFixtureTests
     }
 
     private static string[] Environment(JsonElement inspect) =>
-        inspect.GetProperty("Config").GetProperty("Env").EnumerateArray()
-            .Select(value => value.GetString() ?? "")
-            .ToArray();
+        [.. inspect.GetProperty("Config").GetProperty("Env").EnumerateArray().Select(value => value.GetString() ?? "")];
 
     private static void AssertLoopbackBinding(JsonElement bindings, string portKey, int expectedPort)
     {
@@ -411,7 +411,10 @@ public sealed class ServiceBusLiteFixtureTests
         var error = process.StandardError.ReadToEnd();
         process.WaitForExit();
         if (process.ExitCode != 0)
+        {
             throw new InvalidOperationException($"mkfifo failed: {error}");
+        }
+
         File.SetUnixFileMode(path,
             UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.OtherRead);
     }
@@ -423,8 +426,11 @@ internal static class DockerCli
     {
         var result = Execute(arguments);
         if (result.ExitCode != 0)
+        {
             throw new InvalidOperationException(
                 $"docker {arguments[0]} failed ({result.ExitCode}): {result.Stdout}{result.Stderr}".Trim());
+        }
+
         return result.Stdout.Trim();
     }
 
@@ -447,7 +453,10 @@ internal static class DockerCli
         {
             var result = Execute(["container", "inspect", "--format", "{{.State.Running}}", name]);
             if (result.ExitCode == 0 && result.Stdout.Trim() == "true")
+            {
                 return;
+            }
+
             await Task.Delay(50);
         }
         throw new TimeoutException($"Container '{name}' did not start within {timeout}.");
@@ -465,7 +474,10 @@ internal static class DockerCli
             }
         };
         foreach (var argument in arguments)
+        {
             process.StartInfo.ArgumentList.Add(argument);
+        }
+
         process.Start();
         var stdout = process.StandardOutput.ReadToEndAsync();
         var stderr = process.StandardError.ReadToEndAsync();

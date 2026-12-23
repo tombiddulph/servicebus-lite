@@ -53,7 +53,9 @@ public sealed class RetryConsumer : IConsumer<RetryMessage>
     {
         var attempt = Interlocked.Increment(ref _attempts);
         if (attempt < 3)
+        {
             throw new InvalidOperationException($"transient failure {attempt}");
+        }
 
         return Received.Writer.WriteAsync(context.Message).AsTask();
     }

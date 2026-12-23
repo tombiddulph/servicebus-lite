@@ -36,7 +36,9 @@ public class DistributedApplicationTests
         await Task.WhenAll(a.ResourceNotifications.WaitForResourceHealthyAsync("messaging", ct),
             b.ResourceNotifications.WaitForResourceHealthyAsync("messaging", ct));
         foreach (var endpoint in new[] { "amqp", "http" })
+        {
             Assert.NotEqual(a.GetEndpoint("messaging", endpoint).Port, b.GetEndpoint("messaging", endpoint).Port);
+        }
 
         const string queue = "isolation";
         var adminA = new ServiceBusAdministrationClient(await left.Resource.AdministrationConnectionStringExpression.GetValueAsync(ct));
@@ -78,7 +80,9 @@ public class DistributedApplicationTests
         public LocalImageFactAttribute()
         {
             if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("SERVICEBUSLITE_TEST_IMAGE_TAG")))
+            {
                 Skip = "Set SERVICEBUSLITE_TEST_IMAGE_TAG to run against a local servicebus-lite image.";
+            }
         }
     }
 }

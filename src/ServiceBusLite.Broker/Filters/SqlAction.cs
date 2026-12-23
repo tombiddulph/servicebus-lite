@@ -28,8 +28,10 @@ public sealed class SqlAction
         ArgumentNullException.ThrowIfNull(options);
 
         if (expression.Length > Math.Min(options.MaxLength, SqlOptions.SupportedMaxLength))
+        {
             throw new SqlParseException(
                 $"Expression length {expression.Length} exceeds the supported limit of {Math.Min(options.MaxLength, SqlOptions.SupportedMaxLength)}.");
+        }
 
         List<Tok> tokens = Lexer.Lex(expression);
         int i = 0;
@@ -37,34 +39,51 @@ public sealed class SqlAction
 
         while (true)
         {
-            while (tokens[i].Kind == TokKind.Semicolon) i++;
+            while (tokens[i].Kind == TokKind.Semicolon)
+            {
+                i++;
+            }
 
             if (tokens[i].Kind == TokKind.End)
+            {
                 break;
+            }
 
             Tok set = tokens[i];
             if (set.Kind != TokKind.Identifier || !set.Text.Equals("SET", StringComparison.OrdinalIgnoreCase))
+            {
                 throw new SqlParseException("Expected 'SET'.", set.Pos);
+            }
+
             i++;
 
             string target = ParseTarget(tokens, ref i);
 
             if (tokens[i].Kind != TokKind.Operator || tokens[i].Text != "=")
+            {
                 throw new SqlParseException("Expected '=' after the target property.", tokens[i].Pos);
+            }
+
             i++;
 
             assignments.Add(new Assignment(target, ParseValue(tokens, ref i)));
 
             if (assignments.Count > Math.Min(options.MaxExpressions, SqlOptions.SupportedMaxExpressions))
+            {
                 throw new SqlParseException(
                     $"Expression count exceeds the supported limit of {Math.Min(options.MaxExpressions, SqlOptions.SupportedMaxExpressions)}.");
+            }
 
-            if (tokens[i].Kind != TokKind.Semicolon && tokens[i].Kind != TokKind.End)
+            if (tokens[i].Kind is not TokKind.Semicolon and not TokKind.End)
+            {
                 throw new SqlParseException("Expected ';' between SET clauses.", tokens[i].Pos);
+            }
         }
 
         if (assignments.Count == 0)
+        {
             throw new SqlParseException("Expected 'SET'.", 0);
+        }
 
         return new SqlAction(assignments);
     }
@@ -89,7 +108,9 @@ public sealed class SqlAction
     private static string ParseTarget(List<Tok> tokens, ref int i)
     {
         if (tokens[i].Kind != TokKind.Identifier)
+        {
             throw new SqlParseException("Expected a property name.", tokens[i].Pos);
+        }
 
         Tok first = tokens[i++];
 
@@ -99,12 +120,16 @@ public sealed class SqlAction
         {
             i++; // '.'
             if (first.Text.Equals("sys", StringComparison.OrdinalIgnoreCase))
+            {
                 throw new SqlParseException(
                     "SET supports user properties only; 'sys.*' targets are not settable in this subset.",
                     first.Pos);
+            }
 
             if (i >= tokens.Count || tokens[i].Kind != TokKind.Identifier)
+            {
                 throw new SqlParseException("Expected a property name after 'user.'.", first.Pos);
+            }
 
             return tokens[i++].Text;
         }
@@ -123,9 +148,20 @@ public sealed class SqlAction
             case TokKind.Number:
                 return Operand.LiteralValue(t.Number);
             case TokKind.Identifier:
-                if (t.Text.Equals("NULL", StringComparison.OrdinalIgnoreCase)) return Operand.LiteralValue(null);
-                if (t.Text.Equals("TRUE", StringComparison.OrdinalIgnoreCase)) return Operand.LiteralValue(true);
-                if (t.Text.Equals("FALSE", StringComparison.OrdinalIgnoreCase)) return Operand.LiteralValue(false);
+                if (t.Text.Equals("NULL", StringComparison.OrdinalIgnoreCase))
+                {
+                    return Operand.LiteralValue(null);
+                }
+
+                if (t.Text.Equals("TRUE", StringComparison.OrdinalIgnoreCase))
+                {
+                    return Operand.LiteralValue(true);
+                }
+
+                if (t.Text.Equals("FALSE", StringComparison.OrdinalIgnoreCase))
+                {
+                    return Operand.LiteralValue(false);
+                }
 
                 if (i < tokens.Count && tokens[i].Kind == TokKind.Dot
                     && (t.Text.Equals("sys", StringComparison.OrdinalIgnoreCase)
@@ -133,7 +169,10 @@ public sealed class SqlAction
                 {
                     i++; // '.'
                     if (i >= tokens.Count || tokens[i].Kind != TokKind.Identifier)
+                    {
                         throw new SqlParseException("Expected a property name.", t.Pos);
+                    }
+
                     return Operand.Property(t.Text.ToLowerInvariant(), tokens[i++].Text);
                 }
 

@@ -3,14 +3,8 @@ using System.Net;
 using System.Security.Cryptography.X509Certificates;
 using System.Xml;
 using System.Xml.Linq;
-using Microsoft.AspNetCore.Builder;
-using Microsoft.AspNetCore.Hosting;
-using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
-using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Configuration;
-using Microsoft.Extensions.Hosting;
 using ServiceBusLite.Diagnostics;
 using ServiceBusLite.Management;
 
@@ -41,6 +35,8 @@ public sealed class QueueAdministrationServer : IAsyncDisposable
     public int Port => Endpoint.Port;
     public Task WaitForShutdownAsync() => _app.WaitForShutdownAsync();
 
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1068",
+        Justification = "Public signature keeps CancellationToken before optional parameters for existing positional callers.")]
     public static async Task<QueueAdministrationServer> StartAsync(
         QueueMetadataStore? store = null,
         CancellationToken cancellationToken = default,
@@ -56,7 +52,10 @@ public sealed class QueueAdministrationServer : IAsyncDisposable
     {
         var enablePrometheus = prometheusEnabled ?? ReadPrometheusEnabled();
         if (metricsHost is null && reader is IHostMetricsSource hostSource)
+        {
             metricsHost = hostSource.Host;
+        }
+
         var ownsStore = store is null;
         store ??= new QueueMetadataStore();
         var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions
@@ -100,7 +99,9 @@ public sealed class QueueAdministrationServer : IAsyncDisposable
                 }
                 var now = DateTime.UtcNow;
                 if (now < certificate.NotBefore.ToUniversalTime() || now > certificate.NotAfter.ToUniversalTime())
+                {
                     throw new InvalidOperationException(CertificateError);
+                }
             }
             builder.WebHost.ConfigureKestrel(options =>
             {
@@ -108,13 +109,18 @@ public sealed class QueueAdministrationServer : IAsyncDisposable
                 options.Listen(listenOnAllInterfaces ? IPAddress.Any : IPAddress.Loopback, port, listen =>
                 {
                     if (certificate is not null)
+                    {
                         listen.UseHttps(certificate);
+                    }
                 });
             });
             app = builder.Build();
             app.UseAdministrationBoundary(listenOnAllInterfaces, reader is not null, adminAlias, uiOrigin);
             if (reader is not null)
+            {
                 app.MapExplorer();
+            }
+
             app.UseRouting();
             app.MapGet("/health", () =>
             {
@@ -134,7 +140,9 @@ public sealed class QueueAdministrationServer : IAsyncDisposable
             try
             {
                 if (app is not null)
+                {
                     await app.DisposeAsync();
+                }
             }
             finally
             {
@@ -183,14 +191,20 @@ public sealed class QueueAdministrationServer : IAsyncDisposable
         if (await SubscriptionRuleAdministration.TryHandleAsync(context, store))
         {
             if (context.Response.StatusCode < StatusCodes.Status400BadRequest)
+            {
                 operation?.Succeed();
+            }
+
             return;
         }
 
         if (await TopicAdministration.TryHandleAsync(context, store))
         {
             if (context.Response.StatusCode < StatusCodes.Status400BadRequest)
+            {
                 operation?.Succeed();
+            }
+
             return;
         }
 
@@ -338,7 +352,9 @@ public sealed class QueueAdministrationServer : IAsyncDisposable
         {
             var field = XName.Get(name, ServiceBusNamespace);
             if (description.Element(field) is null)
+            {
                 description.Add(new XElement(field, value));
+            }
         }
 
         Default("LockDuration", defaults.LockDuration);

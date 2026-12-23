@@ -91,17 +91,21 @@ public sealed class ManagementSendTests
             request with { ScheduledFor = DateTimeOffset.UtcNow.AddMinutes(-1) },
             request with { ScheduledFor = DateTimeOffset.UtcNow.AddHours(1).ToOffset(TimeSpan.FromHours(1)) }
         })
+        {
             await Expect(ManagementError.InvalidRequest, () => sender.SendAsync(invalid, default));
+        }
 
         foreach (var value in new PropertyValue[]
         {
             new("other", "text"), new("null", "text"), new("string", null), new("int", "1.2"),
             new("byte", "128"), new("double", "1e500"), new("binary", "bad"), new("timestamp", "now"), null!
         })
+        {
             await Expect(ManagementError.InvalidRequest, () => sender.SendAsync(request with
             {
                 ApplicationProperties = new Dictionary<string, PropertyValue> { ["property"] = value }
             }, default));
+        }
 
         await Expect(ManagementError.StaleTarget, () => sender.SendAsync(
             request with { Destination = queue with { InstanceId = Guid.NewGuid() } }, default));
@@ -134,7 +138,9 @@ public sealed class ManagementSendTests
             var first = await sender.SendAsync(request, default);
             Assert.Null(first.SequenceNumber);
             foreach (var subscription in (await reader.ListEntitiesAsync(new(EntityKind.Subscription, topic), default)).Items)
+            {
                 Assert.Equal(first.MessageId, Assert.Single((await reader.ListMessagesAsync(new(subscription.Id), default)).Items).MessageId);
+            }
 
             // Reuse a live sequence so SQLite commits but updating the in-memory index fails.
             using var db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = path, Pooling = false }.ToString());
@@ -186,7 +192,10 @@ public sealed class ManagementSendTests
                 sql.CommandText = "SELECT COUNT(*) FROM queue_messages;";
                 Assert.Equal(0L, sql.ExecuteScalar());
                 foreach (var subscription in (await reader.ListEntitiesAsync(new(EntityKind.Subscription, topic), ct)).Items)
+                {
                     Assert.Equal(0, (await reader.GetCountsAsync(subscription.Id, ct)).Active);
+                }
+
                 sql.CommandText = "DROP TRIGGER reject_west;";
                 sql.ExecuteNonQuery();
                 var cancelled = await sender.SendAsync(request with { ScheduledFor = DateTimeOffset.UtcNow.AddMinutes(1) }, ct);

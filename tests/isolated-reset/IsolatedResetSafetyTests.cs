@@ -35,7 +35,10 @@ public sealed class IsolatedResetSafetyTests
         {
             using var request = new HttpRequestMessage(method, path);
             if (method == HttpMethod.Put)
+            {
                 request.Content = new StringContent("", Encoding.UTF8, "application/xml");
+            }
+
             using var response = await http.SendAsync(request, ct);
             Assert.False(response.IsSuccessStatusCode, $"{method} {path} unexpectedly succeeded.");
         }
@@ -66,7 +69,10 @@ public sealed class IsolatedResetSafetyTests
             AfterStagingBeforeCommit = async (_, token) =>
             {
                 if (Interlocked.Exchange(ref pauseFirstReset, 0) != 1)
+                {
                     return;
+                }
+
                 entered.TrySetResult();
                 await release.Task.WaitAsync(token);
             }
@@ -137,7 +143,10 @@ public sealed class IsolatedResetSafetyTests
             AfterStagingBeforeCommit = (_, _) =>
             {
                 if (Interlocked.Exchange(ref cancelOnce, 0) == 1)
+                {
                     cancelStaged.Cancel();
+                }
+
                 return Task.CompletedTask;
             }
         }, ct);
@@ -185,7 +194,10 @@ public sealed class IsolatedResetSafetyTests
             AfterStagingBeforeCommit = (_, _) =>
             {
                 if (Interlocked.Exchange(ref failOnce, 0) == 1)
+                {
                     throw new InvalidOperationException("simulated pre-commit failure");
+                }
+
                 return Task.CompletedTask;
             }
         }, ct);
@@ -224,7 +236,10 @@ public sealed class IsolatedResetSafetyTests
             AfterOldStoppedBeforePublish = (_, _) =>
             {
                 if (Interlocked.Exchange(ref failOnce, 0) == 1)
+                {
                     throw new InvalidOperationException("simulated post-stop failure");
+                }
+
                 return Task.CompletedTask;
             }
         }, ct);
@@ -274,7 +289,7 @@ public sealed class IsolatedResetSafetyTests
                 IsolatedResetFixture.StartAsync(new IsolatedResetOptions { EnableReset = true, RootDirectory = rootLink }, ct));
             Assert.Equal(IsolatedResetError.SharedTarget, symlinkRootError.Code);
             Assert.Equal("root data", await File.ReadAllTextAsync(rootKeep, ct));
-            Assert.Equal(["keep.txt"], Directory.GetFileSystemEntries(rootTarget).Select(path => Path.GetFileName(path)!).ToArray());
+            Assert.Equal(["keep.txt"], [.. Directory.GetFileSystemEntries(rootTarget).Select(path => Path.GetFileName(path)!)]);
 
             var sharedRoot = Path.Combine(parent.FullName, "shared");
             await using var first = await IsolatedResetFixture.StartAsync(
@@ -284,7 +299,9 @@ public sealed class IsolatedResetSafetyTests
             Assert.Equal(IsolatedResetError.SharedTarget, sharedError.Code);
 
             using (var lease = first.AcquireLease(ct))
+            {
                 await TestSupport.SendAsync(lease.AmqpPort, "orders", "owned", ct);
+            }
 
             string gen1;
             string manifestPath;
@@ -438,8 +455,13 @@ public sealed class IsolatedResetSafetyTests
         Assert.False(Directory.Exists(Path.Combine(fixture.RootDirectory, gen1)));
 
         if (oldReceiver is not null)
+        {
             await oldReceiver.DisposeAsync();
+        }
+
         if (oldClient is not null)
+        {
             await oldClient.DisposeAsync();
+        }
     }
 }

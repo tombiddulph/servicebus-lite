@@ -6,10 +6,8 @@ namespace ServiceBusLite.Tests.Routing;
 
 public sealed class SubscriptionRouterTests
 {
-    private static readonly IReadOnlyDictionary<string, object?> SystemProperties =
-        new Dictionary<string, object?> { ["Subject"] = "notice" };
-    private static readonly IReadOnlyDictionary<string, object?> ApplicationProperties =
-        new Dictionary<string, object?> { ["kind"] = "alert", ["source"] = "test" };
+    private static readonly Dictionary<string, object?> SystemProperties = new() { ["Subject"] = "notice" };
+    private static readonly Dictionary<string, object?> ApplicationProperties = new() { ["kind"] = "alert", ["source"] = "test" };
 
     [Fact]
     public void Parsed_subscription_rules_route_correlation_and_sql_with_independent_actions()

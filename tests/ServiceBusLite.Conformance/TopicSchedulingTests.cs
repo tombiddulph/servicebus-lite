@@ -77,7 +77,10 @@ public sealed class TopicSchedulingTests
                 {
                     var untilDue = due - DateTimeOffset.UtcNow;
                     if (untilDue > TimeSpan.Zero)
+                    {
                         await Task.Delay(untilDue, ct);
+                    }
+
                     Assert.Null(await receiver.ReceiveMessageAsync(TimeSpan.FromMilliseconds(250), ct));
                 }
                 sql.CommandText = "SELECT COUNT(*) FROM queue_messages WHERE queue_name = 'EVENTS/$SCHEDULED';";

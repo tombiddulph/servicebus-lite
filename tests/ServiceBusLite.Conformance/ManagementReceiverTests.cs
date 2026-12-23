@@ -195,7 +195,10 @@ public sealed class ManagementReceiverTests
             new(queue, Mode: DeliveryMode.ReceiveAndDelete), new(queue, ConfirmDelete: true),
             new(queue with { Kind = EntityKind.Topic }), new(null!)
         })
+        {
             await Expect(ManagementError.InvalidRequest, () => session.ReceiveAsync(invalid, default));
+        }
+
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => session.ReceiveAsync(new(queue), new(true)));
         Assert.Equal(1, (await reader.GetCountsAsync(queue, default)).Active);
     }
@@ -214,14 +217,17 @@ public sealed class ManagementReceiverTests
         await sender.SendAsync(new(queue, "first"u8.ToArray()), default);
         await sender.SendAsync(new(queue, "last"u8.ToArray()), default);
         var items = (await session.ReceiveAsync(new(queue, MaxMessages: 2), default)).Items;
-        var deferred = await session.SettleAsync(new(queue, items.Select(i => i.Handle!.Value).ToArray(), Defer), default);
+        var deferred = await session.SettleAsync(new(queue, [.. items.Select(i => i.Handle!.Value)], Defer), default);
         Assert.Equal([Succeeded, Succeeded], deferred.Select(r => r.Outcome));
         Assert.True((await session.ReceiveAsync(new(queue), default)).TimedOut);
         var deleting = mode == DeliveryMode.ReceiveAndDelete;
         var request = new DeferredRequest(queue, [2, 1], Mode: mode, ConfirmDelete: deleting);
         foreach (var invalid in new IReadOnlyList<long>[] { [], [0], [-1], [1, 1], new long[101] })
+        {
             await Expect(ManagementError.InvalidRequest, () =>
                 session.ReceiveDeferredAsync(request with { SequenceNumbers = invalid }, default));
+        }
+
         await Expect(ManagementError.InvalidRequest, () => session.ReceiveDeferredAsync(
             request with { Mode = DeliveryMode.ReceiveAndDelete, ConfirmDelete = false }, default));
         await Expect(ManagementError.NotFound, () =>
@@ -259,7 +265,10 @@ public sealed class ManagementReceiverTests
             reject with { Action = (SettlementAction)42 }, reject with { Action = Complete },
             reject with { Handles = [] }, reject with { Handles = new Guid[101] }
         })
+        {
             await Expect(ManagementError.InvalidRequest, () => session.SettleAsync(invalid, default));
+        }
+
         Assert.Equal(Succeeded, (await One(session, reject)).Outcome);
         var dead = new ReceiveRequest(sub, Subqueue.DeadLetter);
         var first = Assert.Single((await session.ReceiveAsync(dead, default)).Items);

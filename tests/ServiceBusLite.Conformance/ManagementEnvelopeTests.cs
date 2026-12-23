@@ -9,7 +9,7 @@ namespace ServiceBusLite.Conformance;
 
 public sealed class ManagementEnvelopeTests
 {
-    private static readonly DateTimeOffset Enqueued = DateTimeOffset.Parse("2026-03-02T12:34:56Z");
+    private static readonly DateTimeOffset Enqueued = DateTimeOffset.Parse("2026-03-02T12:34:56Z", System.Globalization.CultureInfo.InvariantCulture);
     private static readonly MessageSummary Summary = new(
         new(new(EntityKind.Queue, "orders", Guid.NewGuid()), Subqueue.Main, 42),
         DeliveryState.Active, Enqueued, 0, 100);
@@ -46,7 +46,7 @@ public sealed class ManagementEnvelopeTests
             Snapshot(Encode(message)) with { ExpiresAt = expiry });
 
         Assert.Equal("data", detail.BodyKind);
-        Assert.Equal(new[] { 2, 0, 1 }, detail.DataSectionLengths);
+        Assert.Equal([2, 0, 1], detail.DataSectionLengths);
         Assert.Equal(new byte[] { 0, 255, 128 }, detail.Body.ToArray());
         Assert.Equal("AP8=", detail.Summary.MessageId);
         Assert.Equal(correlationId.ToString(), detail.Summary.CorrelationId);
@@ -108,7 +108,7 @@ public sealed class ManagementEnvelopeTests
         Assert.Equal("bad order", detail.ApplicationProperties["DeadLetterErrorDescription"].Value);
         Assert.Equal("bad order", detail.DeadLetterDescription);
         Assert.Equal(new byte[] { 42 }, detail.Body.ToArray());
-        Assert.Equal(new[] { 1 }, detail.DataSectionLengths);
+        Assert.Equal([1], detail.DataSectionLengths);
         Assert.DoesNotContain("secret", System.Text.Json.JsonSerializer.Serialize(detail));
     }
 
@@ -136,7 +136,7 @@ public sealed class ManagementEnvelopeTests
         Assert.Equal("sequence", detail.BodyKind);
         var body = detail.Body.ToArray();
         var items = Encoder.ReadObject(new ByteBuffer(body, 0, body.Length, body.Length));
-        Assert.Equal(new object[] { 42, "hello" }, Assert.IsAssignableFrom<IEnumerable<object>>(items));
+        Assert.Equal([42, "hello"], Assert.IsAssignableFrom<IEnumerable<object>>(items));
     }
 
     [Fact]

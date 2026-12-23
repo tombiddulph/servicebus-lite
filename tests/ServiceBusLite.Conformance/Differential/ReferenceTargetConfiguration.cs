@@ -60,8 +60,10 @@ public static class ReferenceTargetEnvironment
     {
         getEnvironment ??= Environment.GetEnvironmentVariable;
         if (longSession && !IsYes(getEnvironment(LongSessionVariable)))
+        {
             throw new ReferenceTargetConfigurationException(
                 $"Set {LongSessionVariable}=YES to authorize a five-minute reference session handler.");
+        }
 
         var kind = getEnvironment(TargetVariable) switch
         {
@@ -72,7 +74,10 @@ public static class ReferenceTargetEnvironment
         };
         var timeout = ReadTimeout(getEnvironment(TimeoutVariable));
         if (longSession)
+        {
             timeout += SessionProcessorScenario.LongDelay;
+        }
+
         return kind == ReferenceTargetKind.MicrosoftEmulator
             ? LoadEmulator(getEnvironment, timeout)
             : LoadAzure(getEnvironment, timeout);
@@ -213,7 +218,9 @@ public sealed class ReferenceConformanceFactAttribute : FactAttribute
     public ReferenceConformanceFactAttribute(bool longSession) : this()
     {
         if (longSession && Environment.GetEnvironmentVariable(ReferenceTargetEnvironment.LongSessionVariable) != "YES")
+        {
             Skip = $"Set {ReferenceTargetEnvironment.LongSessionVariable}=YES in addition to the reference target opt-in.";
+        }
     }
 
     public ReferenceConformanceFactAttribute() : this(0, null)

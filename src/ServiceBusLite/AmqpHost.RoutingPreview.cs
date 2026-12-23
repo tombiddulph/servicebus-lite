@@ -10,12 +10,15 @@ public sealed partial class AmqpHost
         public RoutingPreview Preview(SendRequest request, CancellationToken cancellationToken)
         {
             if (request?.Destination?.Kind != EntityKind.Topic)
+            {
                 throw Invalid();
-            var topic = WithBroker(cancellationToken, () =>
+            }
+
+            var topic = WithBroker(() =>
             {
                 Resolve(request.Destination);
                 return host._topics[request.Destination.Name].Configuration;
-            });
+            }, cancellationToken);
             var observed = DateTimeOffset.UtcNow;
             using var message = ManagementSend.Create(request);
             try
@@ -29,12 +32,15 @@ public sealed partial class AmqpHost
                     cancellationToken.ThrowIfCancellationRequested();
                     remaining -= Math.Max(1, sub.Rules.Count);
                     if (remaining < 0)
+                    {
                         throw new ManagementException(ManagementError.InvalidRequest, "Preview supports up to 500 rules.");
+                    }
+
                     var preview = SubscriptionRouter.Preview(sub, system, application, host._sqlOptions);
                     var rules = preview.Rules.Select(rule => new RuleResult(rule.Name, rule.IsImplicitDefault, rule.CopyIndex,
-                        rule.Changes.Select(change => new PropertyChange(change.Name,
+                        [.. rule.Changes.Select(change => new PropertyChange(change.Name,
                             change.ExistedBefore ? ManagementEnvelope.Property(change.Before) : null,
-                            ManagementEnvelope.Property(change.After))).ToArray())).ToArray();
+                            ManagementEnvelope.Property(change.After)))])).ToArray();
                     results.Add(new(sub.Name, preview.CopyCount, rules));
                 }
                 return new(observed, results);

@@ -1,10 +1,10 @@
-namespace ServiceBusLite;
 
 using Amqp;
 using Amqp.Framing;
 using Amqp.Listener;
 using Amqp.Transactions;
 
+namespace ServiceBusLite;
 internal sealed class TransactionCoordinator(AmqpHost host)
 {
     public void Attach(AttachContext attachContext)
@@ -63,6 +63,7 @@ internal sealed class TransactionCoordinator(AmqpHost host)
     private DeliveryState Discharge(CoordinatorLinkEndpoint link, Discharge discharge)
     {
         if (discharge.TxnId is not { Length: > 0 })
+        {
             return new Rejected
             {
                 Error = new Error(ErrorCode.InvalidField)
@@ -70,6 +71,8 @@ internal sealed class TransactionCoordinator(AmqpHost host)
                     Description = "The transaction identifier is required."
                 }
             };
+        }
+
         var error = host.DischargeTransaction(discharge.TxnId, discharge.Fail, link);
         return error is null
             ? new Accepted()

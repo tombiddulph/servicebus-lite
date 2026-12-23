@@ -55,7 +55,7 @@ public sealed partial class SubscriptionRouter
             (rule, index, copy) =>
             {
                 rules.Add(new RulePreview(rule.Name, rule == Rule.Default, rule.Action is not null, index,
-                    reads.ToArray(), copy is not null && rule.Action is not null
+                    [.. reads], copy is not null && rule.Action is not null
                         ? Changes(before, copy.ApplicationProperties)
                         : []));
                 reads.Clear();
@@ -72,7 +72,10 @@ public sealed partial class SubscriptionRouter
         {
             bool existed = before.TryGetValue(name, out var original);
             if (existed && CorrelationFilter.ValuesEqual(original, value))
+            {
                 continue;
+            }
+
             changes.Add(new(name, existed, original is byte[] bytes ? bytes.ToArray() : original, value));
         }
         return changes;

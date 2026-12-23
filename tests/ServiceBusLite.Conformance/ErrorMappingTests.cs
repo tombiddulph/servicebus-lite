@@ -69,7 +69,9 @@ public sealed class ErrorMappingTests
 
         var untilExpiry = received.LockedUntil - DateTimeOffset.UtcNow + TimeSpan.FromMilliseconds(500);
         if (untilExpiry > TimeSpan.Zero)
+        {
             await Task.Delay(untilExpiry, ct);
+        }
 
         var exception = await Assert.ThrowsAsync<ServiceBusException>(() =>
             receiver.CompleteMessageAsync(received, ct));

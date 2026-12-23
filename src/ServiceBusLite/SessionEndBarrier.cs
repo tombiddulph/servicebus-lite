@@ -1,8 +1,9 @@
-namespace ServiceBusLite;
 
 using Amqp;
 using Amqp.Handler;
+using EventId = Amqp.Handler.EventId;
 
+namespace ServiceBusLite;
 // AMQPNetLite 2.5.5 frees a channel when OnEnd returns, even when END is
 // queued behind a concurrent transfer. A new BEGIN bypasses that session's
 // queue. Hold the read pump until END reaches the connection's ordered writer.
@@ -27,13 +28,17 @@ internal sealed class SessionEndBarrier(IHandler inner) : IHandler
             }
         }
         if (inner.CanHandle(e.Id))
+        {
             inner.Handle(e);
+        }
     }
 
     public void Writing(IList<ByteBuffer> buffers)
     {
         if (_pending is null)
+        {
             return;
+        }
 
         // Each outgoing buffer is one encoded frame. The listener writes
         // an eight-byte header followed by a smallulong descriptor.
@@ -41,7 +46,10 @@ internal sealed class SessionEndBarrier(IHandler inner) : IHandler
         {
             if (buffer.Buffer.AsSpan(buffer.Offset, buffer.Length) is not
                 [_, _, _, _, 2, 0, _, _, 0, 0x53, 0x17, ..])
+            {
                 continue;
+            }
+
             lock (_sync)
             {
                 if (--_remaining == 0)

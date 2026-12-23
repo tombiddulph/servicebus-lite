@@ -3,7 +3,7 @@ using Xunit;
 namespace ServiceBusLite.Conformance.Differential;
 
 [CollectionDefinition("differential-conformance", DisableParallelization = true)]
-public sealed class DifferentialConformanceCollection;
+public sealed class DifferentialConformanceCollectionDefinition;
 
 [Collection("differential-conformance")]
 public sealed class QueueLifecycleLocalDifferentialTests

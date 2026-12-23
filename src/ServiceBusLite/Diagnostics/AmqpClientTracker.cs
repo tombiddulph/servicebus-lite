@@ -1,4 +1,3 @@
-namespace ServiceBusLite.Diagnostics;
 
 using System.Net;
 using System.Net.Sockets;
@@ -7,21 +6,25 @@ using System.Text;
 using Amqp;
 using Amqp.Framing;
 using Amqp.Handler;
+using EventId = Amqp.Handler.EventId;
 
+namespace ServiceBusLite.Diagnostics;
 internal sealed class AmqpClientTracker
 {
     internal const int CapacityPerKind = 1024;
     private readonly Lock _sync = new();
-    private readonly Dictionary<IAmqpObject, AmqpConnectionSnapshot> _connections = new();
-    private readonly Dictionary<IAmqpObject, AmqpSessionSnapshot> _sessions = new();
-    private readonly Dictionary<IAmqpObject, AmqpLinkSnapshot> _links = new();
+    private readonly Dictionary<IAmqpObject, AmqpConnectionSnapshot> _connections = [];
+    private readonly Dictionary<IAmqpObject, AmqpSessionSnapshot> _sessions = [];
+    private readonly Dictionary<IAmqpObject, AmqpLinkSnapshot> _links = [];
     private long _nextId;
     private int _omitted;
 
     public AmqpSnapshot Snapshot()
     {
         lock (_sync)
-            return new(_connections.Values.ToArray(), _sessions.Values.ToArray(), _links.Values.ToArray(), _omitted > 0);
+        {
+            return new([.. _connections.Values], [.. _sessions.Values], [.. _links.Values], _omitted > 0);
+        }
     }
 
     public IHandler Observe(IHandler handler) => new Observer(this, handler);
@@ -37,7 +40,9 @@ internal sealed class AmqpClientTracker
         public void Handle(Event e)
         {
             if (handler.CanHandle(e.Id))
+            {
                 handler.Handle(e);
+            }
 
             switch (e.Id)
             {
@@ -59,7 +64,10 @@ internal sealed class AmqpClientTracker
                     var attach = (Attach)e.Context;
                     var address = AmqpHost.ResolveQueueAddress(attach, !attach.Role);
                     if (address is not null && !address.EndsWith("/$MANAGEMENT", StringComparison.Ordinal))
+                    {
                         tracker.Opened(e, entityPath: SafePath(address));
+                    }
+
                     break;
                 case EventId.SendDelivery or EventId.ReceiveDelivery:
                     tracker.Delivered(e);
@@ -103,10 +111,20 @@ internal sealed class AmqpClientTracker
 
     private IAmqpObject? Add<T>(Dictionary<IAmqpObject, T> entries, IAmqpObject key, T value)
     {
-        if (entries.ContainsKey(key)) return null;
+        if (entries.ContainsKey(key))
+        {
+            return null;
+        }
         // Count overflow until close without retaining another protocol object.
-        if (entries.Count == CapacityPerKind) _omitted++;
-        else entries.Add(key, value);
+        if (entries.Count == CapacityPerKind)
+        {
+            _omitted++;
+        }
+        else
+        {
+            entries.Add(key, value);
+        }
+
         return key;
     }
 
@@ -115,7 +133,9 @@ internal sealed class AmqpClientTracker
         lock (_sync)
         {
             if (!_links.Remove(sender) && !_sessions.Remove(sender) && !_connections.Remove(sender))
+            {
                 _omitted--;
+            }
         }
     }
 
@@ -125,7 +145,11 @@ internal sealed class AmqpClientTracker
         {
             if (!_links.TryGetValue(e.Link, out var link) ||
                 !_sessions.TryGetValue(e.Session, out var session) ||
-                !_connections.TryGetValue(e.Connection, out var connection)) return;
+                !_connections.TryGetValue(e.Connection, out var connection))
+            {
+                return;
+            }
+
             var now = DateTimeOffset.UtcNow;
             _links[e.Link] = link with { DeliveryCount = link.DeliveryCount + 1, LastActivityUtc = now };
             _sessions[e.Session] = session with { LastActivityUtc = now };

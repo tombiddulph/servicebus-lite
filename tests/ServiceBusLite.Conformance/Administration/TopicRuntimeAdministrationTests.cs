@@ -2,11 +2,10 @@ using System.Net;
 using System.Net.Sockets;
 using Azure.Messaging.ServiceBus;
 using Azure.Messaging.ServiceBus.Administration;
-using ServiceBusLite;
 using ServiceBusLite.Administration;
 using ServiceBusLite.Broker.Configuration;
-using AdminTopicProperties = Azure.Messaging.ServiceBus.Administration.TopicProperties;
 using Xunit;
+using AdminTopicProperties = Azure.Messaging.ServiceBus.Administration.TopicProperties;
 
 namespace ServiceBusLite.Conformance.Administration;
 
@@ -34,7 +33,9 @@ public sealed class TopicRuntimeAdministrationTests
         await admin.UpdateTopicAsync(properties, ct);
 
         await using (var sender = client.CreateSender(topicName))
+        {
             await sender.SendMessageAsync(new ServiceBusMessage("no subscribers"), ct);
+        }
 
         await admin.DeleteTopicAsync(topicName, ct);
         await using var freshSender = client.CreateSender(topicName);
@@ -61,7 +62,10 @@ public sealed class TopicRuntimeAdministrationTests
 
         var listed = new List<AdminTopicProperties>();
         await foreach (var topic in admin.GetTopicsAsync(ct))
+        {
             listed.Add(topic);
+        }
+
         Assert.Contains(listed, topic => topic.Name == "events");
 
         var properties = (await admin.GetTopicAsync("events", ct)).Value;

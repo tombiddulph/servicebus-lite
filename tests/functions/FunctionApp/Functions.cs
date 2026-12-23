@@ -3,17 +3,29 @@ using Azure.Messaging.ServiceBus;
 using Microsoft.Azure.Functions.Worker;
 using Microsoft.Extensions.Logging;
 
+namespace FunctionApp;
+
 public sealed record Receipt(
     string Source,
     string? OriginalMessageId,
     int DeliveryCount,
     string Action);
 
-public sealed class Functions
+public sealed partial class Functions
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private readonly ServiceBusSender _receipts;
     private readonly ILogger<Functions> _logger;
+
+    [LoggerMessage(
+        Level = LogLevel.Information,
+        Message = "FUNCTIONS_TEST_RECEIPT source={Source} id={MessageId} delivery={DeliveryCount} action={Action}")]
+    private static partial void LogReceipt(
+        ILogger logger,
+        string source,
+        string? messageId,
+        int deliveryCount,
+        string action);
 
     public Functions(ServiceBusSender receipts, ILogger<Functions> logger)
     {
@@ -51,13 +63,15 @@ public sealed class Functions
             MessageId = $"receipt-{Guid.NewGuid():N}",
             ContentType = "application/json"
         }, cancellationToken);
-        _logger.LogInformation(
-            "FUNCTIONS_TEST_RECEIPT source={Source} id={MessageId} delivery={DeliveryCount} action={Action}",
-            receipt.Source, receipt.OriginalMessageId, receipt.DeliveryCount, receipt.Action);
+        LogReceipt(_logger, receipt.Source, receipt.OriginalMessageId, receipt.DeliveryCount, receipt.Action);
 
         if (fail)
+        {
             await actions.AbandonMessageAsync(message, cancellationToken: cancellationToken);
+        }
         else
+        {
             await actions.CompleteMessageAsync(message, cancellationToken: cancellationToken);
+        }
     }
 }

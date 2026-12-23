@@ -61,7 +61,10 @@ public sealed class ServiceBusLiteTopicResource : ServiceBusLiteEntityResource<S
 {
     internal ServiceBusLiteTopicResource(ServiceBusLiteResource broker, string name) : base(broker, broker, name, name) { }
 
+    // IDE0028 suggests [with(...)], which requires C# 15 and cannot compile for net10.0.
+#pragma warning disable IDE0028
     internal Dictionary<string, object> Subscriptions { get; } = new(StringComparer.OrdinalIgnoreCase);
+#pragma warning restore IDE0028
 }
 
 /// <summary>A configured subscription and its routing rules.</summary>
@@ -70,5 +73,7 @@ public sealed class ServiceBusLiteSubscriptionResource : ServiceBusLiteEntityRes
     internal ServiceBusLiteSubscriptionResource(ServiceBusLiteTopicResource topic, string name)
         : base(topic, topic.Broker, name, $"{topic.EntityName}/Subscriptions/{name}") { }
 
+#pragma warning disable IDE0028
     internal Dictionary<string, object> Rules { get; } = new(StringComparer.OrdinalIgnoreCase);
+#pragma warning restore IDE0028
 }

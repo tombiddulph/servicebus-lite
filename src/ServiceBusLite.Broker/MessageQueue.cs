@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text.Json;
@@ -39,7 +40,7 @@ public enum SettlementResult
 /// </summary>
 public sealed class Message
 {
-    public byte[] Payload { get; init; } = Array.Empty<byte>();
+    public byte[] Payload { get; init; } = [];
 
     public string? MessageId { get; init; }
     public string? ContentType { get; init; }
@@ -51,22 +52,28 @@ public sealed class Message
     /// <summary>Message-level TTL. <c>null</c> falls back to the queue default.</summary>
     public TimeSpan? TimeToLive { get; init; }
 
-    public Dictionary<string, object?> UserProperties { get; init; } = new();
+    public Dictionary<string, object?> UserProperties { get; init; } = [];
 
     // Transient inputs, never cloned into a queue entry or persisted.
     internal string? PublishTopic { get; init; }
     internal string? CopyRule { get; init; }
     internal bool TopicCopy { get; init; }
     internal byte[]? DiagnosticBody { get; init; }
-    internal IReadOnlyList<DuplicateCheck> DuplicateChecks { get; init; } = Array.Empty<DuplicateCheck>();
+    internal IReadOnlyList<DuplicateCheck> DuplicateChecks { get; init; } = [];
 
     internal Message WithDuplicateCheck(DuplicateCheck check)
     {
         if (DuplicateChecks.Any(existing => existing.Context.Key == check.Context.Key))
+        {
             return this;
+        }
+
         var checks = new DuplicateCheck[DuplicateChecks.Count + 1];
         for (var index = 0; index < DuplicateChecks.Count; index++)
+        {
             checks[index] = DuplicateChecks[index];
+        }
+
         checks[^1] = check;
         return new Message
         {
@@ -184,6 +191,7 @@ public sealed record SessionAcquisition(string SessionId, DateTimeOffset LockedU
 /// Due work (scheduled activation, lock and TTL expiry) is processed deterministically on
 /// access — there are no background timers.
 /// </summary>
+[SuppressMessage("Naming", "CA1711:Identifiers should not have incorrect suffix", Justification = "MessageQueue is the domain concept: a logical Service Bus queue.")]
 public sealed partial class MessageQueue : IDisposable
 {
     internal sealed class Entry
@@ -213,8 +221,8 @@ public sealed partial class MessageQueue : IDisposable
 
     private readonly object _sync;
     private readonly TimeProvider _time;
-    private readonly SortedDictionary<long, Entry> _messages = new();
-    private readonly Dictionary<string, SessionEntry> _sessions = new(StringComparer.Ordinal);
+    private readonly SortedDictionary<long, Entry> _messages = [];
+    private readonly Dictionary<string, SessionEntry> _sessions = [with(StringComparer.Ordinal)];
     private readonly MessageQueue? _parent;
     private readonly SqliteQueueStore? _store;
     private readonly bool _ownsStore;
@@ -264,7 +272,10 @@ public sealed partial class MessageQueue : IDisposable
             if (_store is not null && _loadFromStore)
             {
                 foreach (var loaded in _store.Load(_storageKey))
+                {
                     TrackAdd(FromPersisted(loaded));
+                }
+
                 _sequence = _store.GetLastSequence(_storageKey);
                 foreach (var loaded in _store.LoadSessions(_storageKey))
                 {
@@ -280,7 +291,10 @@ public sealed partial class MessageQueue : IDisposable
         catch
         {
             if (_ownsStore)
+            {
                 _store?.Dispose();
+            }
+
             throw;
         }
     }
@@ -325,11 +339,20 @@ public sealed partial class MessageQueue : IDisposable
         ArgumentNullException.ThrowIfNull(options);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(options.MaxDeliveryCount);
         if (options.LockDuration <= TimeSpan.Zero)
+        {
             throw new ArgumentOutOfRangeException(nameof(options), "Lock duration must be positive.");
+        }
+
         if (options.DefaultTimeToLive <= TimeSpan.Zero)
+        {
             throw new ArgumentOutOfRangeException(nameof(options), "Default TTL must be positive.");
+        }
+
         if (options.DuplicateDetectionHistoryTimeWindow <= TimeSpan.Zero)
+        {
             throw new ArgumentOutOfRangeException(nameof(options), "Duplicate detection window must be positive.");
+        }
+
         return options;
     }
 
@@ -343,7 +366,10 @@ public sealed partial class MessageQueue : IDisposable
             lock (_sync)
             {
                 if (IsDeadLetterQueue)
+                {
                     throw new InvalidOperationException("A dead-letter queue cannot have another dead-letter queue.");
+                }
+
                 ThrowIfDisposed();
                 return _deadLetterQueue ??= new MessageQueue($"{Name}/$deadletterqueue",
                     new QueueOptions { MaxDeliveryCount = int.MaxValue, DeadLetterOnExpiration = false },
@@ -376,7 +402,10 @@ public sealed partial class MessageQueue : IDisposable
             var now = _time.GetUtcNow();
             var entry = NewEntry(message, now, null);
             if (!TryAllocateSequence(entry, message, now, out var sequence))
+            {
                 return 0;
+            }
+
             entry.SequenceNumber = sequence;
             TrackAdd(entry);
             Record(entry, Published, body: message.DiagnosticBody);
@@ -395,7 +424,10 @@ public sealed partial class MessageQueue : IDisposable
             var entry = NewEntry(message, scheduledFor, scheduledFor);
             entry.State = MessageState.Scheduled;
             if (!TryAllocateSequence(entry, message, now, out var sequence))
+            {
                 return 0;
+            }
+
             entry.SequenceNumber = sequence;
             TrackAdd(entry);
             Record(entry, Scheduled, body: message.DiagnosticBody);
@@ -430,13 +462,19 @@ public sealed partial class MessageQueue : IDisposable
             }
 
             if (item.Queue.Forwarder is not { } forwarder)
+            {
                 throw new InvalidOperationException($"Queue '{item.Queue.Name}' has forwarding enabled but no local router is available.");
+            }
+
             var path = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "queue:" + item.Queue.Name };
             var forwarded = forwarder(item.Queue, message, item.ScheduledFor, path);
             foreach (var target in forwarded)
             {
                 if (target.Queue._store != item.Queue._store || target.Queue._sync != item.Queue._sync)
+                {
                     throw new InvalidOperationException("A forwarded batch must share one store.");
+                }
+
                 expanded.Add(target);
             }
         }
@@ -447,23 +485,28 @@ public sealed partial class MessageQueue : IDisposable
         MessageQueue? source, Entry? consumed)
     {
         if (batch.Count == 0 && source is null)
+        {
             return [];
+        }
 
         var first = source ?? batch[0].Queue;
         // Standalone TopicEndpoint callers may supply independently synchronized queues.
         if (first._store is null && first.TopicName is null && batch.Count > 1 &&
             batch.Any(item => item.Queue._sync != first._sync))
         {
-            return batch.Select(item => item.ScheduledFor is { } due
+            return [.. batch.Select(item => item.ScheduledFor is { } due
                 ? item.Queue.Schedule(item.Message, due)
-                : item.Queue.Enqueue(item.Message)).ToArray();
+                : item.Queue.Enqueue(item.Message))];
         }
 
         lock (first._sync)
         {
             var expanded = ExpandForwarding(batch);
             if (expanded.Count == 0 && consumed is null)
+            {
                 return [];
+            }
+
             var entries = new Entry?[expanded.Count];
             var probes = new List<(DuplicateDetectionContext Context, DuplicateProbe Probe)>();
             var probeByCheck = new Dictionary<DuplicateCheck, int>(ReferenceEqualityComparer.Instance);
@@ -476,7 +519,10 @@ public sealed partial class MessageQueue : IDisposable
             {
                 var (queue, message, scheduledFor) = expanded[index];
                 if (queue._store != first._store || queue._sync != first._sync)
+                {
                     throw new InvalidOperationException("A durable batch must share one store.");
+                }
+
                 queue.ThrowIfDisposed();
                 if (message.PublishTopic is null)
                 {
@@ -488,7 +534,10 @@ public sealed partial class MessageQueue : IDisposable
                 }
 
                 if (!checkDuplicates || message.MessageId is not { } messageId || message.DuplicateChecks.Count == 0)
+                {
                     continue;
+                }
+
                 int? previous = null;
                 foreach (var check in message.DuplicateChecks)
                 {
@@ -510,12 +559,15 @@ public sealed partial class MessageQueue : IDisposable
             int?[]? insertRows = null;
             if (first._store is not null)
             {
-                persisted = new List<StoreBatchInsert>(count);
+                persisted = [with(count)];
                 insertRows = new int?[expanded.Count];
                 for (var index = 0; index < expanded.Count; index++)
                 {
                     if (entries[index] is not { } entry)
+                    {
                         continue;
+                    }
+
                     insertRows[index] = persisted.Count;
                     persisted.Add(new StoreBatchInsert(expanded[index].Queue._storageKey, ToPersisted(entry), itemProbes[index]));
                 }
@@ -525,7 +577,7 @@ public sealed partial class MessageQueue : IDisposable
             if (first._store is not null && (persisted!.Count > 0 || probes.Count > 0 || consumed is not null))
             {
                 write = first._store.InsertBatch(
-                    probes.Select(item => item.Probe).ToArray(),
+                    [.. probes.Select(item => item.Probe)],
                     persisted!,
                     consumed is null ? null : (first._storageKey, consumed.SequenceNumber));
             }
@@ -558,7 +610,10 @@ public sealed partial class MessageQueue : IDisposable
                     continue;
                 }
                 if (entries[index] is not { } entry)
+                {
                     continue;
+                }
+
                 var queue = expanded[index].Queue;
                 var sequence = first._store is null
                     ? ++queue._sequence
@@ -569,12 +624,19 @@ public sealed partial class MessageQueue : IDisposable
             }
 
             if (consumed is not null)
+            {
                 first.TrackRemove(consumed.SequenceNumber);
+            }
+
             var sequences = new long[count];
             var row = 0;
             for (var index = 0; index < expanded.Count; index++)
+            {
                 if (entries[index] is not null)
+                {
                     sequences[row++] = dropped[index] ? 0 : entries[index]!.SequenceNumber;
+                }
+            }
 
             if (first.History is { } history)
             {
@@ -585,12 +647,17 @@ public sealed partial class MessageQueue : IDisposable
                     publication = consumed.Identity;
                 }
                 else if (consumed is not null)
+                {
                     first.Record(consumed, Removed);
+                }
 
                 for (var index = 0; index < expanded.Count; index++)
                 {
                     if (dropped[index])
+                    {
                         continue;
+                    }
+
                     var (queue, message, due) = expanded[index];
                     if (message.PublishTopic is { } topic)
                     {
@@ -604,7 +671,9 @@ public sealed partial class MessageQueue : IDisposable
                         queue.Record(entry, Copied, rule, body: message.DiagnosticBody);
                     }
                     else
+                    {
                         queue.Record(entries[index]!, due.HasValue ? Scheduled : Published, body: message.DiagnosticBody);
+                    }
                 }
             }
             return sequences;
@@ -617,20 +686,33 @@ public sealed partial class MessageQueue : IDisposable
         {
             ThrowIfDisposed();
             if (_messages.Count == 0)
+            {
                 return;
+            }
+
             var now = _time.GetUtcNow();
             if (_nextDue > now)
+            {
                 return;
+            }
+
             var earliest = DateTimeOffset.MaxValue;
             List<Entry>? due = null;
             foreach (var entry in _messages.Values)
             {
                 if (entry.ScheduledFor is not { } scheduledFor)
+                {
                     continue;
+                }
+
                 if (scheduledFor <= now)
+                {
                     (due ??= []).Add(entry);
+                }
                 else if (scheduledFor < earliest)
+                {
                     earliest = scheduledFor;
+                }
             }
             if (due is not null)
             {
@@ -670,10 +752,15 @@ public sealed partial class MessageQueue : IDisposable
                 _messages.TryGetValue(sequence, out var entry) && entry.State == MessageState.Scheduled &&
                 entry.ScheduledFor > now).ToArray();
             if (pending.Length == 0)
+            {
                 return;
+            }
+
             _store?.DeleteBatch(_storageKey, pending);
             foreach (var sequence in pending)
+            {
                 RemoveCommitted(sequence, Cancelled);
+            }
         }
     }
 
@@ -699,12 +786,17 @@ public sealed partial class MessageQueue : IDisposable
         {
             ThrowIfDisposed();
             if (!RequiresSession)
+            {
                 throw new InvalidOperationException("The entity is not session-enabled.");
+            }
+
             ProcessDue();
             var now = _time.GetUtcNow();
             if (_sessions.TryGetValue(sessionId, out var existing) &&
                 existing.LockOwner is not null && existing.LockedUntil > now)
+            {
                 return null;
+            }
 
             var session = existing ?? (_sessions[sessionId] = new SessionEntry { SessionId = sessionId });
             var until = AddDuration(now, Options.LockDuration);
@@ -723,17 +815,25 @@ public sealed partial class MessageQueue : IDisposable
         {
             ThrowIfDisposed();
             if (!RequiresSession)
+            {
                 throw new InvalidOperationException("The entity is not session-enabled.");
+            }
+
             ProcessDue();
             var now = _time.GetUtcNow();
             foreach (var entry in _messages.Values)
             {
                 if (entry.State != MessageState.Active || string.IsNullOrWhiteSpace(entry.Message.SessionId))
+                {
                     continue;
+                }
+
                 var sessionId = entry.Message.SessionId;
                 if (_sessions.TryGetValue(sessionId, out var existing) &&
                     existing.LockOwner is not null && existing.LockedUntil > now)
+                {
                     continue;
+                }
 
                 var session = existing ?? (_sessions[sessionId] = new SessionEntry { SessionId = sessionId });
                 var until = AddDuration(now, Options.LockDuration);
@@ -763,7 +863,10 @@ public sealed partial class MessageQueue : IDisposable
             ThrowIfDisposed();
             ProcessDue();
             if (!HasSessionLock(sessionId, owner))
+            {
                 return false;
+            }
+
             var session = _sessions[sessionId];
             session.LockOwner = null;
             session.LockedUntil = null;
@@ -781,7 +884,10 @@ public sealed partial class MessageQueue : IDisposable
             ThrowIfDisposed();
             ProcessDue();
             if (!HasSessionLock(sessionId, owner))
+            {
                 return null;
+            }
+
             var session = _sessions[sessionId];
             var until = AddDuration(_time.GetUtcNow(), Options.LockDuration);
             var locked = _messages.Values
@@ -789,8 +895,8 @@ public sealed partial class MessageQueue : IDisposable
                 .ToArray();
             if (_store is not null && locked.Length > 0)
             {
-                _store.UpdateBatch(_storageKey, locked.Select(entry =>
-                    (entry.SequenceNumber, ToPersisted(entry, MessageState.Locked, entry.DeliveryCount, entry.LockToken, until))).ToArray());
+                _store.UpdateBatch(_storageKey, [.. locked.Select(entry =>
+                    (entry.SequenceNumber, ToPersisted(entry, MessageState.Locked, entry.DeliveryCount, entry.LockToken, until)))]);
             }
             session.LockedUntil = until;
             NoteDue(until);
@@ -811,8 +917,11 @@ public sealed partial class MessageQueue : IDisposable
             ProcessDue();
             state = null;
             if (!HasSessionLock(sessionId, owner))
+            {
                 return false;
-            state = _sessions[sessionId].State is { } bytes ? bytes.ToArray() : null;
+            }
+
+            state = _sessions[sessionId].State is { } bytes ? [.. bytes] : null;
             return true;
         }
     }
@@ -824,21 +933,31 @@ public sealed partial class MessageQueue : IDisposable
             ThrowIfDisposed();
             ProcessDue();
             if (!HasSessionLock(sessionId, owner))
+            {
                 return false;
+            }
+
             var session = _sessions[sessionId];
             var normalized = state is { Length: > 0 } ? state.ToArray() : null;
             var updated = normalized is null ? (DateTimeOffset?)null : _time.GetUtcNow();
             if (_store is not null)
             {
                 if (normalized is null)
+                {
                     _store.DeleteSession(_storageKey, sessionId);
+                }
                 else
+                {
                     _store.SaveSession(_storageKey, sessionId, normalized, updated!.Value);
+                }
             }
             session.State = normalized;
             session.StateUpdatedAt = updated;
             if (normalized is null)
+            {
                 CleanupSession(sessionId);
+            }
+
             return true;
         }
     }
@@ -855,19 +974,32 @@ public sealed partial class MessageQueue : IDisposable
             if (lastUpdatedTime >= DateTimeOffset.MaxValue.AddDays(-1))
             {
                 foreach (var entry in _messages.Values)
+                {
                     if (entry.State == MessageState.Active && !string.IsNullOrWhiteSpace(entry.Message.SessionId))
+                    {
                         ids.Add(entry.Message.SessionId);
+                    }
+                }
+
                 foreach (var session in _sessions.Values)
+                {
                     if (session.State is not null)
+                    {
                         ids.Add(session.SessionId);
+                    }
+                }
             }
             else
             {
                 foreach (var session in _sessions.Values)
+                {
                     if (session.State is not null && session.StateUpdatedAt >= lastUpdatedTime)
+                    {
                         ids.Add(session.SessionId);
+                    }
+                }
             }
-            return ids.Order(StringComparer.Ordinal).Skip(skip).Take(top).ToArray();
+            return [.. ids.Order(StringComparer.Ordinal).Skip(skip).Take(top)];
         }
     }
 
@@ -883,7 +1015,10 @@ public sealed partial class MessageQueue : IDisposable
             ProcessDue();
             received = null;
             if (!HasSessionLock(sessionId, owner))
+            {
                 return false;
+            }
+
             while (_messages.Values.FirstOrDefault(entry =>
                        entry.State == MessageState.Active && entry.Message.SessionId == sessionId) is { } entry)
             {
@@ -922,12 +1057,11 @@ public sealed partial class MessageQueue : IDisposable
         lock (_sync)
         {
             ProcessDue();
-            return _messages.Values
+            return [.. _messages.Values
                 .Where(e => e.State == MessageState.Active && e.SequenceNumber >= fromSequenceNumber &&
                             (sessionId is null || e.Message.SessionId == sessionId))
                 .Take(maxMessages)
-                .Select(e => ToReceived(e, MessageState.Active, null, null))
-                .ToList();
+                .Select(e => ToReceived(e, MessageState.Active, null, null))];
         }
     }
 
@@ -945,31 +1079,47 @@ public sealed partial class MessageQueue : IDisposable
         int maxMessages = 100, int maxBytes = 1024 * 1024, bool exact = false, bool includePayload = true)
     {
         if (state.HasValue && !Enum.IsDefined(state.Value))
+        {
             throw new ArgumentOutOfRangeException(nameof(state));
+        }
+
         ArgumentOutOfRangeException.ThrowIfNegative(fromSequenceNumber);
         if (maxMessages is < 0 or > 100)
+        {
             throw new ArgumentOutOfRangeException(nameof(maxMessages));
+        }
+
         if (maxBytes is <= 0 or > 1024 * 1024)
+        {
             throw new ArgumentOutOfRangeException(nameof(maxBytes));
+        }
 
         lock (_sync)
         {
             // TopicEndpoint.PublishDue owns activation of pending topic publications.
             if (Name.EndsWith("/$scheduled", StringComparison.OrdinalIgnoreCase))
+            {
                 ThrowIfDisposed();
+            }
             else
+            {
                 ProcessDue();
+            }
 
             var counts = Counts();
             if (maxMessages == 0)
+            {
                 return new QueueSnapshot(IsDeadLetterQueue, counts, [], null);
+            }
 
             var messages = new List<MessageSnapshot>(maxMessages);
             long? next = null;
             if (exact)
             {
                 if (_messages.TryGetValue(fromSequenceNumber, out var entry) && (!state.HasValue || entry.State == state))
+                {
                     Add(entry);
+                }
             }
             else
             {
@@ -977,9 +1127,15 @@ public sealed partial class MessageQueue : IDisposable
                 {
                     // Keys ascend, so nothing after the resume point can belong to this page.
                     if (next.HasValue)
+                    {
                         break;
+                    }
+
                     if (entry.SequenceNumber < fromSequenceNumber || (state.HasValue && entry.State != state))
+                    {
                         continue;
+                    }
+
                     Add(entry);
                 }
             }
@@ -1002,7 +1158,7 @@ public sealed partial class MessageQueue : IDisposable
                 messages.Add(new MessageSnapshot(entry.SequenceNumber, entry.State, entry.DeliveryCount,
                     entry.EnqueuedTime, entry.ExpiresAt, entry.LockedUntil,
                     entry.State == MessageState.Scheduled ? entry.ScheduledFor : null,
-                    message.Payload.Length, includePayload && size <= maxBytes ? message.Payload.ToArray() : null,
+                    message.Payload.Length, includePayload && size <= maxBytes ? [.. message.Payload] : null,
                     text?.MessageId, text?.Subject, text?.DeadLetterReason, text?.DeadLetterDescription,
                     text?.ContentType, text?.CorrelationId)
                 {
@@ -1032,7 +1188,9 @@ public sealed partial class MessageQueue : IDisposable
         {
             ProcessDue();
             if (!TryFindLocked(lockToken, out var entry))
+            {
                 return SettlementResult.LockLost;
+            }
 
             if (!ExpireReleased(entry, abandoned: true))
             {
@@ -1050,7 +1208,9 @@ public sealed partial class MessageQueue : IDisposable
         {
             ProcessDue();
             if (!TryFindLocked(lockToken, out var entry))
+            {
                 return null;
+            }
 
             var lockedUntil = AddDuration(_time.GetUtcNow(), Options.LockDuration);
             CommitUpdate(entry, MessageState.Locked, entry.DeliveryCount, entry.LockToken, lockedUntil);
@@ -1066,7 +1226,9 @@ public sealed partial class MessageQueue : IDisposable
         {
             ProcessDue();
             if (!TryFindLocked(lockToken, out var entry))
+            {
                 return SettlementResult.LockLost;
+            }
 
             if (!ExpireReleased(entry))
             {
@@ -1079,13 +1241,18 @@ public sealed partial class MessageQueue : IDisposable
 
     /// <summary>Locks or removes a deferred message by sequence number, per the receive mode.</summary>
     public ReceivedMessage? RetrieveDeferred(long sequenceNumber, ReceiveMode mode)
-        => RetrieveDeferred([sequenceNumber], mode).FirstOrDefault();
+    {
+        var results = RetrieveDeferred([sequenceNumber], mode);
+        return results.Count > 0 ? results[0] : null;
+    }
 
     /// <summary>Atomically retrieves deferred messages, or none if any requested sequence is unavailable.</summary>
     public IReadOnlyList<ReceivedMessage> RetrieveDeferred(IReadOnlyList<long> sequenceNumbers, ReceiveMode mode)
     {
         if (sequenceNumbers.Distinct().Count() != sequenceNumbers.Count)
+        {
             throw new ArgumentException("Deferred sequence numbers must be unique.", nameof(sequenceNumbers));
+        }
 
         lock (_sync)
         {
@@ -1093,7 +1260,9 @@ public sealed partial class MessageQueue : IDisposable
             var entries = sequenceNumbers.Select(sequenceNumber =>
                 _messages.TryGetValue(sequenceNumber, out var entry) && entry.State == MessageState.Deferred ? entry : null).ToArray();
             if (entries.Any(entry => entry is null))
+            {
                 return [];
+            }
 
             var validEntries = entries.Select(entry => entry!).ToArray();
             if (mode == ReceiveMode.ReceiveAndDelete)
@@ -1105,7 +1274,7 @@ public sealed partial class MessageQueue : IDisposable
                     Record(entry, DeferredRetrieved, nextAttempt: true);
                     Record(entry, ReceivedAndDeleted, nextAttempt: true);
                 }
-                return validEntries.Select(entry => ToReceived(entry, MessageState.Active, null, null)).ToArray();
+                return [.. validEntries.Select(entry => ToReceived(entry, MessageState.Active, null, null))];
             }
 
             if (!IsDeadLetterQueue && validEntries.FirstOrDefault(entry => entry.DeliveryCount >= Options.MaxDeliveryCount) is { } exhausted)
@@ -1118,8 +1287,8 @@ public sealed partial class MessageQueue : IDisposable
             var until = AddDuration(_time.GetUtcNow(), Options.LockDuration);
             var deliveries = validEntries.Select(entry =>
                 (Entry: entry, Token: NewToken(), Count: entry.DeliveryCount + 1)).ToArray();
-            _store?.UpdateBatch(_storageKey, deliveries.Select(item =>
-                (item.Entry.SequenceNumber, ToPersisted(item.Entry, MessageState.Locked, item.Count, item.Token, until))).ToArray());
+            _store?.UpdateBatch(_storageKey, [.. deliveries.Select(item =>
+                (item.Entry.SequenceNumber, ToPersisted(item.Entry, MessageState.Locked, item.Count, item.Token, until)))]);
             foreach (var item in deliveries)
             {
                 SetState(item.Entry, MessageState.Locked);
@@ -1129,7 +1298,7 @@ public sealed partial class MessageQueue : IDisposable
                 NoteDue(until);
                 Record(item.Entry, DeferredRetrieved);
             }
-            return deliveries.Select(item => ToReceived(item.Entry, MessageState.Locked, item.Token, until)).ToArray();
+            return [.. deliveries.Select(item => ToReceived(item.Entry, MessageState.Locked, item.Token, until))];
         }
     }
 
@@ -1142,20 +1311,26 @@ public sealed partial class MessageQueue : IDisposable
         IReadOnlyList<long> sequenceNumbers, ReceiveMode mode)
     {
         if (sequenceNumbers.Distinct().Count() != sequenceNumbers.Count)
+        {
             throw new ArgumentException("Deferred sequence numbers must be unique.", nameof(sequenceNumbers));
+        }
 
         lock (_sync)
         {
             ThrowIfDisposed();
             ProcessDue();
             if (!HasSessionLock(sessionId, owner))
+            {
                 return null;
+            }
 
             var entries = sequenceNumbers.Select(sequenceNumber =>
                 _messages.TryGetValue(sequenceNumber, out var entry) &&
                 entry.State == MessageState.Deferred && entry.Message.SessionId == sessionId ? entry : null).ToArray();
             if (entries.Any(entry => entry is null))
+            {
                 return [];
+            }
 
             var validEntries = entries.Select(entry => entry!).ToArray();
             if (mode == ReceiveMode.ReceiveAndDelete)
@@ -1167,7 +1342,7 @@ public sealed partial class MessageQueue : IDisposable
                     Record(entry, DeferredRetrieved, nextAttempt: true);
                     Record(entry, ReceivedAndDeleted, nextAttempt: true);
                 }
-                return validEntries.Select(entry => ToReceived(entry, MessageState.Active, null, null)).ToArray();
+                return [.. validEntries.Select(entry => ToReceived(entry, MessageState.Active, null, null))];
             }
 
             if (!IsDeadLetterQueue && validEntries.FirstOrDefault(entry => entry.DeliveryCount >= Options.MaxDeliveryCount) is { } exhausted)
@@ -1181,8 +1356,8 @@ public sealed partial class MessageQueue : IDisposable
                 AddDuration(_time.GetUtcNow(), Options.LockDuration);
             var deliveries = validEntries.Select(entry =>
                 (Entry: entry, Token: NewToken(), Count: entry.DeliveryCount + 1)).ToArray();
-            _store?.UpdateBatch(_storageKey, deliveries.Select(item =>
-                (item.Entry.SequenceNumber, ToPersisted(item.Entry, MessageState.Locked, item.Count, item.Token, until))).ToArray());
+            _store?.UpdateBatch(_storageKey, [.. deliveries.Select(item =>
+                (item.Entry.SequenceNumber, ToPersisted(item.Entry, MessageState.Locked, item.Count, item.Token, until)))]);
             foreach (var item in deliveries)
             {
                 SetState(item.Entry, MessageState.Locked);
@@ -1192,7 +1367,7 @@ public sealed partial class MessageQueue : IDisposable
                 NoteDue(until);
                 Record(item.Entry, DeferredRetrieved);
             }
-            return deliveries.Select(item => ToReceived(item.Entry, MessageState.Locked, item.Token, until)).ToArray();
+            return [.. deliveries.Select(item => ToReceived(item.Entry, MessageState.Locked, item.Token, until))];
         }
     }
 
@@ -1216,9 +1391,14 @@ public sealed partial class MessageQueue : IDisposable
         {
             ProcessDue();
             if (IsDeadLetterQueue)
+            {
                 return SettlementResult.InvalidState;
+            }
+
             if (!TryFindLocked(lockToken, out var entry))
+            {
                 return SettlementResult.LockLost;
+            }
 
             TransferToDeadLetter(entry, reason, description);
             return SettlementResult.Success;
@@ -1230,7 +1410,10 @@ public sealed partial class MessageQueue : IDisposable
         var ttl = IsDeadLetterQueue ? null : message.TimeToLive;
         if (!IsDeadLetterQueue && Options.DefaultTimeToLive is TimeSpan entityTtl &&
             (ttl is null || entityTtl < ttl.Value))
+        {
             ttl = entityTtl;
+        }
+
         var entry = new Entry
         {
             Message = CloneMessage(message),
@@ -1245,7 +1428,9 @@ public sealed partial class MessageQueue : IDisposable
     internal void ProcessTimeChange()
     {
         lock (_sync)
+        {
             ProcessDue();
+        }
     }
 
     private void ProcessDue()
@@ -1254,33 +1439,54 @@ public sealed partial class MessageQueue : IDisposable
         _parent?.ProcessDue();
         var now = _time.GetUtcNow();
         if (_nextDue > now)
+        {
             return;
+        }
+
         var earliest = DateTimeOffset.MaxValue;
         List<(Entry Entry, string Reason, string Description)>? due = null;
         List<SessionEntry>? expiredSessions = null;
         foreach (var session in _sessions.Values)
         {
             if (session.LockOwner is null)
+            {
                 continue;
+            }
+
             if (session.LockedUntil is { } sessionDeadline && sessionDeadline <= now)
+            {
                 (expiredSessions ??= []).Add(session);
+            }
             else if (session.LockedUntil is { } future && future < earliest)
+            {
                 earliest = future;
+            }
         }
         foreach (var entry in _messages.Values)
         {
             if (entry.State == MessageState.Scheduled && entry.ScheduledFor is { } scheduledFor && scheduledFor < earliest)
+            {
                 earliest = scheduledFor;
+            }
+
             if (entry.State == MessageState.Locked && entry.LockedUntil is { } lockDeadline && lockDeadline > now)
             {
                 if (lockDeadline < earliest)
+                {
                     earliest = lockDeadline;
+                }
+
                 continue;
             }
             if (entry.ExpiresAt is { } expiresAt && expiresAt < earliest)
+            {
                 earliest = expiresAt;
+            }
+
             if (entry.LockedUntil is { } lockedUntil && lockedUntil < earliest)
+            {
                 earliest = lockedUntil;
+            }
 
             var lockExpired = entry.State == MessageState.Locked &&
                               entry.LockedUntil is not null && entry.LockedUntil <= now;
@@ -1318,15 +1524,21 @@ public sealed partial class MessageQueue : IDisposable
                 var expired = reason == "MessageTimeToLiveExpired";
                 DiagnosticEventKind? release = entry.State == MessageState.Locked ? LockExpired : null;
                 if (!IsDeadLetterQueue && (!expired || Options.DeadLetterOnExpiration))
+                {
                     TransferToDeadLetter(entry, reason, description, release, expired);
+                }
                 else
+                {
                     DeleteExpired(entry, release);
+                }
             }
         }
         if (expiredSessions is not null)
         {
             foreach (var session in expiredSessions)
+            {
                 CleanupSession(session.SessionId);
+            }
         }
     }
 
@@ -1342,7 +1554,10 @@ public sealed partial class MessageQueue : IDisposable
                      .ToArray())
         {
             if (entry.State != MessageState.Locked)
+            {
                 continue;
+            }
+
             if (!ExpireReleased(entry, abandoned))
             {
                 CommitUpdate(entry, MessageState.Active, entry.DeliveryCount, null, null);
@@ -1355,9 +1570,15 @@ public sealed partial class MessageQueue : IDisposable
     {
         if (!_sessions.TryGetValue(sessionId, out var session) ||
             session.LockOwner is not null || session.State is not null)
+        {
             return;
+        }
+
         if (_messages.Values.Any(entry => entry.Message.SessionId == sessionId))
+        {
             return;
+        }
+
         _sessions.Remove(sessionId);
     }
 
@@ -1377,14 +1598,20 @@ public sealed partial class MessageQueue : IDisposable
     private Entry? TrackRemove(long sequenceNumber)
     {
         if (_messages.Remove(sequenceNumber, out var entry))
+        {
             _stateCounts[(int)entry.State]--;
+        }
+
         return entry;
     }
 
     private void SetState(Entry entry, MessageState state)
     {
         if (entry.State == state)
+        {
             return;
+        }
+
         _stateCounts[(int)entry.State]--;
         _stateCounts[(int)state]++;
         entry.State = state;
@@ -1393,7 +1620,9 @@ public sealed partial class MessageQueue : IDisposable
     private void NoteDue(DateTimeOffset? due)
     {
         if (due is { } value && value < _nextDue)
+        {
             _nextDue = value;
+        }
     }
 
     private ReceivedMessage? ReceiveNext(ReceiveMode mode)
@@ -1401,10 +1630,15 @@ public sealed partial class MessageQueue : IDisposable
         while (_messages.Values.FirstOrDefault(e => e.State == MessageState.Active) is { } entry)
         {
             if (RequiresSession)
+            {
                 return null;
+            }
+
             var received = Deliver(entry, mode);
             if (received is not null)
+            {
                 return received;
+            }
         }
         return null;
     }
@@ -1439,14 +1673,22 @@ public sealed partial class MessageQueue : IDisposable
         {
             DiagnosticEventKind? release = abandoned ? Abandoned : null;
             if (!IsDeadLetterQueue && Options.DeadLetterOnExpiration)
+            {
                 TransferToDeadLetter(entry, "MessageTimeToLiveExpired", "Message TTL elapsed.", release, expired: true);
+            }
             else
+            {
                 DeleteExpired(entry, release);
+            }
+
             return true;
         }
 
         if (!abandoned || IsDeadLetterQueue || entry.DeliveryCount < Options.MaxDeliveryCount)
+        {
             return false;
+        }
+
         TransferToDeadLetter(entry, "MaxDeliveryCountExceeded",
             $"Maximum delivery count of {Options.MaxDeliveryCount} exceeded.", Abandoned);
         return true;
@@ -1464,7 +1706,10 @@ public sealed partial class MessageQueue : IDisposable
         entry = null!;
         var found = _messages.Values.FirstOrDefault(e => e.State == MessageState.Locked && e.LockToken == lockToken);
         if (found is null)
+        {
             return false;
+        }
+
         entry = found;
         return true;
     }
@@ -1473,7 +1718,10 @@ public sealed partial class MessageQueue : IDisposable
     {
         CommitDelete(entry);
         if (release.HasValue)
+        {
             Record(entry, release.Value);
+        }
+
         Record(entry, Expired);
     }
 
@@ -1486,7 +1734,9 @@ public sealed partial class MessageQueue : IDisposable
             var targets = forwarder(this, entry.Message, reason, description, path);
             if (targets.Count > 0 &&
                 TransferToForwardedDeadLetter(entry, targets, reason, description, release, expired))
+            {
                 return;
+            }
         }
 
         var dlq = DeadLetterQueue;
@@ -1509,11 +1759,20 @@ public sealed partial class MessageQueue : IDisposable
         entry.SequenceNumber = sequence;
         dlq.TrackAdd(entry);
         if (_store is not null)
+        {
             dlq._sequence = Math.Max(dlq._sequence, sequence);
+        }
+
         if (release.HasValue)
+        {
             Record(entry, release.Value, sequence: sourceSequence);
+        }
+
         if (expired)
+        {
             Record(entry, Expired, sequence: sourceSequence);
+        }
+
         dlq.Record(entry, DeadLettered);
     }
 
@@ -1533,12 +1792,18 @@ public sealed partial class MessageQueue : IDisposable
         {
             ThrowIfDisposed();
             if (IsDeadLetterQueue || string.IsNullOrEmpty(Options.ForwardTo) || Forwarder is null)
+            {
                 return 0;
+            }
+
             var moved = 0;
             foreach (var entry in _messages.Values.ToArray())
             {
                 if (!_messages.ContainsKey(entry.SequenceNumber))
+                {
                     continue;
+                }
+
                 IReadOnlyList<(MessageQueue Queue, Message Message, DateTimeOffset? ScheduledFor)> targets;
                 try
                 {
@@ -1551,7 +1816,10 @@ public sealed partial class MessageQueue : IDisposable
                     break;
                 }
                 if (targets.Count == 0 || !MoveEntryToTargets(entry, targets, null, null, null, false, deadLetter: false))
+                {
                     break;
+                }
+
                 moved++;
             }
             return moved;
@@ -1570,9 +1838,15 @@ public sealed partial class MessageQueue : IDisposable
         foreach (var (queue, message, scheduledFor) in targets)
         {
             if (message.PublishTopic is not null)
+            {
                 continue;
+            }
+
             if (queue.IsDeadLetterQueue || queue._store != _store || queue._sync != _sync)
+            {
                 return false;
+            }
+
             queue.ThrowIfDisposed();
             var entry = queue.NewEntry(message, scheduledFor ?? now, scheduledFor);
             entry.State = scheduledFor.HasValue ? MessageState.Scheduled : MessageState.Active;
@@ -1606,7 +1880,9 @@ public sealed partial class MessageQueue : IDisposable
             persisted?.Add(new StoreBatchInsert(queue._storageKey, ToPersisted(entry), lastProbe));
         }
         if (targetEntries.Count == 0)
+        {
             return false;
+        }
 
         var sourceSequence = sourceEntry.SequenceNumber;
         bool[] accepted;
@@ -1622,18 +1898,24 @@ public sealed partial class MessageQueue : IDisposable
                     : context.History.TryAccept(context.Key, probe.MessageId, probe.Now, probe.ExpiresAt);
             }
             if (!targetEntries.Any(item => item.Probe is not { } probe || accepted[probe]))
+            {
                 return false;
+            }
+
             sequences = new long[targetEntries.Count];
         }
         else
         {
             var write = _store.InsertBatch(
-                probes.Select(item => item.Probe).ToArray(),
+                [.. probes.Select(item => item.Probe)],
                 persisted!,
                 (_storageKey, sourceSequence),
                 keepConsumedWhenNoMessages: true);
             if (!write.ConsumedRemoved)
+            {
                 return false;
+            }
+
             accepted = write.Accepted;
             sequences = write.Sequences;
         }
@@ -1643,9 +1925,15 @@ public sealed partial class MessageQueue : IDisposable
         {
             var (queue, entry, probe) = targetEntries[index];
             if (probe is { } probeIndex && !accepted[probeIndex])
+            {
                 continue;
+            }
+
             if (_store is null)
+            {
                 sequences[index] = ++queue._sequence;
+            }
+
             entry.SequenceNumber = sequences[index];
             queue.TrackAdd(entry);
             queue._sequence = Math.Max(queue._sequence, entry.SequenceNumber);
@@ -1655,9 +1943,14 @@ public sealed partial class MessageQueue : IDisposable
         {
             Record(sourceEntry, DeadLettered, sequence: sourceSequence);
             if (release.HasValue)
+            {
                 Record(sourceEntry, release.Value, sequence: sourceSequence);
+            }
+
             if (expired)
+            {
                 Record(sourceEntry, Expired, sequence: sourceSequence);
+            }
         }
         else
         {
@@ -1679,7 +1972,10 @@ public sealed partial class MessageQueue : IDisposable
         {
             if (tracking &&
                 !context!.History.TryAccept(context.Key, messageId!, now, AddDuration(now, context.Window)))
+            {
                 return false;
+            }
+
             sequence = ++_sequence;
             return true;
         }
@@ -1691,7 +1987,10 @@ public sealed partial class MessageQueue : IDisposable
             ? _store.Insert(_storageKey, ToPersisted(entry))
             : _store.Insert(_storageKey, ToPersisted(entry), probe);
         if (sequence == 0)
+        {
             return false;
+        }
+
         _sequence = Math.Max(_sequence, sequence);
         return true;
     }
@@ -1705,7 +2004,10 @@ public sealed partial class MessageQueue : IDisposable
     internal Message AppendDuplicateCheck(Message message)
     {
         if (message.PublishTopic is not null || DuplicateContext() is not { } context)
+        {
             return message;
+        }
+
         return message.WithDuplicateCheck(new DuplicateCheck(context));
     }
 
@@ -1730,14 +2032,19 @@ public sealed partial class MessageQueue : IDisposable
     private void RemoveCommitted(long sequence, DiagnosticEventKind kind = Removed)
     {
         if (TrackRemove(sequence) is { } entry)
+        {
             Record(entry, kind);
+        }
     }
 
     private void Record(Entry entry, DiagnosticEventKind kind, string? rule = null, bool nextAttempt = false,
         long? sequence = null, byte[]? body = null)
     {
         if (History is null)
+        {
             return;
+        }
+
         entry.Identity ??= new DiagnosticMessage(entry.Message.MessageId, entry.Message.CorrelationId);
         var attempt = entry.PriorAttempts + entry.DeliveryCount + (nextAttempt ? 1 : 0);
         History.Record(kind, entry.Identity, TopicName ?? Name, sequence ?? entry.SequenceNumber,
@@ -1747,9 +2054,15 @@ public sealed partial class MessageQueue : IDisposable
     private void RecordRemovals()
     {
         if (History is null)
+        {
             return;
+        }
+
         foreach (var entry in _messages.Values)
+        {
             Record(entry, Removed);
+        }
+
         _deadLetterQueue?.RecordRemovals();
     }
 
@@ -1784,10 +2097,15 @@ public sealed partial class MessageQueue : IDisposable
         lock (_sync)
         {
             if (_disposed)
+            {
                 return;
+            }
+
             _disposed = true;
             if (_ownsStore)
+            {
                 _store?.Dispose();
+            }
         }
     }
 
@@ -1796,7 +2114,10 @@ public sealed partial class MessageQueue : IDisposable
         lock (_sync)
         {
             if (!commitDeletion())
+            {
                 return false;
+            }
+
             RecordRemovals();
             _duplicateHistory.Clear();
             _deadLetterQueue?._duplicateHistory.Clear();
@@ -1883,27 +2204,37 @@ public sealed partial class MessageQueue : IDisposable
         };
     }
 
-    private static string? SerializeUserProperties(IReadOnlyDictionary<string, object?> properties)
+    private static string? SerializeUserProperties(Dictionary<string, object?> properties)
     {
         if (properties.Count == 0)
+        {
             return null;
+        }
 
         var stored = new Dictionary<string, string?[]>(properties.Count);
         foreach (var (key, value) in properties)
+        {
             stored[key] = EncodeProperty(value);
+        }
+
         return JsonSerializer.Serialize(stored);
     }
 
     private static Dictionary<string, object?> DeserializeUserProperties(string? json)
     {
         if (json is null)
-            return new Dictionary<string, object?>();
+        {
+            return [];
+        }
 
         var stored = JsonSerializer.Deserialize<Dictionary<string, string?[]>>(json)
-            ?? new Dictionary<string, string?[]>();
+            ?? [];
         var result = new Dictionary<string, object?>(stored.Count);
         foreach (var (key, encoded) in stored)
+        {
             result[key] = DecodeProperty(encoded);
+        }
+
         return result;
     }
 
@@ -1947,7 +2278,7 @@ public sealed partial class MessageQueue : IDisposable
 
     private static Message CloneMessage(Message message) => new()
     {
-        Payload = message.Payload.ToArray(),
+        Payload = [.. message.Payload],
         MessageId = message.MessageId,
         ContentType = message.ContentType,
         CorrelationId = message.CorrelationId,

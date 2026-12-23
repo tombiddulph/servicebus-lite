@@ -1,17 +1,17 @@
-namespace ServiceBusLite;
 
 using Amqp;
 using Amqp.Framing;
 using Amqp.Listener;
 using ServiceBusLite.Security;
 
+namespace ServiceBusLite;
 internal delegate SasTokenValidation ValidateCbsToken(string? type, string? audience, string? token, DateTimeOffset now);
 
 internal sealed class CbsLinkProcessor : ILinkProcessor
 {
     private const int MaxPendingResponses = 100;
     private readonly object _sync = new();
-    private readonly Dictionary<Session, CbsSession> _sessions = new();
+    private readonly Dictionary<Session, CbsSession> _sessions = [];
     private readonly ValidateCbsToken? _validator;
     private readonly ConnectionAuthorizations? _authorizations;
     private readonly TransactionCoordinator? _transactions;
@@ -71,12 +71,16 @@ internal sealed class CbsLinkProcessor : ILinkProcessor
     private (int StatusCode, string StatusDescription) Validate(MessageContext context, Session session)
     {
         if (_validator is null)
+        {
             return (202, "Accepted");
+        }
 
         var message = context.Message;
         var operation = message.ApplicationProperties?["operation"] as string;
         if (!string.Equals(operation, "put-token", StringComparison.Ordinal))
+        {
             return (400, "Bad Request");
+        }
 
         var tokenType = message.ApplicationProperties?["type"] as string;
         var audience = message.ApplicationProperties?["name"] as string;
@@ -100,12 +104,18 @@ internal sealed class CbsLinkProcessor : ILinkProcessor
         }
 
         if (!validation.IsValid || validation.Grant is null)
+        {
             return (401, "Unauthorized");
+        }
 
         if (session.Connection is { } connection)
+        {
             _authorizations?.AddGrant(connection, validation.Grant);
+        }
         else
+        {
             return (401, "Unauthorized");
+        }
 
         return (202, "Accepted");
     }
@@ -146,9 +156,13 @@ internal sealed class CbsLinkProcessor : ILinkProcessor
             lock (_sync)
             {
                 if (isResponseLink)
+                {
                     _responseLink = link;
+                }
                 else
+                {
                     _requestLink = link;
+                }
             }
         }
 
@@ -160,7 +174,9 @@ internal sealed class CbsLinkProcessor : ILinkProcessor
                 ApplicationProperties = new ApplicationProperties()
             };
             if (context.Message.Properties?.GetMessageId() is { } messageId)
+            {
                 response.Properties.SetCorrelationId(messageId);
+            }
 
             var (statusCode, statusDescription) = owner.Validate(context, session);
             response.ApplicationProperties["status-code"] = statusCode;
@@ -184,9 +200,13 @@ internal sealed class CbsLinkProcessor : ILinkProcessor
             }
 
             if (error is null)
+            {
                 context.Complete();
+            }
             else
+            {
                 context.Complete(error);
+            }
         }
 
         public void OnFlow(FlowContext flowContext)
@@ -194,7 +214,9 @@ internal sealed class CbsLinkProcessor : ILinkProcessor
             lock (_sync)
             {
                 if (!ReferenceEquals(flowContext.Link, _responseLink))
+                {
                     return;
+                }
 
                 _responseCredit = (int)Math.Clamp((long)_responseCredit + flowContext.Messages, 0, int.MaxValue);
                 while (_responseCredit > 0 && _pendingResponses.TryDequeue(out var response))
@@ -210,7 +232,10 @@ internal sealed class CbsLinkProcessor : ILinkProcessor
             lock (_sync)
             {
                 if (ReferenceEquals(link, _requestLink))
+                {
                     _requestLink = null;
+                }
+
                 if (ReferenceEquals(link, _responseLink))
                 {
                     _responseLink = null;
@@ -238,7 +263,9 @@ internal sealed class CbsLinkProcessor : ILinkProcessor
         public override void OnFlow(FlowContext flowContext)
         {
             if (isResponseLink)
+            {
                 cbsSession.OnFlow(flowContext);
+            }
         }
 
         public override void OnDisposition(DispositionContext dispositionContext) => dispositionContext.Complete();

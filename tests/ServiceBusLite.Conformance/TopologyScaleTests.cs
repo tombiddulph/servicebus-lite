@@ -58,7 +58,11 @@ public sealed class TopologyScaleTests
         var clients = new IndependentClient?[ClientCount];
         try
         {
-            for (var i = 0; i < ClientCount; i++) clients[i] = CreateIndependentClient(port, i);
+            for (var i = 0; i < ClientCount; i++)
+            {
+                clients[i] = CreateIndependentClient(port, i);
+            }
+
             await RoundTripAllAsync(clients, "round-1", ct);
 
             var connected = await Until(host, s => !s.IsTruncated && s.Connections.Count >= ClientCount, ct);
@@ -73,7 +77,11 @@ public sealed class TopologyScaleTests
             var remainingIds = disconnected.Connections.Select(c => c.Id).ToHashSet();
             Assert.All(remainingIds, id => Assert.Contains(id, originalIds));
 
-            foreach (var index in reconnectIndexes) clients[index] = CreateIndependentClient(port, index);
+            foreach (var index in reconnectIndexes)
+            {
+                clients[index] = CreateIndependentClient(port, index);
+            }
+
             await RoundTripAllAsync(clients, "round-2", ct);
             var reconnected = await Until(host, s => !s.IsTruncated && s.Connections.Count == ClientCount, ct);
             AssertEstablishedConnections(reconnected);
@@ -105,7 +113,14 @@ public sealed class TopologyScaleTests
 
     private static async Task DisposeAllAsync(IndependentClient?[] clients)
     {
-        foreach (var client in clients) if (client is not null) await client.DisposeAsync();
+        foreach (var client in clients)
+        {
+            if (client is not null)
+            {
+                await client.DisposeAsync();
+            }
+        }
+
         Array.Clear(clients, 0, clients.Length);
     }
     private static string BuildMixedConfigurationJson()
@@ -136,7 +151,11 @@ public sealed class TopologyScaleTests
                 Action = new { SqlExpression = "SET routed = 'yes'" }
             }
         };
-        if (subscription != SubscriptionsPerTopic - 1) return [sql];
+        if (subscription != SubscriptionsPerTopic - 1)
+        {
+            return [sql];
+        }
+
         return [sql, new {
             Name = $"correlation-{topic:D2}-{subscription:D2}",
             Properties = new {
@@ -238,7 +257,11 @@ public sealed class TopologyScaleTests
         public ServiceBusReceiver Receiver { get; } = receiver;
         public async ValueTask DisposeAsync()
         {
-            if (_disposed) return;
+            if (_disposed)
+            {
+                return;
+            }
+
             _disposed = true;
             try { await Receiver.DisposeAsync(); }
             finally { try { await Sender.DisposeAsync(); } finally { await client.DisposeAsync(); } }

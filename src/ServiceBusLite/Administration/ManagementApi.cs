@@ -29,7 +29,10 @@ internal static class ManagementApi
                 CheckFields(q, "kind", "name", "topic");
                 var kind = Choice<EntityKind>(q, "kind");
                 if ((kind == EntityKind.Subscription) != q.ContainsKey("topic"))
+                {
                     throw Invalid();
+                }
+
                 var target = new EntityTarget(kind, Required(q, "name"),
                     kind == EntityKind.Subscription ? Required(q, "topic") : null);
                 return Results.Json(await manager.GetAsync(target, ct), Json);
@@ -52,9 +55,14 @@ internal static class ManagementApi
             var kind = Choice<EntityKind>(q, "kind");
             EntityId? parent = null;
             if (kind == EntityKind.Subscription)
+            {
                 parent = new(EntityKind.Topic, Required(q, "topic"), Instance(q, "topicInstanceId"));
+            }
             else if (q.ContainsKey("topic") || q.ContainsKey("topicInstanceId"))
+            {
                 throw Invalid();
+            }
+
             var query = new EntityQuery(kind, parent, q["search"], q["continuation"], Limit(q));
             return Results.Json(await reader.ListEntitiesAsync(query, ct), Json);
         });
@@ -70,7 +78,10 @@ internal static class ManagementApi
             var target = Target(q);
             DeliveryState? state = q.ContainsKey("state") ? Choice<DeliveryState>(q, "state") : null;
             if (target.Kind == EntityKind.Topic && state is not (null or DeliveryState.Scheduled))
+            {
                 throw Invalid();
+            }
+
             var query = new MessageQuery(target, Store(q, target), state,
                 q.ContainsKey("fromSequence") ? Number(q, "fromSequence") : 0, Limit(q));
             return Results.Json(await reader.ListMessagesAsync(query, ct), Json);
@@ -87,10 +98,16 @@ internal static class ManagementApi
         var target = Target(q);
         var sequence = Number(q, "sequenceNumber");
         if (sequence == 0)
+        {
             throw Invalid();
+        }
+
         var detail = await reader.GetMessageAsync(new(target, Store(q, target), sequence), ct);
         if (detail.Body.Length > 256 * 1024)
+        {
             return Error("PayloadTooLarge", 413);
+        }
+
         return download
             ? Results.Bytes(detail.Body, "application/octet-stream", "message.bin")
             : Results.Json(detail, Json);
@@ -100,7 +117,10 @@ internal static class ManagementApi
     {
         var http = context.HttpContext;
         if (http.Features.Get<IHttpRequestBodyDetectionFeature>()?.CanHaveBody == true)
+        {
             return Error("RequestTooLarge", 413);
+        }
+
         try
         {
             return await next(context);
@@ -133,14 +153,19 @@ internal static class ManagementApi
     private static void CheckFields(IQueryCollection q, params string[] fields)
     {
         if (q.Any(pair => pair.Value.Count != 1 || !fields.Contains(pair.Key, StringComparer.OrdinalIgnoreCase)))
+        {
             throw Invalid();
+        }
     }
 
     private static EntityId Target(IQueryCollection q)
     {
         var kind = Choice<EntityKind>(q, "kind");
         if (kind != EntityKind.Subscription && q.ContainsKey("topic"))
+        {
             throw Invalid();
+        }
+
         return new(kind, Required(q, "name"), Instance(q, "instanceId"),
             kind == EntityKind.Subscription ? Required(q, "topic") : null);
     }

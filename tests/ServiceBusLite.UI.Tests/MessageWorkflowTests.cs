@@ -219,7 +219,9 @@ public sealed class MessageWorkflowTests(ITestOutputHelper output)
         public OrdersSampleFactAttribute()
         {
             if (Environment.GetEnvironmentVariable("SERVICEBUSLITE_ORDERS_EXPLORER") is null)
+            {
                 Skip = "Run the Aspire orders walkthrough to exercise the packed sample.";
+            }
         }
     }
 }

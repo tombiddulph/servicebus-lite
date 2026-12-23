@@ -28,12 +28,19 @@ internal sealed class RuleDraft(RuleDefinition rule, bool create)
     public RuleDefinition Definition()
     {
         if (Kind == "SQL")
+        {
             return new(Name, Filter, Action.Length == 0 ? null : Action);
+        }
 
         var properties = new Dictionary<string, PropertyValue>();
         foreach (var p in Properties)
+        {
             if (string.IsNullOrWhiteSpace(p.Name) || !properties.TryAdd(p.Name, new(p.Type, p.Value ?? "")))
+            {
                 throw new FormatException("Enter a unique name for each application property.");
+            }
+        }
+
         return new(Name, Correlation: new(Fields["Correlation ID"], Fields["Content type"], Fields["Subject"],
             Fields["Message ID"], Fields["Reply to"], Fields["Reply-to session ID"], Fields["Session ID"],
             Fields["To"], properties));

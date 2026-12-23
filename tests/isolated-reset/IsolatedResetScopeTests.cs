@@ -1,3 +1,4 @@
+using System.Globalization;
 using Azure.Messaging.ServiceBus;
 using Azure.Messaging.ServiceBus.Administration;
 using Xunit;
@@ -128,7 +129,10 @@ public sealed class IsolatedResetScopeTests
             Assert.True((await admin.SubscriptionExistsAsync("events", "all", ct)).Value);
             var rules = new List<RuleProperties>();
             await foreach (var rule in admin.GetRulesAsync("events", "west", ct))
+            {
                 rules.Add(rule);
+            }
+
             var western = Assert.Single(rules, rule => rule.Name == "western");
             Assert.IsType<AdminSqlRuleFilter>(western.Filter);
 
@@ -297,6 +301,6 @@ public sealed class IsolatedResetScopeTests
         await connection.OpenAsync(ct);
         await using var command = connection.CreateCommand();
         command.CommandText = sql;
-        return Convert.ToString(await command.ExecuteScalarAsync(ct)) ?? "";
+        return Convert.ToString(await command.ExecuteScalarAsync(ct), CultureInfo.InvariantCulture) ?? "";
     }
 }

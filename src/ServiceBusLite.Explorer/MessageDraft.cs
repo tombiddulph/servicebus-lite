@@ -38,7 +38,11 @@ internal sealed class MessageDraft
 
     public MessageDraft(MessageDetail? source)
     {
-        if (source is null) return;
+        if (source is null)
+        {
+            return;
+        }
+
         Load(source.Body.Span, source.Summary.ContentType);
         Subject = source.Summary.Subject;
         CorrelationId = source.Summary.CorrelationId;
@@ -46,12 +50,18 @@ internal sealed class MessageDraft
         ReplyTo = source.SystemProperties.GetValueOrDefault("reply-to")?.Value;
         if (uint.TryParse(source.SystemProperties.GetValueOrDefault("ttl")?.Value, out var ttl)
             && ttl is > 0 and < uint.MaxValue)
+        {
             TtlSeconds = ttl / 1000m;
+        }
 
         foreach (var (name, property) in source.ApplicationProperties)
         {
             // The peek decoder adds the broker's DLQ diagnostics to this map.
-            if (name is "DeadLetterReason" or "DeadLetterErrorDescription") continue;
+            if (name is "DeadLetterReason" or "DeadLetterErrorDescription")
+            {
+                continue;
+            }
+
             Properties.Add(new(name, property.Type, property.Value));
         }
     }
@@ -80,7 +90,11 @@ internal sealed class MessageDraft
 
     public void ChangeFormat(string? format)
     {
-        if (format is null) return;
+        if (format is null)
+        {
+            return;
+        }
+
         static string DefaultType(string mode) => mode switch
         {
             "JSON" => "application/json",
@@ -89,7 +103,10 @@ internal sealed class MessageDraft
             _ => "text/plain"
         };
         if (string.IsNullOrEmpty(ContentType) || ContentType == DefaultType(Format))
+        {
             ContentType = DefaultType(format);
+        }
+
         Format = format;
     }
 
@@ -98,13 +115,19 @@ internal sealed class MessageDraft
     private string ValidateBody(string text, bool format, bool minify = false)
     {
         if (format && Utf8.GetByteCount(text) > 16 * 1024)
+        {
             throw new FormatException("Formatting is limited to 16 KiB. You can still send the original body.");
+        }
+
         try
         {
             if (Format == "JSON")
             {
                 using var document = JsonDocument.Parse(text, new() { MaxDepth = 32 });
-                if (format) return JsonSerializer.Serialize(document.RootElement, minify ? JsonSerializerOptions.Default : JsonOptions);
+                if (format)
+                {
+                    return JsonSerializer.Serialize(document.RootElement, minify ? JsonSerializerOptions.Default : JsonOptions);
+                }
             }
             else if (Format == "XML")
             {
@@ -117,11 +140,20 @@ internal sealed class MessageDraft
                 if (format)
                 {
                     var document = XDocument.Load(reader);
-                    if (document.Descendants().Any(e => e.Ancestors().Skip(32).Any())) throw new XmlException();
+                    if (document.Descendants().Any(e => e.Ancestors().Skip(32).Any()))
+                    {
+                        throw new XmlException();
+                    }
+
                     return document.ToString().ReplaceLineEndings("\n");
                 }
                 while (reader.Read())
-                    if (reader.Depth > 32) throw new XmlException();
+                {
+                    if (reader.Depth > 32)
+                    {
+                        throw new XmlException();
+                    }
+                }
             }
             return text;
         }
@@ -134,18 +166,35 @@ internal sealed class MessageDraft
     public SendRequest Prepare(EntityId destination, DateTimeOffset now, int counter = 1)
     {
         if (destination.Kind is not (EntityKind.Queue or EntityKind.Topic))
+        {
             throw new FormatException("Choose a queue or topic.");
+        }
+
         if (Count is null or < 1 or > MaxCount)
+        {
             throw new FormatException($"Repeat count must be between 1 and {MaxCount}.");
+        }
+
         if (Rate is null or < 1 or > MaxRate)
+        {
             throw new FormatException($"Messages per second must be between 1 and {MaxRate}.");
+        }
+
         if (UseMessageId && (string.IsNullOrWhiteSpace(MessageId) || MessageId.Length > 128))
+        {
             throw new FormatException("Enter a message ID or generate one per send.");
+        }
+
         if (TtlSeconds is { } ttl && (ttl is <= 0 or > 4294967.294m || ttl % 0.001m != 0))
+        {
             throw new FormatException("TTL must be positive, in whole milliseconds, up to 4294967.294 seconds.");
+        }
+
         DateTimeOffset? schedule = ScheduleUtc is { } utc ? DateTime.SpecifyKind(utc, DateTimeKind.Utc) : null;
         if (schedule <= now)
+        {
             throw new FormatException("Choose a schedule in the future (UTC).");
+        }
 
         var guid = Guid.NewGuid();
         string Expand(string text) => !Substitute ? text : text
@@ -161,16 +210,23 @@ internal sealed class MessageDraft
             catch (FormatException) { throw new FormatException("Invalid Base64 body."); }
         }
         else
+        {
             body = Utf8.GetBytes(ValidateBody(Expand(Body), format: false));
+        }
+
         if (body.Length >= MaxBytes)
+        {
             throw new FormatException("The body must leave room for headers within 256 KiB.");
+        }
 
         var properties = new Dictionary<string, PropertyValue>();
         foreach (var property in Properties)
         {
             var value = property.Type == "null" ? null : Expand(property.Value ?? "");
             if (string.IsNullOrWhiteSpace(property.Name) || !properties.TryAdd(property.Name, new(property.Type, value)))
+            {
                 throw new FormatException("Each application property needs a unique, non-blank name.");
+            }
         }
 
         return new(destination, body, properties, UseMessageId ? MessageId : guid.ToString("N"), Optional(CorrelationId),

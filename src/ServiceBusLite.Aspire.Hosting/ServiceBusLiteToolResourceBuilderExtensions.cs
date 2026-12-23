@@ -19,13 +19,17 @@ public static class ServiceBusLiteToolResourceBuilderExtensions
     {
         ArgumentNullException.ThrowIfNull(builder);
         if (!builder.ExecutionContext.IsRunMode)
+        {
             throw new InvalidOperationException("Register the ServiceBus Lite tool only in Aspire run mode.");
+        }
 
         ArgumentException.ThrowIfNullOrWhiteSpace(packageSource);
         var source = Path.GetFullPath(packageSource, builder.AppHostDirectory);
         var package = Path.Combine(source, $"ServiceBusLite.{Version}.nupkg");
         if (!File.Exists(package))
+        {
             throw new FileNotFoundException($"Pack ServiceBusLite {Version} with the .NET 11 SDK into '{source}'.", package);
+        }
 
         var resource = new ServiceBusLiteToolResource(name);
         var tool = builder.AddResource(resource)
@@ -51,7 +55,9 @@ public static class ServiceBusLiteToolResourceBuilderExtensions
             {
                 if (consumer.Annotations.OfType<ResourceRelationshipAnnotation>()
                     .Any(a => a.Resource == resource && a.Type == "Reference"))
+                {
                     throw new InvalidOperationException($"Container '{consumer.Name}' cannot reference loopback-only '{name}'. Use AddServiceBusLite for container clients.");
+                }
             }
 
             var path = e.Services.GetRequiredKeyedService<TempDirectory>(resource).Path;

@@ -2,12 +2,11 @@ using System.Net;
 using System.Net.Sockets;
 using System.Text;
 using System.Xml.Linq;
-using Azure.Messaging.ServiceBus;
 using Azure.Messaging.ServiceBus.Administration;
 using ServiceBusLite.Broker.Configuration;
+using Xunit;
 using BrokerCorrelationRuleFilter = ServiceBusLite.Broker.Configuration.CorrelationRuleFilter;
 using BrokerSqlRuleFilter = ServiceBusLite.Broker.Configuration.SqlRuleFilter;
-using Xunit;
 
 namespace ServiceBusLite.Conformance.Administration;
 
@@ -112,7 +111,7 @@ public sealed class SubscriptionRuleXmlWireTests
         }
 
         public int Port { get; }
-        public IReadOnlyList<string> Requests => _requests;
+        public List<string> Requests => _requests;
 
         public static Task<WireReceiver> StartAsync(int requestCount)
         {
@@ -174,7 +173,9 @@ public sealed class SubscriptionRuleXmlWireTests
             catch (Exception exception) when (exception is HttpListenerException or ObjectDisposedException)
             {
                 if (_requests.Count < _requestCount)
+                {
                     throw;
+                }
             }
         }
     }

@@ -233,7 +233,9 @@ public sealed class LocalSecurityTests
                 System.Transactions.TransactionScopeAsyncFlowOption.Enabled);
             await sender.SendMessageAsync(new ServiceBusMessage(body), timeout.Token);
             if (body == "commit")
+            {
                 scope.Complete();
+            }
         }
 
         var received = await receiver.ReceiveMessageAsync(CallTimeout, timeout.Token);
@@ -286,7 +288,7 @@ public sealed class LocalSecurityTests
         {
         }
 
-        var rawFactory = CreateAnonymousTlsFactory();
+        var rawFactory = CreateAnonymousTlsFactory(security.TlsCertificate!);
         var connection = await rawFactory.CreateAsync(new Address($"amqps://127.0.0.1:{port}"), ct);
         try
         {
@@ -315,7 +317,7 @@ public sealed class LocalSecurityTests
         using var host = new AmqpHost(port, security: security);
         host.Start();
 
-        var factory = CreateAnonymousTlsFactory();
+        var factory = CreateAnonymousTlsFactory(security.TlsCertificate!);
         var connection = await factory.CreateAsync(new Address($"amqps://127.0.0.1:{port}"), ct);
         try
         {
@@ -354,7 +356,7 @@ public sealed class LocalSecurityTests
         using var host = new AmqpHost(port, security: security);
         host.Start();
 
-        var factory = CreateAnonymousTlsFactory();
+        var factory = CreateAnonymousTlsFactory(security.TlsCertificate!);
         var connection = await factory.CreateAsync(new Address($"amqps://127.0.0.1:{port}"), ct);
         try
         {
@@ -528,7 +530,7 @@ public sealed class LocalSecurityTests
         var port = FreePort();
         using var host = new AmqpHost(port, store, security: security);
         host.Start();
-        var connection = await CreateAnonymousTlsFactory().CreateAsync(
+        var connection = await CreateAnonymousTlsFactory(security.TlsCertificate!).CreateAsync(
             new Address($"amqps://127.0.0.1:{port}"), timeout.Token);
         try
         {
@@ -538,7 +540,10 @@ public sealed class LocalSecurityTests
             {
                 var source = new Source { Address = "orders" };
                 if (identitySession)
+                {
                     source.FilterSet = new Map { [new Symbol("com.microsoft:session-filter")] = group };
+                }
+
                 var link = new ReceiverLink(session, Guid.NewGuid().ToString(),
                     new Attach { Source = source, Target = new Target() }, null);
                 link.SetCredit(credit, autoRestore: false);
@@ -600,7 +605,7 @@ public sealed class LocalSecurityTests
         var port = FreePort();
         using var host = new AmqpHost(port, security: security);
         host.Start();
-        var connection = await CreateAnonymousTlsFactory().CreateAsync(
+        var connection = await CreateAnonymousTlsFactory(security.TlsCertificate!).CreateAsync(
             new Address($"amqps://127.0.0.1:{port}"), timeout.Token);
         try
         {
@@ -707,10 +712,10 @@ public sealed class LocalSecurityTests
         (_, remote, _, _) => remote is not null &&
             remote.GetCertHashString(HashAlgorithmName.SHA256) == certificate.GetCertHashString(HashAlgorithmName.SHA256);
 
-    private static ConnectionFactory CreateAnonymousTlsFactory()
+    private static ConnectionFactory CreateAnonymousTlsFactory(X509Certificate2 certificate)
     {
         var factory = new ConnectionFactory { SASL = { Profile = SaslProfile.Anonymous } };
-        factory.SSL.RemoteCertificateValidationCallback = (_, _, _, _) => true;
+        factory.SSL.RemoteCertificateValidationCallback = ValidateCertificate(certificate);
         return factory;
     }
 

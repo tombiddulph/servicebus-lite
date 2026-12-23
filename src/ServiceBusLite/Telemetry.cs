@@ -1,4 +1,3 @@
-namespace ServiceBusLite;
 
 using System.Diagnostics;
 using System.Diagnostics.Metrics;
@@ -12,6 +11,7 @@ using OpenTelemetry.Metrics;
 using OpenTelemetry.Resources;
 using OpenTelemetry.Trace;
 
+namespace ServiceBusLite;
 internal static class Telemetry
 {
     internal const string SourceName = "ServiceBusLite";
@@ -78,41 +78,64 @@ internal static class Telemetry
         var logging = OperationLogsEnabled;
         var tracing = ActivitySource.HasListeners();
         if (!tracing && !Operations.Enabled && !logging)
+        {
             return null;
+        }
+
         var operation = new Operation(name, tracing, logging, targetKind, targetMethod, targetIdentity);
         if (!deferTrace)
+        {
             operation.StartTrace();
+        }
+
         return operation;
     }
 
     private static string BuildTarget(string? kind, string? method, string? identity)
     {
         if (string.IsNullOrEmpty(kind))
+        {
             return "unknown";
+        }
+
         var normalizedKind = NormalizeKind(kind);
         if (normalizedKind is null)
+        {
             return "unknown";
+        }
+
         if (normalizedKind == "http")
         {
             var verb = CanonicalHttpMethod(method);
             if (string.IsNullOrEmpty(identity) || identity.Length > 512 ||
                 identity.Contains('?') || identity.Contains('#'))
+            {
                 return "http:" + verb + ":invalid";
+            }
+
             return "http:" + verb + ":" + ShortHash(identity);
         }
         if (string.IsNullOrEmpty(identity) || identity.Length > 512)
+        {
             return normalizedKind + ":invalid";
+        }
+
         return normalizedKind + ":" + ShortHash(identity);
     }
 
     private static string? NormalizeKind(string kind)
     {
         if (kind.Length > 16)
+        {
             return null;
+        }
+
         foreach (var character in kind)
         {
             if (!IsKindCharacter(character))
+            {
                 return null;
+            }
         }
         return kind;
     }
@@ -142,10 +165,16 @@ internal static class Telemetry
     private static string NormalizeOperation(string operation)
     {
         if (string.IsNullOrEmpty(operation) || operation.Length > 32)
+        {
             return "invalid";
+        }
+
         var builder = new StringBuilder(operation.Length);
         foreach (var character in operation)
+        {
             builder.Append(IsKindCharacter(character) ? character : '_');
+        }
+
         return builder.ToString();
     }
 
@@ -190,7 +219,10 @@ internal static class Telemetry
             _logging = logging;
             _pending = tracing;
             if (tracing)
+            {
                 _start = DateTimeOffset.UtcNow;
+            }
+
             if (logging)
             {
                 _startTimestamp = Stopwatch.GetTimestamp();
@@ -204,13 +236,21 @@ internal static class Telemetry
             {
                 var logMessage = batch is { Count: 1 } ? batch[0] : batch is { Count: > 1 } ? null : message;
                 if (logMessage is not null && Extract(logMessage) is { } context && context != default)
+                {
                     _logTraceId = context.TraceId;
+                }
             }
             if (!_pending)
+            {
                 return;
+            }
+
             _pending = false;
             if (batch is { Count: 1 })
+            {
                 message = batch[0];
+            }
+
             var parent = message is null ? default : Extract(message);
             var links = batch is { Count: > 1 }
                 ? batch.Select(Extract).Where(context => context != default).Distinct()
@@ -237,7 +277,10 @@ internal static class Telemetry
         {
             // A failure before decoding still gets a root span.
             if (_pending)
+            {
                 StartTrace();
+            }
+
             var outcome = _succeeded ? "success" : "failure";
             _activity?.SetTag("servicebuslite.operation", _name);
             _activity?.SetTag("servicebuslite.outcome", outcome);

@@ -1,15 +1,14 @@
-namespace ServiceBusLite;
 
 using System.Text;
 using Amqp;
 using Amqp.Framing;
 using Amqp.Listener;
 using Amqp.Transactions;
-using Amqp.Types;
 using Microsoft.Data.Sqlite;
 using ServiceBusLite.Broker;
 using ServiceBusLite.Security;
 
+namespace ServiceBusLite;
 public sealed partial class AmqpHost
 {
     internal const int MaxPendingTransactionsPerConnection = 16;
@@ -18,7 +17,7 @@ public sealed partial class AmqpHost
     internal const long MaxStagedBytesPerTransaction = 4 * 1024 * 1024;
     private const string CoordinatorAddress = "$coordinator";
     private readonly Dictionary<Connection, Dictionary<string, BrokerTransaction>> _transactionsByConnection =
-        new(ConnectionIdentityComparer.Instance);
+        [with(ConnectionIdentityComparer.Instance)];
     private readonly TransactionCoordinator _transactionCoordinator;
 
     private enum TransactionSettlementKind
@@ -65,15 +64,21 @@ public sealed partial class AmqpHost
         lock (_queueSync)
         {
             if (_disposed)
+            {
                 throw new AmqpException(ErrorCode.IllegalState, "The broker is closed.");
+            }
+
             if (!_transactionsByConnection.TryGetValue(owner.Connection, out var transactions))
             {
-                transactions = new Dictionary<string, BrokerTransaction>(StringComparer.Ordinal);
+                transactions = [with(StringComparer.Ordinal)];
                 _transactionsByConnection.Add(owner.Connection, transactions);
             }
             if (transactions.Count >= MaxPendingTransactionsPerConnection)
+            {
                 throw new AmqpException(ErrorCode.ResourceLimitExceeded,
                     "Too many pending transactions on this connection.");
+            }
+
             var id = Guid.NewGuid().ToByteArray();
             transactions.Add(TransactionKey(id), new BrokerTransaction(owner));
             return id;
@@ -89,24 +94,38 @@ public sealed partial class AmqpHost
             if (!_transactionsByConnection.TryGetValue(owner.Connection, out var transactions) ||
                 !transactions.TryGetValue(key, out var transaction) ||
                 !ReferenceEquals(transaction.Owner, owner))
+            {
                 return UnknownTransaction();
+            }
 
             transactions.Remove(key);
             if (transactions.Count == 0)
+            {
                 _transactionsByConnection.Remove(owner.Connection);
+            }
+
             if (fail)
+            {
                 return null;
+            }
+
             if (transaction.Failed)
+            {
                 return new Error(ErrorCode.ResourceLimitExceeded)
                 {
                     Description = "The transaction was rolled back after exceeding a staging limit."
                 };
+            }
+
             try
             {
                 // A grant can expire between the disposition and discharge.
                 if (_authorizer is { } authorizer && transaction.Settlements.Any(settlement =>
                     !authorizer.IsAuthorized(owner.Connection, settlement.Queue.Name, SasRights.Listen)))
+                {
                     return LocalAuthorizer.UnauthorizedError();
+                }
+
                 CommitTransactionLocked(transaction);
                 return null;
             }
@@ -140,14 +159,22 @@ public sealed partial class AmqpHost
         lock (_queueSync)
         {
             if (!_transactionsByConnection.TryGetValue(owner.Connection, out var transactions))
+            {
                 return;
+            }
+
             foreach (var key in transactions
                          .Where(pair => ReferenceEquals(pair.Value.Owner, owner))
                          .Select(pair => pair.Key)
                          .ToArray())
+            {
                 transactions.Remove(key);
+            }
+
             if (transactions.Count == 0)
+            {
                 _transactionsByConnection.Remove(owner.Connection);
+            }
         }
     }
 
@@ -159,16 +186,25 @@ public sealed partial class AmqpHost
             var transaction = GetTransactionLocked(connection, txnId);
             ThrowIfTransactionFailed(transaction);
             if (endpoint.Deleted)
+            {
                 throw new AmqpException(ErrorCode.NotFound, "The messaging entity could not be found.");
+            }
+
             if (!queue.CanSend)
+            {
                 throw new AmqpException(DisabledError());
+            }
+
             RequireWithinLimits(transaction, 1, messages.Count, 0);
             var pending = new List<(MessageQueue, Broker.Message, DateTimeOffset?)>(messages.Count);
             foreach (var message in messages)
             {
                 if (queue.RequiresSession && string.IsNullOrWhiteSpace(message.Properties?.GroupId))
+                {
                     throw new AmqpException(ErrorCode.InvalidField,
                         "SessionId is required when sending to a session-enabled entity.");
+                }
+
                 PrepareQueueSend(message, queue, pending);
             }
             var pendingBytes = StagedBytes(pending);
@@ -180,7 +216,7 @@ public sealed partial class AmqpHost
             transaction.Deliveries += expanded.Count;
             transaction.Bytes += bytes;
             transaction.Sends.Add(new StagedSend(expanded,
-                pending.Select(item => item.Item1).Distinct().ToArray(), endpoint, null));
+                [.. pending.Select(item => item.Item1).Distinct()], endpoint, null));
         }
     }
 
@@ -200,7 +236,7 @@ public sealed partial class AmqpHost
             transaction.Deliveries += expanded.Count;
             transaction.Bytes += bytes;
             transaction.Sends.Add(new StagedSend(expanded,
-                prepared.Select(item => item.Queue).Distinct().ToArray(), null, endpoint));
+                [.. prepared.Select(item => item.Queue).Distinct()], null, endpoint));
         }
     }
 
@@ -212,10 +248,14 @@ public sealed partial class AmqpHost
             var transaction = GetTransactionLocked(connection, txnId);
             ThrowIfTransactionFailed(transaction);
             if (!queue.HasLockedMessage(lockToken))
+            {
                 throw new AmqpException(LockLostError());
+            }
 
             if (transaction.Settlements.Any(item => ReferenceEquals(item.Queue, queue) && item.LockToken == lockToken))
+            {
                 throw new AmqpException(ErrorCode.IllegalState, "The message is already part of this transaction.");
+            }
 
             var outcome = state.Outcome ?? new Released();
             TransactionSettlementKind kind;
@@ -229,10 +269,13 @@ public sealed partial class AmqpHost
                 case Rejected rejected:
                     kind = TransactionSettlementKind.DeadLetter;
                     if (queue.IsDeadLetterQueue)
+                    {
                         throw new AmqpException(new Error(ErrorCode.NotAllowed)
                         {
                             Description = "The message cannot be settled in its current state."
                         });
+                    }
+
                     reason = QueueEndpoint.DeadLetterInfo(rejected, "DeadLetterReason") ?? "DeadLettered";
                     description = QueueEndpoint.DeadLetterInfo(rejected, "DeadLetterErrorDescription");
                     break;
@@ -255,18 +298,22 @@ public sealed partial class AmqpHost
     private static void ThrowIfTransactionFailed(BrokerTransaction transaction)
     {
         if (transaction.Failed)
+        {
             throw new AmqpException(new Error(ErrorCode.ResourceLimitExceeded)
             {
                 Description = "The transaction was rolled back after exceeding a staging limit."
             });
+        }
     }
 
-    private void RequireWithinLimits(BrokerTransaction transaction, int operations, int deliveries, long bytes)
+    private static void RequireWithinLimits(BrokerTransaction transaction, int operations, int deliveries, long bytes)
     {
         if (transaction.Operations + operations <= MaxStagedOperationsPerTransaction &&
             transaction.Deliveries + deliveries <= MaxStagedDeliveriesPerTransaction &&
             transaction.Bytes + bytes <= MaxStagedBytesPerTransaction)
+        {
             return;
+        }
 
         transaction.Failed = true;
         transaction.Sends.Clear();
@@ -285,7 +332,10 @@ public sealed partial class AmqpHost
     {
         long bytes = 0;
         foreach (var item in batch)
+        {
             bytes += item.Message.Payload.Length + (item.Message.DiagnosticBody?.Length ?? 0);
+        }
+
         return bytes;
     }
 
@@ -299,7 +349,10 @@ public sealed partial class AmqpHost
         if (connection is not null && txnId is { Length: > 0 } &&
             _transactionsByConnection.TryGetValue(connection, out var transactions) &&
             transactions.TryGetValue(TransactionKey(txnId), out var transaction))
+        {
             return transaction;
+        }
+
         throw new AmqpException(UnknownTransaction());
     }
 
@@ -326,9 +379,14 @@ public sealed partial class AmqpHost
             if (send.QueueOwner is { } queueOwner)
             {
                 if (queueOwner.Deleted)
+                {
                     throw new AmqpException(ErrorCode.NotFound, "The messaging entity could not be found.");
+                }
+
                 if (!queueOwner.Queue.CanSend)
+                {
                     throw new AmqpException(DisabledError());
+                }
             }
             else if (send.TopicOwner is { } topicOwner && topicOwner.ValidateTransactionalSend() is { } error)
             {
@@ -340,19 +398,32 @@ public sealed partial class AmqpHost
         foreach (var send in transaction.Sends)
         {
             foreach (var source in send.SourceQueues)
+            {
                 source.CollectTransactionTargets(roots);
+            }
+
             foreach (var item in send.Batch)
+            {
                 item.Queue.CollectTransactionTargets(roots);
+            }
         }
         foreach (var settlement in transaction.Settlements)
+        {
             settlement.Queue.CollectTransactionTargets(roots);
+        }
+
         ExpandTransactionForwardingTargets(roots);
 
         var targets = new HashSet<MessageQueue>();
         foreach (var queue in roots)
+        {
             queue.PrepareTransaction();
+        }
+
         foreach (var queue in roots)
+        {
             queue.CollectTransactionTargets(targets);
+        }
 
         var checkpoints = targets.Select(queue => queue.CaptureTransactionCheckpoint()).ToArray();
         try
@@ -362,12 +433,17 @@ public sealed partial class AmqpHost
                 // Apply sends before settlements so any later failure also restores accepted
                 // duplicate-detection history from the queue checkpoints and the SQLite transaction.
                 foreach (var send in transaction.Sends)
+                {
                     MessageQueue.EnqueueBatch(send.Batch);
+                }
 
                 foreach (var settlement in transaction.Settlements)
                 {
                     if (!settlement.Queue.HasLockedMessage(settlement.LockToken))
+                    {
                         throw new AmqpException(LockLostError());
+                    }
+
                     var result = settlement.Kind switch
                     {
                         TransactionSettlementKind.Complete => settlement.Queue.Complete(settlement.LockToken),
@@ -378,21 +454,33 @@ public sealed partial class AmqpHost
                         _ => SettlementResult.InvalidState
                     };
                     if (result == SettlementResult.LockLost)
+                    {
                         throw new AmqpException(LockLostError());
+                    }
+
                     if (result != SettlementResult.Success)
+                    {
                         throw new AmqpException(ErrorCode.IllegalState, "The message cannot be settled in its current state.");
+                    }
                 }
             }
 
             if (_messageStore is null)
+            {
                 Apply();
+            }
             else
+            {
                 _messageStore.RunInTransaction(Apply);
+            }
         }
         catch
         {
             foreach (var checkpoint in checkpoints)
+            {
                 checkpoint.Queue.RestoreTransactionCheckpoint(checkpoint);
+            }
+
             throw;
         }
     }

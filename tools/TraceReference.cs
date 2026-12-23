@@ -97,7 +97,10 @@ try
     Require(expiring is { MessageId: "lock-expiry" });
     var untilExpired = expiring!.LockedUntil - DateTimeOffset.UtcNow + TimeSpan.FromSeconds(1);
     if (untilExpired > TimeSpan.Zero)
+    {
         await Task.Delay(untilExpired, ct);
+    }
+
     await ExpectFailure(() => receiver.CompleteMessageAsync(expiring, ct), ServiceBusFailureReason.MessageLockLost);
 
     Console.WriteLine(stage = "AMQP ReceiveMessage (missing entity)");
@@ -108,7 +111,10 @@ catch (Exception ex)
 {
     Console.Error.WriteLine($"Probe failed at {stage} ({ex.GetType().Name}).");
     if (ex is ServiceBusException failure)
+    {
         PrintFailure(failure);
+    }
+
     return 1;
 }
 finally
@@ -140,7 +146,9 @@ string ConnectionString(int port) =>
 static void Require(bool observed)
 {
     if (!observed)
+    {
         throw new InvalidOperationException();
+    }
 }
 
 static async Task ExpectFailure(Func<Task> call, ServiceBusFailureReason reason)
@@ -161,7 +169,9 @@ static void TraceFrame(string frame)
 {
     var match = Regex.Match(frame, @"^\[[0-9A-F.]+ [0-9:.]+\] (SEND|RECV) FRM\([0-9A-F]+\|[0-9A-F]+ (transfer|disposition|detach)\(");
     if (!match.Success)
+    {
         return;
+    }
 
     var kind = match.Groups[2].Value;
     // Only emit matched literals, never the raw performative or a broker description.
@@ -171,7 +181,7 @@ static void TraceFrame(string frame)
     Console.WriteLine($"  AMQP {match.Groups[1].Value} {kind}{string.Concat(details)}");
 }
 
-sealed class LinkTrace : AmqpTrace
+internal sealed class LinkTrace : AmqpTrace
 {
     public override void AmqpAttachLink(object connection, object session, object link, uint localHandle,
         uint remoteHandle, string linkName, string role, object source, object target)
@@ -179,38 +189,54 @@ sealed class LinkTrace : AmqpTrace
         foreach (var address in new[] { (source as Source)?.Address?.ToString(), (target as Target)?.Address?.ToString() })
         {
             if (address == "$cbs")
+            {
                 Console.WriteLine("  AMQP attach $cbs");
+            }
             else if (address?.EndsWith("/$management", StringComparison.Ordinal) == true || address == "$management")
+            {
                 Console.WriteLine("  AMQP attach <entity>/$management");
+            }
         }
     }
 }
 
-sealed class SdkEvents : EventListener
+internal sealed class SdkEvents : EventListener
 {
     public bool Quiet { get; set; }
 
     protected override void OnEventSourceCreated(EventSource source)
     {
         if (source.Name == "Azure-Messaging-ServiceBus")
+        {
             EnableEvents(source, EventLevel.Verbose);
+        }
         else if (source.Name == "Azure-Core")
+        {
             EnableEvents(source, EventLevel.Informational);
+        }
     }
 
     protected override void OnEventWritten(EventWrittenEventArgs data)
     {
         if (Quiet || data.EventId <= 0)
+        {
             return;
+        }
 
         if (data.EventSource.Name == "Azure-Messaging-ServiceBus")
+        {
             Console.WriteLine($"  ServiceBus {data.EventName}");
+        }
         else if (data.EventSource.Name == "Azure-Core" && data.Payload is { Count: > 1 } payload)
         {
             if (data.EventName == "Request" && payload[1] is string method && method is "PUT" or "GET" or "DELETE")
+            {
                 Console.WriteLine($"  HTTP {method} <queue>");
+            }
             else if (data.EventName is "Response" or "ErrorResponse" && payload[1] is int status)
+            {
                 Console.WriteLine($"  HTTP {status}");
+            }
         }
     }
 }

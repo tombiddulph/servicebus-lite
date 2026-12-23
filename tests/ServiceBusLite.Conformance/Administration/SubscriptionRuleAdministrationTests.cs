@@ -3,7 +3,6 @@ using System.Net.Sockets;
 using Azure.Messaging.ServiceBus;
 using Azure.Messaging.ServiceBus.Administration;
 using Microsoft.Data.Sqlite;
-using ServiceBusLite;
 using ServiceBusLite.Administration;
 using Xunit;
 using AdminSqlRuleFilter = Azure.Messaging.ServiceBus.Administration.SqlRuleFilter;
@@ -214,7 +213,10 @@ public sealed class SubscriptionRuleAdministrationTests
         Assert.Equal(4, subscription.MaxDeliveryCount);
         var listedSubscriptions = new List<SubscriptionProperties>();
         await foreach (var item in admin.GetSubscriptionsAsync(topicName, ct))
+        {
             listedSubscriptions.Add(item);
+        }
+
         Assert.Contains(listedSubscriptions, item => item.SubscriptionName == subscriptionName);
 
         subscription.MaxDeliveryCount = 6;
@@ -240,7 +242,10 @@ public sealed class SubscriptionRuleAdministrationTests
         }, ct);
         var listedRules = new List<RuleProperties>();
         await foreach (var item in admin.GetRulesAsync(topicName, subscriptionName, ct))
+        {
             listedRules.Add(item);
+        }
+
         Assert.Equal("priority", Assert.Single(listedRules).Name);
         Assert.Equal("user.Priority >= 2", Assert.IsType<AdminSqlRuleFilter>(
             (await admin.GetRuleAsync(topicName, subscriptionName, "priority", ct)).Value.Filter).SqlExpression);
@@ -603,7 +608,10 @@ public sealed class SubscriptionRuleAdministrationTests
     {
         var result = new List<T>();
         await foreach (var item in items)
+        {
             result.Add(item);
+        }
+
         return result;
     }
 

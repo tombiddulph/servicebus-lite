@@ -186,7 +186,9 @@ public sealed class TransactionTests
             await sourceReceiver.CompleteMessageAsync(first);
             await sourceReceiver.CompleteMessageAsync(second);
             using (new TransactionScope(TransactionScopeOption.Suppress, TransactionScopeAsyncFlowOption.Enabled))
+            {
                 await sourceReceiver.AbandonMessageAsync(second);
+            }
         }));
 
         Assert.Null(await destinationReceiver.ReceiveMessageAsync(TimeSpan.FromMilliseconds(300)));
@@ -231,7 +233,9 @@ public sealed class TransactionTests
             await sourceReceiver.CompleteMessageAsync(first);
             await sourceReceiver.CompleteMessageAsync(second);
             using (new TransactionScope(TransactionScopeOption.Suppress, TransactionScopeAsyncFlowOption.Enabled))
+            {
                 await sourceReceiver.AbandonMessageAsync(second);
+            }
         }));
 
         Assert.Null(await topicReceiver.ReceiveMessageAsync(TimeSpan.FromMilliseconds(300)));

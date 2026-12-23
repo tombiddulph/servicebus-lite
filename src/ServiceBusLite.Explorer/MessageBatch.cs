@@ -18,7 +18,11 @@ internal sealed record MessageBatch(int Confirmed, SendResult? Last, string? Err
         SendResult? last = null;
         while (confirmed < draft.Count)
         {
-            if (stop.IsCancellationRequested) break;
+            if (stop.IsCancellationRequested)
+            {
+                break;
+            }
+
             if (confirmed > 0)
             {
                 try { await Task.Delay(interval, clock, stop); }
@@ -31,7 +35,11 @@ internal sealed record MessageBatch(int Confirmed, SendResult? Last, string? Err
             }
             catch (FormatException ex) { return new(confirmed, last, ex.Message); }
 
-            if (stop.IsCancellationRequested) break;
+            if (stop.IsCancellationRequested)
+            {
+                break;
+            }
+
             try
             {
                 // Stop only prevents new sends. Wait for any outstanding acknowledgement.

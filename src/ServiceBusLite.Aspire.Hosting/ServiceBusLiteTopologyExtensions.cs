@@ -65,7 +65,10 @@ public static class ServiceBusLiteTopologyExtensions
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         ArgumentException.ThrowIfNullOrWhiteSpace(expression);
         if (action is not null)
+        {
             ArgumentException.ThrowIfNullOrWhiteSpace(action);
+        }
+
         var properties = new
         {
             FilterType = "Sql",
@@ -86,7 +89,10 @@ public static class ServiceBusLiteTopologyExtensions
         var snapshot = JsonSerializer.SerializeToElement(filter, JsonOptions);
         if (snapshot.TryGetProperty("Properties", out var fields) && fields.EnumerateObject().Any(p =>
                 p.Value.ValueKind is JsonValueKind.Null or JsonValueKind.Object or JsonValueKind.Array))
+        {
             throw new ArgumentException("Correlation properties must be non-null JSON scalars.", nameof(filter));
+        }
+
         var properties = new { FilterType = "Correlation", CorrelationFilter = snapshot };
         builder.Resource.Rules.Add(name, new { Name = name, Properties = properties });
         return builder;
@@ -99,10 +105,16 @@ public static class ServiceBusLiteTopologyExtensions
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         if (builder.Resource.Annotations.OfType<Configuration>().Any())
+        {
             throw ConflictingSources();
+        }
+
         var fullPath = Path.GetFullPath(path, builder.ApplicationBuilder.AppHostDirectory);
         if (!File.Exists(fullPath))
+        {
             throw new FileNotFoundException("ServiceBus Lite configuration file not found.", fullPath);
+        }
+
         return builder.WithAnnotation(new Configuration(usesFile: true))
             .WithBindMount(fullPath, ConfigPath, isReadOnly: true)
             .WithEnvironment("SERVICEBUSLITE_CONFIG_PATH", ConfigPath);
@@ -121,9 +133,15 @@ public static class ServiceBusLiteTopologyExtensions
                     [new ContainerFile { Name = "Config.json", Contents = config.Serialize(builder.Resource.Name) }]));
         }
         if (config.UsesFile)
+        {
             throw ConflictingSources();
+        }
+
         if (!config.Names.Add(name))
+        {
             throw new ArgumentException($"A queue or topic named '{name}' already exists.", nameof(name));
+        }
+
         return config;
     }
 
@@ -135,14 +153,19 @@ public static class ServiceBusLiteTopologyExtensions
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         if (name.StartsWith('$') || name.Equals("health", StringComparison.OrdinalIgnoreCase) ||
             name.Any(c => c is '/' or '\\' || char.IsControl(c) || char.IsWhiteSpace(c)))
+        {
             throw new ArgumentException("Invalid ServiceBus Lite entity name.", nameof(name));
+        }
     }
 
     private static object DeliveryProperties(int? maxDeliveryCount, TimeSpan? lockDuration, TimeSpan? defaultMessageTimeToLive,
         bool? deadLetteringOnMessageExpiration)
     {
         if (maxDeliveryCount <= 0)
+        {
             throw new ArgumentOutOfRangeException(nameof(maxDeliveryCount));
+        }
+
         return new
         {
             MaxDeliveryCount = maxDeliveryCount,
@@ -155,14 +178,20 @@ public static class ServiceBusLiteTopologyExtensions
     private static string? Duration(TimeSpan? value)
     {
         if (value <= TimeSpan.Zero)
+        {
             throw new ArgumentOutOfRangeException(nameof(value), "Duration must be positive.");
+        }
+
         return value is null ? null : XmlConvert.ToString(value.Value);
     }
 
     private sealed class Configuration(bool usesFile) : IResourceAnnotation
     {
         public bool UsesFile => usesFile;
+        // IDE0028 suggests [with(...)], which requires C# 15 and cannot compile for net10.0.
+#pragma warning disable IDE0028
         public HashSet<string> Names { get; } = new(StringComparer.OrdinalIgnoreCase);
+#pragma warning restore IDE0028
         public List<object> Queues { get; } = [];
         public List<object> Topics { get; } = [];
 

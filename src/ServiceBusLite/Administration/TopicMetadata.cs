@@ -38,7 +38,9 @@ internal static class TopicMetadataOptionsMapper
     public static TopicMetadata FromDescription(string name, XElement description)
     {
         if (description.Name != ServiceBusNamespace + "TopicDescription")
+        {
             throw new XmlException("Topic metadata must have a Service Bus TopicDescription root.");
+        }
 
         var properties = new TopicProperties(
             Duration(description, "DefaultMessageTimeToLive"),
@@ -47,7 +49,9 @@ internal static class TopicMetadataOptionsMapper
             Status(description));
         if (properties.DefaultMessageTimeToLive is { } ttl && ttl <= TimeSpan.Zero ||
             properties.DuplicateDetectionHistoryTimeWindow is { } window && window <= TimeSpan.Zero)
+        {
             throw new FormatException("Topic durations must be positive.");
+        }
 
         return new TopicMetadata(
             name,
@@ -60,11 +64,20 @@ internal static class TopicMetadataOptionsMapper
     {
         var elements = new List<XElement>();
         if (properties.DefaultMessageTimeToLive is { } ttl)
+        {
             elements.Add(new XElement(ServiceBusNamespace + "DefaultMessageTimeToLive", XmlConvert.ToString(ttl)));
+        }
+
         if (properties.RequiresDuplicateDetection is { } duplicateDetection)
+        {
             elements.Add(new XElement(ServiceBusNamespace + "RequiresDuplicateDetection", XmlConvert.ToString(duplicateDetection)));
+        }
+
         if (properties.DuplicateDetectionHistoryTimeWindow is { } window)
+        {
             elements.Add(new XElement(ServiceBusNamespace + "DuplicateDetectionHistoryTimeWindow", XmlConvert.ToString(window)));
+        }
+
         elements.Add(new XElement(ServiceBusNamespace + "Status", properties.Status));
         return new XElement(ServiceBusNamespace + "TopicDescription", elements).ToString(SaveOptions.DisableFormatting);
     }

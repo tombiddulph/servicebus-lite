@@ -119,7 +119,10 @@ public sealed class SessionOwnershipTests
             }
         };
         if (associatedLink is not null)
+        {
             request.ApplicationProperties["associated-link-name"] = associatedLink;
+        }
+
         requestLink.Send(request, TimeSpan.FromSeconds(5));
 
         using var response = await responseLink.ReceiveAsync(TimeSpan.FromSeconds(5));

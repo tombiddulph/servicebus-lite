@@ -1,7 +1,7 @@
-namespace ServiceBusLite;
 
 using ServiceBusLite.Broker.Diagnostics;
 
+namespace ServiceBusLite;
 public sealed partial class AmqpHost
 {
     /// <summary>

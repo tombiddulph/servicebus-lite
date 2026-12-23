@@ -137,7 +137,9 @@ public sealed class ForwardingTransactionTests
             await holdReceiver.CompleteMessageAsync(first);
             await holdReceiver.CompleteMessageAsync(second);
             using (new TransactionScope(TransactionScopeOption.Suppress, TransactionScopeAsyncFlowOption.Enabled))
+            {
                 await holdReceiver.AbandonMessageAsync(second);
+            }
         }));
 
         Assert.Null(await forwardTarget.ReceiveMessageAsync(TimeSpan.FromMilliseconds(300)));
@@ -224,7 +226,9 @@ public sealed class ForwardingTransactionTests
             Assert.Equal(ServiceBusFailureReason.QuotaExceeded, error.Reason);
         }
         await using (var receiver = client.CreateReceiver("fanout", "sub-0"))
+        {
             Assert.Null(await receiver.PeekMessageAsync());
+        }
 
         await using (var sender = client.CreateSender("byte-source"))
         {
@@ -233,7 +237,9 @@ public sealed class ForwardingTransactionTests
             Assert.Equal(ServiceBusFailureReason.QuotaExceeded, error.Reason);
         }
         await using (var receiver = client.CreateReceiver("byte-fanout", "byte-sub-0"))
+        {
             Assert.Null(await receiver.PeekMessageAsync());
+        }
     }
 
     private static async Task CompleteScopeAsync(Func<Task> action)
@@ -291,7 +297,9 @@ public sealed class ForwardingTransactionTests
                         host.Dispose();
                         if (attempt >= 4 || ex.GetBaseException() is not SocketException
                             { SocketErrorCode: SocketError.AddressAlreadyInUse })
+                        {
                             throw;
+                        }
                     }
                 }
             }

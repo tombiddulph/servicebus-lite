@@ -75,7 +75,7 @@ public sealed class SubscriptionPreviewTests
         var preview = PreviewAndCompare(candidate, properties);
 
         Assert.Equal(3, preview.CopyCount);
-        Assert.Equal(new int?[] { 0, 1, 2, 1 }, preview.Rules.Select(r => r.CopyIndex));
+        Assert.Equal([0, 1, 2, 1], preview.Rules.Select(r => r.CopyIndex));
         Assert.Equal(new ApplicationPropertyChange("tag", true, null, true), preview.Rules[0].Changes[0]);
         Assert.Equal(new ApplicationPropertyChange("added", false, null, null), preview.Rules[0].Changes[1]);
         Assert.Equal(2, preview.Rules[0].Changes.Count);
@@ -99,7 +99,9 @@ public sealed class SubscriptionPreviewTests
     {
         var properties = new Dictionary<string, object?>();
         if (exists)
+        {
             properties.Add("region", value);
+        }
 
         foreach (var subscription in Subscriptions.Skip(1))
         {

@@ -17,12 +17,12 @@ public sealed partial class AmqpHost
             private Review? _pending;
 
             public RemovalReview Preview(RemovalSelection selection, CancellationToken cancellationToken) =>
-                reader.WithBroker(cancellationToken, () =>
+                reader.WithBroker(() =>
                 {
                     var review = _pending = Freeze(selection);
                     var plan = review.Plan;
                     return new RemovalReview(review.Id, review.Expiry, plan.Eligible, plan.Skipped, plan.Stale);
-                });
+                }, cancellationToken);
 
             private Review Freeze(RemovalSelection selection)
             {
@@ -32,7 +32,10 @@ public sealed partial class AmqpHost
                         Entity.Kind: EntityKind.Queue or EntityKind.Subscription,
                         SequenceNumbers.Count: > 0 and <= MessageQueue.MaxRemovalBatchSize
                     })
+                {
                     throw Invalid();
+                }
+
                 var queue = reader.Resolve(selection.Entity, selection.Subqueue);
                 RemovalPreview plan;
                 try { plan = queue.PreviewRemoval(selection.SequenceNumbers); }
@@ -45,22 +48,28 @@ public sealed partial class AmqpHost
                 if (confirmation is null || _pending is not { } pending || confirmation.ReviewId != pending.Id ||
                     pending.Entity != confirmation.Entity || pending.Scope != confirmation.Subqueue ||
                     (pending.Recovery is not null) != redrive || pending.Expiry <= DateTimeOffset.UtcNow)
+                {
                     throw new ManagementException(ManagementError.StaleTarget, "Review the selection again.");
+                }
+
                 if (confirmation.Confirmation != pending.Entity.Name)
+                {
                     throw Invalid();
+                }
+
                 _pending = null;
                 return pending;
             }
 
             public RemovalOutcome Remove(ConfirmRemoval confirmation, CancellationToken cancellationToken) =>
-                reader.WithBroker(cancellationToken, () =>
+                reader.WithBroker(() =>
                 {
                     var pending = Take(confirmation, redrive: false);
                     var queue = reader.Resolve(pending.Entity, pending.Scope);
                     RequireReceive(queue);
                     var result = Commit(() => queue.RemoveAvailable(pending.Plan, cancellationToken));
                     return new RemovalOutcome(result.Removed, result.Skipped, result.Stale);
-                });
+                }, cancellationToken);
         }
     }
 }

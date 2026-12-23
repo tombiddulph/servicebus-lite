@@ -13,7 +13,9 @@ internal static class ManagementEnvelope
         try
         {
             if (row.Payload is not { Length: > 0 } payload)
+            {
                 throw new InvalidDataException();
+            }
 
             var stored = new Broker.Message
             {
@@ -27,7 +29,10 @@ internal static class ManagementEnvelope
             var system = SystemProperties(message);
             // The snapshot omits the per-message TTL that distinguishes explicit expiry from queue defaults on peek.
             if (row.ExpiresAt is { } expiry && message.Header.Ttl is > 0 and < uint.MaxValue)
+            {
                 system["absolute-expiry-time"] = Property(expiry.UtcDateTime);
+            }
+
             summary = summary with
             {
                 MessageId = summary.MessageId ?? system.GetValueOrDefault("message-id")?.Value,
@@ -52,27 +57,97 @@ internal static class ManagementEnvelope
     {
         var fields = new Dictionary<string, PropertyValue>();
         var h = message.Header;
-        if (h.HasField(0)) fields["durable"] = Property(h.Durable);
-        if (h.HasField(1)) fields["priority"] = Property(h.Priority);
-        if (h.HasField(2)) fields["ttl"] = Property(h.Ttl);
-        if (h.HasField(3)) fields["first-acquirer"] = Property(h.FirstAcquirer);
+        if (h.HasField(0))
+        {
+            fields["durable"] = Property(h.Durable);
+        }
+
+        if (h.HasField(1))
+        {
+            fields["priority"] = Property(h.Priority);
+        }
+
+        if (h.HasField(2))
+        {
+            fields["ttl"] = Property(h.Ttl);
+        }
+
+        if (h.HasField(3))
+        {
+            fields["first-acquirer"] = Property(h.FirstAcquirer);
+        }
+
         fields["delivery-count"] = Property(h.DeliveryCount);
         if (message.Properties is not { } p)
+        {
             return fields;
+        }
 
-        if (p.HasField(0)) fields["message-id"] = Property(p.GetMessageId());
-        if (p.HasField(1)) fields["user-id"] = Property(p.UserId);
-        if (p.HasField(2)) fields["to"] = Property(p.To);
-        if (p.HasField(3)) fields["subject"] = Property(p.Subject);
-        if (p.HasField(4)) fields["reply-to"] = Property(p.ReplyTo);
-        if (p.HasField(5)) fields["correlation-id"] = Property(p.GetCorrelationId());
-        if (p.HasField(6)) fields["content-type"] = Property(p.ContentType);
-        if (p.HasField(7)) fields["content-encoding"] = Property(p.ContentEncoding);
-        if (p.HasField(8)) fields["absolute-expiry-time"] = Property(p.AbsoluteExpiryTime);
-        if (p.HasField(9)) fields["creation-time"] = Property(p.CreationTime);
-        if (p.HasField(10)) fields["group-id"] = Property(p.GroupId);
-        if (p.HasField(11)) fields["group-sequence"] = Property(p.GroupSequence);
-        if (p.HasField(12)) fields["reply-to-group-id"] = Property(p.ReplyToGroupId);
+        if (p.HasField(0))
+        {
+            fields["message-id"] = Property(p.GetMessageId());
+        }
+
+        if (p.HasField(1))
+        {
+            fields["user-id"] = Property(p.UserId);
+        }
+
+        if (p.HasField(2))
+        {
+            fields["to"] = Property(p.To);
+        }
+
+        if (p.HasField(3))
+        {
+            fields["subject"] = Property(p.Subject);
+        }
+
+        if (p.HasField(4))
+        {
+            fields["reply-to"] = Property(p.ReplyTo);
+        }
+
+        if (p.HasField(5))
+        {
+            fields["correlation-id"] = Property(p.GetCorrelationId());
+        }
+
+        if (p.HasField(6))
+        {
+            fields["content-type"] = Property(p.ContentType);
+        }
+
+        if (p.HasField(7))
+        {
+            fields["content-encoding"] = Property(p.ContentEncoding);
+        }
+
+        if (p.HasField(8))
+        {
+            fields["absolute-expiry-time"] = Property(p.AbsoluteExpiryTime);
+        }
+
+        if (p.HasField(9))
+        {
+            fields["creation-time"] = Property(p.CreationTime);
+        }
+
+        if (p.HasField(10))
+        {
+            fields["group-id"] = Property(p.GroupId);
+        }
+
+        if (p.HasField(11))
+        {
+            fields["group-sequence"] = Property(p.GroupSequence);
+        }
+
+        if (p.HasField(12))
+        {
+            fields["reply-to-group-id"] = Property(p.ReplyToGroupId);
+        }
+
         return fields;
     }
 
@@ -80,14 +155,20 @@ internal static class ManagementEnvelope
     {
         var fields = new Dictionary<string, PropertyValue>();
         if (section is null)
+        {
             return fields;
+        }
+
         foreach (var (key, value) in section.Map)
         {
             var name = Convert.ToString(key, CultureInfo.InvariantCulture)!;
             if (section is MessageAnnotations && (name.Equals("lock-token", StringComparison.OrdinalIgnoreCase)
                 || name.Equals("x-opt-lock-token", StringComparison.OrdinalIgnoreCase)
                 || name.Equals("com.microsoft:lock-token", StringComparison.OrdinalIgnoreCase)))
+            {
                 continue;
+            }
+
             fields.Add(name, Property(value));
         }
         return fields;
@@ -153,7 +234,10 @@ internal static class ManagementEnvelope
             case DataList sections:
                 var lengths = new int[sections.Count];
                 for (var i = 0; i < sections.Count; i++)
+                {
                     lengths[i] = sections[i].Buffer.Length;
+                }
+
                 var body = new byte[lengths.Sum()];
                 var offset = 0;
                 for (var i = 0; i < sections.Count; i++)

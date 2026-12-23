@@ -1,7 +1,6 @@
 using System.Globalization;
 using System.Xml;
 using System.Xml.Linq;
-using Microsoft.AspNetCore.Http;
 
 namespace ServiceBusLite.Administration;
 
@@ -29,7 +28,9 @@ internal static class TopicAdministration
 
         if (string.IsNullOrWhiteSpace(path) || path.Contains('/') || path.StartsWith('$') ||
             path.Equals("health", StringComparison.OrdinalIgnoreCase))
+        {
             return false;
+        }
 
         if (context.Request.Method == HttpMethods.Put &&
             await IsTopicDescriptionAsync(context.Request))
@@ -86,7 +87,9 @@ internal static class TopicAdministration
         finally
         {
             if (request.Body.CanSeek)
+            {
                 request.Body.Position = 0;
+            }
         }
     }
 
@@ -137,9 +140,14 @@ internal static class TopicAdministration
     {
         var all = topics.GetTopics();
         if (!int.TryParse(context.Request.Query["$skip"], NumberStyles.None, CultureInfo.InvariantCulture, out var skip))
+        {
             skip = 0;
+        }
+
         if (!int.TryParse(context.Request.Query["$top"], NumberStyles.None, CultureInfo.InvariantCulture, out var top))
+        {
             top = 100;
+        }
 
         var feed = AtomFeed.Create(context, "topics", all, skip, top, ToEntry);
         context.Response.ContentType = "application/atom+xml;type=feed;charset=utf-8";

@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using Azure.Messaging.ServiceBus;
 using Microsoft.Playwright;
@@ -11,6 +12,8 @@ namespace ServiceBusLite.UI.Tests;
 
 public sealed class DeadLettersTests(ITestOutputHelper output)
 {
+    private static readonly string[] DeadLetterMessageIds = ["first", "second"];
+
     [Fact]
     public Task SameReasonOnTwoSubscriptionsOpensTheExactCopyAndKeepsTheOriginal() =>
         BrowserBroker.RunAsync(output, sqlite: true, async broker =>
@@ -18,7 +21,7 @@ public sealed class DeadLettersTests(ITestOutputHelper output)
             await using var sender = broker.Client.CreateSender("events");
             await using var all = broker.Client.CreateReceiver("events", "all");
             await using var west = broker.Client.CreateReceiver("events", "west");
-            foreach (var id in new[] { "first", "second" })
+            foreach (var id in DeadLetterMessageIds)
             {
                 await sender.SendMessageAsync(new(id) { MessageId = id, ApplicationProperties = { ["region"] = "west" } });
                 await all.DeadLetterMessageAsync(await all.ReceiveMessageAsync(TimeSpan.FromSeconds(5)), "bad data", "all only");
@@ -106,12 +109,16 @@ public sealed class DeadLettersTests(ITestOutputHelper output)
 
         public Task<EntityPage> ListEntitiesAsync(EntityQuery query, CancellationToken token)
         {
-            if (query.Kind != EntityKind.Queue) return Task.FromResult(new EntityPage([]));
-            var offset = int.Parse(query.Continuation ?? "0");
+            if (query.Kind != EntityKind.Queue)
+            {
+                return Task.FromResult(new EntityPage([]));
+            }
+
+            var offset = int.Parse(query.Continuation ?? "0", CultureInfo.InvariantCulture);
             var rows = Enumerable.Range(1, 25).Skip(offset).Take(query.Limit)
                 .Select(i => new EntitySummary(new(EntityKind.Queue, $"queue-{i}", Guid.Empty), false, true, true, true)).ToArray();
             var next = offset + rows.Length;
-            return Task.FromResult(new EntityPage(rows, next < 25 ? next.ToString() : null));
+            return Task.FromResult(new EntityPage(rows, next < 25 ? next.ToString(CultureInfo.InvariantCulture) : null));
         }
 
         public Task<MessageCounts> GetCountsAsync(EntityId entity, CancellationToken token) =>

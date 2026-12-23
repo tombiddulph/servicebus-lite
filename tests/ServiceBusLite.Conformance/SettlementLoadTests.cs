@@ -66,10 +66,15 @@ public sealed class SettlementLoadTests(ITestOutputHelper output)
             await Task.WhenAll(workers);
 
             if (failures.TryPeek(out var failure))
+            {
                 throw failure;
+            }
+
             if (run.IsCancellationRequested)
+            {
                 throw new XunitException(
                     $"Settlement load cancelled after {elapsed.Elapsed.TotalSeconds:F1}s ({Mode(sqlite)} store, {WorkerCount} clients x {cycles} cycles).");
+            }
 
             await AssertDrainedAsync(host);
             output.WriteLine(
@@ -78,8 +83,7 @@ public sealed class SettlementLoadTests(ITestOutputHelper output)
         }
         finally
         {
-            if (directory is not null)
-                directory.Delete(recursive: true);
+            directory?.Delete(recursive: true);
         }
     }
 
@@ -164,9 +168,7 @@ public sealed class SettlementLoadTests(ITestOutputHelper output)
                     AssertLockAlive(incoming.LockedUntil);
                     await receiver.DeferMessageAsync(incoming, SettlementProperties(), ct);
                     trace.Stage = "retrieve-deferred";
-                    var deferred = await receiver.ReceiveDeferredMessageAsync(incoming.SequenceNumber, ct);
-                    if (deferred is null)
-                        throw new XunitException($"Deferred retrieval returned no message for sequence {incoming.SequenceNumber}.");
+                    var deferred = await receiver.ReceiveDeferredMessageAsync(incoming.SequenceNumber, ct) ?? throw new XunitException($"Deferred retrieval returned no message for sequence {incoming.SequenceNumber}.");
                     trace.Capture(deferred);
                     AssertDelivery(deferred, messageId, 2, expectDeadLetter: false);
                     Assert.True(deferred.SequenceNumber == incoming.SequenceNumber, "Deferred retrieval changed sequence number.");
@@ -217,9 +219,7 @@ public sealed class SettlementLoadTests(ITestOutputHelper output)
         string messageId, int expectedDeliveryCount, OperationTrace trace, string stage, CancellationToken ct)
     {
         trace.Stage = stage;
-        var message = await receiver.ReceiveMessageAsync(ReceiveWait, ct);
-        if (message is null)
-            throw new XunitException($"No {stage} delivery.");
+        var message = await receiver.ReceiveMessageAsync(ReceiveWait, ct) ?? throw new XunitException($"No {stage} delivery.");
         trace.Capture(message);
         AssertDelivery(message, messageId, expectedDeliveryCount, expectDeadLetter: stage == "dlq-receive");
         return message;
@@ -238,7 +238,9 @@ public sealed class SettlementLoadTests(ITestOutputHelper output)
         Assert.True(message.Body.ToArray().AsSpan().SequenceEqual(Payload), "Message payload changed.");
         AssertLockAlive(message.LockedUntil);
         if (!expectDeadLetter)
+        {
             Assert.True(message.DeadLetterReason is null, "Unexpected dead-letter reason on main delivery.");
+        }
     }
 
     private static void AssertLockAlive(DateTimeOffset lockedUntil)
@@ -317,8 +319,8 @@ public sealed class SettlementLoadTests(ITestOutputHelper output)
         var reason = exception is ServiceBusException serviceBus ? $"({serviceBus.Reason})" : "";
         var detail = exception is XunitException ? $" detail={exception.Message}" : "";
         return $"Settlement load failed: store={Mode(sqlite)}, queue={queueName}, cycle={cycle}, operation={operation}, " +
-            $"messageId={messageId}, stage={trace.Stage}, sequence={trace.SequenceNumber?.ToString() ?? "-"}, " +
-            $"deliveryCount={trace.DeliveryCount?.ToString() ?? "-"}, deadLetterReason={trace.DeadLetterReason ?? "-"}, " +
+            $"messageId={messageId}, stage={trace.Stage}, sequence={trace.SequenceNumber?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "-"}, " +
+            $"deliveryCount={trace.DeliveryCount?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "-"}, deadLetterReason={trace.DeadLetterReason ?? "-"}, " +
             $"lockedUntil={trace.LockedUntil?.ToString("O") ?? "-"}, elapsedMs={elapsedMilliseconds:F1}, " +
             $"error={exception.GetType().Name}{reason}{detail}";
     }

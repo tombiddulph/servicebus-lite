@@ -22,7 +22,10 @@ public sealed class EntitySettingsTests(ITestOutputHelper output)
             var panel = await OpenAsync(page);
             var admin = Admin(page);
             for (var n = 0; n < 20; n++)
+            {
                 await admin.CreateQueueAsync($"test-{n:00}");
+            }
+
             await using var sender = broker.Client.CreateSender("test-12");
             await sender.SendMessageAsync(new ServiceBusMessage("pending"));
             await Button(panel, "Show entity table").ClickAsync();

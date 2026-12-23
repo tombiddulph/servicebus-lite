@@ -1,4 +1,3 @@
-namespace ServiceBusLite;
 
 using Amqp;
 using Amqp.Framing;
@@ -12,6 +11,7 @@ using ServiceBusLite.Broker.Routing;
 using AmqpMessage = Amqp.Message;
 using BrokerMessage = ServiceBusLite.Broker.Message;
 
+namespace ServiceBusLite;
 public sealed class TopicEndpoint : IMessageProcessor
 {
     private IReadOnlyList<(MessageQueue Queue, SubscriptionRouter Router)> _subscriptions;
@@ -58,7 +58,10 @@ public sealed class TopicEndpoint : IMessageProcessor
     {
         var window = config.Properties.DuplicateDetectionHistoryTimeWindow ?? TimeSpan.FromMinutes(10);
         if (window <= TimeSpan.Zero)
+        {
             throw new ArgumentOutOfRangeException(nameof(config), "Duplicate detection window must be positive.");
+        }
+
         return (config.Properties.RequiresDuplicateDetection == true, window);
     }
 
@@ -106,10 +109,15 @@ public sealed class TopicEndpoint : IMessageProcessor
         var start = prepared.Count;
         PrepareSend(message, prepared);
         if (duplicates is null || DuplicateContext() is not { } context)
+        {
             return;
+        }
+
         var messageId = StringIdentifier(message.Properties?.GetMessageId());
         if (messageId is not null)
+        {
             duplicates.Add(new(start, prepared.Count - start, context, messageId, _fallbackClock.GetUtcNow()));
+        }
     }
 
     private static void ApplyStandaloneDuplicates(
@@ -124,15 +132,21 @@ public sealed class TopicEndpoint : IMessageProcessor
                 : duplicate.Now + duplicate.Context.Window;
             if (duplicate.Context.History.TryAccept(duplicate.Context.Key, duplicate.MessageId,
                     duplicate.Now, expiresAt))
+            {
                 continue;
+            }
+
             if (duplicate.Count == 0)
+            {
                 continue;
+            }
+
             prepared.RemoveRange(duplicate.Start - removed, duplicate.Count);
             removed += duplicate.Count;
         }
     }
 
-    private static IReadOnlyList<(MessageQueue Queue, SubscriptionRouter Router)> BuildSubscriptions(
+    private static (MessageQueue Queue, SubscriptionRouter Router)[] BuildSubscriptions(
         TopicConfiguration config,
         IReadOnlyDictionary<string, MessageQueue> subscriptions,
         SqlOptions sqlOptions)
@@ -141,12 +155,15 @@ public sealed class TopicEndpoint : IMessageProcessor
             pair => pair.Key,
             pair => pair.Value,
             StringComparer.OrdinalIgnoreCase);
-        return config.Subscriptions.Select(subscription =>
+        return [.. config.Subscriptions.Select(subscription =>
         {
             if (!queues.TryGetValue(subscription.Name, out var queue))
+            {
                 throw new ArgumentException($"No queue was supplied for subscription '{subscription.Name}'.", nameof(subscriptions));
+            }
+
             return (queue, SubscriptionRouter.FromConfiguration(subscription, sqlOptions));
-        }).ToArray();
+        })];
     }
 
     public void Process(MessageContext messageContext)
@@ -172,7 +189,10 @@ public sealed class TopicEndpoint : IMessageProcessor
                 if (messageContext.DeliveryState is TransactionalState transactional)
                 {
                     if (_host is null)
+                    {
                         throw new AmqpException(ErrorCode.NotAllowed, "Transactions are not enabled.");
+                    }
+
                     _host.StageTopicSend(messageContext.Link.Session.Connection, transactional.TxnId, this, messages);
                     AmqpHost.CompleteListenerMessage(messageContext, new TransactionalState
                     {
@@ -185,9 +205,15 @@ public sealed class TopicEndpoint : IMessageProcessor
                 var prepared = new List<(MessageQueue Queue, BrokerMessage Message, DateTimeOffset? ScheduledFor)>();
                 var duplicates = _scheduled is null ? new List<PendingDuplicate>() : null;
                 foreach (var message in messages)
+                {
                     PrepareStandalone(message, prepared, duplicates);
+                }
+
                 if (duplicates is not null)
+                {
                     ApplyStandaloneDuplicates(prepared, duplicates);
+                }
+
                 MessageQueue.EnqueueBatch(prepared);
             }
             catch (AmqpException ex) when (ex.Error.Condition == AmqpHost.SizeExceeded ||
@@ -216,7 +242,10 @@ public sealed class TopicEndpoint : IMessageProcessor
         lock (_sync)
         {
             if (_deleted)
+            {
                 return new Error(ErrorCode.NotFound) { Description = "The messaging entity could not be found." };
+            }
+
             return _scheduled is { CanSend: false } ? AmqpHost.DisabledError() : null;
         }
     }
@@ -227,12 +256,21 @@ public sealed class TopicEndpoint : IMessageProcessor
         lock (_sync)
         {
             if (_deleted)
+            {
                 throw new AmqpException(ErrorCode.NotFound, "The messaging entity could not be found.");
+            }
+
             if (_scheduled is { CanSend: false })
+            {
                 throw new AmqpException(AmqpHost.DisabledError());
+            }
+
             var prepared = new List<(MessageQueue Queue, BrokerMessage Message, DateTimeOffset? ScheduledFor)>();
             foreach (var message in messages)
+            {
                 PrepareSend(message, prepared);
+            }
+
             return prepared;
         }
     }
@@ -251,13 +289,18 @@ public sealed class TopicEndpoint : IMessageProcessor
         lock (_sync)
         {
             if (_deleted)
+            {
                 throw new AmqpException(ErrorCode.NotFound, "Topic has been deleted.");
+            }
 
             var prepared = new List<(MessageQueue Queue, BrokerMessage Message, DateTimeOffset? ScheduledFor)>();
             var duplicates = _scheduled is null ? new List<PendingDuplicate>() : null;
             PrepareStandalone(message, prepared, duplicates);
             if (duplicates is not null)
+            {
                 ApplyStandaloneDuplicates(prepared, duplicates);
+            }
+
             MessageQueue.EnqueueBatch(prepared);
         }
     }
@@ -265,14 +308,26 @@ public sealed class TopicEndpoint : IMessageProcessor
     private static IReadOnlyList<DuplicateCheck> BuildChecks(IReadOnlyList<DuplicateCheck>? baseChecks, DuplicateCheck? check)
     {
         if ((baseChecks is null || baseChecks.Count == 0) && check is null)
-            return Array.Empty<DuplicateCheck>();
+        {
+            return [];
+        }
+
         if (check is null)
+        {
             return baseChecks!;
+        }
+
         if (baseChecks is not null && baseChecks.Any(existing => existing.Context.Key == check.Context.Key))
+        {
             return baseChecks;
+        }
+
         var result = new DuplicateCheck[(baseChecks?.Count ?? 0) + 1];
         for (var index = 0; index < (baseChecks?.Count ?? 0); index++)
+        {
             result[index] = baseChecks![index];
+        }
+
         result[^1] = check;
         return result;
     }
@@ -282,9 +337,14 @@ public sealed class TopicEndpoint : IMessageProcessor
     {
         ArgumentNullException.ThrowIfNull(message);
         if (_deleted)
+        {
             throw new AmqpException(ErrorCode.NotFound, "Topic has been deleted.");
+        }
+
         if (_scheduled is { CanSend: false })
+        {
             throw new AmqpException(AmqpHost.DisabledError());
+        }
 
         var duplicate = DuplicateContext();
         var topicCheck = duplicate is null ? null : new DuplicateCheck(duplicate);
@@ -309,7 +369,10 @@ public sealed class TopicEndpoint : IMessageProcessor
             for (var index = start; index < prepared.Count; index++)
             {
                 if (prepared[index].Message.PublishTopic is not null)
+                {
                     continue;
+                }
+
                 prepared[index].Message.DeadLetterReason = reason;
                 prepared[index].Message.DeadLetterDescription = message.DeadLetterDescription;
             }
@@ -320,7 +383,10 @@ public sealed class TopicEndpoint : IMessageProcessor
     {
         ArgumentNullException.ThrowIfNull(message);
         if (_scheduled is { CanSend: false })
+        {
             throw new AmqpException(AmqpHost.DisabledError());
+        }
+
         var encoded = AmqpHost.EncodeSend(message);
         var capture = _scheduled?.History is { CaptureBodies: true };
         var check = _scheduled is not null && DuplicateContext() is { } duplicate
@@ -338,6 +404,7 @@ public sealed class TopicEndpoint : IMessageProcessor
         var body = capture ? ManagementEnvelope.CapturedBody(message) : null;
         // A publish can match zero rules. Keep it in the same commit as its copies.
         if (_scheduled?.TopicName is { } topic)
+        {
             prepared.Add((_scheduled, new BrokerMessage
             {
                 PublishTopic = topic,
@@ -346,6 +413,8 @@ public sealed class TopicEndpoint : IMessageProcessor
                 CorrelationId = StringIdentifier(message.Properties?.GetCorrelationId()),
                 DuplicateChecks = checks
             }, null));
+        }
+
         PrepareRoutes(message, encoded, prepared, body, topicCheck: check);
     }
 
@@ -355,7 +424,10 @@ public sealed class TopicEndpoint : IMessageProcessor
         IReadOnlyList<DuplicateCheck>? baseChecks = null, DuplicateCheck? topicCheck = null)
     {
         if (readScheduledTime)
+        {
             scheduledFor = AmqpHost.ScheduledEnqueueTime(message);
+        }
+
         var checks = BuildChecks(baseChecks, topicCheck);
         var (systemProperties, applicationProperties) = ReadProperties(message);
 
@@ -371,12 +443,17 @@ public sealed class TopicEndpoint : IMessageProcessor
                 {
                     copy.ApplicationProperties = new ApplicationProperties();
                     foreach (var property in routed.ApplicationProperties)
+                    {
                         copy.ApplicationProperties[property.Key] = property.Value;
+                    }
                 }
 
                 var sessionId = StringProperty(routed.SystemProperties, "SessionId");
                 if (queue.RequiresSession && string.IsNullOrWhiteSpace(sessionId))
+                {
                     throw new AmqpException(ErrorCode.InvalidField, "SessionId is required for a session-enabled subscription.");
+                }
+
                 prepared.Add((queue, new BrokerMessage
                 {
                     Payload = Encode(copy),
@@ -413,7 +490,10 @@ public sealed class TopicEndpoint : IMessageProcessor
             Add(system, "CorrelationId", StringIdentifier(properties.GetCorrelationId()));
             var contentType = properties.ContentType?.ToString();
             if (!string.IsNullOrEmpty(contentType))
+            {
                 system["ContentType"] = contentType;
+            }
+
             Add(system, "Subject", properties.Subject);
             Add(system, "Label", properties.Subject);
             Add(system, "SessionId", properties.GroupId);
@@ -424,24 +504,30 @@ public sealed class TopicEndpoint : IMessageProcessor
         if (message.ApplicationProperties?.Map is { } map)
         {
             foreach (var property in map)
+            {
                 application.Add((string)property.Key, property.Value);
+            }
         }
 
         return (system, application);
     }
 
-    private static string? StringProperty(IReadOnlyDictionary<string, object?> properties, string name) =>
+    private static string? StringProperty(Dictionary<string, object?> properties, string name) =>
         properties.TryGetValue(name, out var value) ? value as string : null;
 
     private static string? PartitionKey(AmqpMessage message)
     {
         if (message.MessageAnnotations?.Map is not { } annotations)
+        {
             return null;
+        }
 
         foreach (var annotation in annotations)
         {
             if (Equals(annotation.Key, new Symbol("x-opt-partition-key")))
+            {
                 return annotation.Value as string;
+            }
         }
 
         return null;
@@ -456,7 +542,9 @@ public sealed class TopicEndpoint : IMessageProcessor
     private static void Add(Dictionary<string, object?> properties, string name, object? value)
     {
         if (value is not null)
+        {
             properties[name] = value;
+        }
     }
 
     internal static string? StringIdentifier(object? value) => value switch

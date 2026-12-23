@@ -12,6 +12,9 @@ public sealed class PrometheusMetricsTests
 {
     private const string QueueXml =
         """<QueueDescription xmlns="http://schemas.microsoft.com/netservices/2010/10/servicebus/connect" />""";
+    private static readonly string[] MetricLabelNames = ["operation", "outcome", "le"];
+    private static readonly string[] OperationNames = ["publish", "receive", "settlement", "admin_http"];
+    private static readonly string[] Outcomes = ["success", "failure"];
 
     [Fact]
     public async Task Disabled_endpoint_is_off_by_default_and_leaves_the_metrics_queue_route_untouched()
@@ -126,7 +129,9 @@ public sealed class PrometheusMetricsTests
         Assert.Matches("""servicebuslite_connections [1-9][0-9]*""", body);
 
         foreach (var secret in new[] { privateBody, privateProperty, privateReason, privateCredential, "orders" })
+        {
             Assert.DoesNotContain(secret, body, StringComparison.Ordinal);
+        }
 
         foreach (Match block in Regex.Matches(body, @"\{([^}]*)\}"))
         {
@@ -134,11 +139,15 @@ public sealed class PrometheusMetricsTests
             {
                 var name = label.Groups[1].Value;
                 var value = label.Groups[2].Value;
-                Assert.Contains(name, new[] { "operation", "outcome", "le" });
+                Assert.Contains(name, MetricLabelNames);
                 if (name == "operation")
-                    Assert.Contains(value, new[] { "publish", "receive", "settlement", "admin_http" });
+                {
+                    Assert.Contains(value, OperationNames);
+                }
                 else if (name == "outcome")
-                    Assert.Contains(value, new[] { "success", "failure" });
+                {
+                    Assert.Contains(value, Outcomes);
+                }
             }
         }
     }

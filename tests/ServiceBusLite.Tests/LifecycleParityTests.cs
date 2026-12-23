@@ -46,7 +46,10 @@ public sealed class LifecycleParityTests
                 () => settled = queue.Complete(redelivery.LockToken!));
             Assert.Equal(SettlementResult.Success, settled);
             if (renewed is not null)
+            {
                 Assert.Equal(clock.GetUtcNow() + options.LockDuration, renewed);
+            }
+
             Assert.Null(queue.RenewLock(redelivery.LockToken!));
             Assert.Equal(0, queue.Count);
         }

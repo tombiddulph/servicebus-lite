@@ -1,4 +1,3 @@
-namespace ServiceBusLite.Security;
 
 using System.Runtime.CompilerServices;
 using Amqp;
@@ -6,9 +5,10 @@ using Amqp.Framing;
 using Amqp.Listener;
 using Amqp.Types;
 
+namespace ServiceBusLite.Security;
 internal sealed class ConnectionAuthorizations
 {
-    private readonly ConditionalWeakTable<Connection, ConnectionAuthorization> _connections = new();
+    private readonly ConditionalWeakTable<Connection, ConnectionAuthorization> _connections = [];
 
     internal void AddGrant(Connection connection, SasGrant grant)
     {
@@ -20,7 +20,10 @@ internal sealed class ConnectionAuthorizations
     internal bool IsAuthorized(Connection? connection, string address, SasRights required, DateTimeOffset now)
     {
         if (connection is null || !_connections.TryGetValue(connection, out var authorization))
+        {
             return false;
+        }
+
         return authorization.IsAuthorized(address, required, now);
     }
 
@@ -46,8 +49,13 @@ internal sealed class ConnectionAuthorizations
             {
                 _grants.RemoveAll(grant => grant.ExpiresOn <= now);
                 foreach (var grant in _grants)
+                {
                     if (grant.Covers(address, required, now))
+                    {
                         return true;
+                    }
+                }
+
                 return false;
             }
         }
@@ -139,7 +147,7 @@ internal sealed class AuthorizingRequestProcessor(
                 ["statusDescription"] = "Unauthorized",
                 ["errorCondition"] = new Symbol(ErrorCode.UnauthorizedAccess)
             };
-            ManagementResponse.Complete(requestContext, new Map(), properties);
+            ManagementResponse.Complete(requestContext, [], properties);
             return;
         }
 

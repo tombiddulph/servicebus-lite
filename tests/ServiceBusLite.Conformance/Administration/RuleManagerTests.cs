@@ -120,7 +120,10 @@ public sealed class RuleManagerTests
             new("bad", Correlation: new(ApplicationProperties:
                 new Dictionary<string, PropertyValue> { ["huge"] = new("double", "1e999") }))
         })
+        {
             await Reject(ManagementError.InvalidRequest, () => manager.CreateAsync(new(Target, before.Version, rule), default));
+        }
+
         await Reject(ManagementError.InvalidRequest, () => manager.UpdateAsync(new(Target, "", original), default));
         await Reject(ManagementError.NotFound, () => manager.UpdateAsync(new(Target, before.Version, new("new", "1=1")), default));
         await Reject(ManagementError.InvalidRequest, () =>

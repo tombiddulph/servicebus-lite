@@ -18,25 +18,27 @@ public sealed class IsolatedResetFixture : IAsyncDisposable
 {
     private static readonly StringComparer PathComparer =
         OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
-    private static readonly HashSet<string> ActiveRoots = new(PathComparer);
+    private static readonly HashSet<string> ActiveRoots = [with(PathComparer)];
     private static readonly object ActiveRootsSync = new();
 
-    private static readonly HashSet<string> AllowedGenerationFiles = new(StringComparer.Ordinal)
-    {
+    private static readonly HashSet<string> AllowedGenerationFiles =
+    [
+        with(StringComparer.Ordinal),
         "ownership.json",
         "config.json",
         "broker.db",
         "broker.db-wal",
         "broker.db-shm",
         "broker.db-journal"
-    };
+    ];
 
-    private static readonly HashSet<string> AllowedRootFiles = new(StringComparer.Ordinal)
-    {
+    private static readonly HashSet<string> AllowedRootFiles =
+    [
+        with(StringComparer.Ordinal),
         ".fixture.lock",
         "owner.json",
         "current.json"
-    };
+    ];
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -108,8 +110,10 @@ public sealed class IsolatedResetFixture : IAsyncDisposable
         lock (ActiveRootsSync)
         {
             if (!ActiveRoots.Add(root))
+            {
                 throw new IsolatedResetException(IsolatedResetError.SharedTarget,
                     "The private fixture root is already in use by another fixture.");
+            }
         }
 
         FileStream? rootLock = null;
@@ -170,7 +174,7 @@ public sealed class IsolatedResetFixture : IAsyncDisposable
             {
                 try
                 {
-                    await fixture.StopProcessAsync(initial, options.ShutdownTimeout);
+                    await StopProcessAsync(initial, options.ShutdownTimeout);
                 }
                 catch
                 {
@@ -197,7 +201,10 @@ public sealed class IsolatedResetFixture : IAsyncDisposable
                 TryCleanupNewRoot(root, createdRoot);
             }
             lock (ActiveRootsSync)
+            {
                 ActiveRoots.Remove(root);
+            }
+
             throw;
         }
     }
@@ -212,25 +219,40 @@ public sealed class IsolatedResetFixture : IAsyncDisposable
         var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(requested));
         var parent = Path.GetDirectoryName(full);
         if (string.IsNullOrEmpty(parent) || !Directory.Exists(parent))
+        {
             throw new IsolatedResetException(IsolatedResetError.InvalidOperation,
                 "The parent directory of RootDirectory must already exist.");
+        }
+
         if (IsReparsePoint(full))
+        {
             throw new IsolatedResetException(IsolatedResetError.SharedTarget,
                 "RootDirectory cannot be a symlink or reparse point.");
+        }
+
         if (File.Exists(full) || Directory.Exists(full))
+        {
             throw new IsolatedResetException(IsolatedResetError.SharedTarget,
                 "RootDirectory already exists. Refusing to adopt or delete existing data.");
+        }
+
         return full;
     }
 
     private static void TryCleanupNewRoot(string root, bool createdRoot)
     {
         if (!createdRoot)
+        {
             return;
+        }
+
         try
         {
             if (IsReparsePoint(root) || !Directory.Exists(root))
+            {
                 return;
+            }
+
             var entries = Directory.EnumerateFileSystemEntries(root).ToArray();
             if (entries.Length != 1 ||
                 !string.Equals(Path.GetFileName(entries[0]), ".fixture.lock", StringComparison.Ordinal) ||
@@ -254,7 +276,9 @@ public sealed class IsolatedResetFixture : IAsyncDisposable
         var explicitPath = options.BrokerExecutablePath
             ?? Environment.GetEnvironmentVariable("SERVICEBUSLITE_BROKER_PATH");
         if (!string.IsNullOrWhiteSpace(explicitPath))
+        {
             return BrokerCommand(Path.GetFullPath(explicitPath));
+        }
 
         var baseDirectory = AppContext.BaseDirectory;
         var candidates = new List<string>
@@ -274,14 +298,19 @@ public sealed class IsolatedResetFixture : IAsyncDisposable
         foreach (var candidate in candidates)
         {
             if (!File.Exists(candidate))
+            {
                 continue;
+            }
+
             if (candidate.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
             {
                 // A referenced output may not carry its runtimeconfig file. Prefer the source
                 // project's built output when available.
                 var runtimeConfig = Path.ChangeExtension(candidate, ".runtimeconfig.json");
                 if (!File.Exists(runtimeConfig))
+                {
                     continue;
+                }
             }
             return BrokerCommand(candidate);
         }
@@ -293,10 +322,16 @@ public sealed class IsolatedResetFixture : IAsyncDisposable
     private static (string FileName, string[] Arguments) BrokerCommand(string path)
     {
         if (!File.Exists(path))
+        {
             throw new IsolatedResetException(IsolatedResetError.InvalidOperation,
                 "The configured broker path does not exist.");
+        }
+
         if (path.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
+        {
             return ("dotnet", [path]);
+        }
+
         return (path, []);
     }
 
@@ -313,14 +348,23 @@ public sealed class IsolatedResetFixture : IAsyncDisposable
         {
             ThrowIfDisposed();
             if (_faulted)
+            {
                 throw new IsolatedResetException(IsolatedResetError.FixtureFaulted,
                     "The fixture is faulted and refuses further use or reset.");
+            }
+
             if (Volatile.Read(ref _resetInProgress) != 0)
+            {
                 throw new IsolatedResetException(IsolatedResetError.ResetInProgress,
                     "A reset is in progress. Retry after it completes and use only the new generation.");
+            }
+
             if (_current is null)
+            {
                 throw new IsolatedResetException(IsolatedResetError.InvalidOperation,
                     "The fixture has no current generation.");
+            }
+
             _activeLeases++;
             _current.LeaseCount++;
             return new IsolatedResetLease(this, _current);
@@ -339,12 +383,17 @@ public sealed class IsolatedResetFixture : IAsyncDisposable
         CancellationToken cancellationToken = default)
     {
         if (!_options.EnableReset)
+        {
             throw new IsolatedResetException(IsolatedResetError.ResetNotEnabled,
                 "Reset requires explicit test-only opt-in (EnableReset = true).");
+        }
+
         cancellationToken.ThrowIfCancellationRequested();
         if (Interlocked.CompareExchange(ref _resetInProgress, 1, 0) != 0)
+        {
             throw new IsolatedResetException(IsolatedResetError.ResetInProgress,
                 "Another reset is already in progress.");
+        }
 
         Generation? previous;
         Generation? staged = null;
@@ -355,11 +404,17 @@ public sealed class IsolatedResetFixture : IAsyncDisposable
             {
                 ThrowIfDisposed();
                 if (_faulted)
+                {
                     throw new IsolatedResetException(IsolatedResetError.FixtureFaulted,
                         "The fixture is faulted and refuses further use or reset.");
+                }
+
                 if (_activeLeases != 0)
+                {
                     throw new IsolatedResetException(IsolatedResetError.FixtureBusy,
                         "Active fixture leases must be closed and quiesced before reset.");
+                }
+
                 previous = _current ?? throw new IsolatedResetException(IsolatedResetError.InvalidOperation,
                     "The fixture has no current generation.");
                 if (expectedGenerationId is not null &&
@@ -374,7 +429,10 @@ public sealed class IsolatedResetFixture : IAsyncDisposable
 
             staged = await StageGenerationAsync(cancellationToken);
             if (_options.AfterStagingBeforeCommit is { } hook)
+            {
                 await hook(this, cancellationToken);
+            }
+
             cancellationToken.ThrowIfCancellationRequested();
 
             // Verify again immediately before the commit point. The reset gate prevents any new
@@ -383,14 +441,22 @@ public sealed class IsolatedResetFixture : IAsyncDisposable
             {
                 ThrowIfDisposed();
                 if (_faulted)
+                {
                     throw new IsolatedResetException(IsolatedResetError.FixtureFaulted,
                         "The fixture is faulted and refuses further use or reset.");
+                }
+
                 if (_activeLeases != 0)
+                {
                     throw new IsolatedResetException(IsolatedResetError.FixtureBusy,
                         "Active fixture leases must be closed and quiesced before reset.");
+                }
+
                 if (!ReferenceEquals(_current, previous))
+                {
                     throw new IsolatedResetException(IsolatedResetError.StaleGeneration,
                         "The current generation changed during reset.");
+                }
             }
             await VerifyOwnershipAsync(previous, cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
@@ -463,7 +529,10 @@ public sealed class IsolatedResetFixture : IAsyncDisposable
         catch (Exception ex)
         {
             if (!committed && staged is not null)
+            {
                 await AbortStagedAsync(staged);
+            }
+
             if (!committed && ex is not (OperationCanceledException or IsolatedResetException))
             {
                 throw new IsolatedResetException(IsolatedResetError.ResetFailed,
@@ -514,14 +583,17 @@ public sealed class IsolatedResetFixture : IAsyncDisposable
                 adminPort,
                 process,
                 startedUtc,
-                process.StandardOutput.ReadToEndAsync(),
-                process.StandardError.ReadToEndAsync());
+                process.StandardOutput.ReadToEndAsync(CancellationToken.None),
+                process.StandardError.ReadToEndAsync(CancellationToken.None));
 
             await WriteManifestAsync(generation, cancellationToken);
             await WaitForHealthAsync(generation, cancellationToken);
             if (process.HasExited)
+            {
                 throw new IsolatedResetException(IsolatedResetError.ResetFailed,
                     "The private broker exited while becoming ready.");
+            }
+
             return generation;
         }
         catch (Exception ex)
@@ -548,7 +620,9 @@ public sealed class IsolatedResetFixture : IAsyncDisposable
                 finally
                 {
                     if (process.HasExited)
+                    {
                         process.Dispose();
+                    }
                 }
             }
             try
@@ -567,9 +641,15 @@ public sealed class IsolatedResetFixture : IAsyncDisposable
                 // Never mask the original startup failure with cleanup details.
             }
             if (ex is OperationCanceledException)
+            {
                 throw;
+            }
+
             if (ex is IsolatedResetException isolated)
+            {
                 throw new IsolatedResetException(IsolatedResetError.ResetFailed, isolated.Message, isolated);
+            }
+
             throw new IsolatedResetException(IsolatedResetError.ResetFailed,
                 "Could not start a fresh private generation.", ex);
         }
@@ -591,7 +671,10 @@ public sealed class IsolatedResetFixture : IAsyncDisposable
             CreateNoWindow = true
         };
         foreach (var argument in _brokerArguments)
+        {
             start.ArgumentList.Add(argument);
+        }
+
         foreach (var key in start.Environment.Keys
                      .Where(key => key.StartsWith("SERVICEBUSLITE_", StringComparison.OrdinalIgnoreCase)
                          || key.StartsWith("OTEL_", StringComparison.OrdinalIgnoreCase)
@@ -607,7 +690,9 @@ public sealed class IsolatedResetFixture : IAsyncDisposable
         start.Environment["SERVICEBUSLITE_UI_ENABLED"] = "false";
         start.Environment["SERVICEBUSLITE_OTEL_ENABLED"] = "false";
         if (configPath is not null)
+        {
             start.Environment["SERVICEBUSLITE_CONFIG_PATH"] = configPath;
+        }
         // The broker is fixture-private and never uses container binding or a shared alias.
         start.Environment.Remove("SERVICEBUSLITE_CONTAINER_BIND");
         start.Environment.Remove("SERVICEBUSLITE_ADMIN_ALIAS");
@@ -621,8 +706,10 @@ public sealed class IsolatedResetFixture : IAsyncDisposable
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (Interlocked.CompareExchange(ref _resetInProgress, 1, 0) != 0)
+        {
             throw new IsolatedResetException(IsolatedResetError.ResetInProgress,
                 "A fixture lifecycle operation is already in progress.");
+        }
 
         Generation? previous = null;
         Generation? restarted = null;
@@ -632,16 +719,25 @@ public sealed class IsolatedResetFixture : IAsyncDisposable
             {
                 ThrowIfDisposed();
                 if (_faulted)
+                {
                     throw new IsolatedResetException(IsolatedResetError.FixtureFaulted,
                         "The fixture is faulted and refuses further use or reset.");
+                }
+
                 if (_activeLeases != 0)
+                {
                     throw new IsolatedResetException(IsolatedResetError.FixtureBusy,
                         "Active fixture leases must be closed and quiesced before restart.");
+                }
+
                 previous = _current;
             }
             if (previous is null)
+            {
                 throw new IsolatedResetException(IsolatedResetError.InvalidOperation,
                     "The fixture has no current generation.");
+            }
+
             await VerifyOwnershipAsync(previous, cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
 
@@ -676,13 +772,16 @@ public sealed class IsolatedResetFixture : IAsyncDisposable
                     adminPort,
                     process,
                     process.StartTime.ToUniversalTime(),
-                    process.StandardOutput.ReadToEndAsync(),
-                    process.StandardError.ReadToEndAsync());
+                    process.StandardOutput.ReadToEndAsync(CancellationToken.None),
+                    process.StandardError.ReadToEndAsync(CancellationToken.None));
                 await WriteManifestAsync(restarted, CancellationToken.None);
                 await WaitForHealthAsync(restarted, CancellationToken.None);
                 if (process.HasExited)
+                {
                     throw new IsolatedResetException(IsolatedResetError.ResetFailed,
                         "The restarted private broker exited before becoming ready.");
+                }
+
                 await PublishRootCurrentAsync(restarted, CancellationToken.None);
                 lock (_sync)
                 {
@@ -768,7 +867,9 @@ public sealed class IsolatedResetFixture : IAsyncDisposable
         finally
         {
             if (File.Exists(temporary))
+            {
                 File.Delete(temporary);
+            }
         }
     }
 
@@ -777,7 +878,10 @@ public sealed class IsolatedResetFixture : IAsyncDisposable
         var fullPath = Path.GetFullPath(path);
         var parent = Path.GetDirectoryName(fullPath)!;
         if (IsReparsePoint(parent) || IsReparsePoint(fullPath))
+        {
             throw new IsolatedResetException(error, message);
+        }
+
         try
         {
             var bytes = File.ReadAllBytes(fullPath);
@@ -797,7 +901,10 @@ public sealed class IsolatedResetFixture : IAsyncDisposable
             cancellationToken.ThrowIfCancellationRequested();
             EnsureOwnedRootIsNotReparse();
             if (IsReparsePoint(generation.DirectoryPath))
+            {
                 throw Ownership("The generation directory is a symlink or reparse point.");
+            }
+
             if (!Directory.Exists(generation.DirectoryPath) ||
                 !PathComparer.Equals(Path.GetDirectoryName(Path.GetFullPath(generation.DirectoryPath)),
                     Path.TrimEndingDirectorySeparator(_rootDirectory)))
@@ -862,7 +969,10 @@ public sealed class IsolatedResetFixture : IAsyncDisposable
             var process = generation.Process
                 ?? throw Ownership("The owned broker process is no longer attached.");
             if (process.HasExited || process.Id != generation.ProcessId)
+            {
                 throw Ownership("The owned broker process is not running.");
+            }
+
             Process live;
             try
             {
@@ -885,10 +995,15 @@ public sealed class IsolatedResetFixture : IAsyncDisposable
             using var response = await http.GetAsync(
                 $"http://127.0.0.1:{generation.Info.AdminPort}/health", cancellationToken);
             if (!response.IsSuccessStatusCode)
+            {
                 throw Ownership("The owned broker health endpoint is not ready.");
+            }
+
             var body = await response.Content.ReadAsStringAsync(cancellationToken);
             if (!body.Contains("\"ready\":true", StringComparison.Ordinal))
+            {
                 throw Ownership("The owned broker health response is not ready.");
+            }
         }
         catch (OperationCanceledException)
         {
@@ -929,7 +1044,9 @@ public sealed class IsolatedResetFixture : IAsyncDisposable
                 {
                     var body = await response.Content.ReadAsStringAsync(cancellationToken);
                     if (body.Contains("\"ready\":true", StringComparison.Ordinal))
+                    {
                         return;
+                    }
                 }
             }
             catch (HttpRequestException)
@@ -953,9 +1070,15 @@ public sealed class IsolatedResetFixture : IAsyncDisposable
                 var first = ReserveLoopbackPort();
                 var second = ReserveLoopbackPort();
                 if (first == second)
+                {
                     continue;
+                }
+
                 if (_usedPorts.Add(first) && _usedPorts.Add(second))
+                {
                     return (first, second);
+                }
+
                 _usedPorts.Remove(first);
                 _usedPorts.Remove(second);
             }
@@ -971,11 +1094,14 @@ public sealed class IsolatedResetFixture : IAsyncDisposable
         return ((IPEndPoint)listener.LocalEndpoint).Port;
     }
 
-    private async Task StopProcessAsync(Generation generation, TimeSpan timeout)
+    private static async Task StopProcessAsync(Generation generation, TimeSpan timeout)
     {
         var process = generation.Process;
         if (process is null)
+        {
             return;
+        }
+
         try
         {
             if (!process.HasExited)
@@ -991,13 +1117,17 @@ public sealed class IsolatedResetFixture : IAsyncDisposable
                 await process.WaitForExitAsync(cts.Token);
             }
             if (!process.HasExited)
+            {
                 throw new IsolatedResetException(IsolatedResetError.ResetFailed,
                     "The private broker process did not exit after termination.");
+            }
         }
         finally
         {
             if (process.HasExited)
+            {
                 process.Dispose();
+            }
         }
     }
 
@@ -1025,7 +1155,10 @@ public sealed class IsolatedResetFixture : IAsyncDisposable
     private async Task FaultAsync(Generation? alsoStop = null)
     {
         lock (_sync)
+        {
             _faulted = true;
+        }
+
         if (alsoStop is not null)
         {
             try
@@ -1043,8 +1176,11 @@ public sealed class IsolatedResetFixture : IAsyncDisposable
         EnsureOwnedRootIsNotReparse();
         var directory = Path.GetFullPath(directoryPath);
         if (IsReparsePoint(directory))
+        {
             throw new IsolatedResetException(IsolatedResetError.OwnershipProofFailed,
                 "Refusing to delete a symlinked or reparse-point staging directory.");
+        }
+
         if (!PathComparer.Equals(Path.GetDirectoryName(directory),
                 Path.TrimEndingDirectorySeparator(_rootDirectory)) ||
             !string.Equals(Path.GetFileName(directory), generationId, StringComparison.Ordinal))
@@ -1053,11 +1189,17 @@ public sealed class IsolatedResetFixture : IAsyncDisposable
                 "Refusing to delete a staging path outside the owned root.");
         }
         if (!Directory.Exists(directory))
+        {
             return;
+        }
+
         var entries = ValidateOwnedEntries(directory, AllowedGenerationFiles,
             "Refusing to delete unexpected content in a staging directory.");
         foreach (var entry in entries)
+        {
             File.Delete(entry);
+        }
+
         Directory.Delete(directory, recursive: false);
     }
 
@@ -1066,7 +1208,10 @@ public sealed class IsolatedResetFixture : IAsyncDisposable
         EnsureOwnedRootIsNotReparse();
         var directory = Path.GetFullPath(generation.DirectoryPath);
         if (IsReparsePoint(directory))
+        {
             throw Ownership("Refusing to delete a symlinked or reparse-point generation directory.");
+        }
+
         if (!PathComparer.Equals(Path.GetDirectoryName(directory),
                 Path.TrimEndingDirectorySeparator(_rootDirectory)) ||
             !string.Equals(Path.GetFileName(directory), generation.Info.GenerationId, StringComparison.Ordinal))
@@ -1076,13 +1221,18 @@ public sealed class IsolatedResetFixture : IAsyncDisposable
         if (!Directory.Exists(directory))
         {
             if (requireManifest)
+            {
                 throw Ownership("The retired generation directory is unexpectedly missing.");
+            }
+
             return;
         }
 
         var expectedManifest = Path.Combine(directory, "ownership.json");
         if (!PathComparer.Equals(Path.GetFullPath(generation.ManifestPath), expectedManifest))
+        {
             throw Ownership("The generation manifest path is not inside the owned generation directory.");
+        }
 
         if (File.Exists(generation.ManifestPath))
         {
@@ -1103,7 +1253,10 @@ public sealed class IsolatedResetFixture : IAsyncDisposable
         var entries = ValidateOwnedEntries(directory, AllowedGenerationFiles,
             "Refusing to delete unexpected content in the fixture-owned generation directory.");
         foreach (var entry in entries)
+        {
             File.Delete(entry);
+        }
+
         Directory.Delete(directory, recursive: false);
 
         static IsolatedResetException Ownership(string message) =>
@@ -1112,7 +1265,7 @@ public sealed class IsolatedResetFixture : IAsyncDisposable
 
     private static string[] ValidateOwnedEntries(
         string directory,
-        IReadOnlySet<string> allowedNames,
+        HashSet<string> allowedNames,
         string refusalMessage)
     {
         var fullDirectory = Path.GetFullPath(directory);
@@ -1136,7 +1289,9 @@ public sealed class IsolatedResetFixture : IAsyncDisposable
                 throw new IsolatedResetException(IsolatedResetError.OwnershipProofFailed, refusalMessage, ex);
             }
             if ((attributes & FileAttributes.Directory) != 0)
+            {
                 throw new IsolatedResetException(IsolatedResetError.OwnershipProofFailed, refusalMessage);
+            }
         }
         return entries;
     }
@@ -1146,7 +1301,9 @@ public sealed class IsolatedResetFixture : IAsyncDisposable
         try
         {
             if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+            {
                 return true;
+            }
         }
         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
         {
@@ -1158,7 +1315,9 @@ public sealed class IsolatedResetFixture : IAsyncDisposable
         try
         {
             if (new FileInfo(path).LinkTarget is not null)
+            {
                 return true;
+            }
         }
         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
         {
@@ -1170,7 +1329,9 @@ public sealed class IsolatedResetFixture : IAsyncDisposable
         try
         {
             if (new DirectoryInfo(path).LinkTarget is not null)
+            {
                 return true;
+            }
         }
         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
         {
@@ -1210,12 +1371,20 @@ public sealed class IsolatedResetFixture : IAsyncDisposable
         lock (_sync)
         {
             if (lease.Released)
+            {
                 return;
+            }
+
             lease.MarkReleased();
             if (lease.Generation.LeaseCount > 0)
+            {
                 lease.Generation.LeaseCount--;
+            }
+
             if (_activeLeases > 0)
+            {
                 _activeLeases--;
+            }
         }
     }
 
@@ -1225,21 +1394,28 @@ public sealed class IsolatedResetFixture : IAsyncDisposable
         {
             ThrowIfDisposed();
             if (lease.Released)
+            {
                 throw new IsolatedResetException(IsolatedResetError.StaleGeneration,
                     "The fixture lease has already been released.");
+            }
+
             if (_faulted)
+            {
                 throw new IsolatedResetException(IsolatedResetError.FixtureFaulted,
                     "The fixture is faulted.");
+            }
+
             if (!ReferenceEquals(_current, lease.Generation))
+            {
                 throw new IsolatedResetException(IsolatedResetError.StaleGeneration,
                     "The fixture lease belongs to a retired generation.");
+            }
         }
     }
 
     private void ThrowIfDisposed()
     {
-        if (_disposed)
-            throw new ObjectDisposedException(nameof(IsolatedResetFixture));
+        ObjectDisposedException.ThrowIf(_disposed, this);
     }
 
     public async ValueTask DisposeAsync()
@@ -1248,7 +1424,10 @@ public sealed class IsolatedResetFixture : IAsyncDisposable
         lock (_sync)
         {
             if (_disposed)
+            {
                 return;
+            }
+
             _disposed = true;
             current = _current;
             _current = null;
@@ -1286,12 +1465,16 @@ public sealed class IsolatedResetFixture : IAsyncDisposable
         finally
         {
             lock (ActiveRootsSync)
+            {
                 ActiveRoots.Remove(_rootDirectory);
+            }
         }
 
         if (failure is not null)
+        {
             throw new IsolatedResetException(IsolatedResetError.ResetFailed,
                 "Fixture cleanup did not complete safely.", failure);
+        }
     }
 
     private async Task CleanupOwnedRootAsync()
@@ -1300,19 +1483,30 @@ public sealed class IsolatedResetFixture : IAsyncDisposable
 
         EnsureOwnedRootIsNotReparse();
         if (!Directory.Exists(_rootDirectory))
+        {
             return;
+        }
+
         var ownerPath = Path.Combine(_rootDirectory, "owner.json");
         if (!File.Exists(ownerPath))
+        {
             return;
+        }
+
         var owner = ReadJson<RootOwnerRecord>(ownerPath,
             IsolatedResetError.OwnershipProofFailed, "The fixture owner record is invalid.");
         if (!TokenEquals(owner.OwnerToken, _ownerToken))
+        {
             return;
+        }
 
         var entries = ValidateOwnedEntries(_rootDirectory, AllowedRootFiles,
             "Refusing to delete unexpected content in the fixture-owned root.");
         foreach (var entry in entries)
+        {
             File.Delete(entry);
+        }
+
         Directory.Delete(_rootDirectory, recursive: false);
         await Task.CompletedTask;
     }
@@ -1328,19 +1522,27 @@ public sealed class IsolatedResetFixture : IAsyncDisposable
             }
             _rootLock?.Dispose();
             if (IsReparsePoint(_rootDirectory) || !Directory.Exists(_rootDirectory))
+            {
                 return;
+            }
+
             var ownerPath = Path.Combine(_rootDirectory, "owner.json");
             if (File.Exists(ownerPath))
             {
                 var owner = ReadJson<RootOwnerRecord>(ownerPath,
                     IsolatedResetError.OwnershipProofFailed, "The fixture owner record is invalid.");
                 if (!TokenEquals(owner.OwnerToken, _ownerToken))
+                {
                     return;
+                }
             }
             var entries = ValidateOwnedEntries(_rootDirectory, AllowedRootFiles,
                 "Refusing to delete unexpected content in the fixture-owned root.");
             foreach (var entry in entries)
+            {
                 File.Delete(entry);
+            }
+
             Directory.Delete(_rootDirectory, recursive: false);
         }
         catch

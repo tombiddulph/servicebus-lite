@@ -18,7 +18,10 @@ public sealed class SearchTests(ITestOutputHelper output)
             await using var dlq = broker.Client.CreateReceiver("orders", new ServiceBusReceiverOptions { SubQueue = SubQueue.DeadLetter });
             await sender.SendMessagesAsync([new("locked"), new("move"), new("keep")]);
             for (var i = 0; i < 3; i++)
+            {
                 await receiver.DeadLetterMessageAsync(await receiver.ReceiveMessageAsync(TimeSpan.FromSeconds(5)), "Retry");
+            }
+
             var page = broker.Page;
             await page.OpenExplorerAsync("/$explorer/entities?queue=orders");
             var search = page.GetByRole(AriaRole.Region, new() { Name = "Message search", Exact = true });

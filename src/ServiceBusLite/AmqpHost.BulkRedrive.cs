@@ -14,11 +14,22 @@ public sealed partial class AmqpHost
         {
             var queue = Resolve(source);
             var path = source.Topic is null ? source.Name : $"{source.Topic}/Subscriptions/{source.Name}";
-            if (queue.Name != path) throw Invalid();
-            if (source.Kind == EntityKind.Queue) return new(source, null, []);
+            if (queue.Name != path)
+            {
+                throw Invalid();
+            }
+
+            if (source.Kind == EntityKind.Queue)
+            {
+                return new(source, null, []);
+            }
+
             var topic = host._topics[source.Topic!];
             if (topic.Configuration.Subscriptions.Sum(s => Math.Max(1, s.Rules.Count)) > 100)
+            {
                 throw new ManagementException(ManagementError.InvalidRequest, "Batch recovery supports up to 100 routing rules.");
+            }
+
             return new(new(EntityKind.Topic, source.Topic!, topic.Scheduled.InstanceId), new(topic), []);
         }
 
@@ -28,7 +39,9 @@ public sealed partial class AmqpHost
             if (!item.Identity.TryGetTarget(out var original) ||
                 recovery.Topic is { } topic && (!topic.TryGetTarget(out var runtime) ||
                     !ReferenceEquals(runtime, host._topics.GetValueOrDefault(recovery.Destination.Name))))
+            {
                 throw new ManagementException(ManagementError.StaleTarget, "Delivery or routing changed.");
+            }
 
             // Decode the stored send, before delivery annotations and DLQ properties were added.
             var bytes = original.Payload;
@@ -51,7 +64,7 @@ public sealed partial class AmqpHost
             var sequence = item.Sequence;
             try
             {
-                return WithBroker(cancellationToken, () =>
+                return WithBroker(() =>
                 {
                     var source = Resolve(entity, Subqueue.DeadLetter);
                     RequireReceive(source);
@@ -60,7 +73,11 @@ public sealed partial class AmqpHost
                         targetIdentity: recovery.Destination.Name);
                     var batch = PrepareRecovery(recovery, item, operation);
                     var (status, numbers) = Commit(() => source.Redrive(sequence, batch, item));
-                    if (status == RedriveStatus.Committed) operation?.Succeed();
+                    if (status == RedriveStatus.Committed)
+                    {
+                        operation?.Succeed();
+                    }
+
                     return status switch
                     {
                         RedriveStatus.Committed => new RedriveResult(sequence, RedriveOutcome.Committed,
@@ -68,7 +85,7 @@ public sealed partial class AmqpHost
                         RedriveStatus.Conflict => new RedriveResult(sequence, RedriveOutcome.Skipped),
                         _ => new RedriveResult(sequence, RedriveOutcome.Failed)
                     };
-                });
+                }, cancellationToken);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -89,21 +106,37 @@ public sealed partial class AmqpHost
         {
             public RedriveReview PreviewRedrive(RemovalSelection selection, CancellationToken cancellationToken)
             {
-                if (selection?.Subqueue != Subqueue.DeadLetter) throw Invalid();
-                var review = reader.WithBroker(cancellationToken, () =>
-                    Freeze(selection) with { Recovery = reader.RecoveryTarget(selection.Entity) });
+                if (selection?.Subqueue != Subqueue.DeadLetter)
+                {
+                    throw Invalid();
+                }
+
+                var review = reader.WithBroker(() =>
+                    Freeze(selection) with { Recovery = reader.RecoveryTarget(selection.Entity) }, cancellationToken);
                 var recovery = review.Recovery!;
                 var items = new List<RedriveItem>();
-                foreach (var id in review.Plan.Skipped) items.Add(new(id, new Dictionary<string, int>(), "Unavailable"));
-                foreach (var id in review.Plan.Stale) items.Add(new(id, new Dictionary<string, int>(), "Missing"));
+                foreach (var id in review.Plan.Skipped)
+                {
+                    items.Add(new(id, new Dictionary<string, int>(), "Unavailable"));
+                }
+
+                foreach (var id in review.Plan.Stale)
+                {
+                    items.Add(new(id, new Dictionary<string, int>(), "Missing"));
+                }
+
                 foreach (var item in review.Plan.Candidates)
                 {
                     try
                     {
-                        var batch = reader.WithBroker(cancellationToken, () => reader.PrepareRecovery(recovery, item));
+                        var batch = reader.WithBroker(() => reader.PrepareRecovery(recovery, item), cancellationToken);
                         var copies = batch.Where(x => x.Message.PublishTopic is null)
                             .GroupBy(x => x.Queue.Name).ToDictionary(g => g.Key, g => g.Count());
-                        if (copies.Count > 0) recovery.Eligible.Add(item.Sequence, item);
+                        if (copies.Count > 0)
+                        {
+                            recovery.Eligible.Add(item.Sequence, item);
+                        }
+
                         items.Add(new(item.Sequence, copies, copies.Count == 0 ? "No matching subscription" : null));
                     }
                     catch (ManagementException ex) when (ex.Error == ManagementError.InvalidRequest)
@@ -111,14 +144,14 @@ public sealed partial class AmqpHost
                         items.Add(new(item.Sequence, new Dictionary<string, int>(), "Cannot encode or route"));
                     }
                 }
-                reader.WithBroker(cancellationToken, () => _pending = review);
+                reader.WithBroker(() => _pending = review, cancellationToken);
                 return new(review.Id, review.Expiry, recovery.Destination, items);
             }
 
             public IReadOnlyList<RedriveResult> Redrive(ConfirmRemoval confirmation, CancellationToken cancellationToken,
                 Action<RedriveResult>? progress = null)
             {
-                var review = reader.WithBroker(cancellationToken, () => Take(confirmation, redrive: true));
+                var review = reader.WithBroker(() => Take(confirmation, redrive: true), cancellationToken);
                 var recovery = review.Recovery!;
                 var results = new List<RedriveResult>();
                 var stop = false;
@@ -126,11 +159,18 @@ public sealed partial class AmqpHost
                 {
                     RedriveResult result;
                     if (!recovery.Eligible.TryGetValue(sequence, out var item))
+                    {
                         result = new(sequence, RedriveOutcome.Skipped);
+                    }
                     else if (stop || cancellationToken.IsCancellationRequested)
+                    {
                         result = new(sequence, RedriveOutcome.Cancelled);
+                    }
                     else
+                    {
                         result = reader.Recover(review.Entity, recovery, item, cancellationToken);
+                    }
+
                     stop |= result.Outcome == RedriveOutcome.Unknown;
                     results.Add(result);
                     progress?.Invoke(result);

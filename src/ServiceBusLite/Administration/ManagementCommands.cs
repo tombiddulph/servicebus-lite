@@ -29,21 +29,30 @@ internal static class ManagementCommands
             RunAsync<SearchRequest>(context, proof, async (request, ct) =>
                 Results.Json(await reader.SearchMessagesAsync(request.Query, request.FromSequence, ct), Json)));
         if (sender is IRoutingPreview routing)
+        {
             group.MapPost("/preview-routing", (HttpContext context, IAntiforgery proof) =>
                 RunAsync<SendRequest>(context, proof, (request, ct) =>
                     Task.FromResult(Results.Json(routing.Preview(request, ct), Json))));
+        }
+
         group.MapPost("/send", (HttpContext context, IAntiforgery proof) =>
             RunAsync<SendRequest>(context, proof, async (request, ct) =>
                 Results.Json(await sender.SendAsync(request, ct), Json)));
         if (sender is IRedrive redrive)
+        {
             group.MapPost("/redrive", (HttpContext context, IAntiforgery proof) =>
                 RunAsync<RedriveRequest>(context, proof, async (request, ct) =>
                     Results.Json(await redrive.RedriveAsync(request, ct), Json)));
+        }
+
         group.MapPost("/cancel-scheduled", (HttpContext context, IAntiforgery proof) =>
             RunAsync<CancelRequest>(context, proof, async (request, ct) =>
             {
                 if (!request.Confirm)
+                {
                     return Error(400, "InvalidRequest");
+                }
+
                 await sender.CancelAsync(request.Key, ct);
                 return Results.NoContent();
             }));
@@ -77,7 +86,10 @@ internal static class ManagementCommands
         }
 
         if (routes.ServiceProvider.GetService<IEntityManager>() is not { } manager)
+        {
             return;
+        }
+
         group.MapPost("/entities", (HttpContext context, IAntiforgery proof) =>
             RunAsync<CreateEntity>(context, proof, async (request, ct) =>
                 Results.Json(await manager.CreateAsync(request, ct), Json, statusCode: 201)));
@@ -92,7 +104,10 @@ internal static class ManagementCommands
             }));
 
         if (routes.ServiceProvider.GetService<IRuleManager>() is not { } rules)
+        {
             return;
+        }
+
         group.MapPost("/rules", (HttpContext context, IAntiforgery proof) =>
             RunAsync<SaveRule>(context, proof, async (request, ct) =>
                 Results.Json(await rules.CreateAsync(request, ct), Json, statusCode: 201)));
@@ -112,9 +127,15 @@ internal static class ManagementCommands
             !type.MediaType.Equals("application/json", StringComparison.OrdinalIgnoreCase) ||
             type.Parameters.Count > 1 || (type.Parameters.Count == 1 &&
                 !type.Charset.Equals("utf-8", StringComparison.OrdinalIgnoreCase)))
+        {
             return Error(415, "UnsupportedMediaType");
+        }
+
         if (!await proof.IsRequestValidAsync(context))
+        {
             return Error(403, "Forbidden");
+        }
+
         var ct = context.RequestAborted;
         try
         {

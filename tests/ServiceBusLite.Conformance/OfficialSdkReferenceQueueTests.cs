@@ -23,14 +23,18 @@ public sealed class OfficialSdkReferenceQueueTests
             await using var receiver = client.CreateReceiver(queue);
 
             if (await receiver.PeekMessageAsync(cancellationToken: timeout.Token) is not null)
+            {
                 throw new XunitException("Reference queue is not empty; no messages were sent or settled.");
+            }
 
             var tag = Guid.NewGuid().ToString("N");
             var body = $"servicebus-lite-reference:{tag}";
             var messageIds = new[] { $"{tag}-1", $"{tag}-2" };
             using var batch = await sender.CreateMessageBatchAsync(timeout.Token);
             foreach (var messageId in messageIds)
+            {
                 Assert.True(batch.TryAddMessage(new ServiceBusMessage(body) { MessageId = messageId }));
+            }
 
             await sender.SendMessagesAsync(batch, timeout.Token);
             var remaining = messageIds.ToHashSet(StringComparer.Ordinal);
@@ -39,7 +43,10 @@ public sealed class OfficialSdkReferenceQueueTests
             {
                 var message = await receiver.ReceiveMessageAsync(TimeSpan.FromSeconds(10), timeout.Token);
                 if (message is null || !remaining.Remove(message.MessageId) || message.Body.ToString() != body)
+                {
                     throw new XunitException("Reference queue returned missing or unexpected messages; no received messages were settled.");
+                }
+
                 received.Add(message);
             }
 
@@ -48,7 +55,9 @@ public sealed class OfficialSdkReferenceQueueTests
             var redelivery = await receiver.ReceiveMessageAsync(TimeSpan.FromSeconds(10), timeout.Token);
             if (redelivery is null || redelivery.MessageId != abandoned.MessageId ||
                 redelivery.Body.ToString() != body || redelivery.DeliveryCount != abandoned.DeliveryCount + 1)
+            {
                 throw new XunitException("Reference queue did not redeliver the abandoned tagged message; no received messages were completed.");
+            }
 
             await receiver.CompleteMessageAsync(redelivery, timeout.Token);
             await receiver.CompleteMessageAsync(received[1], timeout.Token);

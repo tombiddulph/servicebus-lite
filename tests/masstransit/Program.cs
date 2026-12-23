@@ -64,7 +64,10 @@ catch (Exception exception)
         : "";
     Console.Error.WriteLine($"MassTransit probe failed: {DescribeFailure(exception)}{detail}");
     if (Environment.GetEnvironmentVariable("MASSTRANSIT_PROBE_DEBUG") == "1")
+    {
         Console.Error.WriteLine(exception);
+    }
+
     return 1;
 }
 
@@ -141,10 +144,14 @@ static async Task RunScenarioAsync(int amqpPort, int adminPort, bool httpsAdmin)
     async Task EnsureSdkForwardingTopologyAsync()
     {
         if (!await admin.QueueExistsAsync(sdkForwardTarget))
+        {
             await admin.CreateQueueAsync(sdkForwardTarget);
+        }
 
         if (!await admin.TopicExistsAsync(sdkForwardTopic))
+        {
             await admin.CreateTopicAsync(sdkForwardTopic);
+        }
 
         if (!await admin.SubscriptionExistsAsync(sdkForwardTopic, sdkForwardSubscription))
         {
@@ -166,35 +173,47 @@ static async Task RunScenarioAsync(int amqpPort, int adminPort, bool httpsAdmin)
     async Task ExerciseSdkForwardingAsync(ServiceBusClient client)
     {
         await using (var sender = client.CreateSender(sdkForwardTopic))
+        {
             await sender.SendMessageAsync(new ServiceBusMessage("sdk-topic-forward")
             {
                 ApplicationProperties = { ["region"] = "west" }
             });
+        }
 
         await using (var receiver = client.CreateReceiver(sdkForwardTarget))
         {
             var message = await receiver.ReceiveMessageAsync(TimeSpan.FromSeconds(15))
                 ?? throw new InvalidOperationException("Subscription ForwardTo did not deliver to the target queue.");
             if (message.Body.ToString() != "sdk-topic-forward")
+            {
                 throw new InvalidOperationException("Forwarded subscription message body was unexpected.");
+            }
+
             await receiver.CompleteMessageAsync(message);
         }
 
         await using (var sourceReceiver = client.CreateReceiver(sdkForwardTopic, sdkForwardSubscription))
         {
             if (await sourceReceiver.PeekMessageAsync() is not null)
+            {
                 throw new InvalidOperationException("Forwarded subscription message was retained in the source.");
+            }
         }
 
         await using (var sender = client.CreateSender(sdkForwardSource))
+        {
             await sender.SendMessageAsync(new ServiceBusMessage("sdk-queue-forward"));
+        }
 
         await using (var receiver = client.CreateReceiver(sdkForwardTarget))
         {
             var message = await receiver.ReceiveMessageAsync(TimeSpan.FromSeconds(15))
                 ?? throw new InvalidOperationException("Queue ForwardTo did not deliver to the target queue.");
             if (message.Body.ToString() != "sdk-queue-forward")
+            {
                 throw new InvalidOperationException("Forwarded queue message body was unexpected.");
+            }
+
             await receiver.CompleteMessageAsync(message);
         }
 
@@ -205,7 +224,9 @@ static async Task RunScenarioAsync(int amqpPort, int adminPort, bool httpsAdmin)
     {
         var queues = new List<string>();
         await foreach (var queue in admin.GetQueuesAsync())
+        {
             queues.Add(queue.Name);
+        }
 
         var topics = new List<string>();
         var subscriptions = new List<string>();
@@ -217,7 +238,9 @@ static async Task RunScenarioAsync(int amqpPort, int adminPort, bool httpsAdmin)
             {
                 subscriptions.Add($"{topic.Name}/{subscription.SubscriptionName}");
                 await foreach (var rule in admin.GetRulesAsync(topic.Name, subscription.SubscriptionName))
+                {
                     rules.Add($"{topic.Name}/{subscription.SubscriptionName}/{rule.Name}:{rule.Filter}");
+                }
             }
         }
 
@@ -241,11 +264,16 @@ static async Task RunScenarioAsync(int amqpPort, int adminPort, bool httpsAdmin)
     var rule = await admin.GetRulesAsync(topicName, subscriptionName).FirstOrDefaultAsync(r => r.Name == ruleName)
         ?? throw new InvalidOperationException("The SQL rule was not provisioned.");
     if (rule.Filter is not SqlRuleFilter sql || sql.SqlExpression != "region = 'west'")
+    {
         throw new InvalidOperationException("The provisioned rule does not contain the expected SQL filter.");
+    }
 
     var queueSubscription = (await admin.GetSubscriptionAsync("MassTransitProbe_QueueMessage", queueName)).Value;
     if (!queueSubscription.ForwardTo.Contains(queueName, StringComparison.OrdinalIgnoreCase))
+    {
         throw new InvalidOperationException("MassTransit queue subscription was not bound with ForwardTo.");
+    }
+
     Console.WriteLine($"Topology provisioned: queue={queue.Name}, topic={topic.Name}, subscription={subscription.SubscriptionName}, rule={rule.Name}");
     Console.WriteLine($"Default consume topology: topic subscription forwards to {queueSubscription.ForwardTo}");
 
@@ -253,41 +281,63 @@ static async Task RunScenarioAsync(int amqpPort, int adminPort, bool httpsAdmin)
     await sendEndpoint.Send(new QueueMessage("queue-send"));
     var queued = await ReadAsync(QueueConsumer.Received.Reader, TimeSpan.FromSeconds(15));
     if (queued.Text != "queue-send")
+    {
         throw new InvalidOperationException("Unexpected queue message body.");
+    }
+
     Console.WriteLine("Queue send/consume: OK");
 
     RetryConsumer.Reset();
     await sendEndpoint.Send(new RetryMessage("retry-once"));
     var retried = await ReadAsync(RetryConsumer.Received.Reader, TimeSpan.FromSeconds(15));
     if (RetryConsumer.Attempts != 3 || retried.Text != "retry-once")
+    {
         throw new InvalidOperationException($"Expected 3 retry attempts, observed {RetryConsumer.Attempts}.");
+    }
+
     Console.WriteLine("Retry policy: OK (3 attempts)");
 
     FailConsumer.Reset();
     await sendEndpoint.Send(new FailMessage("error-routing"));
     var failureDeadline = DateTime.UtcNow + TimeSpan.FromSeconds(15);
     while (FailConsumer.Attempts < 3 && DateTime.UtcNow < failureDeadline)
+    {
         await Task.Delay(100);
+    }
+
     if (FailConsumer.Attempts != 3)
+    {
         throw new InvalidOperationException($"Expected 3 failed attempts, observed {FailConsumer.Attempts}.");
+    }
 
     var errorQueueName = $"{queueName}_error";
     while (!await admin.QueueExistsAsync(errorQueueName) && DateTime.UtcNow < failureDeadline)
+    {
         await Task.Delay(100);
+    }
+
     if (!await admin.QueueExistsAsync(errorQueueName))
+    {
         throw new InvalidOperationException("MassTransit did not provision the error queue.");
+    }
 
     await using (var errorReceiver = sdkClient.CreateReceiver(errorQueueName))
     {
         var errorMessage = await errorReceiver.ReceiveMessageAsync(TimeSpan.FromSeconds(15))
             ?? throw new InvalidOperationException("Fault/error routing did not move the message to the error queue.");
         if (!errorMessage.Body.ToString().Contains("error-routing", StringComparison.Ordinal))
+        {
             throw new InvalidOperationException("Error queue message had an unexpected body.");
+        }
+
         await errorReceiver.CompleteMessageAsync(errorMessage);
     }
     await Task.Delay(500);
     if (FailConsumer.Attempts != 3)
+    {
         throw new InvalidOperationException($"Failed message was redelivered after error routing: {FailConsumer.Attempts} attempts.");
+    }
+
     Console.WriteLine($"Fault/error routing: OK (3 attempts, message in {errorQueueName})");
 
     await bus.Publish(new PublishMessage("east", 1), context => context.Headers.Set("region", "east"));
@@ -307,7 +357,10 @@ static async Task RunScenarioAsync(int amqpPort, int adminPort, bool httpsAdmin)
     await bus.Publish(new PublishMessage("west", 42), context => context.Headers.Set("region", "west"));
     var published = await ReadAsync(PublishConsumer.Received.Reader, TimeSpan.FromSeconds(15));
     if (published.Region != "west" || published.Amount != 42)
+    {
         throw new InvalidOperationException("Unexpected published message.");
+    }
+
     Console.WriteLine("Publish/consume with SQL rule: OK");
 
     var requestClient = bus.CreateRequestClient<QueryMessage>(new Uri($"queue:{queueName}"));
@@ -315,7 +368,10 @@ static async Task RunScenarioAsync(int amqpPort, int adminPort, bool httpsAdmin)
         new QueryMessage("abc"),
         timeout: RequestTimeout.After(s: 15));
     if (response.Message.Value != "reply-abc")
+    {
         throw new InvalidOperationException("Unexpected request response.");
+    }
+
     Console.WriteLine("Request/response: OK");
 
     var beforeStop = await SnapshotAsync();
@@ -336,7 +392,10 @@ static async Task RunScenarioAsync(int amqpPort, int adminPort, bool httpsAdmin)
     await restartedBus.Publish(new PublishMessage("west", 99), context => context.Headers.Set("region", "west"));
     var afterRestartMessage = await ReadAsync(PublishConsumer.Received.Reader, TimeSpan.FromSeconds(15));
     if (afterRestartMessage.Amount != 99)
+    {
         throw new InvalidOperationException("Message after restart had an unexpected payload.");
+    }
+
     Console.WriteLine("Post-restart publish/consume: OK");
 
     await restartedBus.StopAsync(TimeSpan.FromSeconds(20));
@@ -415,10 +474,14 @@ static async Task WaitForHealthyAsync(IBusControl bus, TimeSpan timeout)
     {
         var health = bus.CheckHealth();
         if (health.Status == BusHealthStatus.Healthy)
+        {
             return;
+        }
 
         if (DateTime.UtcNow >= deadline)
+        {
             throw new InvalidOperationException($"MassTransit reported {health.Status}: {health.Description}");
+        }
 
         await Task.Delay(100);
     }
@@ -436,8 +499,10 @@ static async Task ExpectStartFailureAsync(string name, IBusControl bus, int? exp
         {
             var status = FindHttpStatus(exception);
             if (expectedStatus is not null && status != expectedStatus)
+            {
                 throw new InvalidOperationException(
-                    $"{name} failed with unexpected status {status?.ToString() ?? "none"}: {DescribeFailure(exception)}");
+                    $"{name} failed with unexpected status {status?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "none"}: {DescribeFailure(exception)}");
+            }
 
             Console.WriteLine($"blocker {name}: {DescribeFailure(exception)}");
             return;
@@ -478,7 +543,9 @@ static int? FindHttpStatus(Exception exception)
     for (Exception? current = exception; current is not null; current = current.InnerException)
     {
         if (current is RequestFailedException failed)
+        {
             return failed.Status;
+        }
     }
 
     return null;
@@ -491,11 +558,17 @@ static string DescribeFailure(Exception exception)
     {
         var part = current.GetType().Name;
         if (current is RequestFailedException failed)
+        {
             part += $"({failed.Status})";
+        }
         else if (current is ServiceBusException serviceBus)
+        {
             part += $"({serviceBus.Reason})";
+        }
         else if (current is AggregateException aggregate)
+        {
             part += $"({aggregate.InnerExceptions.Count})";
+        }
 
         parts.Add(part);
     }
@@ -516,7 +589,7 @@ static async Task<T> ReadAsync<T>(ChannelReader<T> reader, TimeSpan timeout)
     }
 }
 
-sealed record TopologySnapshot(List<string> Queues, List<string> Topics, List<string> Subscriptions, List<string> Rules)
+internal sealed record TopologySnapshot(List<string> Queues, List<string> Topics, List<string> Subscriptions, List<string> Rules)
 {
     public bool SameAs(TopologySnapshot other) =>
         Queues.SequenceEqual(other.Queues) &&

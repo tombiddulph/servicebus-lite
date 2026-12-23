@@ -80,7 +80,9 @@ public sealed class CompetingConsumerTests
             // Leave the delivery unsettled and the link open with no remaining credit.
             string[] expected = ["next-1", "next-2", "next-3"];
             foreach (string id in expected)
+            {
                 await sender.SendMessageAsync(new ServiceBusMessage(id) { MessageId = id }, ct);
+            }
 
             foreach (string id in expected)
             {

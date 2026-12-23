@@ -31,13 +31,17 @@ internal sealed class LocalMetricSampler(Func<LocalMetricInput> read, TimeProvid
     internal LocalMetricSnapshot Snapshot(int windowMinutes = 1)
     {
         if (windowMinutes is not (1 or 5 or 15 or 60))
+        {
             throw new ArgumentOutOfRangeException(nameof(windowMinutes));
+        }
 
         lock (_history)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             if (_history.Count == 0 || _clock.GetElapsedTime(_last) >= Interval)
+            {
                 Sample();
+            }
 
             if (!_windows.TryGetValue(windowMinutes, out var samples))
             {
@@ -55,7 +59,10 @@ internal sealed class LocalMetricSampler(Func<LocalMetricInput> read, TimeProvid
     {
         var input = read();
         if (_history.Count == 0 && _listener is not null)
+        {
             Listen(_listener);
+        }
+
         var now = _clock.GetTimestamp();
         var sampledAt = _clock.GetUtcNow();
         var elapsed = _history.Count == 0 ? TimeSpan.Zero : _clock.GetElapsedTime(_last, now);
@@ -88,7 +95,10 @@ internal sealed class LocalMetricSampler(Func<LocalMetricInput> read, TimeProvid
 
         while (_history.TryPeek(out var oldest) &&
                (_history.Count >= Capacity || _clock.GetElapsedTime(oldest.Timestamp, now) >= TimeSpan.FromHours(1)))
+        {
             _history.Dequeue();
+        }
+
         _history.Enqueue((now, new(sampledAt, rates, input.Gauges, entities?.AsReadOnly(), input.EntitiesTruncated)));
         _windows.Clear();
         _previous = input;
@@ -102,7 +112,9 @@ internal sealed class LocalMetricSampler(Func<LocalMetricInput> read, TimeProvid
         listener.InstrumentPublished = (instrument, listener) =>
         {
             if (instrument.Meter == meter && instrument.Name == "servicebuslite.operations")
+            {
                 listener.EnableMeasurementEvents(instrument);
+            }
         };
         listener.SetMeasurementEventCallback<long>((_, count, tags, _) =>
         {
@@ -111,12 +123,20 @@ internal sealed class LocalMetricSampler(Func<LocalMetricInput> read, TimeProvid
             foreach (var tag in tags)
             {
                 if (tag.Key == "servicebuslite.operation")
+                {
                     operation = tag.Value as string;
+                }
+
                 if (tag.Key == "servicebuslite.outcome")
+                {
                     success = tag.Value is "success";
+                }
             }
             if (!success)
+            {
                 return;
+            }
+
             switch (operation)
             {
                 case "publish": Interlocked.Add(ref _published, count); break;

@@ -42,7 +42,10 @@ public sealed class BrowserBrokerTests(ITestOutputHelper output)
             await using var sender = broker.Client.CreateSender("events");
             await sender.SendMessageAsync(new ServiceBusMessage("synthetic") { MessageId = id });
             if (Interlocked.Increment(ref sent) == 2)
+            {
                 bothSent.SetResult();
+            }
+
             await bothSent.Task.WaitAsync(TimeSpan.FromSeconds(30));
 
             await using var receiver = broker.Client.CreateReceiver("events", "all");

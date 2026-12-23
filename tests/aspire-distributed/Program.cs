@@ -15,5 +15,7 @@ await using var receiver = client.CreateReceiver(queue);
 await sender.SendMessageAsync(new ServiceBusMessage(queue), ct);
 var message = await receiver.ReceiveMessageAsync(TimeSpan.FromSeconds(10), ct);
 if (message?.Body.ToString() != queue)
+{
     throw new InvalidOperationException("Unexpected probe message.");
+}
 // Disconnect with the message locked. The test client must recover it after expiry.

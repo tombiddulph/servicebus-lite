@@ -39,7 +39,7 @@ public sealed class DiagnosticHistoryTests
         Assert.Equal(publish.InstanceId, page.Events[1].Message.ParentInstanceId);
         Assert.Equal(publish.InstanceId, page.Events[2].Message.ParentInstanceId);
         Assert.Equal("west", page.Events[2].RuleName);
-        Assert.Equal(new int?[] { null, 1, 1, 2, 2 },
+        Assert.Equal([null, 1, 1, 2, 2],
             page.Events.Where(e => e.Message.InstanceId == west.InstanceId).Select(e => e.DeliveryAttempt));
     }
 
@@ -50,7 +50,9 @@ public sealed class DiagnosticHistoryTests
         var history = new DiagnosticHistory(timeProvider: clock);
         var message = new DiagnosticMessage();
         for (int i = 0; i <= 10_000; i++)
+        {
             history.Record(Published, message, "orders", body: [1]);
+        }
 
         clock.Advance(TimeSpan.FromMinutes(30) - TimeSpan.FromTicks(1));
         var page = history.ReadAfter(limit: 1);
@@ -85,7 +87,7 @@ public sealed class DiagnosticHistoryTests
         history.Record(Delivered, message, "orders", body: [5, 6, 7]);
         var page = history.ReadAfter();
         Assert.Equal(new DiagnosticGap(1, 2), page.Gap);
-        Assert.Equal(new int?[] { null, 3 }, page.Events.Select(e => e.CapturedBodyBytes));
+        Assert.Equal([null, 3], page.Events.Select(e => e.CapturedBodyBytes));
         Assert.Null(history.ReadBody(first.Next));
         Assert.Null(history.ReadBody(page.Events[0].Cursor));
         Assert.Equal(new byte[] { 5, 6, 7 }, history.ReadBody(page.Next));
@@ -193,7 +195,9 @@ public sealed class DiagnosticHistoryTests
         await Task.WhenAll(Enumerable.Range(0, 4).Select(_ => Task.Run(() =>
         {
             for (int i = 0; i < 500; i++)
+            {
                 history.Record(Published, new(), "orders", body: [1, 2]);
+            }
         }))).WaitAsync(TimeSpan.FromSeconds(10));
 
         var page = history.ReadAfter(reader.Current.Cursor, int.MaxValue);
@@ -224,7 +228,7 @@ public sealed class DiagnosticHistoryTests
         Assert.Equal(DiagnosticHistory.MaxBodyByteBudget, history.BodyByteBudget);
         history.Record(Published, message, "orders", body: [3, 4]);
         var captured = history.ReadAfter();
-        Assert.Equal(new int?[] { null, 2 }, captured.Events.Select(e => e.CapturedBodyBytes));
+        Assert.Equal([null, 2], captured.Events.Select(e => e.CapturedBodyBytes));
         Assert.Equal(new byte[] { 3, 4 }, history.ReadBody(captured.Next));
 
         history.CaptureBodies = false;

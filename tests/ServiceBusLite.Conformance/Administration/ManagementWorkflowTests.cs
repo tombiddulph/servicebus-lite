@@ -1,5 +1,4 @@
 using System.Net;
-using System.Net.Http.Json;
 using System.Net.Sockets;
 using System.Text.Json;
 using Azure.Messaging.ServiceBus;
@@ -58,7 +57,7 @@ public sealed class ManagementWorkflowTests
         response.EnsureSuccessStatusCode();
         var results = (await response.Content.ReadFromJsonAsync<JsonElement>()).EnumerateArray()
             .ToDictionary(row => row.GetProperty("sequenceNumber").GetString()!, row => row.GetProperty("outcome").GetString()!);
-        Assert.Equal(["Skipped", "Skipped", "Committed", "Skipped"], new[] { results["1"], results["2"], results["3"], results["4"] });
+        Assert.Equal(["Skipped", "Skipped", "Committed", "Skipped"], [results["1"], results["2"], results["3"], results["4"]]);
         Assert.Equal(HttpStatusCode.Conflict, (await owner.PostAsJsonAsync("redrive-batch", command)).StatusCode);
         await dlq.CompleteMessageAsync(locked);
         Assert.Equal(["abandoned", "new"], (await dlq.PeekMessagesAsync(5)).Select(m => m.MessageId));

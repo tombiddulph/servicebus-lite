@@ -43,7 +43,9 @@ public static class MessageSearchOperations
         if (fromSequence < 0 || query.Sequence is <= 0 || query.DeliveryCount < 0 ||
             query.EnqueuedFrom >= query.EnqueuedBefore || (query.PropertyName is null) != (query.Property is null) ||
             query.PropertyName is "" || query.BodyContains is { Length: 0 or > 256 })
+        {
             throw new ManagementException(ManagementError.InvalidRequest, "Invalid search filters.");
+        }
 
         var matches = new List<MessageSummary>();
         int scanned = 0, details = 0, stale = 0, nonText = 0, oversized = 0;
@@ -58,10 +60,17 @@ public static class MessageSearchOperations
             foreach (var row in page.Items)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                if (AtLimit()) return Result(row.Key.SequenceNumber);
+                if (AtLimit())
+                {
+                    return Result(row.Key.SequenceNumber);
+                }
 
                 scanned++;
-                if (!query.Matches(row)) continue;
+                if (!query.Matches(row))
+                {
+                    continue;
+                }
+
                 if (query.Property is not null || query.BodyContains is not null)
                 {
                     details++;
@@ -69,13 +78,19 @@ public static class MessageSearchOperations
                     if (detail is null) { stale++; continue; }
                     if (query.PropertyName is { } name &&
                         detail.ApplicationProperties.GetValueOrDefault(name) != query.Property)
+                    {
                         continue;
+                    }
+
                     if (query.BodyContains is { } term)
                     {
                         if (detail.Body.Length > MaxBodyBytes) { oversized++; continue; }
                         var text = Text(detail);
                         if (text is null) { nonText++; continue; }
-                        if (!text.Contains(term, StringComparison.Ordinal)) continue;
+                        if (!text.Contains(term, StringComparison.Ordinal))
+                        {
+                            continue;
+                        }
                     }
                 }
                 matches.Add(row);
@@ -89,7 +104,11 @@ public static class MessageSearchOperations
 
     private static string? Text(MessageDetail detail)
     {
-        if (detail.BodyKind is not ("data" or "value:string")) return null;
+        if (detail.BodyKind is not ("data" or "value:string"))
+        {
+            return null;
+        }
+
         try
         {
             var text = StrictUtf8.GetString(detail.Body.Span);

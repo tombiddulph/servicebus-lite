@@ -93,8 +93,8 @@ public sealed class DuplicateDetectionTests
                     var second = await receiver.ReceiveMessageAsync(TimeSpan.FromSeconds(5), ct);
                     Assert.NotNull(first);
                     Assert.NotNull(second);
-                    Assert.Equal(["persisted", "fresh"], new[] { first.MessageId, second.MessageId });
-                    Assert.Equal(["first", "second"], new[] { first.Body.ToString(), second.Body.ToString() });
+                    Assert.Equal(["persisted", "fresh"], [first.MessageId, second.MessageId]);
+                    Assert.Equal(["first", "second"], [first.Body.ToString(), second.Body.ToString()]);
                     await receiver.CompleteMessageAsync(first, ct);
                     await receiver.CompleteMessageAsync(second, ct);
                 }

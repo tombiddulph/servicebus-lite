@@ -7,6 +7,8 @@ namespace ServiceBusLite.UI.Tests;
 
 public sealed class AccessibilityRenderingTests(ITestOutputHelper output)
 {
+    private static readonly string[] ComposerFields = ["Content type", "Subject", "Correlation ID", "Reply to", "TTL (seconds)"];
+
     [Fact]
     public Task Queue_shows_the_first_message_without_scrolling_on_a_laptop() =>
         BrowserBroker.RunAsync(output, sqlite: false, async broker =>
@@ -71,7 +73,7 @@ public sealed class AccessibilityRenderingTests(ITestOutputHelper output)
             await composer.GetByRole(AriaRole.Button, new() { Name = "Preview batch" }).ClickAsync();
             var preview = await ContrastAsync(composer.GetByText("preview body", new() { Exact = true }));
             output.WriteLine($"Filter hint {hint:F2}:1, rule error {error:F2}:1, preview {preview:F2}:1");
-            Assert.All(new[] { hint, error, preview }, ratio => Assert.True(ratio >= 4.5, $"{ratio:F2}:1"));
+            Assert.All([hint, error, preview], ratio => Assert.True(ratio >= 4.5, $"{ratio:F2}:1"));
         });
 
     // WCAG 1.4.3 for normal text on these opaque sRGB surfaces.
@@ -120,10 +122,13 @@ public sealed class AccessibilityRenderingTests(ITestOutputHelper output)
             await CheckWidthAsync(dialog);
             await Expect(root).ToHaveCSSAsync("font-size", textPercent == 200 ? "32px" : "16px");
             await SelectTabAsync("Properties");
-            foreach (var label in new[] { "Content type", "Subject", "Correlation ID", "Reply to", "TTL (seconds)" })
+            foreach (var label in ComposerFields)
             {
                 if (label == "TTL (seconds)")
+                {
                     await SelectTabAsync("Advanced");
+                }
+
                 await page.Keyboard.PressAsync("Tab");
                 var field = dialog.GetByLabel(label);
                 await Expect(field).ToBeFocusedAsync();

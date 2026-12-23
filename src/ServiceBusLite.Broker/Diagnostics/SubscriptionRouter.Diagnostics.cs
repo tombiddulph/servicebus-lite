@@ -10,6 +10,8 @@ public sealed partial class SubscriptionRouter
         {
             // Matching actionless rules share one copy; attribute it to the first match.
             if (index == copyRules.Count)
+            {
                 copyRules.Add(rule.Name);
+            }
         });
 }

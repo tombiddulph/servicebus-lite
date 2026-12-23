@@ -37,14 +37,22 @@ public partial class EntitySettingsPanel
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        if (!focus) return;
+        if (!focus)
+        {
+            return;
+        }
+
         focus = false;
         await panel.FocusAsync();
     }
 
     private async Task OpenAsync(Mode next, EntityKind requested)
     {
-        if (busy) return;
+        if (busy)
+        {
+            return;
+        }
+
         busy = true;
         error = status = null;
         try
@@ -55,8 +63,10 @@ public partial class EntitySettingsPanel
                 var id = Selected!;
                 var current = await Manager.GetAsync(new(id.Kind, id.Name, id.Topic), default);
                 if (requested == EntityKind.Subscription && next is Mode.Create or Mode.Duplicate)
+                {
                     topic = next == Mode.Create ? current :
                         await Manager.GetAsync(new(EntityKind.Topic, current.Target.Topic!), default);
+                }
 
                 // Check the instance after reading versions by name so an old link cannot target a replacement.
                 var observed = await Reader.GetCountsAsync(id, default);
@@ -107,14 +117,22 @@ public partial class EntitySettingsPanel
 
     private async Task SaveAsync()
     {
-        if (busy || ViewOnly || mode == Mode.Closed || conflict) return;
+        if (busy || ViewOnly || mode == Mode.Closed || conflict)
+        {
+            return;
+        }
+
         error = null;
         busy = true;
         try
         {
             if (mode == Mode.Delete)
             {
-                if (name != snapshot!.Target.Name) return;
+                if (name != snapshot!.Target.Name)
+                {
+                    return;
+                }
+
                 await Manager.DeleteAsync(new(snapshot.Target, snapshot.Version, name), default);
                 await Changed.InvokeAsync();
                 Navigation.NavigateTo("entities");
@@ -156,7 +174,10 @@ public partial class EntitySettingsPanel
                 ManagementError.Uncertain => "The outcome is unknown. Refresh entities before trying again.",
                 _ => "Could not save the change. Try again."
             };
-            if (conflict) await Changed.InvokeAsync();
+            if (conflict)
+            {
+                await Changed.InvokeAsync();
+            }
         }
         finally { busy = false; }
     }
@@ -167,11 +188,23 @@ public partial class EntitySettingsPanel
     private static bool TryDuration(string text, out TimeSpan? value)
     {
         value = null;
-        if (text.Length == 0) return true;
+        if (text.Length == 0)
+        {
+            return true;
+        }
+
         if (!decimal.TryParse(text, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var seconds)
-            || seconds <= 0 || seconds > long.MaxValue / (decimal)TimeSpan.TicksPerSecond) return false;
+            || seconds <= 0 || seconds > long.MaxValue / (decimal)TimeSpan.TicksPerSecond)
+        {
+            return false;
+        }
+
         var ticks = seconds * TimeSpan.TicksPerSecond;
-        if (ticks != decimal.Truncate(ticks)) return false;
+        if (ticks != decimal.Truncate(ticks))
+        {
+            return false;
+        }
+
         value = TimeSpan.FromTicks((long)ticks);
         return true;
     }

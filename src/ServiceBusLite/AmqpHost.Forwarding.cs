@@ -12,17 +12,28 @@ public sealed partial class AmqpHost
         {
             var pending = roots.Where(queue => !seen.Contains(queue)).ToArray();
             if (pending.Length == 0)
+            {
                 return;
+            }
+
             foreach (var queue in pending)
             {
                 if (!seen.Add(queue))
+                {
                     continue;
+                }
+
                 queue.CollectTransactionTargets(roots);
                 if (!string.IsNullOrEmpty(queue.Options.ForwardTo))
-                    CollectForwardingQueues(queue.Options.ForwardTo, new HashSet<string>(StringComparer.OrdinalIgnoreCase), roots);
+                {
+                    CollectForwardingQueues(queue.Options.ForwardTo, [with(StringComparer.OrdinalIgnoreCase)], roots);
+                }
+
                 if (!string.IsNullOrEmpty(queue.Options.ForwardDeadLetteredMessagesTo))
+                {
                     CollectForwardingQueues(queue.Options.ForwardDeadLetteredMessagesTo,
-                        new HashSet<string>(StringComparer.OrdinalIgnoreCase), roots);
+                        [with(StringComparer.OrdinalIgnoreCase)], roots);
+                }
             }
         }
     }
@@ -33,27 +44,44 @@ public sealed partial class AmqpHost
         {
             var queue = endpoint.Queue;
             if (!path.Add("queue:" + queue.Name))
+            {
                 return;
+            }
+
             queues.Add(queue);
             if (!string.IsNullOrEmpty(queue.Options.ForwardTo))
+            {
                 CollectForwardingQueues(queue.Options.ForwardTo, path, queues);
+            }
+
             if (!string.IsNullOrEmpty(queue.Options.ForwardDeadLetteredMessagesTo))
+            {
                 CollectForwardingQueues(queue.Options.ForwardDeadLetteredMessagesTo, path, queues);
+            }
+
             return;
         }
 
         if (_topics.TryGetValue(target, out var topic))
         {
             if (!path.Add("topic:" + topic.Configuration.Name))
+            {
                 return;
+            }
+
             queues.Add(topic.Scheduled);
             foreach (var subscription in topic.Subscriptions.Values)
             {
                 queues.Add(subscription);
                 if (!string.IsNullOrEmpty(subscription.Options.ForwardTo))
+                {
                     CollectForwardingQueues(subscription.Options.ForwardTo, path, queues);
+                }
+
                 if (!string.IsNullOrEmpty(subscription.Options.ForwardDeadLetteredMessagesTo))
+                {
                     CollectForwardingQueues(subscription.Options.ForwardDeadLetteredMessagesTo, path, queues);
+                }
             }
         }
     }
@@ -65,7 +93,9 @@ public sealed partial class AmqpHost
             foreach (var endpoint in _queues.Values)
             {
                 if (!string.IsNullOrEmpty(endpoint.Queue.Options.ForwardTo))
+                {
                     DrainForwardingSafely(endpoint.Queue);
+                }
             }
         }
     }
@@ -88,7 +118,10 @@ public sealed partial class AmqpHost
     {
         var target = source.Options.ForwardTo;
         if (string.IsNullOrEmpty(target))
+        {
             return [(source, message, scheduledFor)];
+        }
+
         return ResolveForwarding(message, scheduledFor, target, path);
     }
 
@@ -97,7 +130,10 @@ public sealed partial class AmqpHost
     {
         var target = source.Options.ForwardDeadLetteredMessagesTo;
         if (string.IsNullOrEmpty(target))
+        {
             return [];
+        }
+
         try
         {
             var copy = new BrokerMessage
@@ -133,20 +169,35 @@ public sealed partial class AmqpHost
         if (_queues.TryGetValue(target, out var endpoint) && endpoint.AllowSend)
         {
             if (endpoint.Deleted)
+            {
                 throw new InvalidOperationException($"Forwarding target '{target}' is no longer available.");
+            }
+
             var queue = endpoint.Queue;
             if (!path.Add("queue:" + queue.Name))
+            {
                 throw new InvalidOperationException($"Forwarding cycle detected at '{queue.Name}'.");
+            }
+
             if (!queue.CanSend)
+            {
                 throw new Amqp.AmqpException(DisabledError());
+            }
+
             if (queue.RequiresSession && string.IsNullOrWhiteSpace(message.SessionId))
+            {
                 throw new InvalidOperationException(
                     $"Forwarding to session-enabled queue '{queue.Name}' requires a SessionId.");
+            }
+
             var checkedMessage = queue.AppendDuplicateCheck(message);
             if (!string.IsNullOrEmpty(queue.Options.ForwardTo))
             {
                 if (queue.Forwarder is not { } forwarder)
+                {
                     throw new InvalidOperationException($"Queue '{queue.Name}' has forwarding enabled but no local router is available.");
+                }
+
                 return forwarder(queue, checkedMessage, scheduledFor, path);
             }
             return [(queue, checkedMessage, scheduledFor)];
@@ -156,9 +207,14 @@ public sealed partial class AmqpHost
         {
             var topicKey = "topic:" + topic.Configuration.Name;
             if (!path.Add(topicKey))
+            {
                 throw new InvalidOperationException($"Forwarding cycle detected at topic '{topic.Configuration.Name}'.");
+            }
+
             if (!topic.Scheduled.CanSend)
+            {
                 throw new Amqp.AmqpException(DisabledError());
+            }
 
             var prepared = new List<(MessageQueue Queue, BrokerMessage Message, DateTimeOffset? ScheduledFor)>();
             topic.Publisher.PrepareForwarded(message, scheduledFor, prepared);
@@ -173,10 +229,16 @@ public sealed partial class AmqpHost
                 if (!string.IsNullOrEmpty(item.Queue.Options.ForwardTo))
                 {
                     if (!path.Add("queue:" + item.Queue.Name))
+                    {
                         throw new InvalidOperationException($"Forwarding cycle detected at '{item.Queue.Name}'.");
+                    }
+
                     if (item.Queue.Forwarder is not { } forwarder)
+                    {
                         throw new InvalidOperationException(
                             $"Queue '{item.Queue.Name}' has forwarding enabled but no local router is available.");
+                    }
+
                     result.AddRange(forwarder(item.Queue, item.Message, item.ScheduledFor, path));
                 }
                 else

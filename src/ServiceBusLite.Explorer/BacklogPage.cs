@@ -30,11 +30,15 @@ internal sealed record BacklogPage(List<BacklogRow> Rows, EntityQuery[] Next)
                 var counts = await reader.GetCountsAsync(entity.Id, token);
                 rows.Add(new(entity, query.Parent, counts));
                 if (entity.Id.Kind == EntityKind.Topic)
+                {
                     pending.Enqueue(new(EntityKind.Subscription, entity.Id, Limit: PageSize));
+                }
             }
             if (page.Continuation is not null)
+            {
                 pending.Enqueue(query with { Continuation = page.Continuation });
+            }
         }
-        return new(rows, pending.ToArray());
+        return new(rows, [.. pending]);
     }
 }

@@ -45,7 +45,10 @@ public sealed class TraceCorrelationTests
             var sdkMessage = spans.SingleOrDefault(span =>
                 span.Source.Name == "Azure.Messaging.ServiceBus.Message" && span.TraceId == producer.TraceId);
             if (Environment.GetEnvironmentVariable("AZURE_EXPERIMENTAL_ENABLE_ACTIVITY_SOURCE") == "true")
+            {
                 Assert.NotNull(sdkMessage);
+            }
+
             return sdkMessage ?? producer;
         }
 
@@ -138,9 +141,15 @@ public sealed class TraceCorrelationTests
         {
             var message = new ServiceBusMessage(Private);
             if (traceParent is not null)
+            {
                 message.ApplicationProperties["traceparent"] = traceParent;
+            }
+
             if (diagnosticId is not null)
+            {
                 message.ApplicationProperties["Diagnostic-Id"] = diagnosticId;
+            }
+
             message.ApplicationProperties["tracestate"] = "vendor=" + Private;
             Assert.True(batch.TryAddMessage(message));
         }
@@ -160,10 +169,13 @@ public sealed class TraceCorrelationTests
         Assert.Null(publish.ParentId);
         Assert.True(ActivityContext.TryParse(First, null, isRemote: true, out var first));
         Assert.True(ActivityContext.TryParse(Second, null, isRemote: true, out var second));
-        Assert.Equal(new[] { first, second }, publish.Links.Select(link => link.Context));
+        Assert.Equal([first, second], publish.Links.Select(link => link.Context));
         foreach (var name in new[] { "servicebuslite.receive", "servicebuslite.settlement" })
+        {
             Assert.Equal(inputs.Select(input => input.Expected),
                 spans.Where(span => span.OperationName == name).Select(span => span.ParentId));
+        }
+
         Assert.All(spans, AssertRedacted);
     }
 
@@ -206,7 +218,7 @@ public sealed class TraceCorrelationTests
         Assert.Empty(span.Baggage);
         Assert.Empty(span.Events);
         Assert.All(span.Links, link => Assert.Null(link.Tags));
-        Assert.Equal(new[] { "servicebuslite.operation", "servicebuslite.outcome" },
+        Assert.Equal(["servicebuslite.operation", "servicebuslite.outcome"],
             span.TagObjects.Select(tag => tag.Key).Order());
         Assert.DoesNotContain(span.TagObjects, tag => tag.Value?.ToString()?.Contains(Private) == true);
     }
@@ -223,7 +235,9 @@ public sealed class TraceCorrelationTests
             {
                 spans.Enqueue(span);
                 if (span.Source.Name == Telemetry.SourceName && Interlocked.Decrement(ref expectedBrokerSpans) == 0)
+                {
                     stopped?.TrySetResult();
+                }
             }
         };
         ActivitySource.AddActivityListener(listener);

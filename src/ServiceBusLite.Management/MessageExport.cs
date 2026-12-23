@@ -15,7 +15,9 @@ public static class MessageExport
         IReadOnlyList<MessageSummary> selected, Stream destination, CancellationToken cancellationToken)
     {
         if (selected.Count is 0 or > MessageSearchOperations.MaxResults)
+        {
             throw new ManagementException(ManagementError.InvalidRequest, "Invalid export selection.");
+        }
 
         var stale = new List<long>();
         using var writer = new Utf8JsonWriter(destination);
@@ -58,7 +60,9 @@ public static class MessageExport
                 detail.Body
             });
             if (writer.BytesCommitted + writer.BytesPending >= MaxBytes)
+            {
                 throw new ManagementException(ManagementError.InvalidRequest, "Export exceeds 8 MiB.");
+            }
         }
         writer.WriteEndArray();
         await writer.FlushAsync(cancellationToken);

@@ -48,7 +48,10 @@ public sealed class ManagementRedriveTests
                 var reader = host.CreateManagementReader();
                 var queue = await Entity(reader, EntityKind.Queue);
                 foreach (var id in new[] { "first", "second", "sibling" })
+                {
                     await ((IMessageSender)reader).SendAsync(new(queue, default, MessageId: id), default);
+                }
+
                 await FailTwo(reader, queue);
                 var session = ((IMessageRemoval)reader).CreateRemovalSession();
                 var review = session.PreviewRedrive(new(queue, Subqueue.DeadLetter, [1, 2]), default);
@@ -71,7 +74,7 @@ public sealed class ManagementRedriveTests
             Assert.Equal(uncertain ? "second" : "first",
                 Assert.Single((await final.ListMessagesAsync(new(source, Subqueue.DeadLetter), default)).Items).MessageId);
             var active = (await final.ListMessagesAsync(new(source), default)).Items;
-            Assert.Equal(uncertain ? ["first"] : new[] { "sibling", "second" }, active.Select(r => r.MessageId));
+            Assert.Equal(uncertain ? ["first"] : ["sibling", "second"], active.Select(r => r.MessageId));
             var next = await ((IMessageSender)final).SendAsync(new(source, default), default);
             Assert.Equal(active[^1].Key.SequenceNumber + 1, next.SequenceNumber);
         }
@@ -83,7 +86,7 @@ public sealed class ManagementRedriveTests
         using var receiver = ((IManagementReceiver)reader).CreateSession();
         var received = await receiver.ReceiveAsync(new(entity, MaxMessages: 2), default);
         Assert.Equal(2, received.Items.Count);
-        var settled = await receiver.SettleAsync(new(entity, received.Items.Select(d => d.Handle!.Value).ToArray(),
+        var settled = await receiver.SettleAsync(new(entity, [.. received.Items.Select(d => d.Handle!.Value)],
             SettlementAction.DeadLetter, Reason: "Test"), default);
         Assert.All(settled, s => Assert.Equal(SettlementOutcome.Succeeded, s.Outcome));
     }

@@ -148,7 +148,10 @@ public sealed class PaletteTests(ITestOutputHelper output)
             var admin = new ServiceBusAdministrationClient(
                 $"Endpoint=sb://{new Uri(page.Url).Authority};SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;");
             for (var i = 0; i < 200; i++)
+            {
                 await admin.CreateQueueAsync($"sample-{i:D3}");
+            }
+
             var trigger = page.GetByRole(AriaRole.Button, new() { Name = "Commands" });
             var palette = page.GetByRole(AriaRole.Dialog, new() { Name = "Command palette" });
             await trigger.ClickAsync();

@@ -3,8 +3,8 @@ using Amqp.Framing;
 using Amqp.Types;
 using ServiceBusLite.Broker;
 using ServiceBusLite.Broker.Configuration;
-using AmqpMessage = Amqp.Message;
 using Xunit;
+using AmqpMessage = Amqp.Message;
 
 namespace ServiceBusLite.Conformance;
 

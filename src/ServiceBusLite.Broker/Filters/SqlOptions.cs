@@ -33,9 +33,15 @@ public sealed class SqlOptions
     {
         var raw = getEnvironmentVariable(name);
         if (raw is null)
+        {
             return defaultValue;
+        }
+
         if (!int.TryParse(raw, NumberStyles.None, CultureInfo.InvariantCulture, out var value) || value < minimum || value > maximum)
+        {
             throw new InvalidOperationException($"{name} must be an integer from {minimum} to {maximum}.");
+        }
+
         return value;
     }
 }

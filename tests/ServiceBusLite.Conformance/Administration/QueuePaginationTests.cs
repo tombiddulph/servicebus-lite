@@ -64,7 +64,9 @@ public sealed class QueuePaginationTests
         var ct = timeout.Token;
         var admin = CreateAdminClient(server);
         foreach (var name in expected)
+        {
             await admin.CreateQueueAsync(new CreateQueueOptions(name), ct);
+        }
 
         await AssertListedAsync(admin.GetQueuesAsync(ct), queue => queue.Name, expected);
         await AssertListedAsync(admin.GetQueuesRuntimePropertiesAsync(ct), queue => queue.Name, expected);
@@ -129,18 +131,27 @@ public sealed class QueuePaginationTests
         var first = names[0];
         await AssertListedAsync(admin.GetTopicsAsync(ct), t => t.Name, []);
         foreach (var name in names)
+        {
             await admin.CreateTopicAsync(name, ct);
+        }
+
         await AssertListedAsync(admin.GetTopicsAsync(ct), t => t.Name, names);
 
         await AssertListedAsync(admin.GetSubscriptionsAsync(first, ct), s => s.SubscriptionName, []);
         foreach (var name in names)
+        {
             await admin.CreateSubscriptionAsync(first, name, ct);
+        }
+
         await AssertListedAsync(admin.GetSubscriptionsAsync(first, ct), s => s.SubscriptionName, names);
 
         await admin.DeleteRuleAsync(first, first, RuleProperties.DefaultRuleName, ct);
         await AssertListedAsync(admin.GetRulesAsync(first, first, ct), r => r.Name, []);
         foreach (var name in names)
+        {
             await admin.CreateRuleAsync(first, first, new CreateRuleOptions(name, new TrueRuleFilter()), ct);
+        }
+
         await AssertListedAsync(admin.GetRulesAsync(first, first, ct), r => r.Name, names);
 
         var missing = await Assert.ThrowsAsync<ServiceBusException>(() => admin.GetRuleAsync(first, first, "missing", ct));

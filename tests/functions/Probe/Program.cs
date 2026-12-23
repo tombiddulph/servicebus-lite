@@ -21,7 +21,10 @@ try
     {
         var parts = spec.Split(':', 4, StringSplitOptions.None);
         if (parts.Length != 4 || parts[0] is not ("queue" or "topic") || parts.Any(string.IsNullOrWhiteSpace))
+        {
             throw new ArgumentException($"Invalid send specification '{spec}'.");
+        }
+
         var (kind, entity, id, body) = (parts[0], parts[1], parts[2], parts[3]);
         if (!senders.TryGetValue(entity, out var sender))
         {
@@ -45,5 +48,7 @@ catch (Exception ex)
 finally
 {
     foreach (var sender in senders.Values)
+    {
         await sender.DisposeAsync();
+    }
 }

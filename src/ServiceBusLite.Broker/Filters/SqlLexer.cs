@@ -44,7 +44,11 @@ internal static class Lexer
             if (IsIdentifierStart(c))
             {
                 i++;
-                while (i < n && IsIdentifierPart(input[i])) i++;
+                while (i < n && IsIdentifierPart(input[i]))
+                {
+                    i++;
+                }
+
                 tokens.Add(new Tok(TokKind.Identifier, input[start..i], null, start));
                 continue;
             }
@@ -52,21 +56,34 @@ internal static class Lexer
             if (char.IsDigit(c))
             {
                 i++;
-                while (i < n && char.IsDigit(input[i])) i++;
+                while (i < n && char.IsDigit(input[i]))
+                {
+                    i++;
+                }
 
                 bool isDouble = false;
                 if (i < n && input[i] == '.')
                 {
                     isDouble = true;
                     i++;
-                    while (i < n && char.IsDigit(input[i])) i++;
+                    while (i < n && char.IsDigit(input[i]))
+                    {
+                        i++;
+                    }
                 }
                 if (i < n && (input[i] == 'e' || input[i] == 'E'))
                 {
                     isDouble = true;
                     i++;
-                    if (i < n && (input[i] == '+' || input[i] == '-')) i++;
-                    while (i < n && char.IsDigit(input[i])) i++;
+                    if (i < n && (input[i] == '+' || input[i] == '-'))
+                    {
+                        i++;
+                    }
+
+                    while (i < n && char.IsDigit(input[i]))
+                    {
+                        i++;
+                    }
                 }
 
                 string text = input[start..i];
@@ -75,16 +92,24 @@ internal static class Lexer
                 {
                     if (!double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out double parsed)
                         || !double.IsFinite(parsed))
+                    {
                         throw new SqlParseException("Numeric literal is outside the supported finite range.", start);
+                    }
+
                     number = parsed;
                 }
                 else if (long.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out long l))
+                {
                     number = l;
+                }
                 else
                 {
                     if (!double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out double parsed)
                         || !double.IsFinite(parsed))
+                    {
                         throw new SqlParseException("Numeric literal is outside the supported finite range.", start);
+                    }
+
                     number = parsed;
                 }
                 tokens.Add(new Tok(TokKind.Number, text, number, start));
@@ -114,7 +139,10 @@ internal static class Lexer
                     i++;
                 }
                 if (!closed)
+                {
                     throw new SqlParseException("Unterminated string literal.", start);
+                }
+
                 tokens.Add(new Tok(TokKind.String, sb.ToString(), null, start));
                 continue;
             }

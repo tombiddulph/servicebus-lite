@@ -17,7 +17,10 @@ try
     adminPort = ReadPort("SERVICEBUSLITE_ADMIN_PORT", 5300);
     httpsCertificatePath = Environment.GetEnvironmentVariable("SERVICEBUSLITE_ADMIN_HTTPS_PEM");
     if (amqpPort == adminPort)
+    {
         return Fail("SERVICEBUSLITE_AMQP_PORT and SERVICEBUSLITE_ADMIN_PORT must be different.");
+    }
+
     sqlOptions = SqlOptions.FromEnvironment(Environment.GetEnvironmentVariable);
     localSecurity = LocalSecurityLoader.Load(Environment.GetEnvironmentVariable);
     if (localSecurity?.Identity is { } identity && (identity.Port == amqpPort || identity.Port == adminPort))
@@ -59,23 +62,40 @@ var listenOnAllInterfaces = string.Equals(
 var enableExplorer = !listenOnAllInterfaces;
 var adminAlias = Environment.GetEnvironmentVariable("SERVICEBUSLITE_ADMIN_ALIAS");
 if (adminAlias is not null && (!listenOnAllInterfaces || Uri.CheckHostName(adminAlias) != UriHostNameType.Dns))
+{
     return Fail("SERVICEBUSLITE_ADMIN_ALIAS requires a DNS name and SERVICEBUSLITE_CONTAINER_BIND=true.");
+}
+
 if (Environment.GetEnvironmentVariable("SERVICEBUSLITE_UI_ENABLED") is { } ui && !bool.TryParse(ui, out enableExplorer))
+{
     return Fail("Set SERVICEBUSLITE_UI_ENABLED to true or false.");
+}
+
 var uiOrigin = Environment.GetEnvironmentVariable("SERVICEBUSLITE_UI_ORIGIN");
 var scheme = httpsCertificatePath is null ? "http" : "https";
 if (uiOrigin is not null && !ExplorerHosting.ValidOrigin(uiOrigin, scheme))
+{
     return Fail($"Set SERVICEBUSLITE_UI_ORIGIN to {scheme}://localhost:<port> or {scheme}://127.0.0.1:<port>.");
+}
+
 var enablePrometheus = false;
 if (Environment.GetEnvironmentVariable("SERVICEBUSLITE_PROMETHEUS_ENABLED") is { } prometheus &&
     !bool.TryParse(prometheus, out enablePrometheus))
+{
     return Fail("Set SERVICEBUSLITE_PROMETHEUS_ENABLED to true or false.");
+}
+
 if (enableExplorer && listenOnAllInterfaces)
+{
     Console.Error.WriteLine("WARNING: Explorer is enabled on all interfaces. Publish the HTTP port on loopback only.");
+}
+
 var bindAddress = listenOnAllInterfaces ? "0.0.0.0" : "127.0.0.1";
 var databasePath = Environment.GetEnvironmentVariable("SERVICEBUSLITE_METADATA_PATH");
 if (databasePath is not null && string.IsNullOrWhiteSpace(databasePath))
+{
     return Fail("Set SERVICEBUSLITE_METADATA_PATH to a SQLite file or unset it for in-memory storage.");
+}
 
 try
 {
@@ -101,13 +121,23 @@ try
     var adminScheme = httpsCertificatePath is null ? "HTTP" : "HTTPS";
     Console.WriteLine($"AMQP ready on {bindAddress}:{amqpPort}. {adminScheme} administration on {bindAddress}:{adminPort}. Message storage: {storageMode}.");
     if (enableExplorer && !listenOnAllInterfaces)
+    {
         Console.WriteLine($"Explorer: {uiOrigin ?? $"{scheme}://127.0.0.1:{adminPort}"}/$explorer/");
+    }
+
     if (security?.Identity is { } localIdentity)
+    {
         Console.Error.WriteLine($"Synthetic identity: http://127.0.0.1:{localIdentity.Port}/identity. AMQPS only; administration remains unauthenticated.");
+    }
     else if (host.IsSasValidationEnabled)
+    {
         Console.Error.WriteLine($"WARNING: SAS policy validation is enabled for AMQP; {adminScheme} administration remains unauthenticated. Use synthetic credentials only.");
+    }
     else
+    {
         Console.Error.WriteLine("WARNING: development credentials are accepted without validation; use synthetic data only.");
+    }
+
     await admin.WaitForShutdownAsync();
     return 0;
 }
@@ -129,9 +159,15 @@ static int ReadPort(string name, int fallback)
 {
     var raw = Environment.GetEnvironmentVariable(name);
     if (raw is null)
+    {
         return fallback;
+    }
+
     if (!ushort.TryParse(raw, NumberStyles.None, CultureInfo.InvariantCulture, out var port) || port == 0)
+    {
         throw new InvalidOperationException($"{name} must be an integer from 1 to 65535.");
+    }
+
     return port;
 }
 
