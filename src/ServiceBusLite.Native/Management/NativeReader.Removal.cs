@@ -10,7 +10,7 @@ internal sealed partial class NativeReader : IMessageRemoval
     private sealed partial class RemovalSession(NativeReader reader, TimeProvider clock) : IRemovalSession
     {
         private sealed record Review(Guid Id, EntityId Entity, Subqueue Scope, DateTimeOffset Expiry,
-            RemovalPreview Plan);
+            RemovalPreview Plan, Recovery? Recovery = null);
 
         private readonly Lock _gate = new();
         private Review? _pending;
@@ -45,11 +45,11 @@ internal sealed partial class NativeReader : IMessageRemoval
             return new(Guid.NewGuid(), selection.Entity, selection.Subqueue, clock.GetUtcNow().AddMinutes(2), plan);
         }
 
-        private Review Take(ConfirmRemoval confirmation)
+        private Review Take(ConfirmRemoval confirmation, bool redrive)
         {
             if (confirmation is null || _pending is not { } pending || confirmation.ReviewId != pending.Id ||
                 pending.Entity != confirmation.Entity || pending.Scope != confirmation.Subqueue ||
-                pending.Expiry <= clock.GetUtcNow())
+                (pending.Recovery is not null) != redrive || pending.Expiry <= clock.GetUtcNow())
             {
                 throw new ManagementException(ManagementError.StaleTarget, "Review the selection again.");
             }
@@ -68,7 +68,7 @@ internal sealed partial class NativeReader : IMessageRemoval
             {
                 lock (_gate)
                 {
-                    var pending = Take(confirmation);
+                    var pending = Take(confirmation, redrive: false);
                     var queue = reader.Resolve(pending.Entity, pending.Scope);
                     RequireReceive(queue);
                     using var queueScope = reader.LockQueue(queue);
@@ -77,13 +77,102 @@ internal sealed partial class NativeReader : IMessageRemoval
                 }
             }, cancellationToken);
 
-        public RedriveReview PreviewRedrive(RemovalSelection selection, CancellationToken cancellationToken) =>
-            throw new ManagementException(ManagementError.InvalidRequest,
-                "Dead-letter recovery is not supported by the native reader.");
+        public RedriveReview PreviewRedrive(RemovalSelection selection, CancellationToken cancellationToken)
+        {
+            if (selection?.Subqueue != Subqueue.DeadLetter)
+            {
+                throw Invalid();
+            }
+
+            Review? review = null;
+            reader.WithBroker<object?>(() =>
+            {
+                lock (_gate)
+                {
+                    review = Freeze(selection) with { Recovery = reader.RecoveryTarget(selection.Entity) };
+                }
+                return null;
+            }, cancellationToken);
+            var recovery = review!.Recovery!;
+            var items = new List<RedriveItem>();
+            foreach (var id in review.Plan.Skipped)
+            {
+                items.Add(new(id, new Dictionary<string, int>(), "Unavailable"));
+            }
+
+            foreach (var id in review.Plan.Stale)
+            {
+                items.Add(new(id, new Dictionary<string, int>(), "Missing"));
+            }
+
+            foreach (var item in review.Plan.Candidates)
+            {
+                try
+                {
+                    var batch = reader.WithBroker(() => reader.PrepareRecovery(recovery, item), cancellationToken);
+                    var copies = batch.Where(x => x.Message.PublishTopic is null)
+                        .GroupBy(x => x.Queue.Name).ToDictionary(g => g.Key, g => g.Count());
+                    if (copies.Count > 0)
+                    {
+                        recovery.Eligible.Add(item.Sequence, item);
+                    }
+
+                    items.Add(new(item.Sequence, copies, copies.Count == 0 ? "No matching subscription" : null));
+                }
+                catch (ManagementException ex) when (ex.Error == ManagementError.InvalidRequest)
+                {
+                    items.Add(new(item.Sequence, new Dictionary<string, int>(), "Cannot encode or route"));
+                }
+            }
+
+            reader.WithBroker<object?>(() =>
+            {
+                lock (_gate)
+                {
+                    _pending = review;
+                }
+                return null;
+            }, cancellationToken);
+            return new(review.Id, review.Expiry, recovery.Destination, items);
+        }
 
         public IReadOnlyList<RedriveResult> Redrive(ConfirmRemoval confirmation, CancellationToken cancellationToken,
-            Action<RedriveResult>? progress = null) =>
-            throw new ManagementException(ManagementError.InvalidRequest,
-                "Dead-letter recovery is not supported by the native reader.");
+            Action<RedriveResult>? progress = null)
+        {
+            Review? taken = null;
+            reader.WithBroker<object?>(() =>
+            {
+                lock (_gate)
+                {
+                    taken = Take(confirmation, redrive: true);
+                }
+                return null;
+            }, cancellationToken);
+            var review = taken!;
+            var recovery = review.Recovery!;
+            var results = new List<RedriveResult>();
+            var stop = false;
+            foreach (var sequence in review.Plan.Skipped.Concat(review.Plan.Stale).Concat(review.Plan.Eligible))
+            {
+                RedriveResult result;
+                if (!recovery.Eligible.TryGetValue(sequence, out var item))
+                {
+                    result = new(sequence, RedriveOutcome.Skipped);
+                }
+                else if (stop || cancellationToken.IsCancellationRequested)
+                {
+                    result = new(sequence, RedriveOutcome.Cancelled);
+                }
+                else
+                {
+                    result = reader.Recover(review.Entity, recovery, item, cancellationToken);
+                }
+
+                stop |= result.Outcome == RedriveOutcome.Unknown;
+                results.Add(result);
+                progress?.Invoke(result);
+            }
+            return results;
+        }
     }
 }
