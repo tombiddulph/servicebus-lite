@@ -115,8 +115,10 @@ public sealed class SessionDeliveryTests
                 await CloseLinkAsync(alpha);
             }
 
-            await WaitUntilAsync(() => fixture.Sessions.ActiveLeaseCount == 0, "alpha lease release");
-            Assert.Equal(0, fixture.Hook.ActiveLinkCount);
+            // Cancellation can release the session lease before the delivery hook removes the link.
+            await WaitUntilAsync(
+                () => fixture.Sessions.ActiveLeaseCount == 0 && fixture.Hook.ActiveLinkCount == 0,
+                "alpha lease and link cleanup");
 
             ReceivingAmqpLink beta = await OpenSessionReceiverAsync(
                 session, "beta-link", "sessions", "beta", credit: 1);
@@ -139,8 +141,9 @@ public sealed class SessionDeliveryTests
                 await CloseLinkAsync(beta);
             }
 
-            await WaitUntilAsync(() => fixture.Sessions.ActiveLeaseCount == 0, "beta lease release");
-            await WaitUntilAsync(() => fixture.Hook.ActiveLinkCount == 0, "session link cleanup");
+            await WaitUntilAsync(
+                () => fixture.Sessions.ActiveLeaseCount == 0 && fixture.Hook.ActiveLinkCount == 0,
+                "beta lease and link cleanup");
             Assert.Equal(0, queue.Count);
         }
         finally
