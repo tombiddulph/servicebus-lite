@@ -500,7 +500,7 @@ public sealed partial class AmqpHost
                     {
                         return null;
                     }
-                    if (!queue.TryReceiveSession(sessionId, owner, mode, out var received))
+                    if (!queue.TryReceiveSessionForDelivery(sessionId, owner, mode, out var received))
                     {
                         lockLost = true;
                         return null;

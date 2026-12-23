@@ -7,9 +7,11 @@ internal static class BatchDecoder
 {
     private const uint BatchedMessageFormat = 0x80013700;
 
+    internal static bool IsBatch(Message message) => message.Format == BatchedMessageFormat;
+
     public static IReadOnlyList<Message> Decode(Message message)
     {
-        if (message.Format != BatchedMessageFormat)
+        if (!IsBatch(message))
         {
             return [message];
         }

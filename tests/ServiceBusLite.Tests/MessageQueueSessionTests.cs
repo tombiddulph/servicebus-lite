@@ -59,6 +59,21 @@ public sealed class MessageQueueSessionTests
     }
 
     [Fact]
+    public void Session_receive_payload_is_isolated_from_stored_message()
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        using var queue = new MessageQueue("orders", SessionOptions(), clock);
+        byte[] expected = [1, 2, 3];
+        queue.Enqueue(new Message { Payload = [1, 2, 3], MessageId = "m", SessionId = "s1" });
+        Assert.NotNull(queue.TryAcquireSession("s1", "owner"));
+        Assert.True(queue.TryReceiveSession("s1", "owner", ReceiveMode.PeekLock, out var received));
+        received!.Payload[0] = 9;
+        Assert.Equal(SettlementResult.Success, queue.Abandon(received.LockToken!));
+        Assert.True(queue.TryReceiveSession("s1", "owner", ReceiveMode.PeekLock, out var again));
+        Assert.Equal(expected, again!.Payload);
+    }
+
+    [Fact]
     public void Session_lock_is_exclusive_until_renewed_or_expired()
     {
         var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
