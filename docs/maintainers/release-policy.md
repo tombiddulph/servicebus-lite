@@ -27,7 +27,7 @@ Releases are event-driven with no promised calendar dates. A preview candidate i
 3. **Integration lanes green:** Browser safety, manual accessibility, OCI persistence and negative version checks, Aspire isolated AppHosts, and native ARM64 checks pass for the candidate SHA (with any skips recorded explicitly).
 4. **Offline rehearsal verified:** `private_rehearsal.py verify` and its negative cases pass (rejecting version mismatches, checksum tampering, missing notices, invalid approval config, failing tests, and unsafe workflow changes).
 5. **Licensing and notices approved:** Licence expressions (`Apache-2.0`), bundled `LICENSE` / `THIRD-PARTY-NOTICES.md` / `README.md`, base-image terms, and package contents have recorded owner review.
-6. **Separate destination approvals:** Each artefact (.NET tool, Aspire package, Testing package, OCI image) and each registry mirror requires its own approval before publication.
+6. **Separate registry approvals:** NuGet.org and GitHub Packages each require one approval covering the .NET tool, Aspire and Testing packages. Docker Hub and GHCR each require a separate image approval. The final GitHub prerelease requires its own approval after all four registry jobs succeed.
 
 ## Artefact, notice, and workflow invariants
 

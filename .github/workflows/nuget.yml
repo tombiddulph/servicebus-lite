@@ -7,7 +7,7 @@ on:
       mode:
         type: choice
         required: true
-        options: [rehearse, login, publish, recover-preview-2]
+        options: [rehearse, login, publish]
         default: rehearse
       version:
         description: Exact prerelease version without v (required to publish)
@@ -36,7 +36,7 @@ jobs:
           user: ${{ secrets.NUGET_USER }}
 
   preflight:
-    if: (inputs.mode == 'rehearse' || inputs.mode == 'publish') && github.repository_id == '1507281708' && github.ref == 'refs/heads/main' && github.actor_id == '16706554' && github.run_attempt == '1'
+    if: inputs.mode != 'login' && github.repository_id == '1507281708' && github.ref == 'refs/heads/main' && github.actor_id == '16706554' && github.run_attempt == '1'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -113,10 +113,6 @@ jobs:
   nuget:
     needs: build
     if: inputs.mode == 'publish' && needs.build.outputs.artifact != ''
-    strategy:
-      fail-fast: false
-      matrix:
-        package: [ServiceBusLite, ServiceBusLite.Aspire.Hosting, ServiceBusLite.Testing]
     environment: nuget
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -125,15 +121,19 @@ jobs:
       actions: read
       id-token: write
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &checkout-release
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - &download-release
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ needs.build.outputs.artifact }}
           merge-multiple: true
           path: ${{ runner.temp }}/assets
-      - run: python3 tools/release/promotion.py verify
+      - &verify-release
+        run: python3 tools/release/promotion.py verify
+        id: approved
         env:
           GH_TOKEN: ${{ github.token }}
           EXPECTED_CHECKSUM: ${{ needs.build.outputs.checksum }}
@@ -141,28 +141,16 @@ jobs:
         id: auth
         with:
           user: ${{ secrets.NUGET_USER }}
-      - working-directory: ${{ runner.temp }}
+      - name: Publish all three packages to NuGet.org
         env:
-          FILE: ${{ matrix.package }}.${{ inputs.version }}.nupkg
+          VERSION: ${{ inputs.version }}
           KEY: ${{ steps.auth.outputs.NUGET_API_KEY }}
-        run: dotnet nuget push "assets/$FILE" --source https://api.nuget.org/v3/index.json --api-key "$KEY" --no-symbols
+        run: bash tools/release/push_packages.sh nuget
 
-  github:
+  github-packages:
     needs: build
     if: inputs.mode == 'publish' && needs.build.outputs.artifact != ''
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - registry: github-packages
-            package: ServiceBusLite
-          - registry: github-packages
-            package: ServiceBusLite.Aspire.Hosting
-          - registry: github-packages
-            package: ServiceBusLite.Testing
-          - registry: ghcr
-            package: servicebus-lite
-    environment: ${{ matrix.registry }}
+    environment: github-packages
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -170,38 +158,36 @@ jobs:
       actions: read
       packages: write
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          artifact-ids: ${{ needs.build.outputs.artifact }}
-          merge-multiple: true
-          path: ${{ runner.temp }}/assets
-      - run: python3 tools/release/promotion.py verify
-        id: approved
+      - *checkout-release
+      - *download-release
+      - *verify-release
+      - name: Publish all three packages to GitHub Packages
         env:
-          GH_TOKEN: ${{ github.token }}
-          EXPECTED_CHECKSUM: ${{ needs.build.outputs.checksum }}
-      - if: matrix.registry == 'github-packages'
-        working-directory: ${{ runner.temp }}
-        env:
-          FILE: ${{ matrix.package }}.${{ inputs.version }}.nupkg
+          VERSION: ${{ inputs.version }}
           KEY: ${{ github.token }}
-        run: |
-          export NuGetPackageSourceCredentials_github="Username=${GITHUB_ACTOR};Password=${KEY}"
-          echo '<configuration><packageSources><clear/><add key="github" value="https://nuget.pkg.github.com/tombiddulph/index.json"/></packageSources></configuration>' > NuGet.Config
-          dotnet nuget push "assets/$FILE" --source github --api-key "$KEY" --no-symbols
-      - if: matrix.registry == 'ghcr'
-        run: command -v skopeo || sudo apt-get install -y --no-install-recommends skopeo
+        run: bash tools/release/push_packages.sh github-packages
+
+  ghcr:
+    needs: build
+    if: inputs.mode == 'publish' && needs.build.outputs.artifact != ''
+    environment: ghcr
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+      packages: write
+    steps:
+      - *checkout-release
+      - *download-release
+      - *verify-release
+      - run: command -v skopeo || sudo apt-get install -y --no-install-recommends skopeo
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        if: matrix.registry == 'ghcr'
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
-      - if: matrix.registry == 'ghcr'
-        env:
+      - env:
           VERSION: ${{ inputs.version }}
           INDEX: ${{ steps.approved.outputs.index }}
         run: bash tools/release/copy_image.sh "$RUNNER_TEMP/assets/servicebus-lite-$VERSION.multi.oci.tar" ghcr "$VERSION" "$INDEX"
@@ -216,19 +202,9 @@ jobs:
       contents: read
       actions: read
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          artifact-ids: ${{ needs.build.outputs.artifact }}
-          merge-multiple: true
-          path: ${{ runner.temp }}/assets
-      - run: python3 tools/release/promotion.py verify
-        id: approved
-        env:
-          GH_TOKEN: ${{ github.token }}
-          EXPECTED_CHECKSUM: ${{ needs.build.outputs.checksum }}
+      - *checkout-release
+      - *download-release
+      - *verify-release
       - run: command -v skopeo || sudo apt-get install -y --no-install-recommends skopeo
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
@@ -240,7 +216,7 @@ jobs:
         run: bash tools/release/copy_image.sh "$RUNNER_TEMP/assets/servicebus-lite-$VERSION.multi.oci.tar" dockerhub "$VERSION" "$INDEX"
 
   release:
-    needs: [build, nuget, github, dockerhub]
+    needs: [build, nuget, github-packages, ghcr, dockerhub]
     if: inputs.mode == 'publish' && inputs.confirmed && needs.build.outputs.artifact != ''
     environment: github-release
     runs-on: ubuntu-24.04
@@ -249,82 +225,12 @@ jobs:
       contents: write
       actions: read
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          artifact-ids: ${{ needs.build.outputs.artifact }}
-          merge-multiple: true
-          path: ${{ runner.temp }}/assets
-      - name: Verify, attach all draft assets and publish immutable prerelease
+      - *checkout-release
+      - *download-release
+      - *verify-release
+      - name: Attach all draft assets and publish immutable prerelease
         env:
           GH_TOKEN: ${{ github.token }}
-          EXPECTED_CHECKSUM: ${{ needs.build.outputs.checksum }}
           VERSION: ${{ inputs.version }}
           IMMUTABILITY_CONFIRMED: ${{ inputs.confirmed }}
-        run: |
-          python3 tools/release/promotion.py verify
-          python3 tools/release/github_release.py "$RUNNER_TEMP/assets" "$VERSION" "$GITHUB_SHA"
-
-  # One-time recovery of the already approved preview.2 build. Never rebuild it.
-  recover-testing:
-    if: >-
-      inputs.mode == 'recover-preview-2' && inputs.version == '0.1.0-preview.2' && inputs.confirmed &&
-      github.repository_id == '1507281708' && github.ref == 'refs/heads/main' &&
-      github.actor_id == '16706554' && github.run_attempt == '1'
-    environment: nuget
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    permissions:
-      contents: read
-      actions: read
-      id-token: write
-    steps:
-      - &recovery-checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - &recovery-download
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          github-token: ${{ github.token }}
-          run-id: '51306439420'
-          artifact-ids: '17652325171'
-          merge-multiple: true
-          path: ${{ runner.temp }}/assets
-      - name: Verify original candidate and check for an existing NuGet version
-        id: verify
-        run: python3 tools/release/recover_preview_2.py nuget
-        env:
-          GH_TOKEN: ${{ github.token }}
-          IMMUTABILITY_CONFIRMED: ${{ inputs.confirmed }}
-      - uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1.2.0
-        if: steps.verify.outputs.missing == 'true'
-        id: auth
-        with:
-          user: ${{ secrets.NUGET_USER }}
-      - name: Publish only the missing Testing package
-        if: steps.verify.outputs.missing == 'true'
-        working-directory: ${{ runner.temp }}
-        env:
-          KEY: ${{ steps.auth.outputs.NUGET_API_KEY }}
-        run: dotnet nuget push assets/ServiceBusLite.Testing.0.1.0-preview.2.nupkg --source https://api.nuget.org/v3/index.json --api-key "$KEY" --no-symbols
-
-  recover-release:
-    needs: recover-testing
-    if: needs.recover-testing.result == 'success' && github.run_attempt == '1'
-    environment: github-release
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    permissions:
-      contents: write
-      actions: read
-    steps:
-      - *recovery-checkout
-      - *recovery-download
-      - name: Verify NuGet availability and publish the original immutable prerelease
-        run: python3 tools/release/recover_preview_2.py release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          IMMUTABILITY_CONFIRMED: ${{ inputs.confirmed }}
+        run: python3 tools/release/github_release.py "$RUNNER_TEMP/assets" "$VERSION" "$GITHUB_SHA"
