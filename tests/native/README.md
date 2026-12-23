@@ -21,9 +21,11 @@ dotnet run --file tests/native/archive.cs -c Release
 ```
 
 This publishes for the current machine, packages the executable and native
-SQLite library with notices, extracts the archive, verifies file hashes,
-and tests the extracted broker with the .NET SDK. The normal broker uses
-temporary SQLite storage; a separate listener fixture tests management
+SQLite library with notices, extracts the archive, verifies file hashes and
+binary architectures (ELF, PE or Mach-O), and tests the extracted broker with
+the .NET SDK. Run `dotnet run --file tests/native/archive.cs -c Release -- --self-test`
+to test the offline ELF, PE and Mach-O binary checks directly. The normal broker
+uses temporary SQLite storage; a separate listener fixture tests management
 operations including disabled entities. Windows uses forced process cleanup;
 Unix also checks graceful SIGTERM shutdown.
 
@@ -38,6 +40,10 @@ an explicit desktop toolchain check. The
 [Release workflow](../../docs/maintainers/release-runbook.md)
 builds its own archives using `--release RID OUTPUT_DIRECTORY` on matching
 runners and verifies them before including them in GitHub Releases.
+
+CI sets `SBL_VERIFY_NATIVE_NOTICES=true` to check the exact restore graph
+used for each native publish before removing temporary build files. This
+requires `python3` (`python` on Windows) and uses the restored NuGet cache.
 
 ## Linux process probes
 

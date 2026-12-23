@@ -28,11 +28,18 @@ events.AddSubscription("west");
   broker container has its own filesystem, pipe namespace, and user home, so a
   separately managed Explorer on the host, in another container, or in a sidecar
   cannot connect across that boundary. Loopback port publishing does not bridge
-  it. For local Explorer work, start a host-process broker (the `.NET` tool or
+  it. For Explorer in Aspire without Docker, use
+  [`AddServiceBusLiteTool`](aspire-tool.md) with
+  `.WithManagementUi(true, explorerPath)`, which assigns an isolated
+  `SERVICEBUSLITE_LOCAL_MANAGEMENT_INSTANCE` channel and launches a companion
+  `ServiceBusLite.Explorer.Host` resource with an **Explorer** dashboard link
+  (or use the source-only
+  [`ServiceBusLite.Aspire.Hosting.InProcess`](../src/ServiceBusLite.Aspire.Hosting.InProcess/README.md)
+  project). Outside Aspire, start a host-process broker (the `.NET` tool or
   `dotnet run --project src/ServiceBusLite.Native`) with
-  `SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED=true` and run
-  `dotnet run --project src/ServiceBusLite.Explorer.Host` on the same host and OS
-  user.
+  `SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED=true` (and optional matching
+  `SERVICEBUSLITE_LOCAL_MANAGEMENT_INSTANCE`) and run
+  `dotnet run --project src/ServiceBusLite.Explorer.Host` as the same OS user.
 - `WithExplorerLink()` on queues, topics, and subscriptions remains exported for
   AppHost source compatibility but adds no Explorer link.
 - Every broker resource automatically displays its **Health** link (`/health`,

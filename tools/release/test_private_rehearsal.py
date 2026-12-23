@@ -22,6 +22,21 @@ rehearsal = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(rehearsal)
 
 
+class AspireVersionTests(unittest.TestCase):
+    def test_defaults_must_follow_package_version(self):
+        repo = rehearsal.ROOT
+        version = rehearsal.read_versions(repo)[0]
+        read = Path.read_text
+        for name in ("ServiceBusLiteResourceBuilderExtensions.cs", "ServiceBusLiteToolResourceBuilderExtensions.cs",
+                     "AzureServiceBusLiteExtensions.cs"):
+            def changed(path, *args, **kwargs):
+                text = read(path, *args, **kwargs)
+                return text.replace(f'"{version}"', '"9.9.9"') if path.name == name else text
+            with self.subTest(name=name), mock.patch.object(Path, "read_text", changed):
+                with self.assertRaisesRegex(rehearsal.CheckError, "must match the tool version"):
+                    rehearsal.read_versions(repo)
+
+
 class LoginWorkflowTests(unittest.TestCase):
     def test_actions_read_is_scoped_to_native_metrics(self):
         with tempfile.TemporaryDirectory() as tmp:

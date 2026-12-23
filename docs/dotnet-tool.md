@@ -62,9 +62,13 @@ dotnet run --project src/ServiceBusLite.Explorer.Host
 ```
 
 Open `http://127.0.0.1:5301/$explorer/`. The channel is limited to the same OS
-user and OS namespace, allows one active broker channel per user, and cannot
-connect across Docker containers. See the [Explorer guide](management-ui.md)
-and [browser safety](browser-safety.md).
+user and OS namespace and cannot connect across Docker containers. Each channel
+instance allows one active broker per user; set matching
+`SERVICEBUSLITE_LOCAL_MANAGEMENT_INSTANCE` (1–24 ASCII letters, digits, or
+internal hyphens) plus distinct `SERVICEBUSLITE_AMQP_PORT`,
+`SERVICEBUSLITE_ADMIN_PORT`, and `SERVICEBUSLITE_EXPLORER_PORT` ports to run
+multiple tool brokers and Explorer hosts concurrently. See the
+[Explorer guide](management-ui.md) and [browser safety](browser-safety.md).
 
 ## Managed debugging from source
 

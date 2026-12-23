@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: ['feature/native-aot', main]
+    branches: [main]
     paths:
       - 'src/**'
       - 'tests/native/**'
@@ -68,7 +68,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.nuget/packages
-          key: native-v1-${{ matrix.rid }}-${{ hashFiles('global.json', 'Directory.Build.*', 'src/**/*.csproj', 'tests/native/**/*.cs', 'tests/benchmarks/startup.cs') }}
+          key: native-v1-${{ matrix.rid }}-${{ hashFiles('global.json', 'Directory.Build.*', 'src/**/*.csproj', 'tests/architecture/guard.cs', 'tests/native/**/*.cs', 'tests/benchmarks/startup.cs') }}
       - name: Verify pinned SDK and install native toolchain
         run: |
           test "$(dotnet --version)" = "11.0.101"
@@ -77,14 +77,16 @@ jobs:
           sudo apt-get install -y --no-install-recommends clang zlib1g-dev
           clang --version | head -n 1
           ld --version | head -n 1
+      - name: Prebuild reused file-based probes
+        run: bash .github/scripts/native-aot.sh prebuild --output "$RUNNER_TEMP/native-probes"
       - name: Verify native architecture and toolchain
         run: |
-          dotnet run --file tests/architecture/guard.cs -c Release -- \
+          dotnet "$RUNNER_TEMP/native-probes/guard/guard.dll" \
             --require-arch "${{ matrix.arch }}" --no-docker --require-toolchain
       - name: Test architecture guard
         run: bash .github/scripts/test-architecture-guard.sh
       - name: Test process readiness, timeout and cleanup handling
-        run: dotnet run --file tests/native/driver.cs -c Release -- --self-test
+        run: dotnet "$RUNNER_TEMP/native-probes/driver/driver.dll" --self-test
       - name: Verify reference wire bytes and SQLite recovery
         run: |
           dotnet run --file tests/native-baseline/corpus/LegacyCorpus.cs -c Release -- check tests/native-baseline/corpus/legacy-corpus.json
@@ -92,16 +94,20 @@ jobs:
       - name: Verify strict publish rejects incompatible fixture
         run: bash .github/scripts/test-native-aot-gate.sh
       - name: Strict Native AOT publish, artifact validation and external smoke
+        env:
+          SBL_VERIFY_NATIVE_NOTICES: 'true'
         run: |
           bash .github/scripts/native-aot.sh gate \
             --rid "${{ matrix.rid }}" \
-            --output "$RUNNER_TEMP/native-aot/${{ matrix.rid }}"
+            --output "$RUNNER_TEMP/native-aot/${{ matrix.rid }}" \
+            --driver "$RUNNER_TEMP/native-probes/driver/driver.dll"
       - name: Exercise wire, SDK, management and secured native listeners
         run: |
           broker="$RUNNER_TEMP/native-aot/${{ matrix.rid }}/ServiceBusLite.Native"
-          dotnet run --file tests/native/driver.cs -c Release -- --listener "$broker" -- dotnet run --file tests/native/wire/probe.cs -c Release -- --port '{port}'
+          probes="$RUNNER_TEMP/native-probes"
+          dotnet "$probes/driver/driver.dll" --listener "$broker" -- dotnet run --file tests/native/wire/probe.cs -c Release -- --port '{port}'
           for client in interop management; do
-            dotnet run --file tests/native/driver.cs -c Release -- --listener "$broker" -- dotnet run --file "tests/native/$client.cs" -c Release -- '{port}'
+            dotnet "$probes/driver/driver.dll" --listener "$broker" -- dotnet "$probes/$client/$client.dll" '{port}'
           done
           dotnet run --file tests/native/security.cs -c Release -- "$broker"
       - name: Verify durable messaging and the separate Explorer across restart
@@ -112,16 +118,19 @@ jobs:
             "$RUNNER_TEMP/explorer/ServiceBusLite.Explorer.Host"
       - name: Verify published native artifacts against host architecture
         run: |
-          dotnet run --file tests/architecture/guard.cs -c Release -- \
+          dotnet "$RUNNER_TEMP/native-probes/guard/guard.dll" \
             --require-arch "${{ matrix.arch }}" --no-docker --require-toolchain \
             --native-publish "$RUNNER_TEMP/native-aot/${{ matrix.rid }}"
       - name: Measure runtime and symbol files separately
         run: |
-          dotnet run --file tests/native/payload.cs -c Release -- --self-test
-          dotnet run --file tests/native/payload.cs -c Release --no-build -- "$RUNNER_TEMP/native-aot/${{ matrix.rid }}"
+          dotnet "$RUNNER_TEMP/native-probes/payload/payload.dll" --self-test
+          dotnet "$RUNNER_TEMP/native-probes/payload/payload.dll" "$RUNNER_TEMP/native-aot/${{ matrix.rid }}"
       - name: Package and test the extracted Linux broker
         run: |
-          dotnet run --file tests/native/archive.cs -c Release -- "${{ matrix.rid }}" \
+          dotnet "$RUNNER_TEMP/native-probes/archive/archive.dll" --self-test
+          dotnet "$RUNNER_TEMP/native-probes/archive/archive.dll" \
+            --probes "$RUNNER_TEMP/native-probes" \
+            "${{ matrix.rid }}" \
             "$RUNNER_TEMP/native-aot/${{ matrix.rid }}" "$RUNNER_TEMP/package"
       - name: Retain local review archives on manual runs
         if: github.event_name == 'workflow_dispatch'
@@ -176,6 +185,8 @@ jobs:
         shell: pwsh
         run: ./.github/scripts/check-desktop-toolchain.ps1 -Rid ${{ matrix.rid }}
       - name: Publish, package and test on the native host
+        env:
+          SBL_VERIFY_NATIVE_NOTICES: 'true'
         run: dotnet run --file tests/native/archive.cs -c Release -- --release ${{ matrix.rid }} bin/candidate
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: github.event_name == 'workflow_dispatch'

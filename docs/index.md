@@ -10,7 +10,7 @@ A lightweight, clean-room Azure Service Bus emulator for local development and t
 - **No artificial quotas:** one local namespace with no fixed caps on queues, topics, subscriptions, filters, or concurrent connections.
 - **Optional persistence:** run in memory for fast resets or point at a SQLite file to keep entities, rules, messages, schedules, and dead letters across restarts.
 - **Separate offline Explorer & API:** browse, send, settle, preview topic routing, and recover dead letters in a managed Blazor host with zero CDN assets.
-- **Flexible local hosting:** run the headless broker as a Native AOT [Docker](docker.md) image, a [.NET tool](dotnet-tool.md), or from source via `src/ServiceBusLite.Native` for managed debugging; use [Aspire](aspire-tool.md) or in-process tests via [ServiceBusLite.Testing](testing.md).
+- **Flexible local hosting:** run the headless broker as a Native AOT [Docker](docker.md) image, a [.NET tool](dotnet-tool.md), or from source via `src/ServiceBusLite.Native` for managed debugging; use [Aspire](aspire.md) or in-process tests via [ServiceBusLite.Testing](testing.md).
 
 ![Service Bus Lite Explorer showing a synthetic orders queue with a selected JSON message](images/explorer-orders.png)
 
@@ -87,7 +87,7 @@ To use Explorer, set `SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED=true` before start
 dotnet run --project src/ServiceBusLite.Explorer.Host
 ```
 
-Open `http://127.0.0.1:5301/$explorer/` in a browser with WebSockets enabled. Explorer connects over a private per-user named-pipe channel and cannot cross a container boundary.
+Open `http://127.0.0.1:5301/$explorer/` in a browser with WebSockets enabled. Explorer connects over a private per-user named-pipe channel (set matching `SERVICEBUSLITE_LOCAL_MANAGEMENT_INSTANCE` and distinct ports to run multiple host brokers and Explorers concurrently) and cannot cross a container boundary.
 
 ### 2. Send and receive with the .NET SDK
 
@@ -155,5 +155,5 @@ Planned downloads and packages for `0.1.0` (see [GitHub Releases](https://github
 | **Compatibility & migration** | [SDK compatibility](compatibility.md) · [Migration & troubleshooting](migration.md) · [Scope](scope.md) · [Roadmap](roadmap.md) |
 | **Explorer & API** | [Explorer guide](management-ui.md) · [Diagnostic workflows](diagnostic-workflows.md) · [Local JSON API](management-api.md) · [Browser safety](browser-safety.md) |
 | **Broker features** | [Filters & SQL rules](filters.md) · [Duplicate detection](duplicate-detection.md) · [Local TLS & SAS](tls-and-sas.md) · [HTTPS administration](https.md) · [Synthetic managed identity](managed-identity.md) · [Telemetry](telemetry.md) |
-| **Hosting & frameworks** | [In-process testing](testing.md) · [.NET tool](dotnet-tool.md) · [Docker](docker.md) · [Aspire hosting](aspire-tool.md) · [Explorer host](management-ui.md) · [Azure Functions](functions.md) |
+| **Hosting & frameworks** | [In-process testing](testing.md) · [.NET tool](dotnet-tool.md) · [Docker](docker.md) · [Aspire hosting](aspire.md) · [Aspire tool](aspire-tool.md) · [Explorer host](management-ui.md) · [Azure Functions](functions.md) |
 | **Design & maintainers** | [Architecture](design/architecture.md) · [Message lifecycle](design/message-lifecycle.md) · [Native ARM64 verification](maintainers/arm64.md) · [Release runbook](maintainers/release-runbook.md) |

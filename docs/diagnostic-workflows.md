@@ -48,7 +48,7 @@ Within a subscription, matches without actions share one copy (attributed to the
 
 - **Native / managed debug:** launch with `SERVICEBUSLITE_OPERATION_LOGS=true SERVICEBUSLITE_OTEL_ENABLED=false dotnet run --project src/ServiceBusLite.Native` and filter stdout with `grep '"event":"operation"'` (Bash) or `Select-String '"event":"operation"'` (PowerShell).
 - **Docker:** pass `-e SERVICEBUSLITE_OPERATION_LOGS=true` ([docker.md](docker.md)) and run `docker logs -f servicebus-lite`.
-- **Aspire:** add `.WithEnvironment("SERVICEBUSLITE_OPERATION_LOGS", "true")` to `AddServiceBusLite("messaging")` and filter **Console logs** for `"event":"operation"`.
+- **Aspire:** add `.WithOperationLogs()` to `AddServiceBusLite("messaging")` (or `AddServiceBusLiteTool("messaging")`) and filter **Console logs** for `"event":"operation"`.
 
 ## Import a template and cancel a batch
 

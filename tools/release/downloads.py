@@ -1,5 +1,6 @@
 """Validate the runner archives and package the portable Explorer for GitHub."""
 
+import gzip
 import json
 from pathlib import Path
 import shutil
@@ -8,6 +9,7 @@ import tarfile
 import tempfile
 import zipfile
 
+import generate_notices as notices
 import private_rehearsal as release
 
 
@@ -54,6 +56,8 @@ def check_native(path, version, rid):
     for name in NOTICES:
         if texts[name].replace(b"\r\n", b"\n") != (release.ROOT / name).read_bytes():
             raise release.CheckError(f"Wrong {name} in {path}")
+    if rid.encode() not in texts["THIRD-PARTY-NOTICES.md"]:
+        raise release.CheckError(f"THIRD-PARTY-NOTICES.md does not cover {rid} in {path}")
 
 
 def collect_native(directory, assets, version, rid):
@@ -68,13 +72,91 @@ def collect_native(directory, assets, version, rid):
     shutil.copyfile(source, assets / name)
 
 
-def package_explorer(directory, target, version):
+def check_explorer(path, version):
+    required = {*NOTICES, "README.txt", *release.EXPLORER_HOST_REQUIRED_FILES}
+    allowed_top = {*required, f"{HOST}.staticwebassets.endpoints.json"}
+    with zipfile.ZipFile(path) as archive:
+        items = archive.infolist()
+        namelist = archive.namelist()
+        member_set = set(namelist)
+        if (len(items) != len(member_set)
+                or not required.issubset(member_set)
+                or any(not i.file_size or i.external_attr & 0x410
+                       or (i.external_attr >> 28) not in (0, 8) for i in items)
+                or archive.testzip() is not None):
+            raise release.CheckError(f"Invalid Explorer payload: {path}")
+        for name in namelist:
+            normalized = release.normalize_archive_path(name)
+            if normalized != name or release.FORBIDDEN_PACKAGE_RE.search(Path(name).name):
+                raise release.CheckError(f"Unexpected Explorer file: {name}")
+            if name in allowed_top:
+                continue
+            if name.endswith((".br", ".gz")):
+                base = name.rsplit(".", 1)[0]
+                if base not in member_set or not (
+                        base.startswith("wwwroot/_framework/")
+                        or base.startswith("wwwroot/_content/ServiceBusLite.Explorer/")):
+                    raise release.CheckError(f"Unexpected Explorer file: {name}")
+                if name.endswith(".gz"):
+                    try:
+                        raw = gzip.decompress(archive.read(name))
+                    except OSError as error:
+                        raise release.CheckError(f"Invalid Explorer payload: {name}") from error
+                    if raw != archive.read(base):
+                        raise release.CheckError(f"Invalid Explorer payload: {name}")
+                continue
+            if name.startswith("wwwroot/_framework/"):
+                if "/" in name[len("wwwroot/_framework/"):]:
+                    raise release.CheckError(f"Unexpected Explorer file: {name}")
+                continue
+            if name.startswith("wwwroot/_content/ServiceBusLite.Explorer/"):
+                continue
+            raise release.CheckError(f"Unexpected Explorer file: {name}")
+        try:
+            deps = json.loads(archive.read(f"{HOST}.deps.json").decode("utf-8"))
+            notices.verify_explorer_deps_data(deps, version)
+        except (UnicodeError, json.JSONDecodeError, notices.NoticeError) as error:
+            raise release.CheckError(str(error)) from error
+        readme = archive.read("README.txt").splitlines()
+        if not readme or readme[0] != f"Service Bus Lite Explorer {version} requires ASP.NET Core 11.".encode():
+            raise release.CheckError(f"Wrong build in {path}")
+        for name in NOTICES:
+            if archive.read(name).replace(b"\r\n", b"\n") != (release.ROOT / name).read_bytes():
+                raise release.CheckError(f"Wrong {name} in {path}")
+        editor_rel = "wwwroot/_content/ServiceBusLite.Explorer/json-editor.js"
+        if archive.read(editor_rel) != (release.ROOT / "src/ServiceBusLite.Explorer/wwwroot/json-editor.js").read_bytes():
+            raise release.CheckError(f"Wrong {editor_rel} in {path}")
+
+
+def package_explorer(directory, target, version, explorer_assets=None, packages=None):
     inventory, errors = release.inspect_explorer_host_publish(directory)
     if errors:
         raise release.CheckError("; ".join(errors))
-    deps = json.loads((directory / f"{HOST}.deps.json").read_text())
-    if f"{HOST}/{version}" not in deps["libraries"]:
-        raise release.CheckError("Explorer version mismatch")
+    assets_path = (
+        Path(explorer_assets)
+        if explorer_assets is not None
+        else directory.parent / "build-explorer-host/obj" / HOST / "project.assets.json"
+    )
+    if assets_path.is_symlink() or not assets_path.is_file():
+        raise release.CheckError(f"Missing Explorer restore assets: {assets_path}")
+    if packages is None:
+        try:
+            assets_data = json.loads(assets_path.read_text(encoding="utf-8"))
+            raw_packages = assets_data["project"]["restore"]["packagesPath"]
+        except (OSError, UnicodeError, json.JSONDecodeError, KeyError, TypeError) as error:
+            raise release.CheckError(f"Invalid Explorer restore assets {assets_path}: {error}") from error
+        if not isinstance(raw_packages, str) or not raw_packages.strip():
+            raise release.CheckError(f"Missing packagesPath in Explorer restore assets: {assets_path}")
+        packages_path = Path(raw_packages)
+    else:
+        packages_path = Path(packages)
+    try:
+        notices.verify_explorer_distribution(
+            assets_path, packages_path, directory, version, repo=release.ROOT
+        )
+    except notices.NoticeError as error:
+        raise release.CheckError(str(error)) from error
+
     allowed = {*release.EXPLORER_HOST_REQUIRED_FILES, f"{HOST}.staticwebassets.endpoints.json"}
     with zipfile.ZipFile(target, "x", compression=zipfile.ZIP_DEFLATED) as archive:
         for item in inventory["entries"]:
@@ -87,6 +169,7 @@ def package_explorer(directory, target, version):
         archive.writestr("README.txt", f"Service Bus Lite Explorer {version} requires ASP.NET Core 11.\n"
                          "Start the local broker with SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED=true.\n"
                          f"As the same user run: dotnet {HOST}.dll\nhttp://127.0.0.1:5301/$explorer/\n")
+    check_explorer(target, version)
 
 
 def smoke(broker, explorer):

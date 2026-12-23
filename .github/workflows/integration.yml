@@ -73,6 +73,12 @@ jobs:
       - name: Run isolated managed identity probe
         if: matrix.lane == 'identity'
         run: bash tests/identity/run.sh docker
+      - name: Install Node.js for Aspire export checks
+        if: matrix.lane == 'aspire'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
       - name: Run integration checks
         if: matrix.lane != 'conformance' && matrix.lane != 'rust' && matrix.lane != 'identity'
         env:

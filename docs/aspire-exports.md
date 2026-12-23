@@ -11,7 +11,8 @@ Node/TypeScript versions.
 After package and image publication, use Aspire CLI 17.0.2 to run
 `aspire add ServiceBusLite.Aspire.Hosting --version 0.1.0 --non-interactive`;
 `AddServiceBusLite` defaults to `ghcr.io/tombiddulph/servicebus-lite:0.1.0` with
-`ImagePullPolicy.Missing` (use `.WithLocalImage()` for locally built images).
+`ImagePullPolicy.Missing` (use `.WithLocalImage()` or `.WithLocalImage(tag)`
+instead of `.WithImageTag(tag)` for locally built images).
 
 To test an unpublished local build instead, pack the hosting package and build
 `servicebus-lite:local` first (see [Docker](docker.md) and the
@@ -85,8 +86,13 @@ no-op, and the private channel cannot cross the container boundary. See
 
 ## Export limits
 
-- `WithCorrelationRule` is C# only (excluded from multi-language generation due
-  to heterogeneous .NET property types).
+- The `ServiceBusLiteCorrelationFilter` overload of `WithCorrelationRule` is C#
+  only (excluded from multi-language generation due to heterogeneous .NET
+  property types); use `withSimpleCorrelationRule` in TypeScript for standard
+  system-property correlation filters.
+- `ServiceBusLite.Aspire.Hosting.Azure` and `ServiceBusLite.Aspire.Hosting.InProcess`
+  are source-only repository projects (`IsPackable=false`) referenced via
+  `<ProjectReference>`, not published NuGet packages.
 - No ServiceBus Lite callback overloads or arbitrary .NET delegates are
   exported; see
   [Aspire's export guidance](https://aspire.dev/extensibility/multi-language-integration-authoring/).

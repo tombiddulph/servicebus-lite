@@ -142,6 +142,14 @@ tag_ref="docker://${image}:${version}"
 lookup_status=0
 lookup_output=$(skopeo inspect --raw "$tag_ref" 2>&1) || lookup_status=$?
 if ((lookup_status == 0)); then
+  if [[ "${RECOVERY:-false}" == true ]]; then
+    # Hash the actual response bytes, including trailing newlines.
+    remote_hex=$(skopeo inspect --raw "$tag_ref" | sha256sum | cut -d ' ' -f 1) ||
+      die "cannot verify existing tag during recovery"
+    [[ "sha256:$remote_hex" == "$expected_digest" ]] || die "existing index digest mismatch"
+    printf 'Verified existing %s at %s; no copy required\n' "$tag_ref" "$expected_digest"
+    exit 0
+  fi
   die "destination tag already exists: $tag_ref"
 fi
 

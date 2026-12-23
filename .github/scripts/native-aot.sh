@@ -14,9 +14,14 @@ default_executable=ServiceBusLite.Native
 usage() {
   cat <<'EOF'
 Usage:
+  native-aot.sh prebuild [--output DIR]
   native-aot.sh publish [--project PATH] [--rid RID] [--output DIR]
   native-aot.sh launch --foundation /absolute/path/ServiceBusLite.Native [--driver PATH]
   native-aot.sh gate [--project PATH] [--rid RID] [--output DIR] [--driver PATH]
+
+prebuild:
+  Prebuilds frequently reused .NET 11 file-based probes (guard, driver,
+  interop, management, payload, archive) once into DIR/<probe>/<probe>.dll.
 
 publish:
   Strictly publishes the Native AOT project with compiler, analyzer and ILC
@@ -24,7 +29,8 @@ publish:
   executable and libe_sqlite3.so for the native host architecture. No launch.
 
 launch:
-  Validates the published directory and invokes the reusable external driver:
+  Validates the published directory and invokes the reusable external driver
+  (.cs file-based source, prebuilt .dll, or executable):
     dotnet run --file tests/native/driver.cs -c Release -- --foundation /absolute/path/to/ServiceBusLite.Native
 
 gate:
@@ -163,6 +169,63 @@ EOF
   echo "Native AOT toolchain: clang=$clang_version; linker=$linker_path ($linker_version); zlib=$zlib_version"
 }
 
+prebuild_probes() {
+  local output=$1
+  command -v dotnet >/dev/null 2>&1 || fail "dotnet is not installed"
+  local sdk
+  sdk=$(dotnet --version)
+  [[ "$sdk" == "$expected_sdk" ]] || fail "SDK $expected_sdk is required, found $sdk"
+
+  if [[ -z "$output" ]]; then
+    output=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/sbl-native-probes.XXXXXX")
+  else
+    mkdir -p -- "$(dirname -- "$output")"
+    mkdir -- "$output" || fail "use a fresh output directory: $output"
+  fi
+  output=$(cd "$output" && pwd)
+
+  local build_dir
+  build_dir=$(mktemp -d "${TMPDIR:-/tmp}/sbl-native-probes-build.XXXXXX")
+  local spec name rel_path source status=0
+  for spec in \
+    "guard:tests/architecture/guard.cs" \
+    "driver:tests/native/driver.cs" \
+    "interop:tests/native/interop.cs" \
+    "management:tests/native/management.cs" \
+    "payload:tests/native/payload.cs" \
+    "archive:tests/native/archive.cs"
+  do
+    name=${spec%%:*}
+    rel_path=${spec#*:}
+    source="$repo_root/$rel_path"
+    if [[ ! -f "$source" ]]; then
+      rm -rf "$build_dir"
+      fail "probe source not found: $source"
+    fi
+    dotnet build "$source" \
+      -c Release \
+      -o "$output/$name" \
+      --artifacts-path "$build_dir/$name" \
+      --disable-build-servers \
+      -p:UseAppHost=false \
+      -p:DebugType=None \
+      -p:DebugSymbols=false \
+      -p:TreatWarningsAsErrors=true \
+      --nologo || status=$?
+    if (( status != 0 )); then
+      rm -rf "$build_dir"
+      fail "prebuilding $name ($rel_path) failed with exit status $status"
+    fi
+    if [[ ! -s "$output/$name/$name.dll" ]]; then
+      rm -rf "$build_dir"
+      fail "prebuilt probe assembly missing: $output/$name/$name.dll"
+    fi
+    echo "Native AOT prebuild: $name=$output/$name/$name.dll"
+  done
+  rm -rf "$build_dir"
+  echo "Native AOT prebuild complete: $output"
+}
+
 publish_project() {
   local project=$1 rid=$2 output=$3 executable_name=$4
   local host target_arch
@@ -190,6 +253,7 @@ publish_project() {
     -c Release \
     -r "$rid" \
     --self-contained true \
+    --disable-build-servers \
     --output "$output" \
     --artifacts-path "$build_dir/artifacts" \
     -p:PublishAot=true \
@@ -207,6 +271,13 @@ publish_project() {
   if (( status != 0 )); then
     rm -rf "$build_dir"
     fail "strict Native AOT publish failed with exit status $status"
+  fi
+  if [[ ${SBL_VERIFY_NATIVE_NOTICES:-false} == true ]]; then
+    python3 tools/release/generate_notices.py --check --rid "$rid" \
+      --assets "$build_dir/artifacts/obj/ServiceBusLite.Native/project.assets.json" || {
+      rm -rf "$build_dir"
+      fail "native dependency notice verification failed"
+    }
   fi
   rm -rf "$build_dir"
 
@@ -249,11 +320,30 @@ launch_driver() {
   validate_artifact "$output" "$(basename "$foundation")" "$target_arch"
 
   [[ -f "$driver" ]] || fail "external driver not found: $driver (run launch/gate from the integration tree)"
-  echo "Native AOT launch: dotnet run --file $driver -c Release -- --foundation $foundation"
-  (
-    cd "$repo_root"
-    dotnet run --file "$driver" -c Release -- --foundation "$foundation"
-  )
+  case "$driver" in
+    *.cs)
+      echo "Native AOT launch: dotnet run --file $driver -c Release -- --foundation $foundation"
+      (
+        cd "$repo_root"
+        dotnet run --file "$driver" -c Release -- --foundation "$foundation"
+      )
+      ;;
+    *.dll)
+      echo "Native AOT launch: dotnet $driver --foundation $foundation"
+      (
+        cd "$repo_root"
+        dotnet "$driver" --foundation "$foundation"
+      )
+      ;;
+    *)
+      [[ -x "$driver" ]] || fail "external driver must be a .cs file, .dll assembly, or executable: $driver"
+      echo "Native AOT launch: $driver --foundation $foundation"
+      (
+        cd "$repo_root"
+        "$driver" --foundation "$foundation"
+      )
+      ;;
+  esac
 }
 
 command=${1:-}
@@ -268,10 +358,13 @@ if [[ "$command" == "-h" || "$command" == "--help" || "$command" == "help" ]]; t
 fi
 
 project=$default_project
+project_set=0
 rid=""
 output=""
 executable_name=$default_executable
+executable_set=0
 driver=$default_driver
+driver_set=0
 foundation=""
 mode=$command
 
@@ -280,6 +373,7 @@ while (( $# )); do
     --project)
       (( $# >= 2 )) || fail "--project requires a path"
       project=$(abs_path "$2")
+      project_set=1
       shift 2
       ;;
     --rid)
@@ -295,11 +389,13 @@ while (( $# )); do
     --executable-name)
       (( $# >= 2 )) || fail "--executable-name requires a value"
       executable_name=$2
+      executable_set=1
       shift 2
       ;;
     --driver)
       (( $# >= 2 )) || fail "--driver requires a path"
       driver=$(abs_path "$2")
+      driver_set=1
       shift 2
       ;;
     --foundation)
@@ -318,6 +414,14 @@ while (( $# )); do
 done
 
 case "$mode" in
+  prebuild)
+    (( project_set == 0 )) || fail "--project is not valid with prebuild"
+    [[ -z "$rid" ]] || fail "--rid is not valid with prebuild"
+    (( executable_set == 0 )) || fail "--executable-name is not valid with prebuild"
+    (( driver_set == 0 )) || fail "--driver is not valid with prebuild"
+    [[ -z "$foundation" ]] || fail "--foundation is only valid with launch"
+    prebuild_probes "$output"
+    ;;
   publish)
     [[ -z "$foundation" ]] || fail "--foundation is only valid with launch or gate"
     rid=${rid:-$(host_rid)}

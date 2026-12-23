@@ -4,13 +4,20 @@ Service Bus Lite itself is licensed under the [Apache License, Version 2.0](LICE
 Third-party components retain their original copyright and licence terms.
 
 This file contains the bundled redistribution notices for the Native AOT
-headless broker (`ServiceBusLite.Native`), the same broker implementation
-packaged as the managed `ServiceBusLite` .NET tool, and the self-contained
-native payload (`ServiceBusLite.Native` and `libe_sqlite3.so`) copied into
-`/app` for the OCI image. Explorer is a separate managed application under the
-[native AOT ADR](docs/design/adr-native-aot.md); Razor, Blazor, SignalR and
-Explorer assets are not bundled in the broker, tool package or OCI image. This
-file is generated and checked by
+headless broker (`ServiceBusLite.Native` on Linux and macOS, or
+`ServiceBusLite.Native.exe` on Windows, distributed in
+`servicebus-lite-<version>-<rid>.tar.gz` for `linux-x64`, `linux-arm64` and
+`osx-arm64` and `servicebus-lite-<version>-<rid>.zip` for `win-x64` and
+`win-arm64` alongside `libe_sqlite3.so`, `libe_sqlite3.dylib` or
+`e_sqlite3.dll`), the same broker implementation packaged as the managed
+`ServiceBusLite` .NET tool, and the self-contained Linux native payload
+(`ServiceBusLite.Native` and `libe_sqlite3.so`) copied into `/app` for the OCI
+image. Explorer (`ServiceBusLite.Explorer.Host`) is a separate portable managed
+application under the [native AOT ADR](docs/design/adr-native-aot.md); Razor,
+Blazor, SignalR and Explorer assets are never bundled in the native broker
+archives, tool package or OCI image, and the separate portable Explorer archive
+(`servicebus-lite-<version>-explorer.zip`) is inventoried in the dedicated
+section below. This file is generated and checked by
 [`tools/release/generate_notices.py`](tools/release/generate_notices.py) from the
 local NuGet package cache and verified upstream licence files. It does not replace
 the release-owner review or the [distribution review](docs/maintainers/release-runbook.md).
@@ -19,34 +26,40 @@ the release-owner review or the [distribution review](docs/maintainers/release-r
 
 The `ServiceBusLite.Native` project restores exactly these packages for
 `net11.0`: 14 version-independent packages plus four target-RID packages for
-the restored `linux-x64` or `linux-arm64` Native AOT publish (18 packages in
-total). The AOT publish compiles the broker, `Microsoft.Azure.Amqp`, SQLitePCLRaw,
-OpenTelemetry and project code into the self-contained native executable and
-copies only `ServiceBusLite.Native` and `libe_sqlite3.so` into `/app`; it does not
-ship managed `.dll`, `.deps.json` or `.runtimeconfig.json` files or web assets.
-The `ServiceBusLite` tool package wraps the same broker implementation as
-framework-dependent managed assemblies and carries the runtime package set; the
-Native AOT compiler, linker and target-RID runtime packs are publish inputs and
-are not copied as packages into the tool nupkg or `/app`. `<rid>` below means
-the selected `linux-x64` or `linux-arm64` target. Direct project assemblies
-(`ServiceBusLite*`) are project code under the repository's Apache-2.0 licence.
+the restored `linux-x64`, `linux-arm64`, `osx-arm64`, `win-x64` or `win-arm64`
+Native AOT publish (18 packages in total). The AOT publish compiles the broker,
+`Microsoft.Azure.Amqp`, SQLitePCLRaw, OpenTelemetry and project code into the
+self-contained native executable (`ServiceBusLite.Native` or
+`ServiceBusLite.Native.exe`), pairs it with the target RID's native SQLite
+library (`libe_sqlite3.so`, `libe_sqlite3.dylib` or `e_sqlite3.dll`) in each
+standalone platform archive, and copies only `ServiceBusLite.Native` and
+`libe_sqlite3.so` (with `LICENSE` and `THIRD-PARTY-NOTICES.md`) into `/app` for
+the Linux OCI image; it does not ship managed `.dll`, `.deps.json` or
+`.runtimeconfig.json` files or web assets. The `ServiceBusLite` tool package
+wraps the same broker implementation as framework-dependent managed assemblies
+and carries the runtime package set; the Native AOT compiler, linker and
+target-RID runtime packs are publish inputs and are not copied as packages into
+the native archives, tool nupkg or `/app`. `<rid>` below means the selected
+`linux-x64`, `linux-arm64`, `osx-arm64`, `win-x64` or `win-arm64` target. Direct
+project assemblies (`ServiceBusLite*`) are project code under the repository's
+Apache-2.0 licence.
 
 | Package | Version | Declared licence | Role in the native broker, tool or OCI application layer |
 | --- | --- | --- | --- |
-| `Microsoft.AspNetCore.App.Runtime.<rid>` | 11.0.1 | MIT | Target-RID ASP.NET Core runtime pack restored for the framework reference (`<rid>` is `linux-x64` or `linux-arm64`); a runtime/build input, not copied into the native `/app` layer or tool package. |
+| `Microsoft.AspNetCore.App.Runtime.<rid>` | 11.0.1 | MIT | Target-RID ASP.NET Core runtime pack restored for the framework reference (`<rid>` is `linux-x64`, `linux-arm64`, `osx-arm64`, `win-x64` or `win-arm64`); a runtime/build input, not copied into the native archive, `/app` layer or tool package. |
 | `Microsoft.Azure.Amqp` | 2.7.5 | MIT | Runtime AMQP 1.0 protocol implementation (`Microsoft.Azure.Amqp.dll`); AOT-compiled into the native broker and managed in the tool package. |
 | `Microsoft.Data.Sqlite` | 11.0.1 | MIT | Runtime meta-package (`lib/net10.0/_._`); brings `Microsoft.Data.Sqlite.Core` and the SQLitePCLRaw bundle. |
 | `Microsoft.Data.Sqlite.Core` | 11.0.1 | MIT | Runtime SQLite ADO.NET provider (`Microsoft.Data.Sqlite.dll`); AOT-compiled into the native broker and managed in the tool package. |
-| `Microsoft.DotNet.ILCompiler` | 11.0.1 | MIT | Build-time Native AOT compiler/ILC package; generates the self-contained native executable and is not copied into the tool package or `/app`. |
-| `Microsoft.NET.ILLink.Tasks` | 11.0.1 | MIT | Build-time trimming/ILLink task package; not copied into the tool package or `/app`. |
-| `Microsoft.NETCore.App.Runtime.<rid>` | 11.0.1 | MIT | Target-RID .NET runtime pack restored for the framework reference; a runtime/build input, not copied into the native `/app` layer or tool package. |
-| `Microsoft.NETCore.App.Runtime.NativeAOT.<rid>` | 11.0.1 | MIT | Target-RID Native AOT runtime pack (`libRuntime.WorkstationGC`, bootstrapper and native runtime objects); linked into the self-contained native executable and not copied as a package into `/app` or the tool package. |
+| `Microsoft.DotNet.ILCompiler` | 11.0.1 | MIT | Build-time Native AOT compiler/ILC package; generates the self-contained native executable and is not copied into the native archive, tool package or `/app`. |
+| `Microsoft.NET.ILLink.Tasks` | 11.0.1 | MIT | Build-time trimming/ILLink task package; not copied into the native archive, tool package or `/app`. |
+| `Microsoft.NETCore.App.Runtime.<rid>` | 11.0.1 | MIT | Target-RID .NET runtime pack restored for the framework reference; a runtime/build input, not copied into the native archive, `/app` layer or tool package. |
+| `Microsoft.NETCore.App.Runtime.NativeAOT.<rid>` | 11.0.1 | MIT | Target-RID Native AOT runtime pack (bootstrapper, GC and native runtime objects); linked into the self-contained native executable and not copied as a package into the native archive, `/app` or the tool package. |
 | `OpenTelemetry` | 1.22.0 | Apache-2.0 | Runtime `OpenTelemetry.dll`; AOT-compiled into the native broker and managed in the tool package. |
 | `OpenTelemetry.Api` | 1.22.0 | Apache-2.0 | Runtime `OpenTelemetry.Api.dll`; AOT-compiled into the native broker and managed in the tool package. |
 | `OpenTelemetry.Api.ProviderBuilderExtensions` | 1.22.0 | Apache-2.0 | Runtime `OpenTelemetry.Api.ProviderBuilderExtensions.dll`; AOT-compiled into the native broker and managed in the tool package. |
 | `OpenTelemetry.Exporter.OpenTelemetryProtocol` | 1.22.0 | Apache-2.0 | Runtime `OpenTelemetry.Exporter.OpenTelemetryProtocol.dll`; AOT-compiled into the native broker and managed in the tool package. |
-| `runtime.<rid>.Microsoft.DotNet.ILCompiler` | 11.0.1 | MIT | Target-RID Native AOT compiler pack (`tools/ilc` and runtime libraries); used only to publish the self-contained native executable and not copied into `/app` or the tool package. |
-| `SQLite` | 3.53.4 | Public Domain (`LICENSE.txt` file) | Native SQLite (`e_sqlite3`) runtime assets; the target RID's `libe_sqlite3.so` is copied to the native publish and `/app`, and `runtimes/` assets ship in the managed tool package. |
+| `runtime.<rid>.Microsoft.DotNet.ILCompiler` | 11.0.1 | MIT | Target-RID Native AOT compiler pack (`tools/ilc` and runtime libraries); used only to publish the self-contained native executable and not copied into the native archive, `/app` or the tool package. |
+| `SQLite` | 3.53.4 | Public Domain (`LICENSE.txt` file) | Native SQLite (`e_sqlite3`) runtime assets; the target RID's `libe_sqlite3.so`, `libe_sqlite3.dylib` or `e_sqlite3.dll` is copied to the native publish and archive (`libe_sqlite3.so` in `/app`), and `runtimes/` assets ship in the managed tool package. |
 | `SQLitePCLRaw.bundle_e_sqlite3` | 3.0.5 | Apache-2.0 | Runtime meta-package (no runtime assets in this target); brings `SQLite` and `SQLitePCLRaw.config.e_sqlite3`. |
 | `SQLitePCLRaw.config.e_sqlite3` | 3.0.5 | Apache-2.0 | Runtime `SQLitePCLRaw.batteries_v2.dll`; brings `SQLitePCLRaw.provider.e_sqlite3`. |
 | `SQLitePCLRaw.core` | 3.0.5 | Apache-2.0 | Runtime `SQLitePCLRaw.core.dll`; AOT-compiled into the native broker and managed in the tool package. |
@@ -68,9 +81,9 @@ used; no copyright or licence text was inferred from package names alone.
 | `Microsoft.Azure.Amqp` 2.7.5 | `MIT`; `© Microsoft Corporation. All rights reserved.` | Upstream tag `v2.7.5` [`LICENSE.txt`](https://raw.githubusercontent.com/Azure/azure-amqp/v2.7.5/LICENSE.txt) (no package licence file) | `ab8d9fbca9b97a384ac0bac918d5f33aa1b4c439f80745f723c072730b2b23e5` |
 | `Microsoft.Data.Sqlite` / `Microsoft.Data.Sqlite.Core` 11.0.1 | `MIT`; `© Microsoft Corporation. All rights reserved.` | Upstream `dotnet/dotnet` [`LICENSE.TXT`](https://raw.githubusercontent.com/dotnet/dotnet/d203efbcc95e6e682202de9bfe890a1bfd20a3f9/LICENSE.TXT) at `d203efbcc95e6e682202de9bfe890a1bfd20a3f9` (no package licence file) | `ae48df11a335dc1a615f4f938b69cba73bcf4485c4f97af49b38efb0f216353b` |
 | `Microsoft.DotNet.ILCompiler` / `Microsoft.NET.ILLink.Tasks` 11.0.1 | `MIT`; `© Microsoft Corporation. All rights reserved.` | Package `THIRD-PARTY-NOTICES.TXT` (identical CRLF source; same normalized text as the runtime packs) at repository commit `d203efbcc95e6e682202de9bfe890a1bfd20a3f9` | `51fe2cc0347f36b3a22952fc7490e7ced90a557d5ce71344c1692f027285e66d` |
-| `Microsoft.AspNetCore.App.Runtime.<rid>` 11.0.1 | `MIT`; `© Microsoft Corporation. All rights reserved.` | Package `LICENSE.txt` and `THIRD-PARTY-NOTICES.TXT` | License `cfc21f5e8bd655ae997eec916138b707b1d290b83272c02a95c9f821b8c87310`; notices `fe970484b338399def0b81b24d8a6005122d5c9f559a257c2ad22cbb83644cab` |
-| `Microsoft.NETCore.App.Runtime.<rid>` / `Microsoft.NETCore.App.Runtime.NativeAOT.<rid>` 11.0.1 | `MIT`; `© Microsoft Corporation. All rights reserved.` | Package `LICENSE.TXT` and `THIRD-PARTY-NOTICES.TXT` | License `cfc21f5e8bd655ae997eec916138b707b1d290b83272c02a95c9f821b8c87310`; notices `63602f4e12a4521c80c921faf58bd2abaabb376a5895dfe87857d4547c1c1179` |
-| `runtime.<rid>.Microsoft.DotNet.ILCompiler` 11.0.1 | `MIT`; `© Microsoft Corporation. All rights reserved.` | Package `THIRD-PARTY-NOTICES.TXT` (no package licence file) | `63602f4e12a4521c80c921faf58bd2abaabb376a5895dfe87857d4547c1c1179` |
+| `Microsoft.AspNetCore.App.Runtime.<rid>` 11.0.1 | `MIT`; `© Microsoft Corporation. All rights reserved.` | Package `LICENSE.txt` and `THIRD-PARTY-NOTICES.TXT` (LF on `linux-x64`, `linux-arm64`, `osx-arm64`; CRLF on `win-x64`, `win-arm64`; identical normalized text) | Unix license `cfc21f5e8bd655ae997eec916138b707b1d290b83272c02a95c9f821b8c87310`, notices `fe970484b338399def0b81b24d8a6005122d5c9f559a257c2ad22cbb83644cab`; Windows license `d7a68596ab69b06f51ca278a6545148e4269a9381c26d597c13df5d88e08cf5b`, notices `c7448ed684305802981ef06c3eb142eeac58a48ffc98e8789a010b75fa07f123` |
+| `Microsoft.NETCore.App.Runtime.<rid>` / `Microsoft.NETCore.App.Runtime.NativeAOT.<rid>` 11.0.1 | `MIT`; `© Microsoft Corporation. All rights reserved.` | Package `LICENSE.TXT` and `THIRD-PARTY-NOTICES.TXT` (LF on `linux-x64`, `linux-arm64`, `osx-arm64`; CRLF on `win-x64`, `win-arm64`; identical normalized text) | Unix license `cfc21f5e8bd655ae997eec916138b707b1d290b83272c02a95c9f821b8c87310`, notices `63602f4e12a4521c80c921faf58bd2abaabb376a5895dfe87857d4547c1c1179`; Windows license `d7a68596ab69b06f51ca278a6545148e4269a9381c26d597c13df5d88e08cf5b`, notices `51fe2cc0347f36b3a22952fc7490e7ced90a557d5ce71344c1692f027285e66d` |
+| `runtime.<rid>.Microsoft.DotNet.ILCompiler` 11.0.1 | `MIT`; `© Microsoft Corporation. All rights reserved.` | Package `THIRD-PARTY-NOTICES.TXT` (no package licence file; LF on `linux-x64`, `linux-arm64`, `osx-arm64`; CRLF on `win-x64`, `win-arm64`; identical normalized text) | Unix `63602f4e12a4521c80c921faf58bd2abaabb376a5895dfe87857d4547c1c1179`; Windows `51fe2cc0347f36b3a22952fc7490e7ced90a557d5ce71344c1692f027285e66d` |
 | `OpenTelemetry` / `OpenTelemetry.Api` / `OpenTelemetry.Api.ProviderBuilderExtensions` / `OpenTelemetry.Exporter.OpenTelemetryProtocol` 1.22.0 | `Apache-2.0`; `Copyright The OpenTelemetry Authors` | Package `LICENSE.TXT` and `THIRD-PARTY-NOTICES.TXT` (identical in all four packages) | License `1eb85fc97224598dad1852b5d6483bbcf0aa8608790dcc657a5a2a761ae9c8c6`; notices `3e8336cb4ab3ad8ecd2433c871648df7da03a2a7d62311896b25a0226a309fd3` |
 | `SQLite` 3.53.4 | File licence `LICENSE.txt` (`SQLite is Public Domain`); `Copyright 2014-2026 SourceGear, LLC` | Package `LICENSE.txt` | `99464c3a88df7b708ce59e462cdcb85f72dfc9b1335b4fcc68be56131b634b95` |
 | `SQLitePCLRaw.bundle_e_sqlite3` / `SQLitePCLRaw.config.e_sqlite3` / `SQLitePCLRaw.core` / `SQLitePCLRaw.provider.e_sqlite3` 3.0.5 | `Apache-2.0`; `Copyright 2014-2026 SourceGear, LLC` (bundle/config) or `Copyright 2014-2025 SourceGear, LLC` (core/provider) | Upstream `SQLitePCL.raw` [`LICENSE.TXT`](https://raw.githubusercontent.com/ericsink/SQLitePCL.raw/ed046114d5a30534e13294d94d78eb73de896ad4/LICENSE.TXT) and [`NOTICE.TXT`](https://raw.githubusercontent.com/ericsink/SQLitePCL.raw/ed046114d5a30534e13294d94d78eb73de896ad4/NOTICE.TXT); commit `ed046114d5a30534e13294d94d78eb73de896ad4` (`v3.0.5`) and commit `96043b8cff323f21919df86a431c136655d81b4a` (config) | License `cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30`; notice `5a1ab2f670f86dd2f8d42e40a8459cc278ca6d5225a7e2a5fa3ea0184396a6d9` |
@@ -441,10 +454,10 @@ Applies to `Microsoft.Data.Sqlite`, `Microsoft.Data.Sqlite.Core`,
 declares `MIT` and prints `© Microsoft Corporation. All rights reserved.`. The
 full MIT permission text below is from the verified `dotnet/dotnet` repository
 `LICENSE.TXT` at commit `d203efbcc95e6e682202de9bfe890a1bfd20a3f9`
-(`ae48df11a335dc1a615f4f938b69cba73bcf4485c4f97af49b38efb0f216353b`). The runtime
-packs ship the same MIT text with a trailing newline
-(`cfc21f5e8bd655ae997eec916138b707b1d290b83272c02a95c9f821b8c87310`); the
-ILCompiler, ILLink and `Microsoft.Azure.Amqp` packages ship no licence file.
+(`ae48df11a335dc1a615f4f938b69cba73bcf4485c4f97af49b38efb0f216353b`). The Unix runtime packs ship the same MIT
+text with LF line endings (`cfc21f5e8bd655ae997eec916138b707b1d290b83272c02a95c9f821b8c87310`) and the Windows runtime
+packs ship the same MIT text with CRLF line endings (`d7a68596ab69b06f51ca278a6545148e4269a9381c26d597c13df5d88e08cf5b`);
+the ILCompiler, ILLink and `Microsoft.Azure.Amqp` packages ship no licence file.
 
 ```text
 The MIT License (MIT)
@@ -478,11 +491,12 @@ SOFTWARE.
 `runtime.<rid>.Microsoft.DotNet.ILCompiler`, `Microsoft.NETCore.App.Runtime.<rid>`
 and `Microsoft.NETCore.App.Runtime.NativeAOT.<rid>` ship the same
 `THIRD-PARTY-NOTICES.TXT` after CRLF/LF normalisation. The raw source hashes are
-`51fe2cc0347f36b3a22952fc7490e7ced90a557d5ce71344c1692f027285e66d` for the two
-version-independent packages and
-`63602f4e12a4521c80c921faf58bd2abaabb376a5895dfe87857d4547c1c1179` for the
-runtime packages. The notices cover the .NET runtime and Native AOT components
-linked into the native executable and are reproduced in full.
+`51fe2cc0347f36b3a22952fc7490e7ced90a557d5ce71344c1692f027285e66d` for the two version-independent packages and
+the `win-x64` / `win-arm64` runtime and compiler packs (CRLF), and
+`63602f4e12a4521c80c921faf58bd2abaabb376a5895dfe87857d4547c1c1179` for the `linux-x64`, `linux-arm64` and
+`osx-arm64` runtime and compiler packs (LF). The notices cover the .NET runtime
+and Native AOT components linked into the native executable and are reproduced in
+full.
 
 ```text
 .NET Runtime uses third-party libraries or other resources that may be
@@ -2296,8 +2310,9 @@ ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 `Microsoft.AspNetCore.App.Runtime.<rid>` 11.0.1 ships this separate
 `THIRD-PARTY-NOTICES.TXT` (verified SHA-256
-`fe970484b338399def0b81b24d8a6005122d5c9f559a257c2ad22cbb83644cab`). It is
-reproduced in full.
+`fe970484b338399def0b81b24d8a6005122d5c9f559a257c2ad22cbb83644cab` with LF on `linux-x64`, `linux-arm64` and
+`osx-arm64`, and `c7448ed684305802981ef06c3eb142eeac58a48ffc98e8789a010b75fa07f123` with CRLF on `win-x64` and
+`win-arm64`; identical normalized text). It is reproduced in full.
 
 ```text
 .NET Core uses third-party libraries or other resources that may be
@@ -3458,40 +3473,63 @@ https://sqlite.org/copyright.html
 
 ## Not bundled in the broker, tool or OCI application layer
 
-- **Explorer host and offline JavaScript editor bundle:** Per the
-  [native AOT ADR](docs/design/adr-native-aot.md), `ServiceBusLite.Explorer.Host`
-  is a separate managed Blazor application that talks to the headless broker
-  over the private local management channel. It restores
-  `Microsoft.AspNetCore.App.Internal.Assets` 11.0.1 and serves
-  `src/ServiceBusLite.Explorer/wwwroot/json-editor.js` separately; neither is in
-  the native broker executable, the `ServiceBusLite` tool package or `/app`.
-  The checked-in editor bundle embeds the package name, version, copyright line
-  and full MIT licence text for each of these 16 modules:
+- **Separate portable Explorer distribution (`servicebus-lite-<version>-explorer.zip`):**
+  Per the [native AOT ADR](docs/design/adr-native-aot.md),
+  `ServiceBusLite.Explorer.Host` is a separate portable framework-dependent
+  Blazor application that talks to the headless broker over the private local
+  management channel. None of its packages or web assets are bundled in the five
+  Native AOT broker archives, the `ServiceBusLite` .NET tool package,
+  `ServiceBusLite.Testing`, `ServiceBusLite.Aspire.Hosting` or `/app` in the OCI
+  image, and `servicebus-lite-<version>-explorer.zip` contains no broker, AMQP,
+  SQLite or OpenTelemetry assemblies. When distributed as
+  `servicebus-lite-<version>-explorer.zip`, the archive ships `LICENSE`,
+  `THIRD-PARTY-NOTICES.md`, `README.txt`, the first-party managed assemblies
+  (`ServiceBusLite.Explorer.Host.dll`, `ServiceBusLite.Explorer.dll` and
+  `ServiceBusLite.Management.dll` under Apache-2.0; zero third-party packages in
+  `ServiceBusLite.Explorer.Host.deps.json`), first-party Explorer static assets
+  under `wwwroot/_content/ServiceBusLite.Explorer/`, and exactly these verified
+  third-party static web inputs:
+  - **Restored NuGet dependency (`src/ServiceBusLite.Explorer.Host/ServiceBusLite.Explorer.Host.csproj`):**
+    restores exactly one NuGet package for `net11.0` —
+    `Microsoft.AspNetCore.App.Internal.Assets` 11.0.1 (`MIT`;
+    `© Microsoft Corporation. All rights reserved.`; repository `https://github.com/dotnet/dotnet`
+    at `d203efbcc95e6e682202de9bfe890a1bfd20a3f9`). Blazor static web assets (`wwwroot/_framework/blazor.web.js`, `blazor.server.js`, source maps and precompressed `.br`/`.gz` companions) packaged into `servicebus-lite-<version>-explorer.zip`. The package ships
+    `THIRD-PARTY-NOTICES.TXT` (CRLF SHA-256 `c7448ed684305802981ef06c3eb142eeac58a48ffc98e8789a010b75fa07f123`,
+    identical after CRLF/LF normalisation to the
+    [ASP.NET Core runtime pack third-party notices](#aspnet-core-runtime-pack-third-party-notices)
+    reproduced in full above) and is covered by the verified `dotnet/dotnet`
+    [MIT License](#mit-license) text (`ae48df11a335dc1a615f4f938b69cba73bcf4485c4f97af49b38efb0f216353b`)
+    reproduced above.
+  - **Offline JavaScript editor bundle (`src/ServiceBusLite.Explorer/wwwroot/json-editor.js`):**
+    copied to `wwwroot/_content/ServiceBusLite.Explorer/json-editor.js` (with
+    `.br` and `.gz` precompressed companions; verified bundle SHA-256
+    `142699d2c5f6243060c91a03edb2c0ffbcc8d1678d21bd71c9302ac51b375adc`). The checked-in bundle embeds the package name,
+    version, copyright line and full MIT licence text for each of these
+    16 modules locked in
+    [tools/json-editor/package-lock.json](tools/json-editor/package-lock.json):
 
-  - `@codemirror/commands 6.11.2`
-  - `@codemirror/lang-json 6.0.2`
-  - `@codemirror/language 6.13.1`
-  - `@codemirror/lint 6.9.8`
-  - `@codemirror/search 6.7.3`
-  - `@codemirror/state 6.7.6`
-  - `@codemirror/streamparser 6.0.0`
-  - `@codemirror/view 6.44.3`
-  - `@lezer/common 1.5.7`
-  - `@lezer/highlight 1.2.5`
-  - `@lezer/json 1.0.3`
-  - `@lezer/lr 1.4.14`
-  - `@marijn/find-cluster-break 1.0.4`
-  - `crelt 1.0.7`
-  - `style-mod 4.1.5`
-  - `w3c-keyname 2.2.8`
+    - `@codemirror/commands 6.11.2` (`MIT`; `Copyright (C) 2018-2021 by Marijn Haverbeke <marijn@haverbeke.berlin> and others`)
+    - `@codemirror/lang-json 6.0.2` (`MIT`; `Copyright (C) 2018-2021 by Marijn Haverbeke <marijn@haverbeke.berlin> and others`)
+    - `@codemirror/language 6.13.1` (`MIT`; `Copyright (C) 2018-2021 by Marijn Haverbeke <marijn@haverbeke.berlin> and others`)
+    - `@codemirror/lint 6.9.8` (`MIT`; `Copyright (C) 2018-2021 by Marijn Haverbeke <marijn@haverbeke.berlin> and others`)
+    - `@codemirror/search 6.7.3` (`MIT`; `Copyright (C) 2018-2021 by Marijn Haverbeke <marijn@haverbeke.berlin> and others`)
+    - `@codemirror/state 6.7.6` (`MIT`; `Copyright (C) 2018-2021 by Marijn Haverbeke <marijn@haverbeke.berlin> and others`)
+    - `@codemirror/streamparser 6.0.0` (`MIT`; `Copyright (C) 2018-2021 by Marijn Haverbeke <marijn@haverbeke.berlin> and others`)
+    - `@codemirror/view 6.44.3` (`MIT`; `Copyright (C) 2018-2021 by Marijn Haverbeke <marijn@haverbeke.berlin> and others`)
+    - `@lezer/common 1.5.7` (`MIT`; `Copyright (C) 2018 by Marijn Haverbeke <marijn@haverbeke.berlin> and others`)
+    - `@lezer/highlight 1.2.5` (`MIT`; `Copyright (C) 2018 by Marijn Haverbeke <marijn@haverbeke.berlin> and others`)
+    - `@lezer/json 1.0.3` (`MIT`; `Copyright (C) 2020 by Marijn Haverbeke <marijn@haverbeke.berlin>, Arun Srinivasan <rulfzid@gmail.com>, and others`)
+    - `@lezer/lr 1.4.14` (`MIT`; `Copyright (C) 2018 by Marijn Haverbeke <marijn@haverbeke.berlin> and others`)
+    - `@marijn/find-cluster-break 1.0.4` (`MIT`; `Copyright (C) 2024 by Marijn Haverbeke <marijn@haverbeke.berlin>`)
+    - `crelt 1.0.7` (`MIT`; `Copyright (C) 2020 by Marijn Haverbeke <marijn@haverbeke.berlin>`)
+    - `style-mod 4.1.5` (`MIT`; `Copyright (C) 2018 by Marijn Haverbeke <marijn@haverbeke.berlin> and others`)
+    - `w3c-keyname 2.2.8` (`MIT`; `Copyright (C) 2016 by Marijn Haverbeke <marijn@haverbeke.berlin> and others`)
 
-  Preserve that opening comment in source copies and in any separate Explorer
-  distribution. The bundle is produced by
-  [tools/json-editor/build.mjs](tools/json-editor/build.mjs), which fails the
-  build if a contributing package is not MIT; the locked build inputs and
-  rebuild steps are in [tools/json-editor/README.md](tools/json-editor/README.md).
-  The MIT texts are kept inside the bundle itself and are not repeated here;
-  include the Explorer dependency review when Explorer is distributed.
+    Preserve that opening comment in source copies and in
+    `servicebus-lite-<version>-explorer.zip`. The bundle is produced by
+    [tools/json-editor/build.mjs](tools/json-editor/build.mjs), which fails the
+    build if a contributing package is not MIT; the locked build inputs and
+    rebuild steps are in [tools/json-editor/README.md](tools/json-editor/README.md).
 - **Embedded testing library:** `ServiceBusLite.Testing` contains the test host
   and the project's native broker, broker and management host assemblies; it
   does not bundle Explorer. The consuming project restores
@@ -3506,9 +3544,11 @@ https://sqlite.org/copyright.html
   consumer application. The private rehearsal inventories the Aspire dependency
   graph separately.
 - **.NET shared frameworks and OCI base image:** the managed `ServiceBusLite`
-  tool relies on the .NET 11 and ASP.NET Core 11 shared frameworks supplied by
-  the host/SDK. The Native AOT broker is self-contained and does not require a
-  shared .NET runtime, but the OCI runtime stage starts from the pinned
+  tool and the portable `ServiceBusLite.Explorer.Host` archive rely on the .NET
+  11 and ASP.NET Core 11 shared frameworks supplied by the host/SDK. The five
+  Native AOT broker archives are self-contained and do not require a shared .NET
+  runtime (relying only on host OS system libraries), while the Linux OCI runtime
+  stage starts from the pinned
   `mcr.microsoft.com/dotnet/runtime-deps:11.0.1-resolute-chiseled@sha256:35afbb04b2c3bef1648e794eec329de7124c1bc492fcfd3e600dbd704e5e8f90`
   image. That base layer contains OS libraries (glibc, OpenSSL, zlib,
   CA certificates), Microsoft notices and OS packages that are
@@ -3516,13 +3556,13 @@ https://sqlite.org/copyright.html
   include the base image's notices and package licences for each architecture
   before publishing the OCI artifact.
 - **Test, sample, tooling and CI dependencies:** these are not part of the
-  published tool, Aspire package or OCI image, but are resolved by tests, samples
-  or CI. Record them separately when reviewing a test image, test tool or source
-  distribution:
+  published tool, Aspire package, Testing package, native archives, portable
+  Explorer archive or OCI image, but are resolved by tests, samples or CI. Record
+  them separately when reviewing a test image, test tool or source distribution:
   - Additional .NET projects and single-file `#:package` probes under `tests/`,
     `samples/` and [tools/TraceReference.cs](tools/TraceReference.cs) restore
-    NuGet packages beyond the broker, tool and Aspire graphs; projects pin direct
-    references only, so record the restored transitive graph.
+    NuGet packages beyond the broker, tool, Explorer and Aspire graphs; projects
+    pin direct references only, so record the restored transitive graph.
   - JavaScript smoke tests use the locked
     [tests/javascript/package-lock.json](tests/javascript/package-lock.json)
     (`@azure/service-bus` and transitive packages: mostly MIT, with
@@ -3552,18 +3592,25 @@ https://sqlite.org/copyright.html
 ## Gaps and review notes
 
 - **OCI base image and host runtimes are not covered by the NuGet inventory.**
-  This file records the 18 NuGet package dependencies restored for the Native
-  AOT broker and the managed tool runtime, plus the Explorer/tool separation.
-  Base image OS packages, .NET runtime shared frameworks for the managed tool
-  and architecture-specific notices must be reviewed from the pinned image
-  digests before release; no complete base-image notice set is stored in this
-  repository.
+  This file records the 18 NuGet package dependencies restored for each of the
+  five Native AOT broker RIDs (`linux-x64`, `linux-arm64`, `osx-arm64`,
+  `win-x64`, `win-arm64`) and the managed tool runtime, plus the verified
+  `Microsoft.AspNetCore.App.Internal.Assets` 11.0.1 and 16-module offline
+  `json-editor.js` inventory for the separate portable Explorer archive
+  (`servicebus-lite-<version>-explorer.zip`). Base image OS packages, host OS
+  libraries for the desktop/Linux native binaries, .NET and ASP.NET Core 11
+  shared frameworks for the managed tool and portable Explorer host, and
+  architecture-specific image notices must be reviewed before release; no
+  complete base-image notice set is stored in this repository.
 - **Packages without a shipped licence file:** `Microsoft.Azure.Amqp`,
-  `Microsoft.Data.Sqlite(.Core)`, `Microsoft.DotNet.ILCompiler` and
-  `Microsoft.NET.ILLink.Tasks` rely on verified upstream repository licence
-  files. `runtime.<rid>.Microsoft.DotNet.ILCompiler` has package third-party
-  notices but no licence file. The runtime packs ship `LICENSE.TXT`/`LICENSE.txt`
-  and `THIRD-PARTY-NOTICES.TXT`. `dotnet/dotnet` has a repository-wide
+  `Microsoft.Data.Sqlite(.Core)`, `Microsoft.DotNet.ILCompiler`,
+  `Microsoft.NET.ILLink.Tasks` and `Microsoft.AspNetCore.App.Internal.Assets`
+  rely on verified upstream repository licence files.
+  `runtime.<rid>.Microsoft.DotNet.ILCompiler` and
+  `Microsoft.AspNetCore.App.Internal.Assets` ship package third-party notices
+  but no licence file. The runtime packs ship `LICENSE.TXT`/`LICENSE.txt` and
+  `THIRD-PARTY-NOTICES.TXT` (LF on `linux-x64`, `linux-arm64` and `osx-arm64`;
+  CRLF on `win-x64` and `win-arm64`). `dotnet/dotnet` has a repository-wide
   `THIRD-PARTY-NOTICES.txt` for the whole VMR, including build and test
   components; it is not shipped by these NuGet packages and is not reproduced
   here. The package-specific notices that are shipped are reproduced above.
@@ -3573,11 +3620,11 @@ https://sqlite.org/copyright.html
   also present in the `SQLitePCLRaw` `NOTICE.TXT` above. No additional copyright
   ownership beyond the recorded package metadata and verified upstream files is
   asserted here.
-- **Separate Explorer distribution:** Explorer assets, Blazor static web assets
-  (`Microsoft.AspNetCore.App.Internal.Assets`) and the offline JSON editor
-  bundle are excluded from the native broker/tool/OCI inventory above. If
-  Explorer is published independently, create and record a separate dependency
-  and notice review for that managed host and its assets.
+- **Broker and Explorer distribution boundary:** Explorer assets, Blazor static
+  web assets (`Microsoft.AspNetCore.App.Internal.Assets`) and the offline JSON
+  editor bundle (`json-editor.js`) are excluded from every native broker archive,
+  NuGet package and OCI image, and are verified separately when packaging
+  `servicebus-lite-<version>-explorer.zip`.
 - **Release gate:** this file documents sources and required texts but does not
   itself grant rights or constitute release-owner approval. Complete the
   [distribution review](docs/maintainers/release-runbook.md), including the base image/runtime terms,
@@ -3587,21 +3634,28 @@ https://sqlite.org/copyright.html
 ## Verification and regeneration
 
 The generator is local/offline and fails closed if the restore graph, package
-metadata or source-file hashes differ from the pinned manifest in the script.
-First restore the native project to obtain the Native AOT `project.assets.json`,
-then check or rewrite this file:
+metadata, embedded JS bundle notices or source-file hashes differ from the
+pinned manifest in the script. Restore the native project (for any of
+`linux-x64`, `linux-arm64`, `osx-arm64`, `win-x64` or `win-arm64`) and/or the
+portable Explorer host, then check or rewrite this file:
 
 ```sh
-dotnet restore src/ServiceBusLite.Native/ServiceBusLite.Native.csproj
+dotnet restore src/ServiceBusLite.Native/ServiceBusLite.Native.csproj -r linux-x64
+dotnet restore src/ServiceBusLite.Explorer.Host/ServiceBusLite.Explorer.Host.csproj
 python3 tools/release/generate_notices.py \
   --assets src/ServiceBusLite.Native/obj/project.assets.json \
+  --explorer-assets src/ServiceBusLite.Explorer.Host/obj/project.assets.json \
   --packages "${NUGET_PACKAGES:-$HOME/.nuget/packages}" --check
 # Add --write instead of --check to regenerate THIRD-PARTY-NOTICES.md.
 ```
 
-On `linux-arm64`, pass the same project path; the generator accepts the
-`linux-arm64` RID runtime packs and verifies the same checked-in notice file.
-For each new dependency version or bundle rebuild, update the pinned package
+On `linux-arm64`, `osx-arm64`, `win-x64` or `win-arm64`, pass `--rid <rid>` and
+the target RID's `project.assets.json`; the generator verifies that platform's
+exact RID runtime/compiler packs and native SQLite asset against the same
+checked-in notice file. Pass `--explorer-assets` (and optionally
+`--explorer-publish <dir>`) to verify the portable Explorer dependency graph,
+`deps.json` and static web assets independently or alongside `--assets`. For
+each new dependency version or bundle rebuild, update the pinned package
 manifest, verify the license/notice source files and hashes, update the embedded
 upstream text only when its verified source changes, then run the generator and
 review the diff. Dependency advisory status and resolved versions can change

@@ -16,6 +16,41 @@ PUBLISH = dict(mode="publish", confirmed="true", version=VERSION)
 
 
 class PromotionTests(unittest.TestCase):
+    def test_recovery_requires_explicit_approved_inputs_and_never_rebuilds(self):
+        inputs = dict(PUBLISH, mode="recover", original_run="123", checksum="b"*64)
+        for op in ("preflight", "verify"):
+            p.check_dispatch(ENV, inputs, VERSION, COMMIT, op)
+        for change in ({"original_run": ""}, {"original_run": "../1"}, {"checksum": "b"*63},
+                       {"mode": "publish"}, {"confirmed": "false"}, {"version": "0.1.1"}):
+            with self.subTest(change=change), self.assertRaises(p.release.CheckError):
+                p.check_dispatch(ENV, {**inputs, **change}, VERSION, COMMIT, "verify")
+        with self.assertRaises(p.release.CheckError):
+            p.check_dispatch(ENV, inputs, VERSION, COMMIT, "bundle")
+        with self.assertRaises(p.release.CheckError):
+            p.check_dispatch({**ENV, "GITHUB_RUN_ATTEMPT": "2"}, inputs, VERSION, COMMIT, "verify")
+
+    def test_recovery_only_accepts_unique_live_artifact_of_failed_same_sha_publish(self):
+        run = dict(head_sha=COMMIT, head_branch="main", run_attempt=1, actor={"id": 16706554},
+                   head_repository={"id": 1507281708}, event="workflow_dispatch",
+                   path=".github/workflows/nuget.yml", display_title=f"publish / {VERSION}",
+                   status="completed", conclusion="failure")
+        jobs = [dict(name=n, conclusion="success") for n in
+                ("preflight", "Approve public candidate and registry pipeline", "build")]
+        artifact = dict(name=f"release-{COMMIT}", id=42, expired=False)
+        def check(source=run, approved=jobs, artifacts=(artifact,)):
+            responses = {"actions/runs/123": source, "actions/runs/123/jobs?per_page=100": {"jobs": approved},
+                         "actions/runs/123/artifacts?per_page=100": {"artifacts": artifacts}}
+            with patch.object(p, "api", side_effect=responses.__getitem__):
+                return p.recovery_artifact("123", VERSION, COMMIT)
+        self.assertEqual("42", check())
+        for key in run:
+            with self.subTest(key=key), self.assertRaises(p.release.CheckError):
+                check({**run, key: {"id": 0} if key in ("actor", "head_repository") else "wrong"})
+        for change in (dict(approved=jobs[1:]), dict(artifacts=[]), dict(artifacts=[artifact]*2),
+                       dict(artifacts=[dict(artifact, expired=True)])):
+            with self.assertRaises(p.release.CheckError):
+                check(**change)
+
     def test_only_fresh_owner_dispatch_on_main(self):
         p.check_dispatch(ENV, PUBLISH, VERSION, COMMIT, "verify")
         for key in ENV:

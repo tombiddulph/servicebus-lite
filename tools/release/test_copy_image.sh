@@ -92,7 +92,7 @@ if [[ "${1:-}" == "inspect" ]]; then
   printf '%s' "$count" >"$MOCK_STATE"
   if ((count == 1)); then
     case "$mode" in
-      exists)
+      exists|exists-mismatch)
         cat "$MOCK_RAW"
         exit 0
         ;;
@@ -107,7 +107,7 @@ if [[ "${1:-}" == "inspect" ]]; then
     esac
   fi
   case "$mode" in
-    verify-mismatch)
+    verify-mismatch|exists-mismatch)
       printf '%s\n' '{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[]}'
       exit 0
       ;;
@@ -313,6 +313,18 @@ assert_failure "existing tag refused"
 assert_contains "existing tag refused" "$err" "already exists"
 assert_log_line_count "existing tag refused" 1
 [[ "$(sed -n '1p' "$mock_log")" == "inspect --raw docker://$ghcr_ref:$version" ]] || fail_test "existing tag lookup arguments differ"
+
+reset_mock exists
+RECOVERY=true run_copy "$archive" ghcr "$version" "$expected_digest"
+assert_success "recover exact existing index"
+assert_log_line_count "recover exact existing index" 2
+assert_contains "recover exact existing index" "$out" "no copy required"
+
+reset_mock exists-mismatch
+RECOVERY=true run_copy "$archive" ghcr "$version" "$expected_digest"
+assert_failure "recovery refuses mismatched index"
+assert_log_line_count "recovery refuses mismatched index" 2
+assert_contains "recovery refuses mismatched index" "$err" "existing index digest mismatch"
 
 # Ambiguous lookup errors fail closed without copy.
 for lookup_error in \
