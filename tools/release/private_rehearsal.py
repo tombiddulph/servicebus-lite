@@ -1566,7 +1566,7 @@ def verify_staging(staging: Path, repo: Path, expected_commit: str | None = None
 # Registry access is manual. The separate Pages deployment is restricted to main.
 # Review action updates and other changes before refreshing these UTF-8 hashes.
 PROTECTED_WORKFLOW_SHA256 = {
-    "docs.yml": "45cbe11ba86c481aaba5a414267ea43ae7c4e15a273db39137b39f4602ef6ce5",
+    "docs.yml": "78d99d4fbceb2002aac411031c471025d3fa5a39879a5e4986d767592bd36966",
     "nuget.yml": "d4e598dee19f5ae3e9f3fdee1382e9029e8af43b29011927dfba505d4b1132af",
     "registries.yml": "fc3c94ca63d920c5010aaa6a7fddca5f36e024ca8505e4ece55be19c36035e28",
 }

@@ -29,7 +29,7 @@ python3 tools/release/private_rehearsal.py gate --staging "$staging" \
   --approval-record-config /path/to/private/approval-records.json
 ```
 
-`self-test` verifies rejection of unsafe staging paths, version/commit/checksum mismatches, missing notices, invalid approvals/config, URL mismatches, failing tests, and unsafe workflow changes. After reviewing edits to [`nuget.yml`](../../.github/workflows/nuget.yml) or [`registries.yml`](../../.github/workflows/registries.yml), refresh its UTF-8 LF hash in `PROTECTED_WORKFLOW_SHA256` inside `private_rehearsal.py`.
+`self-test` verifies rejection of unsafe staging paths, version/commit/checksum mismatches, missing notices, invalid approvals/config, URL mismatches, failing tests, and unsafe workflow changes. After reviewing edits to [`docs.yml`](../../.github/workflows/docs.yml), [`nuget.yml`](../../.github/workflows/nuget.yml), or [`registries.yml`](../../.github/workflows/registries.yml), refresh the workflow’s UTF-8 LF hash in `PROTECTED_WORKFLOW_SHA256` inside `private_rehearsal.py`.
 
 ## Staging layout
 
