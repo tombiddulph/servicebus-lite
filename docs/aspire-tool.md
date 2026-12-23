@@ -5,7 +5,7 @@ Use `AddServiceBusLiteTool` in a .NET 11 AppHost (`Aspire.Hosting.AppHost` and
 the packaged .NET tool on the host without Docker.
 
 Pack the tool from the repository root (or copy
-`ServiceBusLite.0.1.0-preview.1.nupkg` into a trusted local folder):
+`ServiceBusLite.0.1.0-preview.2.nupkg` into a trusted local folder):
 
 ```sh
 dotnet pack src/ServiceBusLite -c Release -o "./local feed"
@@ -26,7 +26,7 @@ builder.AddDotnetProject("worker", "../Worker/Worker.csproj")
 builder.Build().Run();
 ```
 
-Use only a trusted feed containing `ServiceBusLite.0.1.0-preview.1.nupkg` (the
+Use only a trusted feed containing `ServiceBusLite.0.1.0-preview.2.nupkg` (the
 tool runs under your user account), and guard local registrations with
 `builder.ExecutionContext.IsRunMode` in deployable AppHosts. See
 [SECURITY.md](../SECURITY.md).

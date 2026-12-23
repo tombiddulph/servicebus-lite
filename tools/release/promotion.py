@@ -20,7 +20,7 @@ def check_ci(commit):
         raise release.CheckError("Candidate is no longer main")
     required = {
         ("test.yml", "push"): {"dotnet", "Java SDK live suite", "Python SDK smoke",
-                               "JavaScript SDK smoke", "Go SDK smoke"},
+                               "JavaScript SDK smoke", "Go SDK smoke", "Rust SDK smoke"},
         ("integration.yml", "workflow_dispatch"): {
             f"{job} integration ({arch})"
             for arch, jobs in (("x64", ("oci", "browser", "aspire", "masstransit")),
@@ -59,9 +59,12 @@ def check_dispatch(env, inputs, version, commit, operation):
         raise release.CheckError("Publication requires exact version and explicit confirmation")
 
 
+def packages(version):
+    return tuple(release.format_version(key, version) for key in release.PACKAGE_KEYS)
+
+
 def filenames(version):
-    return (f"ServiceBusLite.{version}.nupkg", f"ServiceBusLite.Aspire.Hosting.{version}.nupkg",
-            f"servicebus-lite-{version}.multi.oci.tar", "multiarch.json", "LICENSE",
+    return (*packages(version), f"servicebus-lite-{version}.multi.oci.tar", "multiarch.json", "LICENSE",
             "THIRD-PARTY-NOTICES.md", "release-notes.md")
 
 
@@ -78,10 +81,10 @@ def verify(directory, version, commit, expected):
     sums = directory / "SHA256SUMS"
     if release.sha256_file(sums) != expected or sums.read_bytes() != checksums(directory, version).encode():
         raise release.CheckError("Release checksums do not match the build job")
-    report = multiarch.verify(directory / filenames(version)[2], commit, version)
+    report = multiarch.verify(directory / f"servicebus-lite-{version}.multi.oci.tar", commit, version)
     if report != json.loads((directory / "multiarch.json").read_text()):
         raise release.CheckError("Multi-platform index mismatch")
-    for name in filenames(version)[:2]:
+    for name in packages(version):
         path = directory / name
         meta, _ = release.parse_nuspec(path)
         if (meta["version"] != version or f"{meta['id']}.{version}.nupkg" != name
@@ -101,9 +104,10 @@ def bundle(temp, version, commit):
     if not all(notices[key]["distributionNoticeReady"] is True for key in release.ARTIFACTS):
         raise release.CheckError("Missing distribution notices")
     assets.mkdir()
-    tool, aspire, image, report, license_file, third_party, notes = filenames(version)
-    for source in (stage / "artifacts" / tool, stage / "artifacts" / aspire, multi / image,
-                   multi / report, release.ROOT / license_file, release.ROOT / third_party):
+    *nugets, image, report, license_file, third_party, notes = filenames(version)
+    for name in nugets:
+        shutil.copyfile(stage / "artifacts" / name, assets / name)
+    for source in (multi / image, multi / report, release.ROOT / license_file, release.ROOT / third_party):
         shutil.copyfile(source, assets / source.name)
     template = release.ROOT / "docs/release-notes" / f"{version}.github.md"
     index = json.loads((assets / report).read_text())["index"]

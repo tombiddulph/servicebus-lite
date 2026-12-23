@@ -85,6 +85,7 @@ jobs:
         run: |
           dotnet restore src/ServiceBusLite
           dotnet restore src/ServiceBusLite.Aspire.Hosting
+          dotnet restore src/ServiceBusLite.Testing
           docker build --quiet .
       - name: Verify packages, image, notices and negative cases
         run: |
@@ -115,7 +116,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        package: [ServiceBusLite, ServiceBusLite.Aspire.Hosting]
+        package: [ServiceBusLite, ServiceBusLite.Aspire.Hosting, ServiceBusLite.Testing]
     environment: nuget
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -157,6 +158,8 @@ jobs:
             package: ServiceBusLite
           - registry: github-packages
             package: ServiceBusLite.Aspire.Hosting
+          - registry: github-packages
+            package: ServiceBusLite.Testing
           - registry: ghcr
             package: servicebus-lite
     environment: ${{ matrix.registry }}

@@ -22,6 +22,17 @@ SPEC.loader.exec_module(rehearsal)
 
 
 class LoginWorkflowTests(unittest.TestCase):
+    def test_only_reviewed_pages_workflow_can_deploy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            path = repo / ".github/workflows/docs.yml"
+            path.parent.mkdir(parents=True)
+            raw = (rehearsal.ROOT / ".github/workflows/docs.yml").read_text()
+            path.write_text(raw)
+            self.assertEqual([], rehearsal.check_workflows(repo))
+            path.write_text(raw.replace("pages: write", "packages: write"))
+            self.assertTrue(rehearsal.has_diagnostic(rehearsal.check_workflows(repo), "workflow-unreviewed"))
+
     def test_registry_workflow_cannot_silently_gain_write_access(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp)
@@ -54,6 +65,7 @@ TRUSTED = "https://tracker.example/private-records/123"
 TRUSTED_URLS = {
     "nuget-tool": TRUSTED,
     "nuget-aspire": f"{TRUSTED}/aspire",
+    "nuget-testing": f"{TRUSTED}/testing",
     "oci-image": f"{TRUSTED}/oci",
 }
 
@@ -275,6 +287,10 @@ class PackageVerificationTests(unittest.TestCase):
                     "tools/net11.0/any/DotnetToolSettings.xml": b"<tool />",
                 }
             )
+        elif artifact == "testing":
+            for name in ("ServiceBusLite.Testing", "ServiceBusLite", "ServiceBusLite.Broker",
+                         "ServiceBusLite.Management", "ServiceBusLite.Explorer"):
+                files[f"lib/net11.0/{name}.dll"] = b"net11"
         else:
             files.update(
                 {
@@ -342,8 +358,27 @@ class PackageVerificationTests(unittest.TestCase):
         )
         return diagnostics
 
-    def test_valid_package_accepted_for_both_artifacts(self) -> None:
-        for artifact in ("tool", "aspire"):
+    def test_testing_package_needs_embedded_host(self):
+        files = self.base_files("testing")
+        del files["lib/net11.0/ServiceBusLite.dll"]
+        package = self.write_package(artifact="testing", files=files)
+        self.assertTrue(rehearsal.has_diagnostic(self.inspect(package, "testing"), "package-incomplete"))
+
+    def test_legacy_license_url_does_not_authorise_different_text(self):
+        name = "System.Security.Cryptography.ProtectedData/4.5.0"
+        folder = self.root / "packages" / name.lower()
+        folder.mkdir(parents=True)
+        (folder / "system.security.cryptography.protecteddata.nuspec").write_text(
+            "<package><metadata><licenseUrl>https://github.com/dotnet/corefx/blob/master/LICENSE.TXT"
+            "</licenseUrl></metadata></package>")
+        (folder / "LICENSE.TXT").write_text("unreviewed licence")
+        data = json.loads(self.assets.read_text())
+        data["libraries"][name] = {"type": "package", "path": name.lower()}
+        self.assets.write_text(json.dumps(data))
+        self.assertFalse(rehearsal.dependency_inventory(self.assets)[0]["resolved"])
+
+    def test_valid_package_accepted_for_each_artifact(self) -> None:
+        for artifact in rehearsal.PACKAGE_KEYS:
             with self.subTest(artifact=artifact):
                 package = self.write_package(artifact=artifact)
                 inventory, diagnostics = rehearsal.inspect_package(

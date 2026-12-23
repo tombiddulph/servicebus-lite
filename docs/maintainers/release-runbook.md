@@ -6,7 +6,7 @@ Operational procedures for verifying, promoting, and maintaining releases. For v
 
 Configure [NuGet trusted publishing](https://www.nuget.org/account/trustedpublishing) for GitHub owner `tombiddulph`, repository `servicebus-lite`, workflow `nuget.yml`, and environment `nuget`:
 
-- Limit new package and version permissions in **Glob Patterns and Packages** to `ServiceBusLite` and `ServiceBusLite.Aspire.Hosting` (one ID per line). After initial publication, restrict permissions to new versions of owned IDs.
+- Scope **Glob Patterns and Packages** to `ServiceBusLite`, `ServiceBusLite.Aspire.Hosting` and `ServiceBusLite.Testing` (one ID per line). Before preview.2, permit first publication of `ServiceBusLite.Testing`. After publication, restrict permissions to new versions of owned IDs.
 - Store the policy creator's NuGet profile name in the `nuget` environment secret `NUGET_USER` (never a password or API key).
 - Restrict the `nuget` environment to `main`, require owner review (self-review enabled for sole maintainer), and disable administrator bypass.
 - Test authentication by dispatching **Preview release** on `main` in `login` mode. It requests `id-token: write` without checkout, build, or upload, and issues a one-hour temporary key. Authentication alone does not establish package ownership or authorise a release.
@@ -27,20 +27,21 @@ For personal Docker Hub accounts, use a short-lived read/write token (no delete 
 
 The owner dispatches [Preview release](../../.github/workflows/nuget.yml) from `main`. PRs and ordinary pushes cannot publish; GitHub Environment approvals govern public promotion.
 
-1. **Confirm CI on the merged SHA:** Wait for **Test** to pass, then run **Integration** with `all` and `arm64` on the same SHA. The workflow checks all 13 jobs, `main` HEAD, and the absence of an existing version tag.
-2. **Run `rehearse` mode (default):** Builds and checks both NuGet packages, notices, OCI image, two-platform index, checksums, and release notes without uploading, tagging, or using credentials.
-3. **Review and dispatch `publish`:** Complete the checklist below, verify `docs/release-notes/<version>.github.md`, and confirm immutable releases remain enabled in repository settings (Actions cannot inspect this admin setting). Dispatch `publish` with the exact prerelease version (without `v`). Approving `release-candidate` publishes a **publicly downloadable** 7-day Actions artifact containing only the eight release files.
+1. **Confirm CI on the merged SHA:** Wait for **Test** to pass, then run **Integration** with `all` and `arm64` on the same SHA. The workflow checks 14 named jobs, `main` HEAD, and the absence of an existing version tag.
+2. **Optional separate `rehearse` dispatch (default mode):** Checks the three NuGet packages, notices, OCI image, two-platform index, checksums and release notes without uploading or tagging. The `publish` build also runs candidate verification and negative tests before staging.
+3. **Review and dispatch `publish`:** Complete the checklist below, verify `docs/release-notes/<version>.github.md`, and confirm immutable releases remain enabled in repository settings (Actions cannot inspect this admin setting). Dispatch `publish` with the exact prerelease version (without `v`). Approving `release-candidate` publishes a **publicly downloadable** 7-day Actions artifact containing only the nine release files.
 4. **Approve destination environments:** Verify the build SHA and checksums, then approve each intended environment (`nuget`, `github-packages`, `dockerhub`, `ghcr`). Each job downloads the same artifact ID, verifies checksums and the exact file set, and never rebuilds. Avoid concurrent external pushes while copying image tags.
 5. **Publish GitHub prerelease:** After all uploads succeed, verify registry visibility and consumer installs, confirm immutable releases are still enabled, and approve `github-release`. This creates `v<version>` at the tested SHA, uploads packages, multi-platform archive, index report, licence, notices, release notes, and `SHA256SUMS`, verifies GitHub asset digests, publishes a non-latest prerelease, and checks the `immutable` flag.
 6. **Handle failures conservatively:** Never auto-retry or overwrite published versions. Inspect destinations, tags, and drafts, preserve evidence, and cut a new version for fixes.
 
 ## Release verification checklist
 
-### First preview inventory
+### Preview.2 inventory
 
-- [ ] **.NET tool (`ServiceBusLite.0.1.0-preview.1.nupkg`):** Install from a local feed, run `servicebus-lite`, and verify the README .NET SDK example.
-- [ ] **Aspire hosting library (`ServiceBusLite.Aspire.Hosting.0.1.0-preview.1.nupkg`):** Restore `samples/Aspire` from a local feed across both target frameworks (`net10.0` and `net11.0`).
-- [ ] **Linux image (`servicebus-lite:0.1.0-preview.1`):** Confirm non-root user, OCI revision label, `/app` notices, and loopback startup.
+- [ ] **.NET tool (`ServiceBusLite.0.1.0-preview.2.nupkg`):** Install from a local feed, run `servicebus-lite`, and verify the README .NET SDK example.
+- [ ] **Aspire hosting library (`ServiceBusLite.Aspire.Hosting.0.1.0-preview.2.nupkg`):** Restore `samples/Aspire` from a local feed across both target frameworks (`net10.0` and `net11.0`).
+- [ ] **Testing library (`ServiceBusLite.Testing.0.1.0-preview.2.nupkg`):** Run `bash tests/embedded/run.sh /absolute/path/to/feed 0.1.0-preview.2` with the candidate package.
+- [ ] **Linux image (`servicebus-lite:0.1.0-preview.2`):** Confirm non-root user, OCI revision label, `/app` notices, and loopback startup.
 
 ### Pre-promotion checks
 
@@ -52,7 +53,7 @@ The owner dispatches [Preview release](../../.github/workflows/nuget.yml) from `
 
 ### Standalone verification
 
-- [ ] **Test** workflow green (Release build, .NET conformance, installed-tool Python/JS/Java/Go checks).
+- [ ] **Test** workflow green (Release build, .NET conformance, installed-tool Python/JS/Java/Go/Rust checks).
 - [ ] **Integration → `browser`** green, including host/origin checks, manual accessibility ([explorer-accessibility.md](explorer-accessibility.md)), and opt-in backlog benchmark ([management-performance.md](management-performance.md)).
 - [ ] **Integration → `oci`** green (persistence, startup failures, negative version tests, and all 6 executable/tool/image × Explorer on/off combinations).
 - [ ] Local API automation ([management-api.md](../management-api.md)) and Explorer recovery walkthrough ([management-ui.md](../management-ui.md)) verified.

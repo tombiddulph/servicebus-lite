@@ -31,6 +31,7 @@ def artifact_names(version: str) -> tuple[str, ...]:
     return (
         f"ServiceBusLite.{version}.nupkg",
         f"ServiceBusLite.Aspire.Hosting.{version}.nupkg",
+        f"ServiceBusLite.Testing.{version}.nupkg",
         f"servicebus-lite-{version}.multi.oci.tar",
         "multiarch.json",
         "LICENSE",

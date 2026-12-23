@@ -6,16 +6,16 @@ SQLite storage and includes an offline Explorer, with no Azure subscription or
 SQL Server required. This independent project is not affiliated with or endorsed
 by Microsoft.
 
-**Preview version:** `0.1.0-preview.1` (install from a trusted local feed).
+**Preview version:** `0.1.0-preview.2` (install from a trusted local feed).
 
 ## Install and quick start
 
 Requires the .NET 11 SDK (which includes the .NET 11 and ASP.NET Core 11 shared
-runtimes). Copy `ServiceBusLite.0.1.0-preview.1.nupkg` to a trusted local
+runtimes). Copy `ServiceBusLite.0.1.0-preview.2.nupkg` to a trusted local
 folder and install the exact version into a private tool directory:
 
 ```sh
-dotnet tool install ServiceBusLite --version 0.1.0-preview.1 \
+dotnet tool install ServiceBusLite --version 0.1.0-preview.2 \
   --source "/path/to/local feed" --tool-path "./local tools"
 "./local tools/servicebus-lite"
 ```

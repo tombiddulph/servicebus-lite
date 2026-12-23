@@ -8,7 +8,7 @@ import promotion as p
 
 
 COMMIT = "1" * 40
-VERSION = "0.1.0-preview.1"
+VERSION = "0.1.0-preview.2"
 ENV = dict(GITHUB_REPOSITORY_ID="1507281708", GITHUB_ACTOR_ID="16706554",
            GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_RUN_ATTEMPT="1",
            GITHUB_REF="refs/heads/main", GITHUB_SHA=COMMIT)
@@ -42,7 +42,8 @@ class PromotionTests(unittest.TestCase):
             sums.write_text(p.checksums(root, VERSION))
             digest = p.release.sha256_file(sums)
             assets, _ = github_release.inspect_directory(root, VERSION)
-            self.assertEqual(len(assets), 8)
+            self.assertEqual(len(assets), 9)
+            self.assertIn(f"ServiceBusLite.Testing.{VERSION}.nupkg", assets)
             (root / "extra").touch()
             with self.assertRaisesRegex(p.release.CheckError, "Unexpected"):
                 p.verify(root, VERSION, COMMIT, digest)
@@ -56,7 +57,7 @@ class PromotionTests(unittest.TestCase):
 
     def test_ci_requires_every_lane_on_current_commit(self):
         jobs = {
-            1: ["dotnet", "Java SDK live suite", "Python SDK smoke", "JavaScript SDK smoke", "Go SDK smoke"],
+            1: ["dotnet", "Java SDK live suite", "Python SDK smoke", "JavaScript SDK smoke", "Go SDK smoke", "Rust SDK smoke"],
             2: [f"{job} integration (x64)" for job in ["oci", "browser", "aspire", "masstransit"]],
             3: [f"{job} integration (arm64)" for job in ["oci", "browser", "aspire", "conformance"]],
         }
@@ -73,6 +74,10 @@ class PromotionTests(unittest.TestCase):
 
         with patch.object(p, "api", side_effect=api):
             p.check_ci(COMMIT)
+            rust = jobs[1].pop()
+            with self.assertRaises(p.release.CheckError):
+                p.check_ci(COMMIT)
+            jobs[1].append(rust)
             jobs[3].pop()
             with self.assertRaises(p.release.CheckError):
                 p.check_ci(COMMIT)

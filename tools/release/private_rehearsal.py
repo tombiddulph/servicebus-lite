@@ -33,6 +33,8 @@ from xml.sax.saxutils import escape as xml_escape
 ROOT = Path(__file__).resolve().parents[2]
 TOOL_ID = "ServiceBusLite"
 ASPIRE_ID = "ServiceBusLite.Aspire.Hosting"
+TESTING_ID = "ServiceBusLite.Testing"
+PACKAGE_KEYS = ("tool", "aspire", "testing")
 # Source label expected in the Dockerfile, packages and OCI image for this candidate.
 # Approval record locations are deliberately not hard-coded; see load_approval_record_config.
 REPO_URL = "https://github.com/tombiddulph/servicebus-lite"
@@ -79,6 +81,12 @@ ARTIFACTS = {
         "kind": "aspire-nuget-package",
         "destination": "nuget-aspire",
         "filename": f"{ASPIRE_ID}.{{version}}.nupkg",
+    },
+    "testing": {
+        "id": TESTING_ID,
+        "kind": "testing-nuget-package",
+        "destination": "nuget-testing",
+        "filename": f"{TESTING_ID}.{{version}}.nupkg",
     },
     "oci": {
         "id": "servicebus-lite",
@@ -210,11 +218,10 @@ def read_dockerfile(repo: Path) -> tuple[str, str]:
     return version.group(1), source.group(1)
 
 
-def read_versions(repo: Path) -> tuple[str, str, str]:
-    tool = parse_csproj_version(repo / "src" / TOOL_ID / f"{TOOL_ID}.csproj")
-    aspire = parse_csproj_version(repo / "src" / ASPIRE_ID / f"{ASPIRE_ID}.csproj")
-    docker = read_dockerfile(repo)
-    return tool, aspire, docker[0]
+def read_versions(repo: Path) -> tuple[str, ...]:
+    ids = [ARTIFACTS[key]["id"] for key in PACKAGE_KEYS]
+    versions = [parse_csproj_version(repo / "src" / name / f"{name}.csproj") for name in ids]
+    return (*versions, read_dockerfile(repo)[0])
 
 
 def format_version(artifact: str, version: str) -> str:
@@ -225,6 +232,8 @@ def source_inputs(repo: Path) -> dict[str, str]:
     paths = [
         f"src/{TOOL_ID}/{TOOL_ID}.csproj",
         f"src/{ASPIRE_ID}/{ASPIRE_ID}.csproj",
+        f"src/{TESTING_ID}/{TESTING_ID}.csproj",
+        "docs/testing.md",
         f"src/{TOOL_ID}/README.md",
         f"src/{ASPIRE_ID}/README.md",
         "tools/release/generate_notices.py",
@@ -508,6 +517,17 @@ def dependency_inventory(assets_path: Path) -> list[dict]:
                     entry["resolved"] = True
         elif entry["licenseUrl"]:
             entry["license"] = "license-url-only-review-required"
+            # This transitive MSAL dependency predates NuGet's licence metadata.
+            # Accept only its reviewed, bundled MIT text; never fetch a licence URL.
+            if (name == "System.Security.Cryptography.ProtectedData/4.5.0"
+                    and entry["licenseUrl"] == "https://github.com/dotnet/corefx/blob/master/LICENSE.TXT"):
+                path = package_dir / "LICENSE.TXT"
+                if path.is_file() and not path.is_symlink():
+                    raw = path.read_bytes()
+                    digest = sha256_bytes(raw)
+                    if digest == "d7a68596ab69b06f51ca278a6545148e4269a9381c26d597c13df5d88e08cf5b":
+                        entry.update(licenseType="file", license="MIT", resolvedLicenseFile=path.name,
+                                     licenseText=raw.decode(), licenseTextSha256=digest, resolved=True)
         dependencies.append(entry)
     dependencies.sort(key=lambda item: (item["id"].lower(), item["version"]))
     return dependencies
@@ -544,10 +564,11 @@ def inspect_package(
             if required not in names:
                 diagnostics.append(diagnostic("package-incomplete", f"{path.name} missing {required}"))
     else:
-        for required in [
-            f"lib/net10.0/{ASPIRE_ID}.dll",
-            f"lib/net11.0/{ASPIRE_ID}.dll",
-        ]:
+        files = ([f"lib/net10.0/{ASPIRE_ID}.dll", f"lib/net11.0/{ASPIRE_ID}.dll"]
+                 if artifact == "aspire" else
+                 [f"lib/net11.0/{name}.dll" for name in (
+                     TESTING_ID, TOOL_ID, "ServiceBusLite.Broker", "ServiceBusLite.Management", "ServiceBusLite.Explorer")])
+        for required in files:
             if required not in names:
                 diagnostics.append(diagnostic("package-incomplete", f"{path.name} missing {required}"))
 
@@ -952,7 +973,7 @@ def write_release_notes(
         "| Artifact | Destination | Version | File | Bytes | SHA-256 |",
         "| --- | --- | --- | --- | --- | --- |",
     ]
-    for key in ("tool", "aspire", "oci"):
+    for key in ARTIFACTS:
         art = artifacts[key]
         lines.append(
             f"| {art['id']} | {art['destination']} | {art['version']} | `{art['filename']}` | {art['size']} | `{art['sha256']}` |"
@@ -970,16 +991,15 @@ def write_release_notes(
             "- Distribution notice status:",
         ]
     )
-    for key in ("tool", "aspire", "oci"):
+    for key in ARTIFACTS:
         item = notice_report["artifacts"][key]
         status = "ready" if item["distributionNoticeReady"] else f"blocked ({item['distributionNoticeReason']})"
         lines.append(f"  - {item['artifact']}: {status}")
     lines.extend(
         [
-            "- Manual promotion is separate for the .NET tool NuGet package, the Aspire NuGet package "
+            "- Manual promotion is separate for the .NET tool, Aspire and Testing NuGet packages "
             "and the OCI image, and only after `gate` passes with separate owner approvals.",
-            "- PR and ordinary push workflows have read-only permissions and no publication commands; "
-            "they cannot publish.",
+            "- PR and ordinary push workflows cannot publish release assets. Pages deployment is separate.",
             "",
             "### Private rehearsal limitations",
             "",
@@ -1097,15 +1117,13 @@ def prepare(staging: Path, repo: Path, expected_commit: str | None = None) -> No
         raise CheckError("Repository working tree must be clean before building private artifacts")
     if expected_commit is not None and commit != expected_commit:
         raise CheckError(f"HEAD {commit} does not match requested commit {expected_commit}")
-    tool_version, aspire_version, docker_version = read_versions(repo)
-    for name, value in (("tool", tool_version), ("aspire", aspire_version), ("Dockerfile", docker_version)):
+    versions = read_versions(repo)
+    for name, value in zip(ARTIFACTS, versions, strict=True):
         if not VERSION_RE.match(value):
             raise CheckError(f"Invalid {name} version {value!r}")
-    if not (tool_version == aspire_version == docker_version):
-        raise CheckError(
-            f"Package versions must match across one commit: tool={tool_version}, aspire={aspire_version}, Dockerfile={docker_version}"
-        )
-    version = tool_version
+    if len(set(versions)) != 1:
+        raise CheckError(f"Package versions must match across one commit: {dict(zip(ARTIFACTS, versions))}")
+    version = versions[0]
     if read_dockerfile(repo)[1] != REPO_URL:
         raise CheckError("Dockerfile org.opencontainers.image.source does not match the repository URL")
 
@@ -1133,9 +1151,6 @@ def prepare(staging: Path, repo: Path, expected_commit: str | None = None) -> No
         encoding="utf-8",
     )
 
-    build_tool = staging / "build-tool"
-    build_aspire = staging / "build-aspire"
-
     def restore(project: str, artifacts: Path, *extra: str) -> None:
         run(
             [
@@ -1156,6 +1171,7 @@ def prepare(staging: Path, repo: Path, expected_commit: str | None = None) -> No
             env,
         )
 
+    build_tool = staging / "build-tool"
     restore(f"src/{TOOL_ID}/{TOOL_ID}.csproj", build_tool)
     tool_assets = build_tool / "obj" / TOOL_ID / "project.assets.json"
     run(
@@ -1184,28 +1200,15 @@ def prepare(staging: Path, repo: Path, expected_commit: str | None = None) -> No
         repo,
         env,
     )
-    restore(f"src/{ASPIRE_ID}/{ASPIRE_ID}.csproj", build_aspire)
-    run(
-        [
-            dotnet,
-            "pack",
-            f"src/{ASPIRE_ID}/{ASPIRE_ID}.csproj",
-            "--no-restore",
-            "-c",
-            "Release",
-            "-warnaserror",
-            "--artifacts-path",
-            str(build_aspire),
-            "--disable-build-servers",
-            "-o",
-            str(staging / "artifacts"),
-            "-p:DebugType=None",
-            "-p:IncludeContentInPack=true",
-            "-p:ContinuousIntegrationBuild=true",
-        ],
-        repo,
-        env,
-    )
+    for key in ("aspire", "testing"):
+        name = ARTIFACTS[key]["id"]
+        project = f"src/{name}/{name}.csproj"
+        build = staging / f"build-{key}"
+        restore(project, build)
+        run([dotnet, "pack", project, "--no-restore", "-c", "Release", "-warnaserror",
+             "--artifacts-path", str(build), "--disable-build-servers", "-o", str(staging / "artifacts"),
+             "-p:DebugType=None", "-p:IncludeContentInPack=true", "-p:ContinuousIntegrationBuild=true"],
+            repo, env)
 
     # Build the real candidate OCI image from the repository root Dockerfile,
     # without pulling base images, then save it under a unique local tag.
@@ -1229,10 +1232,10 @@ def prepare(staging: Path, repo: Path, expected_commit: str | None = None) -> No
 
     inventories: dict[str, dict] = {}
     all_diagnostics: list[str] = []
-    for key in ("tool", "aspire"):
+    for key in PACKAGE_KEYS:
         version_expected = version
         path = staging / "artifacts" / format_version(key, version)
-        assets = build_tool if key == "tool" else build_aspire
+        assets = staging / f"build-{key}"
         inv, diags = inspect_package(
             path,
             key,
@@ -1262,7 +1265,7 @@ def prepare(staging: Path, repo: Path, expected_commit: str | None = None) -> No
     notice_report = json.loads((staging / "notices" / "notice-report.json").read_text(encoding="utf-8"))
 
     artifacts = {}
-    for key in ("tool", "aspire", "oci"):
+    for key in ARTIFACTS:
         inv = inventories[key]
         artifacts[key] = dict(inv["artifact"])
         artifacts[key]["inventory"] = f"inventories/{ARTIFACTS[key]['id']}.inventory.json"
@@ -1278,7 +1281,7 @@ def prepare(staging: Path, repo: Path, expected_commit: str | None = None) -> No
             "clean": clean,
             "repository": REPO_URL,
             "version": version,
-            "workflowSafety": "checked separately; no publishing allowed from PR or push workflows",
+            "workflowSafety": "checked separately; release publication requires manual dispatch",
         },
         "build": {
             "offlineNuGetSource": True,
@@ -1368,18 +1371,18 @@ def verify_staging(staging: Path, repo: Path, expected_commit: str | None = None
         diagnostics.append(diagnostic("dirty-tree", "provenance must record a clean source tree"))
 
     try:
-        tool_version, aspire_version, docker_version = read_versions(repo)
+        versions = read_versions(repo)
     except CheckError as error:
         diagnostics.append(diagnostic("version-mismatch", str(error)))
-        tool_version = aspire_version = docker_version = None
+        versions = ()
     version = candidate.get("version")
     if not isinstance(version, str) or not VERSION_RE.match(version):
         diagnostics.append(diagnostic("version-mismatch", f"invalid provenance version {version!r}"))
-    if tool_version is not None and not (tool_version == aspire_version == docker_version == version):
+    if any(value != version for value in versions):
         diagnostics.append(
             diagnostic(
                 "version-mismatch",
-                f"version mismatch: provenance={version}, tool={tool_version}, aspire={aspire_version}, Dockerfile={docker_version}",
+                f"version mismatch: provenance={version}, inputs={dict(zip(ARTIFACTS, versions))}",
             )
         )
     if read_dockerfile(repo)[1] != REPO_URL:
@@ -1413,7 +1416,7 @@ def verify_staging(staging: Path, repo: Path, expected_commit: str | None = None
 
     artifacts = provenance.get("artifacts", {})
     if set(artifacts) != set(ARTIFACTS):
-        diagnostics.append(diagnostic("provenance-invalid", "provenance must list exactly tool, aspire and oci artifacts"))
+        diagnostics.append(diagnostic("provenance-invalid", "provenance must list exactly tool, aspire, testing and oci artifacts"))
     inventories: dict[str, dict] = {}
     for key, spec in ARTIFACTS.items():
         art = artifacts.get(key)
@@ -1451,7 +1454,7 @@ def verify_staging(staging: Path, repo: Path, expected_commit: str | None = None
         inv_art = inventory.get("artifact", {})
         if inv_art.get("filename") != path.name or inv_art.get("version") != version or inv_art.get("sha256") != actual_sha:
             diagnostics.append(diagnostic("inventory-mismatch", f"{inv_path.name} artifact identity/hash mismatch"))
-        if key in ("tool", "aspire"):
+        if key in PACKAGE_KEYS:
             inv_entries = inventory.get("package", {}).get("entries", [])
             try:
                 actual_entries = package_entries(path)
@@ -1516,7 +1519,7 @@ def verify_staging(staging: Path, repo: Path, expected_commit: str | None = None
         else:
             reported = report.get("artifacts", {})
             if set(reported) != set(ARTIFACTS):
-                diagnostics.append(diagnostic("missing-notice", "notice-report must cover tool, aspire and oci"))
+                diagnostics.append(diagnostic("missing-notice", "notice-report must cover tool, aspire, testing and oci"))
             for key, inventory in inventories.items():
                 item = reported.get(key, {})
                 artifact = inventory["artifact"]
@@ -1560,10 +1563,11 @@ def verify_staging(staging: Path, repo: Path, expected_commit: str | None = None
     return diagnostics
 
 
-# Only these reviewed, manually dispatched workflows may use registry credentials.
+# Registry access is manual. The separate Pages deployment is restricted to main.
 # Review action updates and other changes before refreshing these UTF-8 hashes.
 PROTECTED_WORKFLOW_SHA256 = {
-    "nuget.yml": "feeb43d99a7d3511cf11a8821dbe4e2576ac5fe4634fe89ded4061d986794ef6",
+    "docs.yml": "45cbe11ba86c481aaba5a414267ea43ae7c4e15a273db39137b39f4602ef6ce5",
+    "nuget.yml": "0e06e7b3aa7fa2170217155fad6f3507bd89d9d1bf4a92225e9a61f82ef65841",
     "registries.yml": "fc3c94ca63d920c5010aaa6a7fddca5f36e024ca8505e4ece55be19c36035e28",
 }
 
@@ -1838,7 +1842,7 @@ def gate_staging(
     if report_path.exists():
         try:
             report = json.loads(report_path.read_text(encoding="utf-8"))
-            for key in ("tool", "aspire", "oci"):
+            for key in ARTIFACTS:
                 item = report.get("artifacts", {}).get(key, {})
                 if item.get("distributionNoticeReady") is not True:
                     diagnostics.append(

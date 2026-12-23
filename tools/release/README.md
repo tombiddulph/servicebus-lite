@@ -7,7 +7,7 @@ Tools for offline candidate verification (`private_rehearsal.py`), multi-arch co
 
 ## Local rehearsal (`private_rehearsal.py`)
 
-Builds and verifies all three candidate artefacts offline; never publishes, uploads, creates releases, or edits workflows.
+Builds and verifies all four candidate artefacts offline; never publishes, uploads, creates releases, or edits workflows.
 
 **Prerequisites:** Clean git tree, .NET 11 SDK, Docker, and local NuGet cache (`~/.nuget/packages` or `SBL_OFFLINE_NUGET_SOURCE`). Direct .NET builds run offline (`unshare -n` on Linux where available) with NuGet signature verification enabled. The OCI archive builds from the root `Dockerfile` using `docker build --pull=false` (failing closed if cached base images are absent; dependency restore allowed), saves a tar, and removes only its temporary tag. Rehearsal does not replace Test/Integration lanes, container smoke tests, or manual accessibility checks.
 
@@ -33,7 +33,7 @@ python3 tools/release/private_rehearsal.py gate --staging "$staging" \
 
 ## Staging layout
 
-- `artifacts/` — `ServiceBusLite.<version>.nupkg`, `ServiceBusLite.Aspire.Hosting.<version>.nupkg`, `servicebus-lite-<version>.oci.tar`
+- `artifacts/` — `ServiceBusLite.<version>.nupkg`, `ServiceBusLite.Aspire.Hosting.<version>.nupkg`, `ServiceBusLite.Testing.<version>.nupkg`, `servicebus-lite-<version>.oci.tar`
 - `inventories/` — package/archive entries, metadata, dependency licences, OCI labels/layers
 - `notices/` — `*.NOTICE.txt` files and `notice-report.json`
 - `provenance.json`, `release-notes.md`, `checksums.sha256` — commit/artefact manifest (`publicationAuthorized: false`) and SHA-256 index
@@ -49,14 +49,15 @@ Supply the trusted URL map outside both checkout and staging via `--approval-rec
   "records": {
     "nuget-tool": "https://tracker.example/private-records/123",
     "nuget-aspire": "https://tracker.example/private-records/123",
+    "nuget-testing": "https://tracker.example/private-records/123",
     "oci-image": "https://tracker.example/private-records/123"
   }
 }
 ```
 
-All three destinations require exact HTTPS URLs without credentials or whitespace.
+All four destinations require exact HTTPS URLs without credentials or whitespace.
 
-- **Approval files (`approvals/*.json`):** One per destination (`nuget-tool`, `nuget-aspire`, `oci-image`) with `format: "servicebus-lite-release-approval/v1"`, `destination`, `artifact` (exact filename), `version`, `commit`, `artifact_sha256`, `owner`, `decision: "approved"`, `record_url` (exact match to configured URL), and ISO `approved_at`.
+- **Approval files (`approvals/*.json`):** One per destination (`nuget-tool`, `nuget-aspire`, `nuget-testing`, `oci-image`) with `format: "servicebus-lite-release-approval/v1"`, `destination`, `artifact` (exact filename), `version`, `commit`, `artifact_sha256`, `owner`, `decision: "approved"`, `record_url` (exact match to configured URL), and ISO `approved_at`.
 - **Test evidence (`evidence/tests.json`):** `format: "servicebus-lite-test-evidence/v1"`, `commit`, `status: "passed"`, `exit_code: 0`, positive integer `passed`, `failed: 0`, `command`, and `recorded_at`.
 
 ## Multi-platform image build and copy

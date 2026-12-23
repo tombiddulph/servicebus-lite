@@ -18,6 +18,7 @@ if (lane is not ("browser" or "oci" or "aspire" or "masstransit"))
 
 const string tool = "ServiceBusLite";
 const string hosting = "ServiceBusLite.Aspire.Hosting";
+const string testing = "ServiceBusLite.Testing";
 var ci = GetEnvironmentVariable("GITHUB_ACTIONS") == "true";
 var work = Directory.CreateTempSubdirectory("sbl-").FullName;
 var build = Path.Combine(work, "build");
@@ -61,10 +62,12 @@ try
 
     var version = PackageVersion(tool);
     var hostingVersion = PackageVersion(hosting);
+    var testingVersion = PackageVersion(testing);
     stage = "package versions";
-    if (!Compatible(version, hostingVersion, version)) throw new InvalidDataException("Missing or incompatible package version.");
+    if (!Compatible(version, hostingVersion, testingVersion, version)) throw new InvalidDataException("Missing or incompatible package version.");
     foreach (var bad in new[] { "", version + ".1" })
-        if (Compatible(bad, version, version) || Compatible(version, bad, version) || Compatible(version, version, bad))
+        if (Compatible(bad, version, version, version) || Compatible(version, bad, version, version) ||
+            Compatible(version, version, bad, version) || Compatible(version, version, version, bad))
             throw new InvalidOperationException("Accepted a missing or mismatched version.");
 
     if (lane == "oci")
@@ -79,6 +82,10 @@ try
             "--artifacts-path", build, "--disable-build-servers", "-p:DebugType=None", "-o", Path.Combine(work, "published"));
         Pack(tool, feed, build);
         Inspect(tool, version);
+        Pack(testing, feed, build);
+        Inspect(testing, version);
+        Run("embedded package consumer", "bash", "tests/embedded/run.sh", feed, version);
+        Report("Embedded package consumer: OK");
     }
     else
     {
@@ -96,7 +103,7 @@ try
     {
         var label = Run("image version", "docker", "image", "inspect", "-f",
             """{{index .Config.Labels "org.opencontainers.image.version"}}""", image);
-        if (!Compatible(version, hostingVersion, label)) throw new InvalidDataException("Missing or incompatible OCI version.");
+        if (!Compatible(version, hostingVersion, testingVersion, label)) throw new InvalidDataException("Missing or incompatible OCI version.");
         ArchitectureGuard("--image", image);
         if (lane == "oci") Artifacts(version);
         else
@@ -129,12 +136,13 @@ finally
 
 string PackageVersion(string id) => Run($"{id} version", "dotnet", "msbuild", $"src/{id}/{id}.csproj", "-getProperty:PackageVersion");
 
-static bool Compatible(string version, string hostingVersion, string label) =>
-    Regex.IsMatch(version, @"^\d+\.\d+\.\d+(-[A-Za-z0-9.-]+)?\z") && hostingVersion == version && label == version;
+static bool Compatible(string version, string hostingVersion, string testingVersion, string label) =>
+    Regex.IsMatch(version, @"^\d+\.\d+\.\d+(-[A-Za-z0-9.-]+)?\z") &&
+    hostingVersion == version && testingVersion == version && label == version;
 
 void Pack(string id, string output, string artifacts) =>
     Run($"pack {id}", "dotnet", "pack", $"src/{id}", "-c", "Release", "-warnaserror", "--disable-build-servers",
-        "--artifacts-path", artifacts, "-o", output, "-p:DebugType=None", $"-p:IncludeContentInPack={id == hosting}");
+        "--artifacts-path", artifacts, "-o", output, "-p:DebugType=None", $"-p:IncludeContentInPack={id != tool}");
 
 void Test(string project, params string[] options)
 {
@@ -282,7 +290,7 @@ void Inspect(string id, string version)
         throw new InvalidDataException($"Missing license or README metadata in {id}.");
     foreach (var file in new[] { "README.md", "LICENSE", "THIRD-PARTY-NOTICES.md" })
     {
-        var source = file == "README.md" ? Path.Combine("src", id, file) : file;
+        var source = file != "README.md" ? file : id == testing ? "docs/testing.md" : Path.Combine("src", id, file);
         using var entry = new StreamReader((zip.GetEntry(file) ?? throw new InvalidDataException($"Missing {file} in {id}.")).Open());
         if (entry.ReadToEnd() != File.ReadAllText(source))
             throw new InvalidDataException($"Incorrect {file} in {id}.");
@@ -291,7 +299,7 @@ void Inspect(string id, string version)
         @"^\.env($|\.)|^(appsettings.*|config|secrets)\.json$|\.(db|sqlite3?)(-.*)?$|\.(log|trx|pem|pfx|key|pdb|PackageAssets\.json)$",
         RegexOptions.IgnoreCase))) throw new InvalidDataException("Unexpected data in package.");
     if (id == tool ? !meta.Descendants(ns + "packageType").Any(t => (string?)t.Attribute("name") == "DotnetTool")
-        : new[] { "README.md", $"lib/net10.0/{id}.dll", $"lib/net11.0/{id}.dll" }.Any(f => zip.GetEntry(f) is null))
+        : zip.GetEntry($"lib/net11.0/{id}.dll") is null || (id == hosting && zip.GetEntry($"lib/net10.0/{id}.dll") is null))
         throw new InvalidDataException("Incomplete package.");
     Report($"Artifact package: {id} {version}, {zip.Entries.Count} entries, license {(meta.Element(ns + "license") == null ? "undeclared" : "declared")}.");
     using var assets = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(build, "obj", id, "project.assets.json")));
@@ -300,7 +308,7 @@ void Inspect(string id, string version)
     {
         if (item.Value.GetProperty("type").GetString() != "package") continue;
         var parts = item.Name.Split('/');
-        if (id == tool && parts[1].Contains('-')) throw new InvalidDataException($"Prerelease dependency {item.Name}.");
+        if (id != hosting && parts[1].Contains('-')) throw new InvalidDataException($"Prerelease dependency {item.Name}.");
         var path = Path.Combine(packages, item.Value.GetProperty("path").GetString()!, parts[0].ToLowerInvariant() + ".nuspec");
         var license = XDocument.Load(path).Descendants().FirstOrDefault(e => e.Name.LocalName == "license");
         var label = (string?)license?.Attribute("type") switch

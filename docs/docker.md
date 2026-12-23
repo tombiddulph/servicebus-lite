@@ -11,7 +11,7 @@ There is no public image yet; build locally from the repository root:
 docker build -t servicebus-lite:local .
 ```
 
-Use a versioned tag such as `servicebus-lite:0.1.0-preview.1` if preferred.
+Use a versioned tag such as `servicebus-lite:0.1.0-preview.2` if preferred.
 
 Listeners bind to loopback by default. Set `SERVICEBUSLITE_CONTAINER_BIND=true`
 inside a container to bind AMQP (`5672`) and HTTP (`5300`) to `0.0.0.0`, and
