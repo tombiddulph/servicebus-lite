@@ -6,6 +6,8 @@ using Microsoft.Azure.Amqp.Transaction;
 using Microsoft.Data.Sqlite;
 using ServiceBusLite.Broker;
 using ServiceBusLite.Native.Codec;
+using ServiceBusLite.Native.Routing;
+using ServiceBusLite.Native.Transactions;
 using ServiceBusLite.Native.Transport;
 using BrokerMessage = ServiceBusLite.Broker.Message;
 
@@ -27,6 +29,10 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
 
     private readonly ConcurrentDictionary<long, DeliveryLink> _links = new();
     private int _disposed;
+
+    internal NativeTransactions? Transactions { get; init; }
+
+    internal NativeRouting? Routing { get; init; }
 
     internal int ActiveLinkCount => _links.Count;
 
@@ -176,14 +182,56 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
             else
             {
                 bool retain = false;
-                if (requested is TransactionalState)
+                if (requested is TransactionalState transactional)
                 {
-                    error = new Error
+                    if (Transactions is not { } transactions)
                     {
-                        Condition = AmqpErrorCode.NotAllowed,
-                        Description = "Transactions are not enabled.",
-                    };
-                    retain = true;
+                        error = new Error
+                        {
+                            Condition = AmqpErrorCode.NotAllowed,
+                            Description = "Transactions are not enabled.",
+                        };
+                        retain = true;
+                    }
+                    else
+                    {
+                        try
+                        {
+                            byte[] txnId = [.. transactional.TxnId.AsSpan()];
+                            transactions.StageSettlement(
+                                link,
+                                txnId,
+                                outstanding.Queue,
+                                outstanding.LockToken,
+                                transactional);
+                            // Keep the outstanding lock so a rolled-back transaction can
+                            // settle the same delivery again with its original token.
+                            retain = true;
+                        }
+                        catch (AmqpException exception)
+                        {
+                            error = exception.Error;
+                            retain = true;
+                        }
+                        catch (SqliteException exception)
+                        {
+                            error = StorageError(exception);
+                            retain = true;
+                        }
+                        catch (ObjectDisposedException)
+                        {
+                            error = new Error { Condition = LockLostCondition };
+                        }
+                        catch (ArgumentException)
+                        {
+                            error = new Error
+                            {
+                                Condition = AmqpErrorCode.InvalidField,
+                                Description = "The disposition is invalid.",
+                            };
+                            retain = true;
+                        }
+                    }
                 }
                 else
                 {
@@ -278,7 +326,7 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
         }
     }
 
-    private static NativeInboundResult EnqueueInbound(NativeLinkHandle link, AmqpMessage message)
+    private NativeInboundResult EnqueueInbound(NativeLinkHandle link, AmqpMessage message)
     {
         if (link.Entity is not { } entity || entity.IsDeadLetter)
         {
@@ -296,6 +344,66 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
         if (decoded.Count == 0)
         {
             throw new InvalidDataException("The AMQP batch must contain at least one message.");
+        }
+
+        NativeRouting? routing = Routing;
+        NativeTopicRuntime? topic = null;
+        if (routing is not null && routing.IsTopicBinding(entity, out NativeTopicRuntime runtime))
+        {
+            topic = runtime;
+        }
+
+        if (NativeTransactions.TryGetTransactionId(message, out byte[] txnId))
+        {
+            if (Transactions is not { } transactions)
+            {
+                return NativeInboundResult.Reject(new AmqpException(new Error
+                {
+                    Condition = AmqpErrorCode.NotAllowed,
+                    Description = "Transactions are not enabled.",
+                }));
+            }
+
+            if (topic is not null)
+            {
+                IReadOnlyList<(MessageQueue Queue, BrokerMessage Message, DateTimeOffset? ScheduledFor)> prepared =
+                    topic.Publisher.PrepareTransactionalSend(decoded);
+                var routeBatch = new NativeTransactionSend[prepared.Count];
+                var sourceQueues = new List<MessageQueue>();
+                var seenQueues = new HashSet<MessageQueue>(ReferenceEqualityComparer.Instance);
+                for (int index = 0; index < prepared.Count; index++)
+                {
+                    var item = prepared[index];
+                    routeBatch[index] = new NativeTransactionSend(item.Queue, item.Message, item.ScheduledFor);
+                    if (seenQueues.Add(item.Queue))
+                    {
+                        sourceQueues.Add(item.Queue);
+                    }
+                }
+
+                string topicName = topic.Name;
+                transactions.StagePreparedSend(
+                    link,
+                    txnId,
+                    new NativeTransactionRoute(
+                        routeBatch,
+                        sourceQueues,
+                        entity.Address,
+                        ValidateAtCommit: () => routing!.ValidateTransactionalSend(topicName)));
+            }
+            else
+            {
+                transactions.StageSend(link, txnId, entity, decoded);
+            }
+
+            return NativeInboundResult.Settle(
+                NativeTransactions.AcceptedTransactionalState(txnId), settled: true);
+        }
+
+        if (topic is not null)
+        {
+            topic.Publisher.Publish(decoded);
+            return NativeInboundResult.Accept();
         }
 
         var batch = new List<(MessageQueue Queue, BrokerMessage Message, DateTimeOffset? ScheduledFor)>(decoded.Count);
@@ -678,6 +786,11 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
         if (error is not null)
         {
             return new Rejected { Error = error };
+        }
+
+        if (requested is TransactionalState transactional)
+        {
+            return NativeTransactions.AcceptedTransactionalState(transactional.TxnId.AsSpan());
         }
 
         // Acknowledge the outcome type while keeping rejection metadata off the
