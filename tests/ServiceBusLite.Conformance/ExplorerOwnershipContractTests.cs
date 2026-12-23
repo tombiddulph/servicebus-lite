@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
 using System.Text.Json;
+using Microsoft.AspNetCore.Http;
 using ServiceBusLite.Administration;
 using ServiceBusLite.Management;
 using Xunit;
@@ -10,6 +11,34 @@ namespace ServiceBusLite.Conformance;
 
 public sealed class ExplorerOwnershipContractTests
 {
+    private sealed class LeaseClock : TimeProvider
+    {
+        public long Ticks { get; set; }
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+        public override long GetTimestamp() => Ticks;
+    }
+
+    [Fact]
+    public void Owner_sweep_expires_only_the_idle_interaction_at_ten_minutes()
+    {
+        var clock = new LeaseClock();
+        using var sessions = new ReceiveSessions(new FakeManagement(), clock);
+        var request = new DefaultHttpContext();
+        request.Request.Headers["RequestVerificationToken"] = "idle";
+        var idle = Assert.IsType<FakeReceiveSession>(sessions.For(request).Receiver);
+        request.Request.Headers["RequestVerificationToken"] = "active";
+        var active = sessions.For(request);
+        clock.Ticks = TimeSpan.FromMinutes(10).Ticks - 1;
+        Assert.Same(active, sessions.For(request));
+        Assert.Equal(0, idle.Disposals);
+        clock.Ticks++;
+        Assert.Same(active, sessions.For(request));
+        Assert.Equal(1, idle.Disposals);
+        request.Request.Headers["RequestVerificationToken"] = "idle";
+        Assert.NotSame(idle, sessions.For(request).Receiver);
+        Assert.Equal(1, idle.Disposals);
+    }
+
     [Fact]
     public async Task Client_abort_cancels_only_the_in_flight_receive_and_preserves_owner_lease()
     {

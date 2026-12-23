@@ -3,8 +3,10 @@ using ServiceBusLite.Management;
 namespace ServiceBusLite.Administration;
 
 // A validated request token identifies one automation interaction. No session ID enters a URL.
-internal sealed class ReceiveSessions(IManagementReceiver receiver) : IDisposable
+internal sealed class ReceiveSessions(IManagementReceiver receiver, TimeProvider? clock = null) : IDisposable
 {
+    private static readonly TimeSpan IdleTimeout = TimeSpan.FromMinutes(10);
+    private readonly TimeProvider _clock = clock ?? TimeProvider.System;
     public sealed record Interaction(IReceiveSession Receiver, IRemovalSession? Removal);
     private readonly Dictionary<string, (Interaction Session, long LastUsed)> _owners = [];
     private readonly Lock _gate = new();
@@ -19,10 +21,10 @@ internal sealed class ReceiveSessions(IManagementReceiver receiver) : IDisposabl
 
         lock (_gate)
         {
-            var now = Environment.TickCount64;
+            var now = _clock.GetTimestamp();
             foreach (var (key, entry) in _owners)
             {
-                if (now - entry.LastUsed < 600_000)
+                if (_clock.GetElapsedTime(entry.LastUsed, now) < IdleTimeout)
                 {
                     continue;
                 }
