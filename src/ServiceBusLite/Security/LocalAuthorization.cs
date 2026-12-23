@@ -8,16 +8,18 @@ using Amqp.Types;
 namespace ServiceBusLite.Security;
 internal sealed class ConnectionAuthorizations
 {
-    private readonly ConditionalWeakTable<Connection, ConnectionAuthorization> _connections = [];
+    // Only the lifetime and reference identity of the connection matter here.
+    // Never key grants by a peer-supplied container name or address.
+    private readonly ConditionalWeakTable<object, ConnectionAuthorization> _connections = [];
 
-    internal void AddGrant(Connection connection, SasGrant grant)
+    internal void AddGrant(object connection, SasGrant grant)
     {
         ArgumentNullException.ThrowIfNull(connection);
         ArgumentNullException.ThrowIfNull(grant);
         _connections.GetOrCreateValue(connection).Add(grant);
     }
 
-    internal bool IsAuthorized(Connection? connection, string address, SasRights required, DateTimeOffset now)
+    internal bool IsAuthorized(object? connection, string address, SasRights required, DateTimeOffset now)
     {
         if (connection is null || !_connections.TryGetValue(connection, out var authorization))
         {
@@ -66,7 +68,7 @@ internal sealed class LocalAuthorizer(ConnectionAuthorizations authorizations, T
 {
     internal ConnectionAuthorizations Authorizations => authorizations;
 
-    internal bool IsAuthorized(Connection? connection, string address, SasRights required) =>
+    internal bool IsAuthorized(object? connection, string address, SasRights required) =>
         authorizations.IsAuthorized(connection, address, required, timeProvider.GetUtcNow());
 
     internal static Error UnauthorizedError() =>

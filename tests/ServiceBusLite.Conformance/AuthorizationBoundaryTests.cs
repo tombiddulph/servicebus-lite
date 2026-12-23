@@ -1,8 +1,6 @@
 using System.Net;
-using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
-using Amqp;
 using ServiceBusLite.Security;
 using Xunit;
 
@@ -285,10 +283,7 @@ public sealed class AuthorizationBoundaryTests
         Assert.Equal("unknown-policy", lowercase.Failure);
     }
 
-    // Authorization is keyed by connection identity only. The Amqp constructor would dial a socket, so allocate
-    // an identity without starting a transport.
-    private static Connection NewConnection() =>
-        (Connection)RuntimeHelpers.GetUninitializedObject(typeof(Connection));
+    private static object NewConnection() => new();
 
     private static string CreateToken(string resource, string keyName, string key, DateTimeOffset expires)
     {
