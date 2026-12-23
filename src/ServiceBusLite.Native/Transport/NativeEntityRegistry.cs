@@ -1,0 +1,231 @@
+using ServiceBusLite.Broker;
+using ServiceBusLite.Broker.Configuration;
+
+namespace ServiceBusLite.Native.Transport;
+
+internal sealed record NativeEntityBinding(
+    string EntityName,
+    long Generation,
+    MessageQueue RootQueue,
+    MessageQueue Queue,
+    bool IsDeadLetter,
+    bool AllowSend)
+{
+    public string Address => IsDeadLetter ? $"{EntityName}/$deadletterqueue" : EntityName;
+
+    public bool CanSend =>
+        !IsDeadLetter && AllowSend &&
+        RootQueue.Options.Status is MessagingStatus.Active or MessagingStatus.ReceiveDisabled;
+
+    public bool CanReceive =>
+        RootQueue.Options.Status is MessagingStatus.Active or MessagingStatus.SendDisabled;
+
+    public bool RequiresSession => Queue.RequiresSession;
+}
+
+internal enum NativeEntityChangeKind
+{
+    Added,
+    Updated,
+    Deleted
+}
+
+internal sealed record NativeEntityChange(
+    NativeEntityChangeKind Kind,
+    string EntityName,
+    long Generation,
+    NativeEntityBinding? Previous,
+    NativeEntityBinding? Current,
+    MessagingStatus? PreviousStatus,
+    MessagingStatus? CurrentStatus);
+
+internal sealed class NativeEntityRegistry
+{
+    private sealed record Entry(NativeEntityBinding Binding, MessageQueue DeadLetterQueue);
+
+    private readonly object _gate = new();
+    private readonly Dictionary<string, Entry> _entries = [with(StringComparer.OrdinalIgnoreCase)];
+    private long _nextGeneration;
+
+    internal event Action<NativeEntityChange>? Changed;
+
+    internal int Count
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _entries.Count;
+            }
+        }
+    }
+
+    internal NativeEntityBinding Register(string name, MessageQueue queue, bool allowSend = true)
+    {
+        ArgumentNullException.ThrowIfNull(queue);
+        if (!NativeAddress.TryNormalize(name, out string normalized))
+        {
+            throw new ArgumentException("An entity name is required.", nameof(name));
+        }
+
+        if (NativeAddress.IsCbs(normalized) || NativeAddress.IsManagement(normalized) ||
+            NativeAddress.TrySplitDeadLetter(normalized, out _))
+        {
+            throw new ArgumentException($"'{name}' is a reserved AMQP address.", nameof(name));
+        }
+
+        if (queue.IsDeadLetterQueue)
+        {
+            throw new ArgumentException("A dead-letter queue cannot be registered as an entity.", nameof(queue));
+        }
+
+        MessageQueue deadLetter = queue.DeadLetterQueue;
+        NativeEntityChange change;
+        lock (_gate)
+        {
+            if (_entries.ContainsKey(normalized))
+            {
+                throw new InvalidOperationException($"Entity '{normalized}' is already registered.");
+            }
+
+            long generation = ++_nextGeneration;
+            var binding = new NativeEntityBinding(normalized, generation, queue, queue, IsDeadLetter: false, allowSend);
+            var entry = new Entry(binding, deadLetter);
+            _entries.Add(normalized, entry);
+            change = new NativeEntityChange(
+                NativeEntityChangeKind.Added,
+                normalized,
+                generation,
+                null,
+                binding,
+                null,
+                queue.Options.Status);
+        }
+
+        Changed?.Invoke(change);
+        return change.Current!;
+    }
+
+    internal NativeEntityBinding Update(string name, QueueOptions options, long? expectedGeneration = null)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        if (!NativeAddress.TryNormalize(name, out string normalized))
+        {
+            throw new ArgumentException("An entity name is required.", nameof(name));
+        }
+
+        NativeEntityChange change;
+        lock (_gate)
+        {
+            if (!_entries.TryGetValue(normalized, out Entry? entry))
+            {
+                throw new KeyNotFoundException($"Entity '{normalized}' is not registered.");
+            }
+
+            if (expectedGeneration.HasValue && entry.Binding.Generation != expectedGeneration.Value)
+            {
+                throw new InvalidOperationException("The entity generation has changed.");
+            }
+
+            MessagingStatus previousStatus = entry.Binding.RootQueue.Options.Status;
+            entry.Binding.RootQueue.UpdateOptions(options);
+            MessagingStatus currentStatus = entry.Binding.RootQueue.Options.Status;
+            change = new NativeEntityChange(
+                NativeEntityChangeKind.Updated,
+                entry.Binding.EntityName,
+                entry.Binding.Generation,
+                entry.Binding,
+                entry.Binding,
+                previousStatus,
+                currentStatus);
+        }
+
+        Changed?.Invoke(change);
+        return change.Current!;
+    }
+
+    internal bool Delete(string name, long? expectedGeneration = null)
+    {
+        if (!NativeAddress.TryNormalize(name, out string normalized))
+        {
+            throw new ArgumentException("An entity name is required.", nameof(name));
+        }
+
+        NativeEntityChange? change = null;
+        lock (_gate)
+        {
+            if (!_entries.TryGetValue(normalized, out Entry? entry))
+            {
+                return false;
+            }
+
+            if (expectedGeneration.HasValue && entry.Binding.Generation != expectedGeneration.Value)
+            {
+                return false;
+            }
+
+            _entries.Remove(normalized);
+            change = new NativeEntityChange(
+                NativeEntityChangeKind.Deleted,
+                entry.Binding.EntityName,
+                entry.Binding.Generation,
+                entry.Binding,
+                null,
+                entry.Binding.RootQueue.Options.Status,
+                null);
+        }
+
+        Changed?.Invoke(change);
+        return true;
+    }
+
+    internal bool TryGet(string address, out NativeEntityBinding binding)
+    {
+        binding = null!;
+        if (!NativeAddress.TryNormalize(address, out string normalized))
+        {
+            return false;
+        }
+
+        bool isDeadLetter = NativeAddress.TrySplitDeadLetter(normalized, out string parent);
+        string lookup = isDeadLetter ? parent : normalized;
+        lock (_gate)
+        {
+            if (!_entries.TryGetValue(lookup, out Entry? entry))
+            {
+                return false;
+            }
+
+            binding = isDeadLetter
+                ? entry.Binding with
+                {
+                    Queue = entry.DeadLetterQueue,
+                    IsDeadLetter = true,
+                    AllowSend = false,
+                }
+                : entry.Binding;
+            return true;
+        }
+    }
+
+    internal bool IsCurrent(NativeEntityBinding binding)
+    {
+        ArgumentNullException.ThrowIfNull(binding);
+        lock (_gate)
+        {
+            return _entries.TryGetValue(binding.EntityName, out Entry? entry) &&
+                entry.Binding.Generation == binding.Generation &&
+                ReferenceEquals(entry.Binding.RootQueue, binding.RootQueue);
+        }
+    }
+
+    internal IReadOnlyList<NativeEntityBinding> Snapshot()
+    {
+        lock (_gate)
+        {
+            return [.. _entries.Values
+                .Select(entry => entry.Binding)
+                .OrderBy(binding => binding.EntityName, StringComparer.OrdinalIgnoreCase)];
+        }
+    }
+}
