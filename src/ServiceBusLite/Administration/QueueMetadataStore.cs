@@ -12,11 +12,11 @@ public sealed partial class QueueMetadataStore : IDisposable
 {
     internal static readonly XNamespace ServiceBusNamespace =
         "http://schemas.microsoft.com/netservices/2010/10/servicebus/connect";
-    private readonly object _gate = new();
+    private readonly Lock _gate = new();
     private readonly SqliteConnection _connection;
     internal SqlOptions SqlOptions { get; }
     internal string? DatabasePath { get; }
-    internal object QueueSync { get; } = new();
+    internal Lock QueueSync { get; } = new();
     private readonly Dictionary<string, TopicMetadata> _topics = [with(StringComparer.OrdinalIgnoreCase)];
     private readonly Dictionary<string, Dictionary<string, string>> _versions = [with(StringComparer.OrdinalIgnoreCase)];
 

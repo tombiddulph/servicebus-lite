@@ -13,11 +13,17 @@ internal sealed class AmqpClientTracker
 {
     internal const int CapacityPerKind = 1024;
     private readonly Lock _sync = new();
+    private readonly TimeProvider _timeProvider;
     private readonly Dictionary<IAmqpObject, AmqpConnectionSnapshot> _connections = [];
     private readonly Dictionary<IAmqpObject, AmqpSessionSnapshot> _sessions = [];
     private readonly Dictionary<IAmqpObject, AmqpLinkSnapshot> _links = [];
     private long _nextId;
     private int _omitted;
+
+    internal AmqpClientTracker(TimeProvider? timeProvider = null)
+    {
+        _timeProvider = timeProvider ?? TimeProvider.System;
+    }
 
     public AmqpSnapshot Snapshot()
     {
@@ -85,7 +91,7 @@ internal sealed class AmqpClientTracker
         IAmqpObject? opened;
         lock (_sync)
         {
-            var now = DateTimeOffset.UtcNow;
+            var now = _timeProvider.GetUtcNow();
             switch (e.Id)
             {
                 case EventId.ConnectionRemoteOpen:
@@ -150,7 +156,7 @@ internal sealed class AmqpClientTracker
                 return;
             }
 
-            var now = DateTimeOffset.UtcNow;
+            var now = _timeProvider.GetUtcNow();
             _links[e.Link] = link with { DeliveryCount = link.DeliveryCount + 1, LastActivityUtc = now };
             _sessions[e.Session] = session with { LastActivityUtc = now };
             _connections[e.Connection] = connection with { LastActivityUtc = now };

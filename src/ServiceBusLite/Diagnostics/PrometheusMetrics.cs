@@ -15,7 +15,7 @@ internal sealed class PrometheusMetrics : IDisposable
     private static readonly double[] LatencyBuckets =
         [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10];
 
-    private readonly object _gate = new();
+    private readonly Lock _gate = new();
     private readonly Dictionary<(string Operation, string Outcome), long> _operations = [];
     private readonly Dictionary<(string Operation, string Outcome), Histogram> _latencies = [];
     private readonly MeterListener _meterListener;

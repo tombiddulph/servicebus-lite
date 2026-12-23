@@ -16,7 +16,7 @@ public sealed class TopicEndpoint : IMessageProcessor
 {
     private IReadOnlyList<(MessageQueue Queue, SubscriptionRouter Router)> _subscriptions;
     private readonly MessageQueue? _scheduled;
-    private readonly object _sync;
+    private readonly Lock _sync;
     private readonly string _name;
     private readonly DuplicateHistory _duplicateHistory = new();
     private readonly TimeProvider _fallbackClock;
@@ -30,14 +30,14 @@ public sealed class TopicEndpoint : IMessageProcessor
     public TopicEndpoint(
         TopicConfiguration config,
         IReadOnlyDictionary<string, MessageQueue> subscriptions)
-        : this(config, subscriptions, new object(), null, new SqlOptions())
+        : this(config, subscriptions, new Lock(), null, new SqlOptions())
     {
     }
 
     internal TopicEndpoint(
         TopicConfiguration config,
         IReadOnlyDictionary<string, MessageQueue> subscriptions,
-        object sync,
+        Lock sync,
         MessageQueue? scheduled,
         SqlOptions sqlOptions,
         AmqpHost? host = null)

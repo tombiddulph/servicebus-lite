@@ -153,6 +153,55 @@ public sealed class AmqpClientTrackingTests
         }
     }
 
+    [Fact]
+    public async Task Client_tracking_timestamps_follow_the_injected_time_provider()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var ct = timeout.Token;
+        var start = new DateTimeOffset(2030, 5, 6, 7, 8, 9, TimeSpan.Zero);
+        var clock = new ControllableTimeProvider(start);
+        var port = FreePort();
+        using var host = new AmqpHost(port, timeProvider: clock);
+        host.Start();
+        var factory = new ConnectionFactory { SASL = { Profile = SaslProfile.Anonymous } };
+        var connection = await factory.CreateAsync(new Address($"amqp://127.0.0.1:{port}"), ct);
+        try
+        {
+            var session = new Session(connection);
+            var sender = new SenderLink(session, "clock-sender", "orders");
+            var opened = await Until(host, s => s.Links.Count == 1, ct);
+            Assert.All(opened.Connections, c =>
+            {
+                Assert.Equal(start, c.StartedUtc);
+                Assert.Equal(start, c.LastActivityUtc);
+            });
+            Assert.All(opened.Sessions, s =>
+            {
+                Assert.Equal(start, s.StartedUtc);
+                Assert.Equal(start, s.LastActivityUtc);
+            });
+            var link = Assert.Single(opened.Links);
+            Assert.Equal(start, link.StartedUtc);
+            Assert.Equal(start, link.LastActivityUtc);
+
+            var later = start.AddMinutes(5);
+            clock.Now = later;
+            using var message = new Message("clock");
+            await sender.SendAsync(message, Wait).WaitAsync(ct);
+            var delivered = await Until(host, s => s.Links.Count == 1 && s.Links[0].DeliveryCount == 1, ct);
+            Assert.Equal(later, Assert.Single(delivered.Links).LastActivityUtc);
+            Assert.All(delivered.Connections, c => Assert.Equal(later, c.LastActivityUtc));
+            Assert.All(delivered.Sessions, s => Assert.Equal(later, s.LastActivityUtc));
+            await sender.CloseAsync(Wait);
+            await session.CloseAsync(Wait);
+        }
+        finally
+        {
+            await connection.CloseAsync(Wait);
+        }
+        await Until(host, Empty, ct);
+    }
+
     private sealed class ClientTransport : IHandler
     {
         public Socket? Socket { get; private set; }

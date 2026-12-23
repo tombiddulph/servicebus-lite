@@ -6,7 +6,7 @@ namespace ServiceBusLite.Broker.Routing;
 
 public sealed partial class SubscriptionRouter
 {
-    private readonly object _rulesGate = new();
+    private readonly Lock _rulesGate = new();
     private readonly List<Rule> _rules = [Rule.Default];
 
     public static SubscriptionRouter FromConfiguration(SubscriptionConfiguration subscription)

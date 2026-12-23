@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using Amqp;
 using Amqp.Framing;
 using Amqp.Listener;
@@ -17,7 +16,7 @@ public sealed partial class AmqpHost
     private const string TimeoutKey = "com.microsoft:timeout";
     private readonly Dictionary<Connection, Dictionary<string, (string OwnerToken, ListenerLink Link)>> _sessionLinks =
         [with(ConnectionIdentityComparer.Instance)];
-    private readonly object _sessionLinkSync = new();
+    private readonly Lock _sessionLinkSync = new();
 
     internal string? ResolveSessionOwner(Connection? connection, string? linkName)
     {
@@ -280,7 +279,8 @@ public sealed partial class AmqpHost
 
         private async Task WaitForNextSessionAsync(AttachContext context, MessageQueue queue, string owner, long timeoutMs)
         {
-            var stopwatch = Stopwatch.StartNew();
+            var clock = host._timeProvider;
+            var started = clock.GetTimestamp();
             try
             {
                 while (true)
@@ -315,7 +315,7 @@ public sealed partial class AmqpHost
                         return;
                     }
 
-                    var remaining = timeoutMs - stopwatch.ElapsedMilliseconds;
+                    var remaining = timeoutMs - (long)clock.GetElapsedTime(started).TotalMilliseconds;
                     if (remaining <= 0)
                     {
                         context.Complete(new Error("com.microsoft:timeout")
