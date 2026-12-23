@@ -24,5 +24,5 @@ and platforms.
   dedicated Azure and Microsoft emulator targets
   ([differential-conformance.md](maintainers/differential-conformance.md)).
 - **Publication sign-off:** release evidence, licensing, third-party notice
-  review, and separate release-owner approval for each artefact
+  review, and separate release-owner approval for each registry
   ([release-runbook.md](maintainers/release-runbook.md)).

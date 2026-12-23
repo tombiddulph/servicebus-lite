@@ -335,14 +335,6 @@ class FinalizeTests(unittest.TestCase):
         ]
         self.assertEqual([], mutating)
 
-    def test_recovery_checks_current_main_but_tags_original_commit(self):
-        fake = FakeGitHub()
-        fake.main = "9" * 40
-        with patch.object(g, "run_gh", side_effect=fake.run):
-            g.finalize(self.directory, VERSION, COMMIT, expected_main=fake.main)
-        self.assertEqual(fake.tags[TAG]["object"]["sha"], COMMIT)
-        self.assertEqual(fake.create_payloads[0]["target_commitish"], COMMIT)
-
     def test_finalizes_immutable_prerelease_exact_assets(self):
         fake = FakeGitHub()
         final = self.run_finalize(fake)

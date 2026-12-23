@@ -347,11 +347,9 @@ def recheck_before_publish(
     tag: str,
     commit: str,
     expected: dict[str, dict],
-    *,
-    expected_main: str | None = None,
 ) -> None:
     check_immutability_confirmation()
-    check_main(expected_main or commit)
+    check_main(commit)
     check_tag_commit(tag, commit)
     draft = get_release(release_id)
     check_release_state(draft, release_id, tag, draft=True, prerelease=True)
@@ -377,7 +375,7 @@ def publish_release(release_id: int, tag: str) -> dict:
     return data
 
 
-def finalize(directory: Path, version: str, commit: str, *, expected_main: str | None = None) -> dict:
+def finalize(directory: Path, version: str, commit: str) -> dict:
     if not isinstance(version, str) or not release.VERSION_RE.fullmatch(version):
         raise release.CheckError("VERSION must be an exact semantic version")
     if "-" not in version.split("+", 1)[0]:
@@ -390,7 +388,7 @@ def finalize(directory: Path, version: str, commit: str, *, expected_main: str |
         name: {"size": assets[name]["size"], "sha256": assets[name]["sha256"]}
         for name in artifact_names(version)
     }
-    check_preconditions(tag, expected_main or commit)
+    check_preconditions(tag, commit)
     try:
         create_tag(tag, commit)
         check_tag_commit(tag, commit)
@@ -418,7 +416,7 @@ def finalize(directory: Path, version: str, commit: str, *, expected_main: str |
             f"inspect release {release_id} and tag {tag} before manual cleanup or retry. {error}"
         ) from error
     try:
-        recheck_before_publish(release_id, tag, commit, expected, expected_main=expected_main)
+        recheck_before_publish(release_id, tag, commit, expected)
     except release.CheckError as error:
         raise release.CheckError(
             f"Pre-publish verification failed for draft release {release_id} ({tag}); it was "
