@@ -17,9 +17,16 @@
     <EnableSingleFileAnalyzer>true</EnableSingleFileAnalyzer>
   </PropertyGroup>
   <ItemGroup>
+    <Using Include="Microsoft.AspNetCore.Builder" />
+    <Using Include="Microsoft.AspNetCore.Hosting" />
+    <Using Include="Microsoft.AspNetCore.Http" />
+    <Using Include="Microsoft.Extensions.Logging" />
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <ProjectReference Include="../ServiceBusLite.Broker/ServiceBusLite.Broker.csproj" />
     <ProjectReference Include="../ServiceBusLite.Management/ServiceBusLite.Management.csproj" />
     <PackageReference Include="Microsoft.Azure.Amqp" Version="[2.7.5]" />
+    <Compile Include="../ServiceBusLite/Security/LocalSecurity.cs" Link="Security/LocalSecurity.cs" />
+    <Compile Include="../ServiceBusLite/Security/SasPolicies.cs" Link="Security/SasPolicies.cs" />
+    <Compile Include="../ServiceBusLite/Security/SyntheticIdentity.cs" Link="Security/SyntheticIdentity.cs" />
   </ItemGroup>
 </Project>
