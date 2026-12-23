@@ -28,7 +28,7 @@ trap cleanup EXIT
 if env -i PATH="$PATH" HOME="$work" SERVICEBUSLITE_IDENTITY_PORT=5672 \
   SERVICEBUSLITE_TLS_CERT_PATH="$PWD/server.crt" SERVICEBUSLITE_TLS_KEY_PATH="$PWD/server.key" \
   SERVICEBUSLITE_IDENTITY_HEADER="$header" \
-  timeout 10s dotnet broker/ServiceBusLite.dll >"$work/collision.log" 2>&1; then
+  timeout 10s dotnet broker/ServiceBusLite.Native.dll >"$work/collision.log" 2>&1; then
   echo 'Identity listener accepted a port collision.' >&2
   exit 1
 fi
@@ -39,7 +39,7 @@ env -i PATH="$PATH" HOME="$work" \
   SERVICEBUSLITE_TLS_CERT_PATH="$PWD/server.crt" SERVICEBUSLITE_TLS_KEY_PATH="$PWD/server.key" \
   SERVICEBUSLITE_IDENTITY_PORT=15303 SERVICEBUSLITE_IDENTITY_HEADER="$header" \
   SERVICEBUSLITE_UI_ENABLED=false \
-  dotnet broker/ServiceBusLite.dll >"$work/broker.log" 2>&1 &
+  dotnet broker/ServiceBusLite.Native.dll >"$work/broker.log" 2>&1 &
 pid=$!
 deadline=$((SECONDS + 20))
 until grep -q '^AMQP ready on 127.0.0.1:15671' "$work/broker.log"; do

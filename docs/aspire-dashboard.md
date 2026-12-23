@@ -1,32 +1,46 @@
-# Open Explorer and inspect broker telemetry in Aspire
+# Private management channel and telemetry in Aspire
 
 In an [Aspire 17.0.2 AppHost](../src/ServiceBusLite.Aspire.Hosting/README.md),
-enable Explorer and telemetry independently:
+configure the broker's private local management channel and telemetry
+independently:
 
 ```csharp
 var bus = builder.AddServiceBusLite("messaging")
     .WithManagementUi()
     .WithDiagnostics();
 
-bus.AddQueue("orders").WithExplorerLink();
+bus.AddQueue("orders");
 var events = bus.AddTopic("events");
-events.AddSubscription("west").WithExplorerLink();
+events.AddSubscription("west");
 ```
 
-## Explorer and dashboard links
+## Explorer and the private management channel
 
-- `WithManagementUi()` sets `SERVICEBUSLITE_UI_ENABLED=true` and pins
-  `SERVICEBUSLITE_UI_ORIGIN` to the run's assigned
-  `http://localhost:<mapped-port>`. Omit it (or pass `false`) to keep Explorer
-  off while leaving `/health` and SDK listeners active.
-- Open **Resources → messaging → Explorer** (or **Health** for `/health`, where
-  HTTP 200 means AMQP is ready). Always open the link from the current run, as
-  host ports change on restart.
-- `WithExplorerLink()` adds a direct Explorer link to the selected queue, topic
-  or subscription when Explorer is enabled. For large topologies, open the
-  broker's **Explorer** link and search **Entities**.
-- Restarting an in-memory broker discards its messages. For origin enforcement
-  and local trust boundaries, see [browser safety](browser-safety.md).
+- `WithManagementUi()` sets `SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED=true` on
+  the headless native broker container (pass `false` to disable it). It does
+  **not** enable Explorer in the container, set a browser origin, expose an
+  Explorer URL, or start a dashboard link. The broker keeps serving `/health`,
+  AMQP, and SDK Atom administration either way.
+- The broker image is headless and has no Explorer, Razor, SignalR, shell, or
+  `dotnet`. Explorer is a separate managed application per
+  [Aspire hosting](aspire.md#explorer-and-the-private-management-channel). The
+  private named-pipe channel is scoped to the same OS user and namespace; a
+  broker container has its own filesystem, pipe namespace, and user home, so a
+  separately managed Explorer on the host, in another container, or in a sidecar
+  cannot connect across that boundary. Loopback port publishing does not bridge
+  it. For local Explorer work, start a host-process broker (the `.NET` tool or
+  `dotnet run --project src/ServiceBusLite.Native`) with
+  `SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED=true` and run
+  `dotnet run --project src/ServiceBusLite.Explorer.Host` on the same host and OS
+  user.
+- `WithExplorerLink()` on queues, topics, and subscriptions remains exported for
+  AppHost source compatibility but adds no Explorer link.
+- `.WithManagementUi()` or `.WithDiagnostics()` adds a **Health** link to the
+  broker's `/health` endpoint (HTTP 200 means AMQP is ready); those host ports
+  change per run. Restarting an in-memory broker discards its messages; use
+  `.WithDataVolume()` or [topology persistence](aspire-topology.md) to keep
+  SQLite state. For origin enforcement and trust boundaries, see
+  [browser safety](browser-safety.md).
 
 ## Traces, metrics and operation logs
 

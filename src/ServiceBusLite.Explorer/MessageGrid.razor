@@ -2,6 +2,7 @@
 @using Microsoft.AspNetCore.WebUtilities
 @implements IDisposable
 @inject IManagementReader Reader
+@inject IServiceProvider Services
 @inject NavigationManager Navigation
 
 <div class="message-workspace" @ref="workspace">
@@ -147,7 +148,7 @@
                 </tbody>
             </table>
         </div>
-        @if (Reader is IMessageRemoval && Entity.Kind != EntityKind.Topic && !loading)
+        @if (ExplorerServices.Supports<IMessageRemoval>(Services, Reader) && Entity.Kind != EntityKind.Topic && !loading)
         {
             <RemovalPanel @key="(page, selected?.Key)" Rows="page.Items" Selected="selected?.Key" Changed="RemovedAsync"
                           Scope="@(query.State is not null ? "filtered page" :

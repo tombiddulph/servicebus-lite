@@ -1,5 +1,9 @@
 # servicebus-lite
 
+> **`0.1.0` (first stable release):** Not yet published. Published
+> `0.1.0-preview.2` predates the broker and Explorer split. Until `0.1.0` ships,
+> use the source commands below.
+
 [![Test](https://github.com/tombiddulph/servicebus-lite/actions/workflows/test.yml/badge.svg)](https://github.com/tombiddulph/servicebus-lite/actions/workflows/test.yml)
 [![Docs](https://github.com/tombiddulph/servicebus-lite/actions/workflows/docs.yml/badge.svg)](https://github.com/tombiddulph/servicebus-lite/actions/workflows/docs.yml)
 [![Release](https://img.shields.io/github/v/release/tombiddulph/servicebus-lite?include_prereleases&label=release)](https://github.com/tombiddulph/servicebus-lite/releases)
@@ -7,67 +11,89 @@
 [![Docker Hub](https://img.shields.io/docker/v/tombiddulph/servicebus-lite?sort=semver&label=docker)](https://hub.docker.com/r/tombiddulph/servicebus-lite)
 [![License](https://img.shields.io/github/license/tombiddulph/servicebus-lite)](LICENSE)
 
-A lightweight, clean-room Azure Service Bus emulator for local development and testing. Run a single process with in-memory or SQLite storage, connect with official Azure Service Bus SDKs, and inspect traffic in the built-in offline Explorer — with no Azure subscription, SQL Server, or fixed entity quotas.
+A lightweight, clean-room Azure Service Bus emulator for local development and testing. Run a headless broker with in-memory or SQLite storage, connect with official Azure Service Bus SDKs, and inspect traffic in a separate offline Blazor Explorer — with no Azure subscription, SQL Server, or fixed entity quotas.
 
 - **Drop-in official SDK support:** works over AMQP 1.0 TCP with .NET, Python, JavaScript, Java, Go, and Rust using standard `UseDevelopmentEmulator=true` connection strings.
 - **No artificial quotas:** one local namespace with no fixed caps on queues, topics, subscriptions, filters, or concurrent connections.
 - **Optional persistence:** run in memory for fast resets or point at a SQLite file to keep entities, rules, messages, schedules, and dead letters across restarts.
-- **Offline Explorer & API:** browse, send, settle, preview topic routing, and recover dead letters locally with zero CDN assets.
-- **Flexible local hosting:** run from source, as a [.NET tool](docs/dotnet-tool.md), in [Docker](docs/docker.md), with [Aspire](src/ServiceBusLite.Aspire.Hosting/README.md), or in-process in tests via [ServiceBusLite.Testing](docs/testing.md).
+- **Separate offline Explorer & API:** browse, send, settle, preview topic routing, and recover dead letters in a managed Blazor host with zero CDN assets.
+- **Flexible local hosting:** run the headless broker as a Native AOT [Docker](docs/docker.md) image, a [.NET tool](docs/dotnet-tool.md), or from source via `src/ServiceBusLite.Native` for managed debugging; use [Aspire](src/ServiceBusLite.Aspire.Hosting/README.md) or in-process tests via [ServiceBusLite.Testing](docs/testing.md).
 
 ![Service Bus Lite Explorer showing a synthetic orders queue with a selected JSON message](docs/images/explorer-orders.png)
 
-> **Development preview:** By default, AMQP (`127.0.0.1:5672`) and HTTP administration (`127.0.0.1:5300`) bind to loopback without credential validation. Use synthetic data only on a trusted local machine — see [SECURITY.md](SECURITY.md). This independent project is not affiliated with or endorsed by Microsoft.
+> **Local development only:** By default, AMQP (`127.0.0.1:5672`) and HTTP administration (`127.0.0.1:5300`) bind to loopback without credential validation. Use synthetic data only on a trusted local machine — see [SECURITY.md](SECURITY.md). This independent project is not affiliated with or endorsed by Microsoft.
 
 ## Quick start
 
-Start the broker using the published `0.1.0-preview.2` .NET tool or container image (no Azure account or external database needed).
+The package, image and download examples target `0.1.0` once published.
 
 ### 1. Start the broker
 
 **Option A — .NET tool (NuGet.org, requires the [.NET 11 SDK](global.json)):**
 
 ```sh
-dnx ServiceBusLite@0.1.0-preview.2
+dnx ServiceBusLite@0.1.0
 ```
 
 Or install globally:
 
 ```sh
-dotnet tool install -g ServiceBusLite --version 0.1.0-preview.2
+dotnet tool install -g ServiceBusLite --version 0.1.0
 servicebus-lite
 ```
 
-**Option B — Docker (Linux AMD64 and ARM64):**
+The tool runs the headless broker only; it does not include Explorer or its JSON API.
+
+**Option B — Docker (headless Native AOT image, Linux AMD64 and ARM64):**
 
 ```sh
 docker run --rm --name servicebus-lite \
   -e SERVICEBUSLITE_CONTAINER_BIND=true \
-  -e SERVICEBUSLITE_UI_ENABLED=true \
   -p 127.0.0.1:5672:5672 -p 127.0.0.1:5300:5300 \
-  ghcr.io/tombiddulph/servicebus-lite:0.1.0-preview.2
+  ghcr.io/tombiddulph/servicebus-lite:0.1.0
 ```
 
-Also mirrored on Docker Hub as `tombiddulph/servicebus-lite:0.1.0-preview.2`. Omit `-e SERVICEBUSLITE_UI_ENABLED=true` to run without Explorer.
+Also mirrored on Docker Hub as `tombiddulph/servicebus-lite:0.1.0`. The image contains the native headless broker, not Explorer, Blazor, a shell, or `dotnet`. The administration port serves `/health` and SDK Atom administration only; see the [Docker guide](docs/docker.md).
 
-**Option C — From source:**
+**Option C — Native download (no .NET runtime required):**
+
+From [GitHub Releases](https://github.com/tombiddulph/servicebus-lite/releases), choose the archive for your machine, replacing `{version}` with `0.1.0` and `{rid}` with one of the following:
+
+| Platform | RID | Archive | Run after extraction |
+|---|---|---|---|
+| Windows | `win-x64`, `win-arm64` | `servicebus-lite-{version}-{rid}.zip` | `.\ServiceBusLite.Native.exe` |
+| macOS (Apple silicon) | `osx-arm64` | `servicebus-lite-{version}-{rid}.tar.gz` | `./ServiceBusLite.Native` |
+| Linux | `linux-x64`, `linux-arm64` | `servicebus-lite-{version}-{rid}.tar.gz` | `./ServiceBusLite.Native` |
+
+Compare the archive's SHA-256 digest (`Get-FileHash` on Windows, `shasum -a 256` on macOS or `sha256sum` on Linux) with `SHA256SUMS` from the same release. Extract the entire archive into a fresh directory and run from there. Keep the bundled SQLite library beside the executable, even for in-memory use.
+
+**Upgrading from preview.2:** Stop the broker and back up the SQLite database with its WAL sidecars. Remove `SERVICEBUSLITE_UI_ENABLED=true`. Install the new archive, update your image tag, or run `dotnet tool update -g ServiceBusLite --version 0.1.0`. For the UI or JSON API, start the matching Explorer separately on port `5301`.
+
+**Option D — From source for managed debugging:**
 
 ```sh
-dotnet run --project src/ServiceBusLite
+dotnet run --project src/ServiceBusLite.Native
 ```
 
 ```text
-AMQP ready on 127.0.0.1:5672. HTTP administration on 127.0.0.1:5300. Message storage: in-memory.
-Explorer: http://127.0.0.1:5300/$explorer/
+AMQP ready on 127.0.0.1:5672. Administration port: 5300.
 ```
 
-Startup creates a default `orders` queue when no config file is specified, and `/health` returns `{"ready":true}` (HTTP 200) once AMQP is listening:
+`src/ServiceBusLite.Native` is the same broker host used for Native AOT publishing and the `.NET` tool. Startup creates a default `orders` queue when no config file is specified, and `/health` returns `{"ready":true}` (HTTP 200) once AMQP is listening:
 
 ```sh
 curl -fsS http://127.0.0.1:5300/health
 ```
 
-Open [Explorer](http://127.0.0.1:5300/$explorer/) in a browser with WebSockets enabled, or connect an SDK client. Press `Ctrl+C` to stop (in-memory state is discarded on shutdown).
+Connect an SDK client, or start the separate offline Explorer below. Press `Ctrl+C` to stop (in-memory state is discarded on shutdown).
+
+To use Explorer, set `SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED=true` before starting the loopback broker as your OS user. In another terminal, run `dotnet ServiceBusLite.Explorer.Host.dll` from the extracted `servicebus-lite-{version}-explorer.zip` (portable, requires the ASP.NET Core 11 runtime), or run from the repository root:
+
+```sh
+dotnet run --project src/ServiceBusLite.Explorer.Host
+```
+
+Open `http://127.0.0.1:5301/$explorer/` in a browser with WebSockets enabled. Explorer connects over a private per-user named-pipe channel and cannot cross a container boundary.
 
 ### 2. Send and receive with the .NET SDK
 
@@ -113,41 +139,46 @@ Run `dotnet run`:
 Received demo-1001: {"orderId":"demo-1001","quantity":2,"status":"created"}
 ```
 
-The same connection string works across all [tested SDKs](docs/compatibility.md#sdks). For HTTP administration clients, use `Endpoint=sb://localhost:5300;`.
+The same connection string works across all [tested SDKs](docs/compatibility.md#sdks). For HTTP administration clients, use `Endpoint=sb://localhost:5300;`. The broker and tool ship no AMQPNetLite dependency.
 
-## Published packages and ways to run
+## Packages, images, and ways to run
 
-| Mode | Package / image (`0.1.0-preview.2`) | Best for | Guide |
+| Mode | Package / image (`0.1.0`) | Best for | Guide |
 |---|---|---|---|
-| **.NET tool** | `ServiceBusLite` on NuGet.org (`dnx ServiceBusLite@0.1.0-preview.2`) | Running locally without Docker | [.NET tool guide](docs/dotnet-tool.md) |
-| **Docker container** | `ghcr.io/tombiddulph/servicebus-lite:0.1.0-preview.2` · `tombiddulph/servicebus-lite:0.1.0-preview.2` | Linux AMD64/ARM64 local dev and CI | [Docker guide](docs/docker.md) |
+| **.NET tool** | `ServiceBusLite` on NuGet.org (`dnx ServiceBusLite@0.1.0`) | Headless broker without Docker | [.NET tool guide](docs/dotnet-tool.md) |
+| **Docker container** | `ghcr.io/tombiddulph/servicebus-lite:0.1.0` · `tombiddulph/servicebus-lite:0.1.0` | Headless Native AOT broker on Linux AMD64/ARM64 | [Docker guide](docs/docker.md) |
+| **Native broker** | Platform archive from GitHub Releases | Headless broker without Docker or .NET | [Quick start](#quick-start) |
+| **Explorer host** | Portable Explorer ZIP or source | Separate offline Blazor UI over the per-user local management channel | [Explorer guide](docs/management-ui.md) |
 | **In-process test host** | `ServiceBusLite.Testing` on NuGet.org | Fast, isolated .NET integration tests with dynamic ports and virtual time | [ServiceBusLite.Testing](docs/testing.md) |
-| **Aspire hosting** | `ServiceBusLite.Aspire.Hosting` on NuGet.org | Wiring the broker into a local Aspire AppHost and dashboard | [Aspire hosting](src/ServiceBusLite.Aspire.Hosting/README.md) · [Orders sample](samples/Aspire/README.md) |
+| **Aspire hosting** | `ServiceBusLite.Aspire.Hosting` on NuGet.org | Headless broker in a local Aspire AppHost | [Aspire hosting](src/ServiceBusLite.Aspire.Hosting/README.md) · [Orders sample](samples/Aspire/README.md) |
 
 Checksum manifests (`SHA256SUMS`, `multiarch.json`) are attached to each [GitHub release](https://github.com/tombiddulph/servicebus-lite/releases).
 
-## Built-in Explorer
+## Offline Explorer (separate managed host)
 
-Explorer is an offline Blazor UI served alongside the [local JSON API](docs/management-api.md) on the administration port (enabled on loopback by default):
+Explorer is a separate managed Blazor Interactive Server application. Start it from the extracted ZIP or source against a loopback broker running as the same OS user with `SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED=true`, then open `http://127.0.0.1:5301/$explorer/` in a browser with WebSockets enabled (see the [Explorer guide](docs/management-ui.md) for startup and workflows):
 
 - **Peek & inspect:** browse messages without locking them and view bodies, properties, lifecycle state, or raw bytes.
 - **Send & preview:** compose text, JSON, or XML messages with typed properties, schedules, templates, and topic-routing previews.
 - **Receive & recover:** lock and settle deliveries, redrive dead letters, and search, export, or delete selected rows.
 - **Diagnostics:** monitor recent transitions and connections in **Activity**, or local rates and queue depths in **Metrics**.
 
-Set `SERVICEBUSLITE_UI_ENABLED=false` to disable Explorer, its WebSocket endpoint, and the JSON API. See the [Explorer guide](docs/management-ui.md), [diagnostic workflows](docs/diagnostic-workflows.md) (including topic-routing previews with [samples/Config.json](samples/Config.json)), and [browser safety](docs/browser-safety.md).
+Explorer serves the [local JSON API](docs/management-api.md) on its own listener (`http://127.0.0.1:5301/$explorer/api/v1`), not on the broker's administration port. The broker always returns `404` for `/$explorer` and rejects `SERVICEBUSLITE_UI_ENABLED=true`. The private local management channel is opt-in, restricted to the same OS user and OS namespace, allows one active broker channel per user, and does not work across Docker container boundaries. Stop the Explorer host to stop serving the UI and API. See the [Explorer guide](docs/management-ui.md), [diagnostic workflows](docs/diagnostic-workflows.md) (including topic-routing previews with [samples/Config.json](samples/Config.json)), and [browser safety](docs/browser-safety.md).
 
 ## Configuration
 
 | Environment variable | Default | Purpose |
 |---|---|---|
-| `SERVICEBUSLITE_METADATA_PATH` | *(in-memory)* | SQLite file path in an existing writable directory to persist entities, rules, messages, schedules, dead letters, and locks. Run one broker per file. |
+| `SERVICEBUSLITE_METADATA_PATH` | *(in-memory)* | SQLite file path in an existing writable directory to persist entities, rules, messages, schedules, dead letters, and locks. Run one broker per file; the broker holds an exclusive file lock. |
 | `SERVICEBUSLITE_SQLITE_SYNCHRONOUS` | `NORMAL` | WAL sync mode for SQLite: `NORMAL` syncs at checkpoints (may lose recent commits after an OS crash or power loss); `FULL` syncs every commit. |
 | `SERVICEBUSLITE_CONFIG_PATH` | *(none)* | Startup topology file (see [samples/Config.json](samples/Config.json)). Seeds missing queues; loads topics, subscriptions, and [rules](docs/filters.md) on every startup. |
 | `SERVICEBUSLITE_AMQP_PORT` | `5672` | Loopback AMQP listener port (`127.0.0.1`). |
-| `SERVICEBUSLITE_ADMIN_PORT` | `5300` | Loopback HTTP administration and Explorer port (`127.0.0.1`). |
-| `SERVICEBUSLITE_ADMIN_HTTPS_PEM` | *(off)* | Serve [administration and Explorer over HTTPS](docs/https.md) on the admin port using a PEM certificate and key. |
-| `SERVICEBUSLITE_UI_ENABLED` | `true` *(loopback)* | Set `false` to disable Explorer and `/$explorer/api/v1`. Defaults off on [container binds](docs/docker.md). |
+| `SERVICEBUSLITE_ADMIN_PORT` | `5300` | Loopback HTTP administration, `/health`, Atom, and optional `/metrics` port (`127.0.0.1`). Never serves Explorer or `/$explorer/api/v1`. |
+| `SERVICEBUSLITE_ADMIN_HTTPS_PEM` | *(off)* | Serve broker HTTP administration over HTTPS on the admin port using a PEM certificate and key; see [HTTPS administration](docs/https.md). |
+| `SERVICEBUSLITE_CONTAINER_BIND` | `false` | In containers, bind listeners to `0.0.0.0` instead of loopback; map published ports to host loopback only. See [Docker](docs/docker.md). |
+| `SERVICEBUSLITE_ADMIN_ALIAS` | *(off)* | With `SERVICEBUSLITE_CONTAINER_BIND=true`, permit SDK Atom requests from another container using this exact DNS name. Browser-origin requests and Explorer remain rejected. |
+| `SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED` | `false` | Opt into the private per-user local management channel for the separate Explorer host. Same OS user and namespace only; no shared IPC across containers; one active channel per user. |
+| `SERVICEBUSLITE_UI_ENABLED` | `false` | The broker is headless; `true` fails startup. Start the separate Explorer host instead. |
 | `SERVICEBUSLITE_TLS_CERT_PATH` | *(off)* | PEM certificate path to enable `amqps` (with optional `SERVICEBUSLITE_TLS_KEY_PATH` and `SERVICEBUSLITE_TLS_KEY_PASSWORD`). |
 | `SERVICEBUSLITE_SAS_POLICIES_PATH` | *(off)* | JSON policy file for AMQP HMAC-SHA256 SAS validation; requires TLS and `SERVICEBUSLITE_SAS_NAMESPACE_HOST`. See [TLS and SAS](docs/tls-and-sas.md). |
 | `SERVICEBUSLITE_IDENTITY_PORT` and `SERVICEBUSLITE_IDENTITY_HEADER` | *(off)* | Experimental [synthetic managed identity](docs/managed-identity.md) for local .NET messaging. Requires loopback AMQPS and excludes SAS policies. |
@@ -156,6 +187,14 @@ Set `SERVICEBUSLITE_UI_ENABLED=false` to disable Explorer, its WebSocket endpoin
 | `SERVICEBUSLITE_PROMETHEUS_ENABLED` | `false` | Expose Prometheus scraping at `/metrics` independently of OTLP. |
 
 Runtime entity setting changes (default TTL, lock duration, max delivery count, dead-lettering on expiry) apply to new messages and locks; existing deadlines stay unchanged.
+
+The separate Explorer host reads its own settings:
+
+| Environment variable | Default | Purpose |
+|---|---|---|
+| `SERVICEBUSLITE_EXPLORER_PORT` | `5301` | Loopback HTTP/HTTPS port for Explorer, its JSON API, and `/health`. |
+| `SERVICEBUSLITE_EXPLORER_ORIGIN` | *(off)* | Pin the browser origin to `http(s)://localhost:<port>` or `http(s)://127.0.0.1:<port>` matching the Explorer listener; falls back to `SERVICEBUSLITE_UI_ORIGIN` when unset. |
+| `SERVICEBUSLITE_EXPLORER_HTTPS_PEM` | *(off)* | Serve Explorer over HTTPS using a PEM certificate and key; falls back to `SERVICEBUSLITE_ADMIN_HTTPS_PEM` when unset. |
 
 ## Out of scope
 
@@ -178,6 +217,6 @@ Browse the hosted documentation site at [tombiddulph.github.io/servicebus-lite](
 
 ## Contributing, security, and licence
 
-Run `dotnet test -c Release` from the repository root to verify the solution. See [CONTRIBUTING.md](CONTRIBUTING.md) for development checks, commit signing, and the [architecture and clean-room policy](docs/design/architecture.md). Report vulnerabilities privately via [SECURITY.md](SECURITY.md) and follow [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
+Run `dotnet test -c Release` from the repository root to verify the solution. See [CONTRIBUTING.md](CONTRIBUTING.md) for development checks and the [architecture and clean-room policy](docs/design/architecture.md). Report vulnerabilities privately via [SECURITY.md](SECURITY.md) and follow [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
 
 Licensed under the [Apache License, Version 2.0](LICENSE). See [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) for bundled components and dependency inventories.

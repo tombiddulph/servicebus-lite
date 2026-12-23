@@ -47,6 +47,8 @@ VERSION_RE = re.compile(
     r"(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?"
     r"(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$"
 )
+# Public promotion is narrower than the versions allowed for private builds.
+PUBLIC_VERSION_RE = re.compile(r"0\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-preview\.[1-9][0-9]*)?")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
 NOTICE_NAME_RE = re.compile(
@@ -55,7 +57,7 @@ NOTICE_NAME_RE = re.compile(
 )
 FORBIDDEN_PACKAGE_RE = re.compile(
     r"^\.env($|\.)|^(appsettings.*|config|secrets)\.json$|"
-    r"\.(db|sqlite3?)(-.*)?$|\.(log|trx|pem|pfx|key|pdb|PackageAssets\.json)$",
+    r"\.(db|sqlite3?)(-.*)?$|\.(log|trx|pem|pfx|key|pdb|dbg|PackageAssets\.json)$",
     re.IGNORECASE,
 )
 SPDX_RE = re.compile(r"^[a-zA-Z0-9.+() -]+$")
@@ -67,6 +69,79 @@ NOTICE_CONTENT_FILES = ("LICENSE", "THIRD-PARTY-NOTICES.md")
 IMAGE_NOTICE_CONTENT_FILES = (
     ("/app/LICENSE", "LICENSE"),
     ("/app/THIRD-PARTY-NOTICES.md", "THIRD-PARTY-NOTICES.md"),
+)
+
+# Actual repository project paths. The package IDs and project directory names
+# differ for the .NET tool because the legacy combined ServiceBusLite project
+# was removed when the broker, headless tool and Explorer host were split.
+PROJECTS = {
+    "tool": "src/ServiceBusLite.Tool/ServiceBusLite.Tool.csproj",
+    "aspire": "src/ServiceBusLite.Aspire.Hosting/ServiceBusLite.Aspire.Hosting.csproj",
+    "testing": "src/ServiceBusLite.Testing/ServiceBusLite.Testing.csproj",
+}
+NATIVE_PROJECT = "src/ServiceBusLite.Native/ServiceBusLite.Native.csproj"
+EXPLORER_HOST_PROJECT = "src/ServiceBusLite.Explorer.Host/ServiceBusLite.Explorer.Host.csproj"
+
+# Actual payloads produced by the native layout. The legacy managed broker,
+# Explorer Razor assets and AMQPNetLite must never appear in the broker
+# packages or OCI image.
+TOOL_REQUIRED_FILES = (
+    "tools/net11.0/any/ServiceBusLite.Tool.dll",
+    "tools/net11.0/any/ServiceBusLite.Tool.runtimeconfig.json",
+    "tools/net11.0/any/ServiceBusLite.Native.dll",
+    "tools/net11.0/any/ServiceBusLite.Broker.dll",
+    "tools/net11.0/any/ServiceBusLite.Management.dll",
+    "tools/net11.0/any/DotnetToolSettings.xml",
+)
+TESTING_REQUIRED_FILES = (
+    f"lib/net11.0/{TESTING_ID}.dll",
+    "lib/net11.0/ServiceBusLite.Native.dll",
+    "lib/net11.0/ServiceBusLite.Broker.dll",
+    "lib/net11.0/ServiceBusLite.Management.dll",
+)
+ASPIRE_REQUIRED_FILES = (
+    f"lib/net10.0/{ASPIRE_ID}.dll",
+    f"lib/net11.0/{ASPIRE_ID}.dll",
+)
+IMAGE_APP_FILES = frozenset(
+    {
+        "app/ServiceBusLite.Native",
+        "app/libe_sqlite3.so",
+        "app/LICENSE",
+        "app/THIRD-PARTY-NOTICES.md",
+    }
+)
+IMAGE_FORBIDDEN_SUFFIXES = (
+    ".dll",
+    ".pdb",
+    ".dbg",
+    ".dmp",
+    ".exe",
+    ".runtimeconfig.json",
+    ".deps.json",
+)
+IMAGE_FORBIDDEN_PATHS = frozenset(
+    {
+        "bin/sh",
+        "usr/bin/sh",
+        "bin/bash",
+        "usr/bin/bash",
+        "usr/bin/apt",
+        "usr/bin/apt-get",
+        "usr/bin/dpkg",
+        "usr/bin/dotnet",
+        "usr/share/dotnet",
+    }
+)
+EXPLORER_HOST_REQUIRED_FILES = (
+    "ServiceBusLite.Explorer.Host.dll",
+    "ServiceBusLite.Explorer.Host.runtimeconfig.json",
+    "ServiceBusLite.Explorer.Host.deps.json",
+    "ServiceBusLite.Explorer.dll",
+    "ServiceBusLite.Management.dll",
+    "wwwroot/_framework/blazor.web.js",
+    "wwwroot/_framework/blazor.server.js",
+    "wwwroot/_content/ServiceBusLite.Explorer/json-editor.js",
 )
 
 ARTIFACTS = {
@@ -219,8 +294,10 @@ def read_dockerfile(repo: Path) -> tuple[str, str]:
 
 
 def read_versions(repo: Path) -> tuple[str, ...]:
-    ids = [ARTIFACTS[key]["id"] for key in PACKAGE_KEYS]
-    versions = [parse_csproj_version(repo / "src" / name / f"{name}.csproj") for name in ids]
+    versions = [parse_csproj_version(repo / PROJECTS[key]) for key in PACKAGE_KEYS]
+    for project in (NATIVE_PROJECT, EXPLORER_HOST_PROJECT):
+        if [node.text for node in ET.parse(repo / project).iter("Version")] != [versions[0]]:
+            raise CheckError(f"{project} must declare the same Version as the tool")
     return (*versions, read_dockerfile(repo)[0])
 
 
@@ -230,12 +307,16 @@ def format_version(artifact: str, version: str) -> str:
 
 def source_inputs(repo: Path) -> dict[str, str]:
     paths = [
-        f"src/{TOOL_ID}/{TOOL_ID}.csproj",
-        f"src/{ASPIRE_ID}/{ASPIRE_ID}.csproj",
-        f"src/{TESTING_ID}/{TESTING_ID}.csproj",
+        PROJECTS["tool"],
+        PROJECTS["aspire"],
+        PROJECTS["testing"],
+        NATIVE_PROJECT,
+        EXPLORER_HOST_PROJECT,
         "docs/testing.md",
-        f"src/{TOOL_ID}/README.md",
-        f"src/{ASPIRE_ID}/README.md",
+        "src/ServiceBusLite.Tool/README.md",
+        "src/ServiceBusLite.Aspire.Hosting/README.md",
+        "src/ServiceBusLite.Native/Program.cs",
+        "src/ServiceBusLite.Explorer.Host/Program.cs",
         "tools/release/generate_notices.py",
         ".dockerignore",
         "Dockerfile",
@@ -247,8 +328,9 @@ def source_inputs(repo: Path) -> dict[str, str]:
     result = {}
     for rel in paths:
         path = repo / rel
-        if path.exists():
-            result[rel] = sha256_file(path)
+        if not path.is_file():
+            raise CheckError(f"Required source input is missing: {rel}")
+        result[rel] = sha256_file(path)
     return result
 
 
@@ -533,6 +615,61 @@ def dependency_inventory(assets_path: Path) -> list[dict]:
     return dependencies
 
 
+def package_payload_diagnostics(path: Path, artifact: str, names: list[str] | None = None) -> list[str]:
+    """Validate the actual package payload for the native broker split."""
+    diagnostics: list[str] = []
+    if names is None:
+        with zipfile.ZipFile(path) as archive:
+            names = archive.namelist()
+    required = {
+        "tool": TOOL_REQUIRED_FILES,
+        "aspire": ASPIRE_REQUIRED_FILES,
+        "testing": TESTING_REQUIRED_FILES,
+    }[artifact]
+    for name in required:
+        if name not in names:
+            diagnostics.append(diagnostic("package-incomplete", f"{path.name} missing {name}"))
+    if artifact == "tool" and "tools/net11.0/any/DotnetToolSettings.xml" in names:
+        with zipfile.ZipFile(path) as archive:
+            settings = archive.read("tools/net11.0/any/DotnetToolSettings.xml").decode("utf-8", errors="replace")
+        if "servicebus-lite" not in settings:
+            diagnostics.append(
+                diagnostic("package-incomplete", f"{path.name} DotnetToolSettings.xml does not declare servicebus-lite")
+            )
+
+    legacy: list[str] = []
+    explorer: list[str] = []
+    for name in names:
+        normalized = normalize_archive_path(name)
+        lower = normalized.lower()
+        base = Path(normalized).name.lower()
+        if base in ("servicebuslite.dll", "amqp.net.dll") or "amqpnetlite" in lower:
+            legacy.append(normalized)
+        if (
+            "servicebuslite.explorer" in lower
+            or "/wwwroot/" in f"/{lower}"
+            or lower.startswith("wwwroot/")
+            or "json-editor.js" in lower
+            or "staticwebassets" in lower
+        ):
+            explorer.append(normalized)
+    if legacy:
+        diagnostics.append(
+            diagnostic(
+                "legacy-package-payload",
+                f"{path.name} contains legacy broker or AMQPNetLite payload: {', '.join(sorted(set(legacy))[:5])}",
+            )
+        )
+    if explorer:
+        diagnostics.append(
+            diagnostic(
+                "unexpected-package-payload",
+                f"{path.name} contains Explorer or web payload outside the separate host: {', '.join(sorted(set(explorer))[:5])}",
+            )
+        )
+    return diagnostics
+
+
 def inspect_package(
     path: Path,
     artifact: str,
@@ -553,24 +690,9 @@ def inspect_package(
     diagnostics.extend(package_license_diagnostics(path.name, meta))
     diagnostics.extend(package_repository_diagnostics(path.name, meta, expected_commit))
     diagnostics.extend(package_root_file_diagnostics(path, repo))
-    if artifact == "tool":
-        if "DotnetTool" not in meta["packageTypes"]:
-            diagnostics.append(diagnostic("package-incomplete", f"{path.name} is not a DotnetTool package"))
-        for required in [
-            "tools/net11.0/any/ServiceBusLite.dll",
-            "tools/net11.0/any/ServiceBusLite.runtimeconfig.json",
-            "tools/net11.0/any/DotnetToolSettings.xml",
-        ]:
-            if required not in names:
-                diagnostics.append(diagnostic("package-incomplete", f"{path.name} missing {required}"))
-    else:
-        files = ([f"lib/net10.0/{ASPIRE_ID}.dll", f"lib/net11.0/{ASPIRE_ID}.dll"]
-                 if artifact == "aspire" else
-                 [f"lib/net11.0/{name}.dll" for name in (
-                     TESTING_ID, TOOL_ID, "ServiceBusLite.Broker", "ServiceBusLite.Management", "ServiceBusLite.Explorer")])
-        for required in files:
-            if required not in names:
-                diagnostics.append(diagnostic("package-incomplete", f"{path.name} missing {required}"))
+    if artifact == "tool" and "DotnetTool" not in meta["packageTypes"]:
+        diagnostics.append(diagnostic("package-incomplete", f"{path.name} is not a DotnetTool package"))
+    diagnostics.extend(package_payload_diagnostics(path, artifact, names))
 
     notice_paths = sorted(e["path"] for e in entries if NOTICE_NAME_RE.match(Path(e["path"]).name))
     forbidden = sorted(e["path"] for e in entries if FORBIDDEN_PACKAGE_RE.search(Path(e["path"]).name))
@@ -599,6 +721,81 @@ def inspect_package(
             "forbiddenPaths": forbidden,
         },
         "dependencies": deps,
+    }
+    return inventory, diagnostics
+
+
+def inspect_explorer_host_publish(
+    directory: Path, repo: Path | None = None
+) -> tuple[dict, list[str]]:
+    """Verify the separate managed Explorer host publish output and offline assets."""
+    diagnostics: list[str] = []
+    repo = Path(repo) if repo is not None else ROOT
+    entries: list[dict] = []
+    by_name: dict[str, Path] = {}
+    for item in sorted(directory.rglob("*")):
+        if item.is_dir():
+            continue
+        rel = item.relative_to(directory).as_posix()
+        if item.is_symlink() or not item.is_file():
+            diagnostics.append(diagnostic("explorer-host-invalid", f"Explorer host output contains non-regular entry: {rel}"))
+            continue
+        by_name[rel] = item
+        entries.append(
+            {
+                "path": rel,
+                "size": item.stat().st_size,
+                "sha256": sha256_file(item),
+            }
+        )
+    for required in EXPLORER_HOST_REQUIRED_FILES:
+        if required not in by_name:
+            diagnostics.append(diagnostic("explorer-host-incomplete", f"Explorer host publish output missing {required}"))
+        elif by_name[required].stat().st_size == 0:
+            diagnostics.append(diagnostic("explorer-host-incomplete", f"Explorer host publish output has empty {required}"))
+    for rel, path in by_name.items():
+        base = Path(rel).name
+        lower = rel.lower()
+        if FORBIDDEN_PACKAGE_RE.search(base):
+            diagnostics.append(diagnostic("explorer-host-invalid", f"Explorer host output contains forbidden entry {rel}"))
+        if (
+            base.lower() in (
+                "servicebuslite.dll",
+                "servicebuslite.native.dll",
+                "servicebuslite.broker.dll",
+                "servicebuslite.tool.dll",
+                "servicebuslite.tool",
+                "microsoft.azure.amqp.dll",
+                "amqp.net.dll",
+            )
+            or "amqpnetlite" in lower
+        ):
+            diagnostics.append(
+                diagnostic(
+                    "explorer-host-boundary",
+                    f"Explorer host output must not contain broker or transport payload {rel}",
+                )
+            )
+    source_bundle = repo / "src" / "ServiceBusLite.Explorer" / "wwwroot" / "json-editor.js"
+    published_bundle = by_name.get("wwwroot/_content/ServiceBusLite.Explorer/json-editor.js")
+    if published_bundle is not None:
+        if not source_bundle.is_file():
+            diagnostics.append(
+                diagnostic(
+                    "explorer-host-invalid",
+                    "repository json-editor.js is missing; cannot verify offline Explorer assets",
+                )
+            )
+        elif published_bundle.read_bytes() != source_bundle.read_bytes():
+            diagnostics.append(
+                diagnostic(
+                    "explorer-host-invalid",
+                    "published json-editor.js does not match the checked-in offline bundle",
+                )
+            )
+    inventory = {
+        "format": "servicebus-lite-explorer-host-inventory/v1",
+        "entries": entries,
     }
     return inventory, diagnostics
 
@@ -689,28 +886,66 @@ def inspect_image_tar(path: Path, *, manifest_desc: dict | None = None) -> dict:
                             target = f"{parent}/{base[4:]}" if parent else base[4:]
                             whiteouts.append(("whiteout", target))
                             continue
+                        metadata = {
+                            "mode": m.mode,
+                            "uid": m.uid,
+                            "gid": m.gid,
+                        }
                         if m.isdir():
-                            layer_entries.append((clean, "dir", None))
+                            layer_entries.append((clean, "dir", {"type": "directory", **metadata}))
+                            continue
+                        if m.issym():
+                            layer_entries.append(
+                                (clean, "symlink", {"type": "symlink", "linkname": m.linkname, **metadata})
+                            )
                             continue
                         if not m.isfile():
-                            if clean == "app" or clean.startswith("app/"):
-                                layer_entries.append((clean, "non-file", None))
+                            layer_entries.append((clean, "non-file", {"type": "non-file", **metadata}))
                             continue
                         entries_count += 1
                         if NOTICE_NAME_RE.match(Path(clean).name):
                             notice_paths.add(clean)
                         app_entry = None
-                        if clean.startswith("app/"):
+                        if clean == "app" or clean.startswith("app/"):
                             stream = inner.extractfile(m)
                             digest = hashlib.sha256()
                             size = 0
+                            prefix = b""
                             if stream is not None:
                                 for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                                    if len(prefix) < 20:
+                                        prefix += chunk[: 20 - len(prefix)]
                                     digest.update(chunk)
                                     size += len(chunk)
-                            app_entry = {"path": clean, "size": size, "sha256": digest.hexdigest()}
+                            app_entry = {
+                                "path": clean,
+                                "size": size,
+                                "sha256": digest.hexdigest(),
+                                **metadata,
+                            }
+                            if len(prefix) >= 20:
+                                elf_type = int.from_bytes(prefix[16:18], "little")
+                                elf_machine = int.from_bytes(prefix[18:20], "little")
+                                app_entry["elf"] = {
+                                    "class": prefix[4],
+                                    "endian": prefix[5],
+                                    "type": elf_type,
+                                    "machine": elf_machine,
+                                }
                             app_files.append(app_entry)
-                        layer_entries.append((clean, "file", app_entry))
+                        layer_entries.append(
+                            (
+                                clean,
+                                "file",
+                                {
+                                    "type": "file",
+                                    "size": app_entry["size"] if app_entry else m.size,
+                                    **metadata,
+                                    **({"sha256": app_entry["sha256"]} if app_entry else {}),
+                                    **({"elf": app_entry["elf"]} if app_entry and "elf" in app_entry else {}),
+                                },
+                            )
+                        )
             except tarfile.TarError as error:
                 raise CheckError(f"Unable to read layer {layer_name} from {path.name}: {error}")
             # OCI whiteouts in an upper layer hide matching paths from lower layers.
@@ -726,22 +961,15 @@ def inspect_image_tar(path: Path, *, manifest_desc: dict | None = None) -> dict:
                         if k == target or k.startswith(f"{target}/")
                     ]:
                         del final_entries[key]
-            for clean, entry_kind, app_entry in layer_entries:
-                if clean != "app" and not clean.startswith("app/"):
+            for clean, _entry_kind, metadata in layer_entries:
+                if metadata is None:
                     continue
-                if entry_kind == "dir":
-                    final_entries[clean] = {"type": "directory"}
+                if metadata["type"] == "directory":
+                    final_entries[clean] = dict(metadata)
                 else:
                     for key in [k for k in final_entries if k.startswith(f"{clean}/")]:
                         del final_entries[key]
-                    if entry_kind == "file" and app_entry is not None:
-                        final_entries[clean] = {
-                            "type": "file",
-                            "size": app_entry["size"],
-                            "sha256": app_entry["sha256"],
-                        }
-                    else:
-                        final_entries[clean] = {"type": "non-file"}
+                    final_entries[clean] = dict(metadata)
             layer_inventory.append(
                 {
                     "path": layer_name,
@@ -752,14 +980,26 @@ def inspect_image_tar(path: Path, *, manifest_desc: dict | None = None) -> dict:
                 }
             )
 
+        app_entries = {
+            key: dict(entry)
+            for key, entry in sorted(final_entries.items())
+            if key == "app" or key.startswith("app/")
+        }
         app_notice_files = {
             key: {"size": entry["size"], "sha256": entry["sha256"]}
-            for key, entry in sorted(final_entries.items())
+            for key, entry in sorted(app_entries.items())
             if entry.get("type") == "file"
             and key.startswith("app/")
             and NOTICE_NAME_RE.match(Path(key).name)
         }
         app_notice_paths = sorted(app_notice_files)
+        forbidden_image_paths = sorted(
+            key
+            for key in final_entries
+            if key in IMAGE_FORBIDDEN_PATHS
+            or key.startswith("usr/share/dotnet/")
+            or any(key.lower().endswith(suffix) for suffix in IMAGE_FORBIDDEN_SUFFIXES)
+        )
 
     config = config_meta.get("config") or {}
     labels = config.get("Labels") or {}
@@ -771,21 +1011,91 @@ def inspect_image_tar(path: Path, *, manifest_desc: dict | None = None) -> dict:
         "labels": labels,
         "user": config.get("User"),
         "entrypoint": config.get("Entrypoint"),
+        "workingDir": config.get("WorkingDir"),
         "exposedPorts": sorted((config.get("ExposedPorts") or {}).keys()),
         "archiveEntries": archive_entries,
         "layers": layer_inventory,
+        "appEntries": app_entries,
         "appNoticePaths": app_notice_paths,
         "appNoticeFiles": app_notice_files,
-        "appFileHashes": {k: v["sha256"] for k, v in final_entries.items() if v["type"] == "file"},
+        "appFileHashes": {
+            k: v["sha256"]
+            for k, v in final_entries.items()
+            if v["type"] == "file" and "sha256" in v and k.startswith("app/")
+        },
+        "dataEntry": final_entries.get("data"),
+        "forbiddenImagePaths": forbidden_image_paths,
     }
 
 
-def inspect_image(path: Path, expected_version: str, repo: Path | None = None,
-                  *, manifest_desc: dict | None = None) -> tuple[dict, list[str]]:
+def image_layout_diagnostics(image: dict) -> list[str]:
+    """Validate the native AOT container layout and fail closed on managed payloads."""
     diagnostics: list[str] = []
-    repo = Path(repo) if repo is not None else ROOT
-    image = inspect_image_tar(path, manifest_desc=manifest_desc)
-    labels = image["labels"]
+    if image.get("os") != "linux":
+        diagnostics.append(diagnostic("image-layout", f"OCI image OS must be linux, got {image.get('os')!r}"))
+    if image.get("user") not in ("1654", "1654:1654"):
+        diagnostics.append(diagnostic("image-layout", f"OCI image must run as UID 1654, got {image.get('user')!r}"))
+    entrypoint = image.get("entrypoint")
+    if entrypoint != ["/app/ServiceBusLite.Native"]:
+        diagnostics.append(
+            diagnostic(
+                "image-layout",
+                f"OCI entrypoint must be ['/app/ServiceBusLite.Native'], got {entrypoint!r}",
+            )
+        )
+    working_dir = image.get("workingDir") or ""
+    if isinstance(working_dir, str) and working_dir not in ("", "/"):
+        working_dir = working_dir.rstrip("/")
+    if working_dir not in ("", "/app"):
+        diagnostics.append(diagnostic("image-layout", f"OCI WorkingDir must be /app, got {image.get('workingDir')!r}"))
+    ports = set(image.get("exposedPorts") or [])
+    if ports != {"5672/tcp", "5300/tcp"}:
+        diagnostics.append(
+            diagnostic("image-layout", f"OCI exposed ports must be 5672/tcp and 5300/tcp, got {sorted(ports)!r}")
+        )
+    app_entries = image.get("appEntries", {})
+    regular = {
+        key
+        for key, entry in app_entries.items()
+        if key.startswith("app/") and entry.get("type") == "file"
+    }
+    non_directory = {
+        key
+        for key, entry in app_entries.items()
+        if key.startswith("app/") and entry.get("type") != "directory"
+    }
+    missing = sorted(IMAGE_APP_FILES - regular)
+    unexpected = sorted(non_directory - IMAGE_APP_FILES)
+    if missing or unexpected:
+        diagnostics.append(
+            diagnostic(
+                "image-layout",
+                f"OCI /app payload must contain exactly the native runtime and notices (missing={missing}, unexpected={unexpected})",
+            )
+        )
+    for required in ("app/ServiceBusLite.Native", "app/libe_sqlite3.so"):
+        entry = app_entries.get(required)
+        if not isinstance(entry, dict) or entry.get("type") != "file":
+            continue
+        if int(entry.get("size", 0)) <= 0:
+            diagnostics.append(diagnostic("image-layout", f"OCI {required} must be a non-empty regular file"))
+    data = image.get("dataEntry")
+    if data is not None and (not isinstance(data, dict) or data.get("type") != "directory"):
+        diagnostics.append(diagnostic("image-layout", "OCI /data entry must be a directory"))
+    forbidden = image.get("forbiddenImagePaths") or []
+    if forbidden:
+        diagnostics.append(
+            diagnostic(
+                "forbidden-image-payload",
+                f"OCI image contains managed, debug, shell or .NET runtime payloads: {', '.join(forbidden[:8])}",
+            )
+        )
+    return diagnostics
+
+
+def image_configuration_diagnostics(image: dict, expected_version: str, repo: Path) -> list[str]:
+    diagnostics: list[str] = []
+    labels = image.get("labels", {})
     if labels.get("org.opencontainers.image.version") != expected_version:
         diagnostics.append(
             diagnostic(
@@ -802,7 +1112,16 @@ def inspect_image(path: Path, expected_version: str, repo: Path | None = None,
                 f"OCI label {OCI_LICENSE_LABEL}={labels.get(OCI_LICENSE_LABEL)!r} != {EXPECTED_LICENSE_SPDX!r}",
             )
         )
+    diagnostics.extend(image_layout_diagnostics(image))
     diagnostics.extend(image_notice_content_diagnostics(image, repo))
+    return diagnostics
+
+
+def inspect_image(path: Path, expected_version: str, repo: Path | None = None,
+                  *, manifest_desc: dict | None = None) -> tuple[dict, list[str]]:
+    repo = Path(repo) if repo is not None else ROOT
+    image = inspect_image_tar(path, manifest_desc=manifest_desc)
+    diagnostics = image_configuration_diagnostics(image, expected_version, repo)
     inventory = {
         "format": "servicebus-lite-artifact-inventory/v1",
         "artifact": {
@@ -1172,18 +1491,20 @@ def prepare(staging: Path, repo: Path, expected_commit: str | None = None) -> No
         )
 
     build_tool = staging / "build-tool"
-    restore(f"src/{TOOL_ID}/{TOOL_ID}.csproj", build_tool)
-    tool_assets = build_tool / "obj" / TOOL_ID / "project.assets.json"
+    restore(PROJECTS["tool"], build_tool)
+    build_notices = staging / "build-notices"
+    restore(NATIVE_PROJECT, build_notices)
+    notice_assets = build_notices / "obj" / Path(NATIVE_PROJECT).stem / "project.assets.json"
     run(
-        [sys.executable, "tools/release/generate_notices.py", "--check", "--assets", str(tool_assets),
-         "--packages", json.loads(tool_assets.read_text(encoding="utf-8"))["project"]["restore"]["packagesPath"]],
+        [sys.executable, "tools/release/generate_notices.py", "--check", "--assets", str(notice_assets),
+         "--packages", json.loads(notice_assets.read_text(encoding="utf-8"))["project"]["restore"]["packagesPath"]],
         repo, env,
     )
     run(
         [
             dotnet,
             "pack",
-            f"src/{TOOL_ID}/{TOOL_ID}.csproj",
+            PROJECTS["tool"],
             "--no-restore",
             "-c",
             "Release",
@@ -1194,21 +1515,50 @@ def prepare(staging: Path, repo: Path, expected_commit: str | None = None) -> No
             "-o",
             str(staging / "artifacts"),
             "-p:DebugType=None",
-            "-p:IncludeContentInPack=false",
             "-p:ContinuousIntegrationBuild=true",
         ],
         repo,
         env,
     )
     for key in ("aspire", "testing"):
-        name = ARTIFACTS[key]["id"]
-        project = f"src/{name}/{name}.csproj"
+        project = PROJECTS[key]
         build = staging / f"build-{key}"
         restore(project, build)
         run([dotnet, "pack", project, "--no-restore", "-c", "Release", "-warnaserror",
              "--artifacts-path", str(build), "--disable-build-servers", "-o", str(staging / "artifacts"),
              "-p:DebugType=None", "-p:IncludeContentInPack=true", "-p:ContinuousIntegrationBuild=true"],
             repo, env)
+
+    # Verify the separate managed Explorer host still publishes its offline
+    # assets without pulling broker or transport assemblies into the host.
+    build_explorer = staging / "build-explorer-host"
+    explorer_publish = staging / "publish-explorer-host"
+    restore(EXPLORER_HOST_PROJECT, build_explorer)
+    run(
+        [
+            dotnet,
+            "publish",
+            EXPLORER_HOST_PROJECT,
+            "--no-restore",
+            "-c",
+            "Release",
+            "-warnaserror",
+            "--artifacts-path",
+            str(build_explorer),
+            "--disable-build-servers",
+            "-o",
+            str(explorer_publish),
+            "-p:UseAppHost=false",
+            "-p:IsTransformWebConfigDisabled=true",
+            "-p:DebugType=None",
+            "-p:ContinuousIntegrationBuild=true",
+        ],
+        repo,
+        env,
+    )
+    explorer_inventory, explorer_diagnostics = inspect_explorer_host_publish(explorer_publish, repo)
+    if explorer_diagnostics:
+        raise CheckError("; ".join(explorer_diagnostics))
 
     # Build the real candidate OCI image from the repository root Dockerfile,
     # without pulling base images, then save it under a unique local tag.
@@ -1240,7 +1590,7 @@ def prepare(staging: Path, repo: Path, expected_commit: str | None = None) -> No
             path,
             key,
             version_expected,
-            assets / "obj" / ARTIFACTS[key]["id"] / "project.assets.json",
+            assets / "obj" / Path(PROJECTS[key]).stem / "project.assets.json",
             commit,
             repo,
         )
@@ -1295,6 +1645,13 @@ def prepare(staging: Path, repo: Path, expected_commit: str | None = None) -> No
             "offlineNuGetSourcePath": "<local package cache>",
             "inputs": dict(sorted(inputs.items())),
             "ociSource": "repository root Dockerfile via docker build --pull=false on cached base images; fails closed if unavailable",
+            "ociLayout": "native AOT /app/ServiceBusLite.Native and libe_sqlite3.so with LICENSE and THIRD-PARTY-NOTICES.md in chiseled runtime-deps",
+            "explorerHost": {
+                "project": EXPLORER_HOST_PROJECT,
+                "publishEntries": len(explorer_inventory["entries"]),
+                "requiredOfflineAssets": list(EXPLORER_HOST_REQUIRED_FILES),
+                "containsBrokerPayload": False,
+            },
         },
         "publicationAuthorized": False,
         "approvalStatus": "not-approved; no approval records created",
@@ -1458,7 +1815,7 @@ def verify_staging(staging: Path, repo: Path, expected_commit: str | None = None
             inv_entries = inventory.get("package", {}).get("entries", [])
             try:
                 actual_entries = package_entries(path)
-                meta, _names = parse_nuspec(path)
+                meta, names = parse_nuspec(path)
             except (zipfile.BadZipFile, CheckError, KeyError, ET.ParseError) as error:
                 diagnostics.append(diagnostic("package-invalid", f"{path.name}: {error}"))
                 continue
@@ -1471,6 +1828,7 @@ def verify_staging(staging: Path, repo: Path, expected_commit: str | None = None
             diagnostics.extend(package_license_diagnostics(path.name, meta))
             diagnostics.extend(package_repository_diagnostics(path.name, meta, commit))
             diagnostics.extend(package_root_file_diagnostics(path, repo))
+            diagnostics.extend(package_payload_diagnostics(path, key, names))
             if key == "tool" and "DotnetTool" not in meta["packageTypes"]:
                 diagnostics.append(diagnostic("package-incomplete", f"{path.name} is not a DotnetTool package"))
             if any(d.get("resolved") is not True for d in inventory.get("dependencies", [])):
@@ -1486,26 +1844,21 @@ def verify_staging(staging: Path, repo: Path, expected_commit: str | None = None
             inv_image = inventory.get("image", {})
             if image.get("labels", {}).get(OCI_REVISION_LABEL) != commit:
                 diagnostics.append(diagnostic("commit-mismatch", "OCI image revision differs from candidate"))
-            if inv_image.get("labels", {}).get("org.opencontainers.image.version") != version:
-                diagnostics.append(diagnostic("version-mismatch", f"{path.name} OCI version label mismatch"))
-            if inv_image.get("labels", {}).get("org.opencontainers.image.source") != REPO_URL:
-                diagnostics.append(diagnostic("provenance-mismatch", f"{path.name} OCI source label mismatch"))
-            if image.get("labels", {}).get(OCI_LICENSE_LABEL) != EXPECTED_LICENSE_SPDX:
-                diagnostics.append(
-                    diagnostic(
-                        "license-mismatch",
-                        f"{path.name} OCI {OCI_LICENSE_LABEL} label must be exactly {EXPECTED_LICENSE_SPDX!r}",
-                    )
-                )
+            diagnostics.extend(image_configuration_diagnostics(image, str(version or ""), repo))
             if image.get("archiveEntries") != inv_image.get("archiveEntries"):
                 diagnostics.append(diagnostic("inventory-mismatch", f"{path.name} archive entries differ from inventory"))
             if image.get("labels") != inv_image.get("labels"):
                 diagnostics.append(diagnostic("inventory-mismatch", f"{path.name} image labels differ from inventory"))
+            if image.get("appEntries") != inv_image.get("appEntries"):
+                diagnostics.append(diagnostic("inventory-mismatch", f"{path.name} image app entries differ from inventory"))
             if image.get("appNoticePaths") != inv_image.get("appNoticePaths"):
                 diagnostics.append(diagnostic("inventory-mismatch", f"{path.name} image notice paths differ from inventory"))
             if image.get("appNoticeFiles") != inv_image.get("appNoticeFiles"):
                 diagnostics.append(diagnostic("inventory-mismatch", f"{path.name} image notice files differ from inventory"))
-            diagnostics.extend(image_notice_content_diagnostics(image, repo))
+            if image.get("dataEntry") != inv_image.get("dataEntry"):
+                diagnostics.append(diagnostic("inventory-mismatch", f"{path.name} image data directory differs from inventory"))
+            if image.get("forbiddenImagePaths") != inv_image.get("forbiddenImagePaths"):
+                diagnostics.append(diagnostic("inventory-mismatch", f"{path.name} image forbidden paths differ from inventory"))
         diagnostics.extend(notice_file_covers(staging, key, inventory))
 
     notice_report_path = staging / "notices" / "notice-report.json"
@@ -1567,7 +1920,7 @@ def verify_staging(staging: Path, repo: Path, expected_commit: str | None = None
 # Review action updates and other changes before refreshing these UTF-8 hashes.
 PROTECTED_WORKFLOW_SHA256 = {
     "docs.yml": "78d99d4fbceb2002aac411031c471025d3fa5a39879a5e4986d767592bd36966",
-    "nuget.yml": "d4e598dee19f5ae3e9f3fdee1382e9029e8af43b29011927dfba505d4b1132af",
+    "nuget.yml": "72df210bae219d3554d834c9a3cf87b6397ad0b73b76ef70af27631d60079fd3",
     "registries.yml": "fc3c94ca63d920c5010aaa6a7fddca5f36e024ca8505e4ece55be19c36035e28",
 }
 
@@ -1615,20 +1968,22 @@ def check_workflows(repo: Path) -> list[str]:
                         break
                     entries.append(tail.strip())
             for entry in entries:
-                if entry in ("{}", "read-all", "write-all"):
-                    if entry == "write-all":
-                        diagnostics.append(diagnostic("workflow-permission", f"{path.name} requests write-all permissions"))
+                if entry == "{}":
                     continue
                 pair = re.match(r"^([A-Za-z-]+)\s*:\s*([A-Za-z-]+)$", entry)
                 if not pair:
                     diagnostics.append(diagnostic("workflow-permission", f"{path.name} has unparsed permission entry {entry!r}"))
                     continue
                 permission, level = pair.groups()
-                if level != "read" or permission not in ("contents",):
+                # The Linux qualification job reads previous main-run metrics.
+                metrics = (path.name == "native-aot.yml" and indent == "    "
+                           and permission == "actions"
+                           and re.findall(r"(?m)^  ([\w-]+):", text[:match.start()])[-1:] == ["native-aot"])
+                if level != "read" or (permission != "contents" and not metrics):
                     diagnostics.append(
                         diagnostic(
                             "workflow-permission",
-                            f"{path.name} grants {permission}: {level}; PR and push workflows may only read contents",
+                            f"{path.name} grants unexpected permission {permission}: {level}",
                         )
                     )
     return diagnostics

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Finalize an immutable GitHub prerelease for tombiddulph/servicebus-lite.
+"""Finalize an immutable GitHub release for tombiddulph/servicebus-lite.
 
 This command is only for a separately approved, protected workflow after the
 registry jobs and downloaded-asset verification have succeeded. It never
@@ -18,6 +18,7 @@ import sys
 from pathlib import Path
 from urllib.parse import quote
 
+import downloads
 import private_rehearsal as release
 
 HOST = "github.com"
@@ -29,6 +30,7 @@ _UNSET = object()
 
 def artifact_names(version: str) -> tuple[str, ...]:
     return (
+        *downloads.names(version),
         f"ServiceBusLite.{version}.nupkg",
         f"ServiceBusLite.Aspire.Hosting.{version}.nupkg",
         f"ServiceBusLite.Testing.{version}.nupkg",
@@ -317,7 +319,7 @@ def create_draft(tag: str, commit: str, notes: str) -> int:
             "name": tag,
             "body": notes,
             "draft": True,
-            "prerelease": True,
+            "prerelease": "-" in tag,
             "make_latest": "false",
         },
     )
@@ -329,7 +331,7 @@ def create_draft(tag: str, commit: str, notes: str) -> int:
         or release_id <= 0
         or data.get("tag_name") != tag
         or data.get("draft") is not True
-        or data.get("prerelease") is not True
+        or data.get("prerelease") is not ("-" in tag)
     ):
         raise release.CheckError("Draft release creation returned an unexpected or ambiguous response")
     if data.get("assets") not in (None, []):
@@ -352,7 +354,7 @@ def recheck_before_publish(
     check_main(commit)
     check_tag_commit(tag, commit)
     draft = get_release(release_id)
-    check_release_state(draft, release_id, tag, draft=True, prerelease=True)
+    check_release_state(draft, release_id, tag, draft=True, prerelease="-" in tag)
     verify_server_assets(release_id, expected)
     matches = releases_with_tag(list_releases(), tag)
     if (
@@ -364,22 +366,21 @@ def recheck_before_publish(
 
 
 def publish_release(release_id: int, tag: str) -> dict:
+    preview = "-" in tag
     data = api(
         "PATCH",
         release_endpoint(release_id),
-        {"draft": False, "prerelease": True, "make_latest": "false"},
+        {"draft": False, "prerelease": preview, "make_latest": "false" if preview else "true"},
     )
     if not isinstance(data, dict):
         raise release.CheckError("Publish response is ambiguous")
-    check_release_state(data, release_id, tag, draft=False, prerelease=True)
+    check_release_state(data, release_id, tag, draft=False, prerelease=preview)
     return data
 
 
 def finalize(directory: Path, version: str, commit: str) -> dict:
-    if not isinstance(version, str) or not release.VERSION_RE.fullmatch(version):
-        raise release.CheckError("VERSION must be an exact semantic version")
-    if "-" not in version.split("+", 1)[0]:
-        raise release.CheckError("VERSION must be a prerelease version")
+    if not isinstance(version, str) or not release.PUBLIC_VERSION_RE.fullmatch(version):
+        raise release.CheckError("Expected 0.MINOR.PATCH or 0.MINOR.PATCH-preview.N")
     if not isinstance(commit, str) or not release.COMMIT_RE.fullmatch(commit):
         raise release.CheckError("COMMIT must be an exact lowercase 40-hex commit SHA")
     tag = f"v{version}"
@@ -406,7 +407,7 @@ def finalize(directory: Path, version: str, commit: str) -> dict:
         ) from error
     try:
         draft = get_release(release_id)
-        check_release_state(draft, release_id, tag, draft=True, prerelease=True)
+        check_release_state(draft, release_id, tag, draft=True, prerelease="-" in tag)
         verify_server_assets(release_id, {})
         upload_assets(tag, [assets[name]["path"] for name in artifact_names(version)])
         verify_server_assets(release_id, expected)
@@ -431,7 +432,7 @@ def finalize(directory: Path, version: str, commit: str) -> dict:
         ) from error
     try:
         final = get_release(release_id)
-        check_release_state(final, release_id, tag, draft=False, prerelease=True)
+        check_release_state(final, release_id, tag, draft=False, prerelease="-" in tag)
         if final.get("immutable") is not True:
             raise release.CheckError("Published release does not report immutable=true")
         verify_server_assets(release_id, expected)
@@ -456,7 +457,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: {error}", file=sys.stderr)
         return 1
     print(
-        f"Finalized immutable prerelease {final['tag_name']} "
+        f"Finalized immutable release {final['tag_name']} "
         f"(release {final['id']}) with {len(final.get('assets', []))} server assets"
     )
     return 0

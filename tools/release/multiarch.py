@@ -14,25 +14,48 @@ import private_rehearsal as release
 INDEX = "application/vnd.oci.image.index.v1+json"
 MANIFEST = "application/vnd.oci.image.manifest.v1+json"
 RIDS = {"amd64": "linux-x64", "arm64": "linux-arm64"}
+ELF_MACHINES = {"amd64": 62, "arm64": 183}
+EXPECTED_APP_FILES = frozenset(release.IMAGE_APP_FILES)
 ARCH_SPECIFIC_APP_FILES = {
+    "app/ServiceBusLite.Native",
     "app/libe_sqlite3.so",
-    "app/ServiceBusLite.deps.json",
-    "app/ServiceBusLite.staticwebassets.endpoints.json",
 }
+ARCH_INDEPENDENT_APP_FILES = EXPECTED_APP_FILES - ARCH_SPECIFIC_APP_FILES
 
 
 def architecture_independent_app_files(files):
     """Return app payload entries that must match across CPU architectures.
 
-    ReadyToRun assemblies, the target RID deps file, the native SQLite library and
-    static-web-asset endpoint timestamps are architecture or build specific.
+    The native AOT executable and target RID SQLite library are ELF
+    architecture-specific. The licence and notices are identical on both.
     """
     return {
         path: digest
         for path, digest in files.items()
         if path not in ARCH_SPECIFIC_APP_FILES
-        and not (path.startswith("app/") and "/" not in path[4:] and path.endswith(".dll"))
     }
+
+
+def elf_payload_diagnostics(image, arch):
+    """Require the native executable and SQLite library to match the image arch."""
+    diagnostics = []
+    entries = image.get("appEntries", {})
+    expected_machine = ELF_MACHINES[arch]
+    for name, expected_types in (("app/ServiceBusLite.Native", {2, 3}), ("app/libe_sqlite3.so", {3})):
+        entry = entries.get(name)
+        if not isinstance(entry, dict) or entry.get("type") != "file":
+            diagnostics.append(f"{name} is not a regular file for linux/{arch}")
+            continue
+        elf = entry.get("elf")
+        if (
+            not isinstance(elf, dict)
+            or elf.get("class") != 2
+            or elf.get("endian") != 1
+            or elf.get("type") not in expected_types
+            or elf.get("machine") != expected_machine
+        ):
+            diagnostics.append(f"{name} is not a linux/{arch} ELF payload: {elf!r}")
+    return diagnostics
 
 
 def platforms(index):
@@ -83,15 +106,19 @@ def verify(path, commit, version):
             raise release.CheckError("; ".join(errors))
         if (image["os"] != "linux" or image["architecture"] != arch
                 or image["labels"].get(release.OCI_REVISION_LABEL) != commit
-                or image["user"] != "1654" or image["entrypoint"] != ["dotnet", "ServiceBusLite.dll"]):
+                or image["user"] not in ("1654", "1654:1654")
+                or image["entrypoint"] != ["/app/ServiceBusLite.Native"]):
             raise release.CheckError(f"Incorrect runtime configuration for {arch}")
+        elf_errors = elf_payload_diagnostics(image, arch)
+        if elf_errors:
+            raise release.CheckError("; ".join(elf_errors))
         files = image["appFileHashes"]
         shared = architecture_independent_app_files(files)
-        if ("app/ServiceBusLite.dll" not in files
-                or "app/libe_sqlite3.so" not in files
-                or any(path.startswith("app/runtimes/") for path in files)
+        if (set(files) != EXPECTED_APP_FILES
+                or set(shared) != ARCH_INDEPENDENT_APP_FILES
+                or not ARCH_SPECIFIC_APP_FILES <= set(files)
                 or (payload is not None and (payload[0] != frozenset(files) or payload[1] != shared))):
-            raise release.CheckError(f"Missing or inconsistent application files for {arch}")
+            raise release.CheckError(f"Missing or inconsistent native application files for {arch}")
         payload = (frozenset(files), shared)
     return {
         "commit": commit, "version": version, "archiveSha256": release.sha256_file(path),

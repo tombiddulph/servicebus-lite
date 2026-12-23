@@ -1,5 +1,7 @@
 **
 !global.json
+!Directory.Build.props
+!.editorconfig
 !LICENSE
 !THIRD-PARTY-NOTICES.md
 !src/
@@ -22,3 +24,7 @@
 **/*.log
 **/*.dmp
 **/*.har
+**/*.dll
+**/*.pdb
+**/*.dbg
+**/*.exe

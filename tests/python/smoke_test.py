@@ -1,6 +1,8 @@
 """Live smoke test: official azure-servicebus SDK against servicebus-lite on localhost:5672.
 
-Expects a broker listening on localhost:5672 with a "orders" queue.
+Expects a broker listening on localhost:5672 with a "orders" queue. With
+--port, runs the queue roundtrip against the native listener fresh queue
+"native-smoke" instead.
 """
 
 import sys
@@ -11,11 +13,17 @@ import uuid
 from azure.servicebus import ServiceBusClient, ServiceBusMessage, ServiceBusReceiveMode
 from azure.servicebus.exceptions import ServiceBusError
 
-CONNECTION_STRING = (
-    "Endpoint=sb://localhost:5672;SharedAccessKeyName=RootManageSharedAccessKey;"
-    "SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;"
-)
+
+def connection_string(port: int) -> str:
+    return (
+        f"Endpoint=sb://localhost:{port};SharedAccessKeyName=RootManageSharedAccessKey;"
+        "SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;"
+    )
+
+
+CONNECTION_STRING = connection_string(5672)
 QUEUE = "orders"
+NATIVE_QUEUE = "native-smoke"
 RECEIVE_WAIT_SECONDS = 10
 EMPTY_CHECK_WAIT_SECONDS = 2
 
@@ -38,6 +46,25 @@ def exercise_queue(client: ServiceBusClient, queue: str) -> None:
 
 
 def main() -> int:
+    args = sys.argv[1:]
+    if args:
+        if len(args) != 2 or args[0] != "--port":
+            print("Usage: smoke_test.py [--port PORT]", file=sys.stderr)
+            return 2
+        try:
+            port = int(args[1])
+        except ValueError:
+            port = 0
+        if not 1 <= port <= 65535:
+            print("Usage: smoke_test.py [--port PORT]", file=sys.stderr)
+            return 2
+        with ServiceBusClient.from_connection_string(
+            connection_string(port), retry_total=2, retry_backoff_factor=0.2
+        ) as client:
+            exercise_queue(client, NATIVE_QUEUE)
+        print("python smoke: OK")
+        return 0
+
     queue_name = f"Smoke-{uuid.uuid4().hex}"
     queue_url = f"http://127.0.0.1:5300/{queue_name}"
     queue_description = (

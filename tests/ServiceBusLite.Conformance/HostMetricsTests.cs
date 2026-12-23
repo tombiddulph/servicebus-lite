@@ -31,7 +31,7 @@ public sealed class HostMetricsTests
         Assert.False(Telemetry.MetricsEnabled);
 
         var clock = new Clock();
-        using var sampler = new LocalMetricSampler(new AmqpHost.MetricSource(host).Read, clock, listenForOperations: false);
+        using var sampler = new LocalMetricSampler(host.DiagnosticsSource.MetricSource.Read, clock, listenForOperations: false);
         sampler.Snapshot();
         await using var client = new ServiceBusClient(
             $"Endpoint=sb://127.0.0.1:{port};SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;",
@@ -84,7 +84,7 @@ public sealed class HostMetricsTests
             await sender.SendAsync(new(queue, default), default);
         }
 
-        var source = new AmqpHost.MetricSource(host);
+        var source = host.DiagnosticsSource.MetricSource;
         var sample = source.Read();
         Assert.Equal(4097, sample.Gauges.MainDepth);
         Assert.Equal(0, sample.Gauges.DeadLetterDepth);
@@ -110,7 +110,7 @@ public sealed class HostMetricsTests
         using var host = new AmqpHost(FreePort());
         host.Start();
         var clock = new Clock();
-        using var sampler = new LocalMetricSampler(new AmqpHost.MetricSource(host).Read, clock, listenForOperations: false);
+        using var sampler = new LocalMetricSampler(host.DiagnosticsSource.MetricSource.Read, clock, listenForOperations: false);
         LocalMetricSample Next()
         {
             clock.Advance();

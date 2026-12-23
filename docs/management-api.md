@@ -1,13 +1,15 @@
 # Local management API v1
 
-Exposed at `http://127.0.0.1:5300/$explorer/api/v1` on the administration listener under the [browser trust boundary](browser-safety.md) (default on for loopback; toggle with `SERVICEBUSLITE_UI_ENABLED=true|false`). Checks do not authenticate local callers; use synthetic data ([SECURITY.md](../SECURITY.md)). Admin-only hosts without a management reader return `404`; `/health` and SDK Atom routes stay separate.
+Exposed at `http://127.0.0.1:5301/$explorer/api/v1` on the separate managed [Explorer host](management-ui.md) under the [browser trust boundary](browser-safety.md). Start the broker with `SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED=true` and run `dotnet run --project src/ServiceBusLite.Explorer.Host` on the same OS user and namespace; the API is not mounted on the broker's administration port (`5300`), where `/$explorer` always returns `404`. The channel is limited to that user/namespace, allows one active broker channel per user, and cannot cross a Docker container boundary.
+
+The JSON API does not authenticate local callers; the per-user channel restricts transport to the same OS user, but any local process or reachable peer can still call the Explorer listener. Use synthetic data ([SECURITY.md](../SECURITY.md)). Routes for capabilities not advertised by the connected broker (for example `entity`, `rules`, or `send` on a reduced test broker) return `404` or `405`; `/health`, AMQP, and SDK Atom administration remain on the broker.
 
 ## Peek from a script
 
-Bash example (`curl` + `jq`) against an `orders` queue with at least one message:
+Bash example (`curl` + `jq`) against an `orders` queue with at least one message, with the Explorer host running:
 
 ```bash
-api='http://127.0.0.1:5300/$explorer/api/v1'
+api='http://127.0.0.1:5301/$explorer/api/v1'
 curl -fsS "$api/namespace"
 id=$(curl -fsS "$api/entities?kind=Queue&search=orders" |
   jq -er '.items[] | select(.id.name == "orders") | .id.instanceId')
@@ -27,7 +29,7 @@ Send no body; URL-encode query values and supply each field once (case-insensiti
 | Path | Query | Result |
 | --- | --- | --- |
 | `/namespace` | None | `ready`, `version`, `storageMode`, `startedAt` (check `ready` even on `200`). |
-| `/entities` | `kind` (`Queue`, `Topic`, `Subscription`), optional `search`, `continuation`, `limit` | `items` (`id`, settings, ownership, allowed actions) and `continuation`. Subscriptions also require `topic` and `topicInstanceId`. |
+| `/entities` | `kind` (`Queue`, `Topic`, `Subscription`), optional `search`, `exactName` (`true` for exact case-insensitive name lookup), `continuation`, `limit` | `items` (`id`, settings, ownership, allowed actions) and `continuation`. Subscriptions also require `topic` and `topicInstanceId`. |
 | `/entity` | `kind`, `name` (plus `topic` for subscriptions) | Metadata `target`, `settings`, `configurationOwned`, `version`, subscription rules. |
 | `/rules` | `topic`, `subscription` | Editable target, `version`, rules, implicit default, SQL limits. |
 | `/counts` | Target | `active`, `locked`, `deferred`, `scheduled`, `deadLetter`, `observedAt` (topics report pending publishes). |
@@ -45,12 +47,12 @@ Send no body; URL-encode query values and supply each field once (case-insensiti
 
 ### Send and inspect a message
 
-Run in Python 3 against a private broker with no competing receivers, keeping one cookie jar and token:
+Run in Python 3 against a private broker with the Explorer host running and no competing receivers, keeping one cookie jar and token:
 
 ```python
 import base64, http.cookiejar, json, urllib.request
 
-origin = "http://127.0.0.1:5300"
+origin = "http://127.0.0.1:5301"
 api = origin + "/$explorer/api/v1/"
 http = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
 
@@ -163,4 +165,4 @@ Responses send `Cache-Control: no-store` and omit storage/exception details. Che
 | 503 | `Busy`, `Unavailable` | Back off on reads; check `/namespace` readiness. |
 | 503 | `Uncertain` | Inspect broker state before retrying a command. |
 
-HTTP cancellation propagates to the reader. Discard incomplete/late responses and never auto-retry writes after a disconnect or `Uncertain`.
+HTTP cancellation propagates through the local management channel to the broker reader. The channel client never retries automatically after a transport fault; discard incomplete/late responses and never auto-retry writes after a disconnect or `Uncertain`.

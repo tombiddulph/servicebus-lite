@@ -22,10 +22,10 @@ bash tests/identity/run.sh docker
 Build and image download may need network access. During the test only loopback
 is available. The [runner](../tests/identity/run.sh) generates an ephemeral PEM
 certificate with an IP subject alternative name for `127.0.0.1`, a private
-key and a synthetic header. It starts a broker with the default `orders` queue
-and Explorer disabled. Each [client](../tests/identity/Program.cs) runs in a
-fresh process with an empty home, a cleared environment and process-local
-certificate trust. Nothing is added to the machine trust store.
+key and a synthetic header. It starts a headless broker with the default
+`orders` queue and no local management channel or Explorer host. Each
+[client](../tests/identity/Program.cs) runs in a fresh process with an empty
+home, a cleared environment and process-local certificate trust. Nothing is added to the machine trust store.
 
 Both examples verify send, peek-lock receive, abandon, redelivery, completion
 and an empty peek. The negative cases check a port collision, HTTP 403 for a
@@ -52,7 +52,9 @@ as sensitive even though they are synthetic. Never reuse an Azure header.
 | `SERVICEBUSLITE_TLS_CERT_PATH` | Absolute path to the test server certificate |
 | `SERVICEBUSLITE_TLS_KEY_PATH` | Absolute path to its private key |
 | `SERVICEBUSLITE_ADMIN_PORT` | `15301` |
-| `SERVICEBUSLITE_UI_ENABLED` | `false` |
+
+The broker is headless; leave `SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED` unset
+and do not start an Explorer host for this probe.
 
 With both identity settings absent the listener is disabled. Supplying either
 requires both, a valid [AMQP TLS configuration](tls-and-sas.md), a distinct
@@ -105,4 +107,5 @@ its deadline. A renewed grant on the same connection covers existing links.
 Restarting the broker invalidates all values. Anyone with the header can
 request messaging access. This mode
 provides no user-assigned identities, Entra validation, RBAC or IMDS endpoint.
-Administration and Explorer remain unauthenticated, including over HTTPS.
+Broker administration and the separate Explorer host remain unauthenticated,
+including over HTTPS.

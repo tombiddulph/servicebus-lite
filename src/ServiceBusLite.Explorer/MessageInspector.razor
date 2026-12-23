@@ -6,6 +6,7 @@
 @using Microsoft.JSInterop
 @implements IDisposable
 @inject IManagementReader Reader
+@inject IServiceProvider Services
 @inject IJSRuntime JS
 
 <section class="inspector" aria-label="Message inspector" @ref="inspector">
@@ -68,7 +69,7 @@
                     <div><dt>Dead-letter reason</dt><dd>@(summary.DeadLetterReason ?? "—")</dd></div>
                     <div><dt>Dead-letter description</dt><dd>@(detail.DeadLetterDescription ?? "—")</dd></div>
                 </dl>
-                @if (Reader is IActivityReader)
+                @if (ExplorerServices.Supports<IActivityReader>(Services, Reader))
                 {
                     <h3>Recent publication and copies</h3>
                     @if (events.Count == 0)
@@ -235,7 +236,8 @@
     {
         if (detail is null) return;
         events = [];
-        if (view == "Lifecycle" && Reader is IActivityReader activity && detail.PublicationId is Guid publication)
+        if (view == "Lifecycle" && ExplorerServices.Resolve<IActivityReader>(Services, Reader) is { } activity &&
+            detail.PublicationId is Guid publication)
         {
             var current = activity.GetActivityStatus();
             events = activity.ReadActivity(new(current.BrokerInstanceId, current.Latest, Publication: publication)).Events;

@@ -1,0 +1,329 @@
+using System.Text;
+using Microsoft.Azure.Amqp;
+using Microsoft.Azure.Amqp.Encoding;
+using Microsoft.Azure.Amqp.Framing;
+using Microsoft.Azure.Amqp.Transaction;
+using ServiceBusLite.Broker;
+using ServiceBusLite.Native.Codec;
+using ServiceBusLite.Native.Transport;
+using BrokerMessage = ServiceBusLite.Broker.Message;
+
+namespace ServiceBusLite.Native.Transactions;
+
+internal sealed partial class NativeTransactions
+{
+    private const string ScheduledEnqueueTimeKey = "x-opt-scheduled-enqueue-time";
+    private const string DeadLetterReasonProperty = "DeadLetterReason";
+    private const string DeadLetterErrorDescriptionProperty = "DeadLetterErrorDescription";
+
+    /// <summary>
+    /// Stages a transactional send to a registered queue entity. The caller has
+    /// already decoded the AMQP message or batch into broker messages.
+    /// </summary>
+    internal void StageSend(
+        NativeLinkHandle link,
+        byte[]? txnId,
+        NativeEntityBinding entity,
+        IReadOnlyList<BrokerMessage> messages)
+    {
+        ArgumentNullException.ThrowIfNull(link);
+        ArgumentNullException.ThrowIfNull(entity);
+        ArgumentNullException.ThrowIfNull(messages);
+        MessageQueue queue = entity.Queue;
+        lock (_gate)
+        {
+            TransactionState transaction = GetTransactionLocked(link, txnId);
+            ThrowIfTransactionFailed(transaction);
+            RequireWithinLimits(transaction, 1, messages.Count, 0);
+            using var queueScope = LockQueueClosure(queue);
+            ValidateSendBinding(entity);
+            var pending = new List<NativeTransactionSend>(messages.Count);
+            foreach (BrokerMessage message in messages)
+            {
+                if (queue.RequiresSession && string.IsNullOrWhiteSpace(message.SessionId))
+                {
+                    throw new AmqpException(
+                        AmqpErrorCode.InvalidField,
+                        "SessionId is required when sending to a session-enabled entity.");
+                }
+
+                pending.Add(new NativeTransactionSend(queue, message, ScheduledEnqueueTime(message)));
+            }
+
+            RequireWithinLimits(transaction, 1, pending.Count, StagedBytes(pending));
+            List<NativeTransactionSend> expanded = ExpandForwarding(pending);
+            long bytes = StagedBytes(expanded);
+            RequireWithinLimits(transaction, 1, expanded.Count, bytes);
+            transaction.Operations++;
+            transaction.Deliveries += expanded.Count;
+            transaction.Bytes += bytes;
+            transaction.Sends.Add(new StagedSend(expanded, [queue], entity, entity.Address, ValidateAtCommit: null));
+        }
+    }
+
+    /// <summary>
+    /// Stages a pre-routed send. Future topic support supplies subscription
+    /// copies and topic markers in <see cref="NativeTransactionRoute.Batch"/>.
+    /// </summary>
+    internal void StagePreparedSend(NativeLinkHandle link, byte[]? txnId, NativeTransactionRoute route)
+    {
+        ArgumentNullException.ThrowIfNull(link);
+        ArgumentNullException.ThrowIfNull(route);
+        ArgumentNullException.ThrowIfNull(route.Batch);
+        ArgumentNullException.ThrowIfNull(route.SourceQueues);
+        lock (_gate)
+        {
+            TransactionState transaction = GetTransactionLocked(link, txnId);
+            ThrowIfTransactionFailed(transaction);
+            RequireWithinLimits(transaction, 1, 0, 0);
+            List<NativeTransactionSend> expanded = ExpandForwarding(route.Batch);
+            long bytes = StagedBytes(expanded);
+            RequireWithinLimits(transaction, 1, expanded.Count, bytes);
+            transaction.Operations++;
+            transaction.Deliveries += expanded.Count;
+            transaction.Bytes += bytes;
+            transaction.Sends.Add(new StagedSend(
+                expanded,
+                [.. route.SourceQueues],
+                null,
+                route.AuthorizationAddress,
+                route.ValidateAtCommit));
+        }
+    }
+
+    /// <summary>
+    /// Stages a transactional disposition for a currently locked message. The
+    /// state may be the transactional delivery state or its unwrapped outcome.
+    /// </summary>
+    internal void StageSettlement(
+        NativeLinkHandle link,
+        byte[]? txnId,
+        MessageQueue queue,
+        string lockToken,
+        DeliveryState? deliveryState)
+    {
+        ArgumentNullException.ThrowIfNull(link);
+        ArgumentNullException.ThrowIfNull(queue);
+        ArgumentException.ThrowIfNullOrEmpty(lockToken);
+        lock (_gate)
+        {
+            TransactionState transaction = GetTransactionLocked(link, txnId);
+            ThrowIfTransactionFailed(transaction);
+            if (queue.RequiresSession)
+            {
+                throw new AmqpException(new Error
+                {
+                    Condition = AmqpErrorCode.NotAllowed,
+                    Description = "Transactional settlement is not supported for session receivers.",
+                });
+            }
+
+            using var queueScope = MessageQueue.AcquireLocks([queue]);
+            if (!queue.HasLockedMessage(lockToken))
+            {
+                throw new AmqpException(LockLostError());
+            }
+
+            if (transaction.Settlements.Any(item =>
+                ReferenceEquals(item.Queue, queue) && string.Equals(item.LockToken, lockToken, StringComparison.Ordinal)))
+            {
+                throw new AmqpException(AmqpErrorCode.IllegalState, "The message is already part of this transaction.");
+            }
+
+            Outcome outcome = UnwrapOutcome(deliveryState);
+            NativeTransactionSettlementKind kind;
+            string? reason = null;
+            string? description = null;
+            switch (outcome)
+            {
+                case Accepted:
+                    kind = NativeTransactionSettlementKind.Complete;
+                    break;
+                case Rejected rejected:
+                    kind = NativeTransactionSettlementKind.DeadLetter;
+                    if (queue.IsDeadLetterQueue)
+                    {
+                        throw new AmqpException(new Error
+                        {
+                            Condition = AmqpErrorCode.NotAllowed,
+                            Description = "The message cannot be settled in its current state.",
+                        });
+                    }
+
+                    reason = DeadLetterInfo(rejected, DeadLetterReasonProperty) ?? "DeadLettered";
+                    description = DeadLetterInfo(rejected, DeadLetterErrorDescriptionProperty);
+                    break;
+                case Modified { UndeliverableHere: true }:
+                    kind = NativeTransactionSettlementKind.Defer;
+                    break;
+                default:
+                    kind = NativeTransactionSettlementKind.Abandon;
+                    break;
+            }
+
+            long bytes = SettlementBytes(lockToken, reason, description);
+            RequireWithinLimits(transaction, 1, 1, bytes);
+            transaction.Operations++;
+            transaction.Deliveries++;
+            transaction.Bytes += bytes;
+            transaction.Settlements.Add(new StagedSettlement(queue, lockToken, kind, reason, description));
+        }
+    }
+
+    private void ValidateSendBinding(NativeEntityBinding entity)
+    {
+        if (entity.IsDeadLetter ||
+            (_options.Registry is { } registry && !registry.IsCurrent(entity)))
+        {
+            throw new AmqpException(new Error
+            {
+                Condition = AmqpErrorCode.NotFound,
+                Description = "The messaging entity could not be found.",
+            });
+        }
+
+        if (!entity.CanSend || !entity.Queue.CanSend)
+        {
+            throw new AmqpException(DisabledError());
+        }
+    }
+
+    private TransactionState GetTransactionLocked(NativeLinkHandle link, byte[]? txnId)
+    {
+        if (txnId is { Length: > 0 } &&
+            _transactionsByConnection.TryGetValue(link.ConnectionId, out Dictionary<string, TransactionState>? transactions) &&
+            transactions.TryGetValue(TransactionKey(txnId), out TransactionState? transaction))
+        {
+            return transaction;
+        }
+
+        throw new AmqpException(UnknownTransaction());
+    }
+
+    private static void ThrowIfTransactionFailed(TransactionState transaction)
+    {
+        if (transaction.Failed)
+        {
+            throw new AmqpException(new Error
+            {
+                Condition = AmqpErrorCode.ResourceLimitExceeded,
+                Description = "The transaction was rolled back after exceeding a staging limit.",
+            });
+        }
+    }
+
+    private static void RequireWithinLimits(TransactionState transaction, int operations, int deliveries, long bytes)
+    {
+        if (transaction.Operations + operations <= MaxStagedOperationsPerTransaction &&
+            transaction.Deliveries + deliveries <= MaxStagedDeliveriesPerTransaction &&
+            transaction.Bytes + bytes <= MaxStagedBytesPerTransaction)
+        {
+            return;
+        }
+
+        transaction.Failed = true;
+        transaction.Sends.Clear();
+        transaction.Settlements.Clear();
+        transaction.Operations = 0;
+        transaction.Deliveries = 0;
+        transaction.Bytes = 0;
+        throw new AmqpException(new Error
+        {
+            Condition = AmqpErrorCode.ResourceLimitExceeded,
+            Description = "The transaction exceeds the broker's staged operation, delivery or byte limit.",
+        });
+    }
+
+    private static List<NativeTransactionSend> ExpandForwarding(IReadOnlyList<NativeTransactionSend> batch)
+    {
+        if (batch.Count == 0)
+        {
+            return [];
+        }
+
+        var tuples = new List<(MessageQueue Queue, BrokerMessage Message, DateTimeOffset? ScheduledFor)>(batch.Count);
+        foreach (NativeTransactionSend item in batch)
+        {
+            tuples.Add((item.Queue, item.Message, item.ScheduledFor));
+        }
+
+        List<(MessageQueue Queue, BrokerMessage Message, DateTimeOffset? ScheduledFor)> expanded =
+            MessageQueue.ExpandForwarding(tuples);
+        var result = new List<NativeTransactionSend>(expanded.Count);
+        foreach (var item in expanded)
+        {
+            result.Add(new NativeTransactionSend(item.Queue, item.Message, item.ScheduledFor));
+        }
+
+        return result;
+    }
+
+    private static long StagedBytes(IReadOnlyList<NativeTransactionSend> batch)
+    {
+        long bytes = 0;
+        foreach (NativeTransactionSend item in batch)
+        {
+            bytes += item.Message.PayloadMemory.Length + (item.Message.DiagnosticBody?.Length ?? 0);
+        }
+
+        return bytes;
+    }
+
+    private static long SettlementBytes(string lockToken, string? reason, string? description) =>
+        Encoding.UTF8.GetByteCount(lockToken) +
+        Encoding.UTF8.GetByteCount(reason ?? string.Empty) +
+        Encoding.UTF8.GetByteCount(description ?? string.Empty);
+
+    private static DateTimeOffset? ScheduledEnqueueTime(BrokerMessage message)
+    {
+        AmqpEnvelope envelope = AmqpMessageCodec.DecodeEnvelope(message.PayloadMemory);
+        if (envelope.MessageAnnotations is not { } annotations ||
+            !annotations.TryGetValue(ScheduledEnqueueTimeKey, out object? value) ||
+            value is null)
+        {
+            return null;
+        }
+
+        return value switch
+        {
+            DateTime dateTime => new DateTimeOffset(dateTime),
+            DateTimeOffset dateTimeOffset => dateTimeOffset,
+            _ => throw new InvalidDataException("Invalid scheduled enqueue time."),
+        };
+    }
+
+    private static Outcome UnwrapOutcome(DeliveryState? state)
+    {
+        if (state is TransactionalState transactional)
+        {
+            return transactional.Outcome ?? new Released();
+        }
+
+        return state as Outcome ?? new Released();
+    }
+
+    private static string? DeadLetterInfo(Rejected rejected, string name)
+    {
+        if (rejected.Error?.Info is not { } info)
+        {
+            return null;
+        }
+
+        foreach (KeyValuePair<MapKey, object> entry in info)
+        {
+            string? key = entry.Key.Key switch
+            {
+                AmqpSymbol symbol => symbol.Value,
+                string text => text,
+                _ => null,
+            };
+            if (string.Equals(key, name, StringComparison.Ordinal) &&
+                entry.Value is string value)
+            {
+                return value;
+            }
+        }
+
+        return null;
+    }
+}

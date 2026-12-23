@@ -1,0 +1,809 @@
+using System.Collections;
+using System.Globalization;
+using Microsoft.Azure.Amqp;
+using Microsoft.Azure.Amqp.Encoding;
+using Microsoft.Data.Sqlite;
+using ServiceBusLite.Broker;
+using ServiceBusLite.Native.Codec;
+using ServiceBusLite.Native.Transport;
+
+namespace ServiceBusLite.Native.Management;
+
+internal sealed partial class NativeManagementEndpoint
+{
+    private const string ScheduledEnqueueTimeKey = "x-opt-scheduled-enqueue-time";
+    private const string PeekOperation = "com.microsoft:peek-message";
+    private const string ReceiveBySequenceOperation = "com.microsoft:receive-by-sequence-number";
+    private const string ScheduleOperation = "com.microsoft:schedule-message";
+    private const string CancelOperation = "com.microsoft:cancel-scheduled-message";
+    private const string RenewLockOperation = "com.microsoft:renew-lock";
+    private const string UpdateDispositionOperation = "com.microsoft:update-disposition";
+    private const string RenewSessionLockOperation = "com.microsoft:renew-session-lock";
+    private const string GetSessionStateOperation = "com.microsoft:get-session-state";
+    private const string SetSessionStateOperation = "com.microsoft:set-session-state";
+    private const string GetMessageSessionsOperation = "com.microsoft:get-message-sessions";
+    // The managed endpoints return typed arrays for these fields; the SDK
+    // decodes them as AMQP arrays, not as heterogeneous lists.
+    private const byte LongFormatCode = 0x81;
+    private const byte TimestampFormatCode = 0x83;
+    private const byte String32FormatCode = 0xb1;
+
+    private byte[] ProcessRequest(
+        LinkRegistration registration,
+        long connectionId,
+        byte[] requestPayload,
+        AmqpEnvelope request)
+    {
+        string operation = ReadString(request.ApplicationProperties, "operation") ?? string.Empty;
+        bool authorized;
+        try
+        {
+            authorized = _authorizer(connectionId, registration.Binding.Address, operation);
+        }
+        catch (Exception exception) when (exception is not (OutOfMemoryException or StackOverflowException))
+        {
+            authorized = false;
+        }
+
+        if (!authorized)
+        {
+            return TryEncodeReply(
+                requestPayload,
+                Status(401, "Unauthorized", UnauthorizedAccessCondition),
+                EmptyMap()) ?? EncodeReplyWithoutRequest(
+                    Status(401, "Unauthorized", UnauthorizedAccessCondition));
+        }
+
+        if (!_registry.IsCurrent(registration.Binding))
+        {
+            return TryEncodeReply(requestPayload, Status(404), EmptyMap()) ??
+                EncodeReplyWithoutRequest(Status(404));
+        }
+
+        if (request.Body.Kind != AmqpBodyKind.AmqpValue || request.Body.Value is not AmqpMap body)
+        {
+            return Reply(requestPayload, Status(400, "Invalid or unsupported management request."), EmptyMap());
+        }
+
+        string? associatedLinkName = ReadString(request.ApplicationProperties, "associated-link-name");
+        string? sessionOwner = ResolveSessionOwner(connectionId, associatedLinkName);
+        Dictionary<string, object?> properties = Status(200);
+        AmqpMap responseBody;
+        MessageQueue queue = registration.Binding.Queue;
+        bool scheduleOnly = IsScheduleOnly(registration.Binding);
+
+        try
+        {
+            lock (queue.SyncRoot)
+            {
+                responseBody = operation switch
+                {
+                    PeekOperation when !scheduleOnly => Peek(queue, body, properties, sessionOwner),
+                    ReceiveBySequenceOperation when !scheduleOnly =>
+                        queue.CanReceive ? ReceiveBySequenceNumber(queue, body, properties, sessionOwner) : Disabled(properties),
+                    ScheduleOperation when registration.Binding.AllowSend =>
+                        queue.CanSend ? Schedule(queue, body, scheduleOnly) : Disabled(properties),
+                    CancelOperation when registration.Binding.AllowSend =>
+                        queue.CanSend ? Cancel(queue, body) : Disabled(properties),
+                    RenewLockOperation when !scheduleOnly => RenewLock(queue, body, properties),
+                    UpdateDispositionOperation when !scheduleOnly =>
+                        UpdateDisposition(queue, body, properties, sessionOwner),
+                    RenewSessionLockOperation when !scheduleOnly =>
+                        RenewSessionLock(queue, body, properties, sessionOwner),
+                    GetSessionStateOperation when !scheduleOnly =>
+                        GetSessionState(queue, body, properties, sessionOwner),
+                    SetSessionStateOperation when !scheduleOnly =>
+                        SetSessionState(queue, body, properties, sessionOwner),
+                    GetMessageSessionsOperation when !scheduleOnly => GetMessageSessions(queue, body),
+                    _ => throw new ArgumentException("Unsupported management operation."),
+                };
+            }
+        }
+        catch (ObjectDisposedException)
+        {
+            properties = Status(404);
+            responseBody = EmptyMap();
+        }
+        catch (SqliteException exception)
+        {
+            bool busy = IsBusy(exception);
+            properties = Status(
+                busy ? 503 : 500,
+                busy ? "Message storage is busy." : "Message storage failed.",
+                busy ? ServerBusyCondition : InternalErrorCondition);
+            responseBody = EmptyMap();
+        }
+        catch (Exception exception) when (IsInvalidRequestException(exception))
+        {
+            properties = Status(400, "Invalid or unsupported management request.");
+            responseBody = EmptyMap();
+        }
+        catch (Exception exception) when (exception is not (OutOfMemoryException or StackOverflowException))
+        {
+            properties = Status(500, "Management operation failed.");
+            responseBody = EmptyMap();
+        }
+
+        return Reply(requestPayload, properties, responseBody);
+    }
+
+    private string? ResolveSessionOwner(long connectionId, string? associatedLinkName)
+    {
+        if (_sessionOwnerResolver is null || string.IsNullOrWhiteSpace(associatedLinkName))
+        {
+            return null;
+        }
+
+        try
+        {
+            return _sessionOwnerResolver(connectionId, associatedLinkName);
+        }
+        catch (Exception exception) when (exception is not (OutOfMemoryException or StackOverflowException))
+        {
+            return null;
+        }
+    }
+
+    private static bool IsScheduleOnly(NativeEntityBinding binding) =>
+        binding.RootQueue.Name.EndsWith("/$scheduled", StringComparison.OrdinalIgnoreCase);
+
+    private static AmqpMap Peek(
+        MessageQueue queue,
+        AmqpMap body,
+        Dictionary<string, object?> properties,
+        string? owner)
+    {
+        long from = ReadInt64(body, "from-sequence-number");
+        int count = ReadInt32(body, "message-count");
+        if (count is <= 0 or > MaxPeekMessages)
+        {
+            throw new ArgumentOutOfRangeException(nameof(body), "The peek message count is out of range.");
+        }
+
+        string? sessionId = ReadSessionId(body);
+        if (queue.RequiresSession)
+        {
+            if (sessionId is null)
+            {
+                throw new ArgumentException("SessionId is required for session-enabled entities.");
+            }
+
+            if (owner is null || !queue.ValidateSessionLock(sessionId, owner))
+            {
+                return SessionLockLost(properties);
+            }
+        }
+        else if (sessionId is not null)
+        {
+            throw new ArgumentException("SessionId is only valid for session-enabled entities.");
+        }
+
+        var messages = new List<AmqpMap>();
+        foreach (ReceivedMessage message in queue.PeekForDelivery(count, from, sessionId))
+        {
+            messages.Add(MessageEntry(message, peek: true, includeLockToken: false));
+        }
+
+        if (messages.Count == 0)
+        {
+            properties["statusCode"] = 204;
+        }
+
+        return MapOf(new KeyValuePair<string, object?>("messages", messages));
+    }
+
+    private static AmqpMap ReceiveBySequenceNumber(
+        MessageQueue queue,
+        AmqpMap body,
+        Dictionary<string, object?> properties,
+        string? owner)
+    {
+        long[] sequenceNumbers = ReadSequenceNumbers(body);
+        if (sequenceNumbers.Length == 0)
+        {
+            throw new ArgumentException("At least one deferred sequence number is required.");
+        }
+
+        if (!TryGet(body, "receiver-settle-mode", out object? settleMode))
+        {
+            throw new ArgumentException("Missing receiver-settle-mode.");
+        }
+
+        ReceiveMode mode = ReadUInt32(settleMode) switch
+        {
+            0 => ReceiveMode.ReceiveAndDelete,
+            1 => ReceiveMode.PeekLock,
+            _ => throw new ArgumentException("Invalid receiver-settle-mode."),
+        };
+        string? sessionId = ReadSessionId(body);
+        IReadOnlyList<ReceivedMessage> receivedMessages;
+        if (queue.RequiresSession)
+        {
+            if (sessionId is null)
+            {
+                throw new ArgumentException("SessionId is required for session-enabled entities.");
+            }
+
+            if (owner is null || !queue.ValidateSessionLock(sessionId, owner))
+            {
+                return SessionLockLost(properties);
+            }
+
+            IReadOnlyList<ReceivedMessage>? sessionMessages =
+                queue.RetrieveDeferredSessionForDelivery(sessionId, owner, sequenceNumbers, mode);
+            if (sessionMessages is null)
+            {
+                return SessionLockLost(properties);
+            }
+
+            receivedMessages = sessionMessages;
+        }
+        else if (sessionId is not null)
+        {
+            throw new ArgumentException("SessionId is only valid for session-enabled entities.");
+        }
+        else
+        {
+            receivedMessages = queue.RetrieveDeferredForDelivery(sequenceNumbers, mode);
+        }
+
+        if (receivedMessages.Count == 0)
+        {
+            properties["statusCode"] = 404;
+            properties["statusDescription"] = "The deferred message was not found.";
+            properties["errorCondition"] = new AmqpSymbol(MessageNotFoundCondition);
+            return MapOf(new KeyValuePair<string, object?>("messages", new List<AmqpMap>()));
+        }
+
+        var messages = new List<AmqpMap>(receivedMessages.Count);
+        foreach (ReceivedMessage received in receivedMessages)
+        {
+            messages.Add(MessageEntry(received, peek: false, includeLockToken: true));
+        }
+
+        return MapOf(new KeyValuePair<string, object?>("messages", messages));
+    }
+
+    private static AmqpMap MessageEntry(ReceivedMessage received, bool peek, bool includeLockToken)
+    {
+        byte[] payload = EncodeDelivery(received, peek);
+        var map = new AmqpMap { [new MapKey("message")] = payload };
+        if (includeLockToken && received.LockToken is { } token)
+        {
+            map[new MapKey("lock-token")] = new Guid(Convert.FromHexString(token));
+        }
+
+        return map;
+    }
+
+    private static byte[] EncodeDelivery(ReceivedMessage received, bool peek)
+    {
+        using AmqpMessage wireMessage = AmqpMessageCodec.CreateDelivery(received, peek);
+        wireMessage.Deserialize(SectionFlag.All);
+        return AmqpMessageCodec.Encode(wireMessage);
+    }
+
+    private static AmqpMap Schedule(MessageQueue queue, AmqpMap body, bool scheduleOnly)
+    {
+        if (!string.IsNullOrEmpty(queue.Options.ForwardTo))
+        {
+            throw new ArgumentException("Scheduling messages on a forwarding queue is not supported.");
+        }
+
+        List<object?> items = ReadCollection(body, "messages");
+        var pending = new List<(MessageQueue Queue, Broker.Message Message, DateTimeOffset? ScheduledFor)>(items.Count);
+        foreach (object? item in items)
+        {
+            if (item is not AmqpMap message)
+            {
+                throw new ArgumentException("Scheduled entries must be maps.");
+            }
+
+            if (!TryGet(message, "message", out object? rawPayload))
+            {
+                throw new ArgumentException("Scheduled entry is missing a message payload.");
+            }
+
+            byte[] payload = ReadBytes(rawPayload);
+            if (payload.Length is 0 or > AmqpMessageCodec.MaxMessageSize)
+            {
+                throw new ArgumentException("Invalid scheduled message payload.");
+            }
+
+            Broker.Message ensured = AmqpMessageCodec.DecodeSend(payload, AmqpMessageCodec.MessageFormat)[0];
+            byte[] storedPayload = ensured.Payload;
+            AmqpEnvelope decoded = AmqpMessageCodec.DecodeEnvelope(storedPayload);
+            if (queue.RequiresSession && string.IsNullOrWhiteSpace(decoded.Properties?.GroupId))
+            {
+                throw new ArgumentException("SessionId is required when scheduling to a session-enabled entity.");
+            }
+
+            DateTimeOffset scheduledFor = ReadScheduledEnqueueTime(decoded) ??
+                throw new ArgumentException("Scheduled message is missing x-opt-scheduled-enqueue-time.");
+            TimeSpan? ttl = !scheduleOnly && decoded.Header is { Ttl: > 0 and < uint.MaxValue } header
+                ? TimeSpan.FromMilliseconds(header.Ttl.Value)
+                : null;
+            var stored = new Broker.Message
+            {
+                PayloadMemory = storedPayload,
+                TimeToLive = ttl,
+                MessageId = ensured.MessageId,
+                CorrelationId = ensured.CorrelationId,
+                Subject = ensured.Subject,
+                ContentType = ensured.ContentType,
+                SessionId = ensured.SessionId,
+                PartitionKey = ensured.PartitionKey,
+                UserProperties = ensured.UserProperties,
+                DiagnosticBody = queue.History is { CaptureBodies: true } ? ManagementEnvelope.CapturedBody(ensured) : null,
+            };
+            pending.Add((queue, stored, scheduledFor));
+        }
+
+        long[] sequences = MessageQueue.EnqueueBatch(pending);
+        return MapOf(new KeyValuePair<string, object?>("sequence-numbers", TypedArray(LongFormatCode, sequences)));
+    }
+
+    private static DateTimeOffset? ReadScheduledEnqueueTime(AmqpEnvelope envelope)
+    {
+        if (envelope.MessageAnnotations is not { } annotations ||
+            !annotations.TryGetValue(ScheduledEnqueueTimeKey, out object? value))
+        {
+            return null;
+        }
+
+        return value switch
+        {
+            null => null,
+            DateTime dateTime => new DateTimeOffset(DateTime.SpecifyKind(dateTime, DateTimeKind.Utc)),
+            DateTimeOffset dateTimeOffset => dateTimeOffset,
+            DescribedType { Descriptor: AmqpSymbol { Value: AmqpConstants.DateTimeOffsetName }, Value: long ticks } =>
+                new DateTimeOffset(ticks, TimeSpan.Zero),
+            _ => throw new InvalidDataException("Invalid scheduled enqueue time."),
+        };
+    }
+
+    private static AmqpMap Cancel(MessageQueue queue, AmqpMap body)
+    {
+        long[] sequenceNumbers = ReadSequenceNumbers(body);
+        queue.CancelScheduledBatch(sequenceNumbers);
+        return EmptyMap();
+    }
+
+    private static AmqpMap RenewLock(
+        MessageQueue queue,
+        AmqpMap body,
+        Dictionary<string, object?> properties)
+    {
+        if (queue.RequiresSession)
+        {
+            throw new ArgumentException(
+                "Renewing message locks is not supported for session-enabled entities; renew the session lock instead.");
+        }
+
+        var expirations = new List<DateTime>();
+        foreach (Guid token in ReadGuids(body, "lock-tokens"))
+        {
+            if (queue.RenewLock(ToHex(token)) is not { } expiration)
+            {
+                properties["statusCode"] = 410;
+                properties["statusDescription"] = "Message lock was lost.";
+                return EmptyMap();
+            }
+
+            expirations.Add(expiration.UtcDateTime);
+        }
+
+        return MapOf(new KeyValuePair<string, object?>(
+            "expirations", TypedArray(TimestampFormatCode, expirations.ToArray())));
+    }
+
+    private static AmqpMap UpdateDisposition(
+        MessageQueue queue,
+        AmqpMap body,
+        Dictionary<string, object?> properties,
+        string? owner)
+    {
+        if (ContainsKey(body, "properties-to-modify"))
+        {
+            throw new ArgumentException("Modifying message properties during disposition is not supported.");
+        }
+
+        Guid[] lockTokens = ReadGuids(body, "lock-tokens");
+        if (lockTokens.Length != 1)
+        {
+            throw new ArgumentException("Exactly one lock token is supported.");
+        }
+
+        string disposition = RequiredString(body, "disposition-status");
+        string lockToken = ToHex(lockTokens[0]);
+        string? sessionId = ReadSessionId(body);
+        if (queue.RequiresSession)
+        {
+            if (sessionId is null)
+            {
+                throw new ArgumentException("SessionId is required for session-enabled entities.");
+            }
+
+            if (owner is null || !queue.ValidateSessionMessageToken(sessionId, owner, lockToken))
+            {
+                return SessionLockLost(properties);
+            }
+        }
+        else if (sessionId is not null)
+        {
+            throw new ArgumentException("SessionId is only valid for session-enabled entities.");
+        }
+
+        SettlementResult result = disposition switch
+        {
+            "completed" => queue.Complete(lockToken),
+            "abandoned" => queue.Abandon(lockToken),
+            "suspended" => queue.DeadLetter(
+                lockToken,
+                OptionalString(body, "deadletter-reason") ?? "DeadLettered",
+                OptionalString(body, "deadletter-description")),
+            _ => throw new ArgumentException("Unsupported management disposition-status."),
+        };
+
+        if (result == SettlementResult.LockLost)
+        {
+            if (sessionId is not null)
+            {
+                return SessionLockLost(properties);
+            }
+
+            properties["statusCode"] = 410;
+            properties["statusDescription"] = "Message lock was lost.";
+        }
+        else if (result == SettlementResult.InvalidState)
+        {
+            throw new ArgumentException("The message cannot be settled in its current state.");
+        }
+
+        return EmptyMap();
+    }
+
+    private static AmqpMap RenewSessionLock(
+        MessageQueue queue,
+        AmqpMap body,
+        Dictionary<string, object?> properties,
+        string? owner)
+    {
+        string sessionId = RequiredString(body, "session-id");
+        if (!queue.RequiresSession || owner is null ||
+            queue.RenewSessionLock(sessionId, owner) is not { } expiration)
+        {
+            return SessionLockLost(properties);
+        }
+
+        return MapOf(new KeyValuePair<string, object?>("expiration", expiration.UtcDateTime));
+    }
+
+    private static AmqpMap GetSessionState(
+        MessageQueue queue,
+        AmqpMap body,
+        Dictionary<string, object?> properties,
+        string? owner)
+    {
+        string sessionId = RequiredString(body, "session-id");
+        if (!queue.RequiresSession || owner is null ||
+            !queue.TryGetSessionState(sessionId, owner, out byte[]? state))
+        {
+            return SessionLockLost(properties);
+        }
+
+        return MapOf(new KeyValuePair<string, object?>("session-state", state is null ? null : state));
+    }
+
+    private static AmqpMap SetSessionState(
+        MessageQueue queue,
+        AmqpMap body,
+        Dictionary<string, object?> properties,
+        string? owner)
+    {
+        string sessionId = RequiredString(body, "session-id");
+        object? raw = null;
+        if (TryGet(body, "session-state", out object? rawState))
+        {
+            raw = rawState;
+        }
+
+        byte[]? state = raw switch
+        {
+            null => null,
+            byte[] bytes => bytes,
+            ArraySegment<byte> segment => [.. segment],
+            AmqpArray array => ReadArrayBytes(array),
+            _ => throw new ArgumentException("Session state must be binary."),
+        };
+        if (!queue.RequiresSession || owner is null ||
+            !queue.TrySetSessionState(sessionId, owner, state))
+        {
+            return SessionLockLost(properties);
+        }
+
+        return EmptyMap();
+    }
+
+    private static AmqpMap GetMessageSessions(MessageQueue queue, AmqpMap body)
+    {
+        if (!TryGet(body, "last-updated-time", out object? raw))
+        {
+            throw new ArgumentException("Missing last-updated-time.");
+        }
+
+        DateTimeOffset lastUpdated = raw switch
+        {
+            DateTime time => new DateTimeOffset(DateTime.SpecifyKind(time, DateTimeKind.Utc)),
+            DateTimeOffset time => time,
+            _ => throw new ArgumentException("Missing last-updated-time."),
+        };
+        int skip = ReadInt32(body, "skip");
+        int top = ReadInt32(body, "top");
+        IReadOnlyList<string> ids = queue.GetMessageSessions(lastUpdated, skip, top);
+        string[] result = [.. ids];
+        return MapOf(new KeyValuePair<string, object?>(
+            "sessions-ids", TypedArray(String32FormatCode, result)));
+    }
+
+    private static AmqpMap Disabled(Dictionary<string, object?> properties)
+    {
+        properties["statusCode"] = 400;
+        properties["errorCondition"] = new AmqpSymbol(EntityDisabledCondition);
+        properties["statusDescription"] = "The messaging entity is disabled for this operation.";
+        return EmptyMap();
+    }
+
+    private static AmqpMap SessionLockLost(Dictionary<string, object?> properties)
+    {
+        properties["statusCode"] = 410;
+        properties["errorCondition"] = new AmqpSymbol(SessionLockLostCondition);
+        properties["statusDescription"] = "Session lock was lost.";
+        return EmptyMap();
+    }
+
+    private static Dictionary<string, object?> Status(
+        int statusCode,
+        string? description = null,
+        string? errorCondition = null)
+    {
+        var properties = new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["statusCode"] = statusCode,
+        };
+        if (description is not null)
+        {
+            properties["statusDescription"] = description;
+        }
+
+        if (errorCondition is not null)
+        {
+            properties["errorCondition"] = new AmqpSymbol(errorCondition);
+        }
+
+        return properties;
+    }
+
+    private static byte[] Reply(
+        byte[] requestPayload,
+        IReadOnlyDictionary<string, object?> properties,
+        AmqpMap body)
+    {
+        return TryEncodeReply(requestPayload, properties, body) ??
+            TryEncodeReply(
+                requestPayload,
+                Status(400, "Invalid or unsupported management request."),
+                EmptyMap()) ??
+            EncodeReplyWithoutRequest(Status(400, "Invalid or unsupported management request."));
+    }
+
+    private static byte[]? TryEncodeReply(
+        byte[] requestPayload,
+        IReadOnlyDictionary<string, object?> properties,
+        AmqpMap body)
+    {
+        try
+        {
+            return AmqpMessageCodec.EncodeManagementReply(requestPayload, properties, body);
+        }
+        catch (Exception exception) when (
+            exception is InvalidDataException or ArgumentException or InvalidOperationException or OverflowException)
+        {
+            return null;
+        }
+    }
+
+    private static byte[] EncodeReplyWithoutRequest(IReadOnlyDictionary<string, object?> properties) =>
+        AmqpMessageCodec.Encode(new AmqpMessageContent
+        {
+            Properties = new AmqpProperties(),
+            ApplicationProperties = properties,
+            Body = AmqpBody.FromValue(EmptyMap()),
+        });
+
+    private static AmqpMap EmptyMap() => [];
+
+    private static AmqpMap MapOf(params KeyValuePair<string, object?>[] entries)
+    {
+        var map = new AmqpMap();
+        foreach (KeyValuePair<string, object?> entry in entries)
+        {
+            map[new MapKey(entry.Key)] = entry.Value!;
+        }
+
+        return map;
+    }
+
+    private static AmqpArray TypedArray<T>(byte formatCode, IReadOnlyList<T> values)
+    {
+        var items = new object?[values.Count];
+        for (int index = 0; index < values.Count; index++)
+        {
+            items[index] = values[index];
+        }
+
+        return new AmqpArray(formatCode, null, items);
+    }
+
+    private static bool IsInvalidRequestException(Exception exception) =>
+        exception is AmqpException or ArgumentException or InvalidOperationException or FormatException
+            or OverflowException or KeyNotFoundException or InvalidCastException or InvalidDataException
+            or IndexOutOfRangeException;
+
+    // SQLITE_BUSY (5) and SQLITE_LOCKED (6) map to the managed transient server-busy response.
+    private static bool IsBusy(SqliteException exception) => exception.SqliteErrorCode is 5 or 6;
+
+    private static object? GetValue(AmqpMap map, string key) =>
+        TryGet(map, key, out object? value)
+            ? value
+            : null;
+
+    private static bool ContainsKey(AmqpMap map, string key) => TryGet(map, key, out _);
+
+    private static bool TryGet(AmqpMap map, string key, out object? value)
+    {
+        foreach (KeyValuePair<MapKey, object> pair in map)
+        {
+            if (pair.Key.Key is string text && string.Equals(text, key, StringComparison.Ordinal))
+            {
+                value = pair.Value;
+                return true;
+            }
+        }
+
+        value = null;
+        return false;
+    }
+
+    private static string? ReadString(IReadOnlyDictionary<string, object?>? properties, string key)
+    {
+        if (properties is null || !properties.TryGetValue(key, out object? value))
+        {
+            return null;
+        }
+
+        return value as string;
+    }
+
+    private static string RequiredString(AmqpMap body, string key) =>
+        GetValue(body, key) as string ??
+        throw new ArgumentException($"Management field '{key}' must be a string.");
+
+    private static string? OptionalString(AmqpMap body, string key)
+    {
+        if (!TryGet(body, key, out object? value))
+        {
+            return null;
+        }
+
+        return value as string ??
+            throw new ArgumentException($"Management field '{key}' must be a string.");
+    }
+
+    private static string? ReadSessionId(AmqpMap body)
+    {
+        if (!TryGet(body, "session-id", out object? value))
+        {
+            return null;
+        }
+
+        return value as string ??
+            throw new ArgumentException("Management field 'session-id' must be a string.");
+    }
+
+    private static long ReadInt64(AmqpMap body, string key) =>
+        Convert.ToInt64(GetValue(body, key), CultureInfo.InvariantCulture);
+
+    private static int ReadInt32(AmqpMap body, string key) =>
+        Convert.ToInt32(GetValue(body, key), CultureInfo.InvariantCulture);
+
+    private static uint ReadUInt32(object? value) =>
+        Convert.ToUInt32(value, CultureInfo.InvariantCulture);
+
+    private static List<object?> ReadCollection(AmqpMap body, string key)
+    {
+        if (!TryGet(body, key, out object? raw) ||
+            raw is not IEnumerable values ||
+            raw is string)
+        {
+            throw new ArgumentException($"Missing management collection '{key}'.");
+        }
+
+        var items = new List<object?>();
+        foreach (object? item in values)
+        {
+            if (items.Count >= MaxCollectionItems)
+            {
+                throw new ArgumentException($"Management collection '{key}' is too large.");
+            }
+
+            items.Add(item);
+        }
+
+        return items;
+    }
+
+    private static long[] ReadSequenceNumbers(AmqpMap body)
+    {
+        List<object?> values = ReadCollection(body, "sequence-numbers");
+        var result = new long[values.Count];
+        for (int index = 0; index < values.Count; index++)
+        {
+            result[index] = Convert.ToInt64(values[index], CultureInfo.InvariantCulture);
+        }
+
+        return result;
+    }
+
+    private static Guid[] ReadGuids(AmqpMap body, string key)
+    {
+        List<object?> values = ReadCollection(body, key);
+        var result = new Guid[values.Count];
+        for (int index = 0; index < values.Count; index++)
+        {
+            result[index] = values[index] switch
+            {
+                Guid guid => guid,
+                byte[] bytes when bytes.Length == 16 => new Guid(bytes),
+                _ => throw new InvalidCastException($"Management field '{key}' must contain UUID values."),
+            };
+        }
+
+        return result;
+    }
+
+    private static byte[] ReadBytes(object? value) => value switch
+    {
+        byte[] bytes => bytes,
+        ArraySegment<byte> segment => [.. segment],
+        AmqpArray array => ReadArrayBytes(array),
+        _ => throw new ArgumentException("Message payload must be binary."),
+    };
+
+    private static byte[] ReadArrayBytes(AmqpArray array)
+    {
+        var bytes = new byte[array.Count];
+        for (int index = 0; index < array.Count; index++)
+        {
+            bytes[index] = array[index] switch
+            {
+                byte value => value,
+                sbyte value => unchecked((byte)value),
+                ushort value when value <= byte.MaxValue => (byte)value,
+                uint value when value <= byte.MaxValue => (byte)value,
+                ulong value when value <= byte.MaxValue => (byte)value,
+                int value when value is >= byte.MinValue and <= byte.MaxValue => (byte)value,
+                _ => throw new ArgumentException("Binary array contains an invalid byte value."),
+            };
+        }
+
+        return bytes;
+    }
+
+    private static string ToHex(Guid value)
+    {
+        Span<byte> bytes = stackalloc byte[16];
+        _ = value.TryWriteBytes(bytes);
+        return Convert.ToHexString(bytes);
+    }
+}

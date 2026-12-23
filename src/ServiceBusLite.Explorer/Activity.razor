@@ -149,7 +149,7 @@ else if (status is not null)
                 <p>Body capture is off by default. When enabled, Explorer users can view and export sensitive message data.
                     Up to @Size(status.BodyByteBudget) of decoded bodies are kept in memory across all events.
                     Stopping body capture removes those bodies and keeps the events. Downloaded files are unaffected.</p>
-                @if (reader is IActivityCapture capture)
+                @if (ExplorerServices.Resolve<IActivityCapture>(Services, reader) is { } capture)
                 {
                     <div class="activity-actions">
                         @if (pending is { } request)

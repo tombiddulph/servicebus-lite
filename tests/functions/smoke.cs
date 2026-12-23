@@ -9,7 +9,7 @@ const string azuriteImage = "mcr.microsoft.com/azure-storage/azurite@sha256:c260
 const string aliasConnection = "Endpoint=sb://messaging;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;";
 const string storageConnection = "DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;BlobEndpoint=http://azurite:10000/devstoreaccount1;QueueEndpoint=http://azurite:10001/devstoreaccount1;TableEndpoint=http://azurite:10002/devstoreaccount1;";
 
-if (!File.Exists("src/ServiceBusLite/ServiceBusLite.csproj") || !File.Exists("tests/functions/Config.json"))
+if (!File.Exists("src/ServiceBusLite.Native/ServiceBusLite.Native.csproj") || !File.Exists("tests/functions/Config.json"))
 {
     Console.Error.WriteLine("Run from the repository root: dotnet run --file tests/functions/smoke.cs -c Release");
     return 2;

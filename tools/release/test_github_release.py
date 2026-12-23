@@ -407,12 +407,26 @@ class FinalizeTests(unittest.TestCase):
                 self.run_finalize(fake)
             self.assert_no_mutations(fake)
 
-    def test_rejects_non_prerelease_and_bad_commit_before_api(self):
+    def test_stable_release_becomes_latest_only_on_publication(self):
+        fake = FakeGitHub()
+        with patch.object(g, "run_gh", side_effect=fake.run):
+            final = g.finalize(make_directory(self, "0.1.0"), "0.1.0", COMMIT)
+        self.assertTrue(final["immutable"])
+        self.assertFalse(final["prerelease"])
+        self.assertEqual(final["tag_name"], "v0.1.0")
+        self.assertFalse(fake.create_payloads[0]["prerelease"])
+        self.assertEqual(fake.create_payloads[0]["make_latest"], "false")
+        self.assertEqual(fake.publish_payloads, [{"draft": False, "prerelease": False, "make_latest": "true"}])
+        self.assertEqual(set(fake.uploaded), set(g.artifact_names("0.1.0")))
+
+    def test_rejects_unsupported_version_and_bad_commit_before_api(self):
         called = Mock(side_effect=AssertionError("must not call gh"))
         with patch.object(g, "run_gh", side_effect=called):
             for version, commit in (
                 ("1.2.3", COMMIT),
                 ("1.2.3+build", COMMIT),
+                ("0.1.0+build", COMMIT),
+                ("0.1.0-rc.1", COMMIT),
                 (VERSION, "1" * 39),
                 (VERSION, "A" * 40),
                 (VERSION, "g" * 40),

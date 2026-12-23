@@ -303,9 +303,9 @@ internal sealed record BenchmarkOptions(
           --help                        Show this help.
 
         Examples:
-          dotnet run --file tests/benchmarks/startup.cs -c Release -- --target native --broker src/ServiceBusLite/bin/Release/net11.0/publish/ServiceBusLite --samples 5 --output /tmp/sbl-native.json
+          dotnet run --file tests/benchmarks/startup.cs -c Release -- --target native --broker src/ServiceBusLite.Native/bin/Release/net11.0/linux-x64/publish/ServiceBusLite.Native --samples 5 --output /tmp/sbl-native.json
           dotnet run --file tests/benchmarks/startup.cs -c Release -- --target tool --broker "/path/to/local tools/servicebus-lite" --samples 5
-          dotnet run --file tests/benchmarks/startup.cs -c Release -- --target docker --image servicebus-lite:0.1.0-preview.2 --samples 5
+          dotnet run --file tests/benchmarks/startup.cs -c Release -- --target docker --image servicebus-lite:0.1.0 --samples 5
         """;
 
     public static BenchmarkOptions? Parse(string[] args)
@@ -414,8 +414,9 @@ internal sealed record BenchmarkOptions(
                 if (target == "native")
                 {
                     var repoRoot = FindRepositoryRoot();
-                    var executable = OperatingSystem.IsWindows() ? "ServiceBusLite.exe" : "ServiceBusLite";
-                    var candidate = repoRoot is null ? null : Path.Combine(repoRoot, "src", "ServiceBusLite", "bin", "Release", "net11.0", "publish", executable);
+                    var executable = OperatingSystem.IsWindows() ? "ServiceBusLite.Native.exe" : "ServiceBusLite.Native";
+                    var candidate = repoRoot is null ? null : Path.Combine(repoRoot, "src", "ServiceBusLite.Native", "bin", "Release", "net11.0",
+                        System.Runtime.InteropServices.RuntimeInformation.RuntimeIdentifier, "publish", executable);
                     if (candidate is not null && File.Exists(candidate))
                     {
                         broker = candidate;

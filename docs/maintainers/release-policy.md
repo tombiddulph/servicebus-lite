@@ -1,17 +1,27 @@
 # Release policy
 
-This document defines versioning, changelog, approval, and rollback policy for Service Bus Lite. Public prerelease promotion is governed by GitHub Environment approvals in the [release runbook](release-runbook.md#protected-promotion). Offline candidate verification and local gate rehearsal are provided by [`tools/release/private_rehearsal.py`](../../tools/release/README.md).
+This document defines versioning, changelog, approval, and rollback policy for Service Bus Lite. Public release promotion is governed by GitHub Environment approvals in the [release runbook](release-runbook.md#protected-promotion). Offline candidate verification and local gate rehearsal are provided by [`tools/release/private_rehearsal.py`](../../tools/release/README.md).
 
 ## Versioning policy
 
-All four distribution artefacts share one Semantic Versioning 2.0.0 version built from a single clean commit:
+The four registry artefacts and all GitHub Release downloads share one Semantic Versioning 2.0.0 version built from a single clean commit. Registry artefacts:
 
 - .NET tool package `ServiceBusLite` (`PackageVersion`)
 - Aspire NuGet package `ServiceBusLite.Aspire.Hosting` (`PackageVersion`)
 - Embedded host NuGet package `ServiceBusLite.Testing` (`PackageVersion`)
-- OCI image `servicebus-lite` (`org.opencontainers.image.version` label)
+- Headless Native AOT OCI image `servicebus-lite` (`org.opencontainers.image.version` label)
 
-Do not version these artefacts independently. Pre-1.0 releases use `0.MINOR.PATCH` and previews use `0.MINOR.PATCH-preview.N` (starting at `0.1.0-preview.1`). Breaking changes may increment `MINOR` with an explicit **Upgrade notes** entry; patches carry compatible fixes; new candidates increment the preview number. Build metadata is never used to distinguish published artefacts. Promoting to a stable release requires a separate recorded release-owner decision.
+Stable `0.1.0` adds six GitHub Release downloads to the published
+preview.2 inventory without changing registry destinations:
+
+- `servicebus-lite-{version}-{rid}.zip` for `win-x64` and `win-arm64`.
+- `servicebus-lite-{version}-{rid}.tar.gz` for `osx-arm64`, `linux-x64` and `linux-arm64`.
+- `servicebus-lite-{version}-explorer.zip` for the portable managed host.
+
+Each native archive pairs `ServiceBusLite.Native` (`.exe` on Windows) with its
+platform SQLite library. Keep Explorer separate from every broker distribution.
+
+Do not version these artefacts independently. Pre-1.0 releases use `0.MINOR.PATCH` (the stable candidate is `0.1.0`) and previews use `0.MINOR.PATCH-preview.N` (starting at `0.1.0-preview.1`); previews remain supported. Breaking changes may increment `MINOR` with an explicit **Upgrade notes** entry; patches carry compatible fixes; new candidates increment the preview number. Build metadata is never used to distinguish published artefacts. A stable `0.MINOR.PATCH` GitHub Release publishes with `prerelease: false` and `make_latest: true` and stays immutable; previews remain non-latest prereleases. Docker images always use the exact version tag and omit `:latest`. Promoting to a stable release requires a separate recorded release-owner decision.
 
 ## Changelog and release notes
 
@@ -20,18 +30,18 @@ Do not version these artefacts independently. Pre-1.0 releases use `0.MINOR.PATC
 
 ## Release cadence and criteria
 
-Releases are event-driven with no promised calendar dates. A preview candidate is eligible only when all of the following hold:
+Releases are event-driven with no promised calendar dates. A release candidate is eligible only when all of the following hold:
 
-1. **Clean candidate:** Built from one clean commit with matching versions across all four artefacts.
+1. **Clean candidate:** Built from one clean commit with matching versions across registry artefacts and downloads.
 2. **Test workflow green:** Release build (`-warnaserror`), .NET unit and conformance suites, and Python, JavaScript, Java, Go and Rust SDK checks pass.
-3. **Integration lanes green:** Browser safety, manual accessibility, OCI persistence and negative version checks, Aspire isolated AppHosts, and native ARM64 checks pass for the candidate SHA (with any skips recorded explicitly).
+3. **Integration and Native AOT green:** Browser safety, manual accessibility, OCI persistence and negative version checks, Aspire isolated AppHosts, and native ARM64 checks pass for the candidate SHA (with any skips recorded explicitly), and the five-RID Native AOT `main` push run (`linux-x64`, `linux-arm64`, `osx-arm64`, `win-x64`, `win-arm64`) is successful for the same SHA.
 4. **Offline rehearsal verified:** `private_rehearsal.py verify` and its negative cases pass (rejecting version mismatches, checksum tampering, missing notices, invalid approval config, failing tests, and unsafe workflow changes).
 5. **Licensing and notices approved:** Licence expressions (`Apache-2.0`), bundled `LICENSE` / `THIRD-PARTY-NOTICES.md` / `README.md`, base-image terms, and package contents have recorded owner review.
-6. **Separate registry approvals:** NuGet.org and GitHub Packages each require one approval covering the .NET tool, Aspire and Testing packages. Docker Hub and GHCR each require a separate image approval. The final GitHub prerelease requires its own approval after all four registry jobs succeed.
+6. **Separate registry approvals:** NuGet.org and GitHub Packages each require one approval covering the .NET tool, Aspire and Testing packages. Docker Hub and GHCR each require a separate image approval. The final GitHub release requires its own approval after all four registry jobs succeed.
 
 ## Artefact, notice, and workflow invariants
 
-- **Checksums and inventories:** Every staged artefact, inventory, notice file, provenance file, and release note is covered by `checksums.sha256`. Package/archive inventories must match exact bytes and contain no runtime data, build outputs, or prerelease dependencies.
+- **Checksums and inventories:** Local `checksums.sha256` covers staged artefacts, inventories, notices, provenance and release notes. GitHub Release `SHA256SUMS` covers the other 14 assets, including the six additional downloads (15 assets total). Verify exact inventories and reject runtime data, unintended build outputs and prerelease dependencies.
 - **Licences and notices:** All three NuGet packages declare `Apache-2.0` and ship root `README.md`, `LICENSE`, and `THIRD-PARTY-NOTICES.md`. The OCI image carries matching `LICENSE` and `THIRD-PARTY-NOTICES.md` under `/app` plus the candidate `org.opencontainers.image.revision` label.
 - **Provenance:** Local `provenance.json` records commit, tree, versions, SDK, input/artefact hashes, and `publicationAuthorized: false`. It is local evidence, not a hosted attestation.
 - **Workflow safety:** Pull requests use read-only permissions. Only manually dispatched promotion and registry-check workflows may access registry credentials. The reviewed Pages workflow can deploy documentation from `main` to the `github-pages` environment. Changes to these three workflows require review and updated hashes in `private_rehearsal.py`.
@@ -43,12 +53,12 @@ For staging directory guards, offline build boundaries, and the optional offline
 Every release note must include current upgrade guidance and compatibility notes:
 
 - **Upgrade notes:** Stop the broker before moving or backing up SQLite databases (keep `.db` and WAL sidecars together). Pin matching tool, Aspire package, and image digest versions. Use fresh storage or restore a backup across schema changes.
-- **Known compatibility differences:** Plaintext AMQP/TCP on loopback by default (optional local TLS/SAS; HTTP administration unauthenticated; no WebSockets), opt-in container Explorer with host/origin checks, documented SQL filter/action limits, no fixed quota ceilings, opt-in SQLite durability, and best-effort Java/Go coverage. See [compatibility.md](../compatibility.md) for the verified matrix, sessions, transactions, duplicate detection, and forwarding limits.
+- **Known compatibility differences:** Plaintext AMQP/TCP on loopback by default (optional local TLS/SAS; HTTP administration unauthenticated; no WebSockets), separate same-user Explorer with host/origin checks, documented SQL filter/action limits, no fixed quota ceilings, opt-in SQLite durability, and best-effort Java/Go coverage. See [compatibility.md](../compatibility.md) for the verified matrix, sessions, transactions, duplicate detection, and forwarding limits.
 
 ## Rollback procedure
 
 1. Stop affected broker instances, AppHosts, and container clients.
 2. Record the failed version, commit SHA, artefact SHA-256 digests, and redacted failure logs.
-3. Restore the previous known-good pinned tool/Aspire version or image digest. Never retag or overwrite a published version; issue a new version for fixes.
+3. Restore the previous known-good pinned packages, image digest or matching broker and Explorer installations. Never retag or overwrite a published version; issue a new version for fixes.
 4. Restore the pre-upgrade SQLite backup (with WAL sidecars) if the older build cannot read the store.
 5. Where a registry supports it, unlist or deprecate the faulty version without deleting audit evidence. Keep unaffected destinations untouched.

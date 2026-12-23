@@ -1,14 +1,19 @@
 # Diagnostic workflows in Explorer
 
-Start an isolated, in-memory broker with [samples/Config.json](../samples/Config.json) and no competing clients:
+Start an isolated, in-memory broker with [samples/Config.json](../samples/Config.json), the local management channel enabled, and no competing clients. Then start the separate Explorer host in a second terminal:
 
 ```bash
+# Terminal 1: headless broker
 env -u SERVICEBUSLITE_METADATA_PATH SERVICEBUSLITE_OTEL_ENABLED=false \
+  SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED=true \
   SERVICEBUSLITE_CONFIG_PATH="$PWD/samples/Config.json" \
-  dotnet run --no-restore --project src/ServiceBusLite
+  dotnet run --no-restore --project src/ServiceBusLite.Native
+
+# Terminal 2: separate managed Explorer host
+dotnet run --project src/ServiceBusLite.Explorer.Host
 ```
 
-Open `http://127.0.0.1:5300/$explorer/`. Use synthetic data on a trusted machine ([SECURITY.md](../SECURITY.md), [browser-safety.md](browser-safety.md)). Optionally keep **Metrics** open in another window with **Refresh every 5 seconds** enabled ([telemetry.md](telemetry.md)).
+Open `http://127.0.0.1:5301/$explorer/`. Use synthetic data on a trusted machine ([SECURITY.md](../SECURITY.md), [browser-safety.md](browser-safety.md)). Explorer and broker must run as the same OS user in the same OS namespace; the local management channel does not cross container boundaries. Optionally keep **Metrics** open in another window with **Refresh every 5 seconds** enabled ([telemetry.md](telemetry.md)).
 
 ## Preview one rule
 
@@ -35,13 +40,13 @@ Within a subscription, matches without actions share one copy (attributed to the
 3. Open **Receive messages** (**Main**, **Peek-lock**, max `1`), receive, and **Abandon**. Receive again and **Complete**.
 4. In **Activity**, filter by entity `orders`, result `Abandoned`, and ID `retry-demo` (case-insensitive substrings), then open **Lifecycle**. Oldest to newest (**bottom to top**): `Published → Delivered (1) → Abandoned (1) → Delivered (2) → Completed (2)` on one instance ID (`LockExpired` appears on lock timeout).
 
-**Activity → Connections** displays a live snapshot of AMQP links, client roles, entity paths, and last activity. Explorer's in-process receiver opens no AMQP link; SDK counters reflect observed attempts rather than settlement.
+**Activity → Connections** displays a live snapshot of AMQP links, client roles, entity paths, and last activity. Explorer's receive panel uses the broker's local management receiver and opens no AMQP link; SDK counters reflect observed attempts rather than settlement.
 
 ## Follow a retry in operation logs
 
 [Operation logs](telemetry.md#operation-logs) write one JSON line per completed operation to stdout (off by default, independent of OTLP). Repeat [Trace a retry](#trace-a-retry) to see one `publish`, two `receive`, and two `settlement` lines for the hashed target (`queue:1c168adb`); the redelivery gets a new `span_id` while keeping any producer `trace_id`.
 
-- **Native:** launch with `SERVICEBUSLITE_OPERATION_LOGS=true SERVICEBUSLITE_OTEL_ENABLED=false` and filter stdout with `grep '"event":"operation"'` (Bash) or `Select-String '"event":"operation"'` (PowerShell).
+- **Native / managed debug:** launch with `SERVICEBUSLITE_OPERATION_LOGS=true SERVICEBUSLITE_OTEL_ENABLED=false dotnet run --project src/ServiceBusLite.Native` and filter stdout with `grep '"event":"operation"'` (Bash) or `Select-String '"event":"operation"'` (PowerShell).
 - **Docker:** pass `-e SERVICEBUSLITE_OPERATION_LOGS=true` ([docker.md](docker.md)) and run `docker logs -f servicebus-lite`.
 - **Aspire:** add `.WithEnvironment("SERVICEBUSLITE_OPERATION_LOGS", "true")` to `AddServiceBusLite("messaging")` and filter **Console logs** for `"event":"operation"`.
 

@@ -1,8 +1,112 @@
 # Broker startup and working-set benchmark
 
-[`startup.cs`](startup.cs) is an **opt-in** .NET 11 file-based app for measuring local broker startup, first AMQP round trip, CPU, memory and teardown using `Azure.Messaging.ServiceBus` **7.21.0**. It is not part of normal CI, never builds the broker or pulls container images (`--pull=never`), runs only on dynamic loopback ports, and removes only the temporary directories, containers and volumes it creates (see [SECURITY.md](../../SECURITY.md)).
+[`startup.cs`](startup.cs) is a .NET 11 file-based app for measuring local broker startup, first AMQP round trip, CPU, memory and teardown using `Azure.Messaging.ServiceBus` **7.21.0**. It never builds the broker or pulls container images (`--pull=never`), runs only on dynamic loopback ports, and removes only the temporary directories, containers and volumes it creates (see [SECURITY.md](../../SECURITY.md)).
 
-## Cases
+On pushes to `main` and manual runs, Native AOT reports Linux x64 and ARM64
+results separately in the Actions job summaries. The [report script](../../.github/scripts/native-metrics.sh)
+compares five in-memory launches with the previous successful `main` push
+for the same RID. Only pushes retain the summary metrics (30 days).
+If the baseline is missing, the report shows current values alone. Hosted
+runner load varies; investigate repeated increases before treating a single
+delta as a regression. These measurements do not block release.
+
+## Sustained broker profiling (Linux, opt-in)
+
+`profile.cs` runs a separate broker on disposable loopback ports. A single
+SDK client sends, receives, checks the ID and completes one 256-byte message
+at a time. It reports pairs/s, p95 and p99 pair latency, and broker CPU
+time per pair after 200 warm-ups. Use
+`memory` or `sqlite` and 10–600 measured seconds. Profiles cover the process
+lifetime including startup. Run without the fourth argument for a control.
+This workload differs from the backlog benchmark below.
+
+Only profile synthetic workloads. Profiles can contain paths, method names
+and host metadata. Use trusted, architecture-matched profiling libraries;
+the broker loads them as native code. These tools stay outside the image.
+
+### Unprofiled Linux x64 comparison (2026-12-23)
+
+One client, separate Release broker processes, 15 seconds per run, three
+rounds. Run `dotnet run --file tests/benchmarks/profile.cs -c Release -- BROKER memory 15`
+and repeat with `sqlite`. For each storage mode rotate the order from
+previous (`fee79f6`), managed, AOT to managed, AOT, previous and then AOT,
+previous, managed. The new builds used the optimized implementation from
+`bb404e6`, before the final review fixes. Each metric below is the median
+of the three run values; ranges show all observed throughput variation.
+
+| Storage | Broker | Pairs/s (range) | Broker CPU ms/pair | p95 ms | p99 ms |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Memory | Previous | 6,705 (6,107–6,839) | 0.270 | 0.272 | 0.364 |
+| Memory | Managed | 6,277 (5,924–6,742) | 0.240 | 0.292 | 0.373 |
+| Memory | AOT | 6,496 (5,282–6,782) | 0.235 | 0.234 | 0.393 |
+| SQLite | Previous | 4,501 (2,079–4,786) | 0.333 | 0.430 | 0.540 |
+| SQLite | Managed | 4,071 (4,071–4,091) | 0.397 | 0.451 | 0.584 |
+| SQLite | AOT | 4,291 (4,241–4,384) | 0.348 | 0.341 | 0.468 |
+
+AOT median throughput was 3.1% lower in memory and 4.7% lower with SQLite
+than the previous broker. AOT median p95 improved for both. The previous
+SQLite broker had one slow run (6.008 ms p99); the shared host and short
+samples limit confidence. These numbers describe serial round trips and
+do not establish maximum throughput or the effect of thread-pool tuning.
+
+### Managed broker
+
+Extract the [Grafana .NET profiler](https://github.com/grafana/pyroscope-dotnet/releases)
+for the host libc/architecture into its own directory. The harness sets
+CoreCLR profiling, preload and CPU, allocation and contention settings only
+for the child broker. The profiler pushes directly to Pyroscope. Version
+1.6.3 loaded on Linux x64 with .NET 11.0.1 in local testing; verify runtime
+support with Grafana before relying on this combination.
+
+```sh
+dotnet publish src/ServiceBusLite.Native -c Release -p:PublishAot=false -o bin/profile-managed
+export PYROSCOPE_SERVER_ADDRESS=https://your-pyroscope-host
+dotnet run --file tests/benchmarks/profile.cs -c Release -- \
+  bin/profile-managed/ServiceBusLite.Native sqlite 60 /path/to/profiler
+```
+
+Look for `servicebus-lite-managed-sqlite` or `servicebus-lite-managed-memory`.
+An exit code of zero verifies messaging, not server ingestion.
+
+### Native AOT CPU profile without a host agent
+
+Use the strict Linux publish with its matching `.dbg` beside the executable.
+Install gperftools, GNU binutils, elfutils, the standalone
+[`pprof`](https://github.com/google/pprof) tool and Grafana `profilecli`.
+The raw `.prof` file must be a fresh path. This mode uses process-local CPU
+sampling, with no eBPF permissions or CoreCLR profiler.
+
+```sh
+export SBL_LIBPROFILER=/absolute/path/to/libprofiler.so.0
+broker=/absolute/path/to/ServiceBusLite.Native
+work=$(mktemp -d)
+dotnet run --file tests/benchmarks/profile.cs -c Release -- \
+  "$broker" memory 60 "$work/broker.prof"
+eu-unstrip -o "$work/broker" "$broker" "$broker.dbg"
+pprof -symbolize=fastlocal -proto -output="$work/cpu.pb.gz" \
+  "$work/broker" "$work/broker.prof"
+pprof -symbolize=none -top "$work/cpu.pb.gz"
+```
+
+Use the same host and libraries as the recording. Passing just the `.dbg`
+file as the binary can give incorrect addresses. Verify that the stack
+contains broker methods before uploading:
+
+```sh
+pprof -symbolize=none -top -cum -focus=ServiceBusLite_Native "$work/cpu.pb.gz"
+```
+
+Sampling can include unresolved
+system frames and can overrepresent spinning threads. Use an unprofiled
+control to measure throughput. Upload explicitly to the trusted endpoint
+using the time of upload, since the raw profile lacks a capture timestamp:
+
+```sh
+profilecli upload --url="$PYROSCOPE_SERVER_ADDRESS" --override-timestamp \
+  --extra-labels=service_name=servicebus-lite-native-memory "$work/cpu.pb.gz"
+```
+
+## Startup cases
 
 | Case | Storage | Config | Measured launches |
 | --- | --- | --- | --- |
@@ -11,7 +115,7 @@
 | `entities-memory` | In-memory | Generated 100-queue config (`orders` + `bench-001`…`bench-099`) | `--samples` |
 | `entities-sqlite-reopen` | SQLite | Generated 100-queue config | 1 first-run `setup`, then `--samples` reopens of the same database |
 
-`sqlite` and `entities` are aliases for `sqlite-reopen` and `entities-memory`. Every launch checks HTTP `/health` and completes one send/receive/complete round trip on `orders`; 100-queue cases also verify all 100 queues via the .NET administration SDK. Explorer defaults to off (`--ui off`; pass `--ui on` to enable).
+`sqlite` and `entities` are aliases for `sqlite-reopen` and `entities-memory`. Every launch checks HTTP `/health` and completes one send/receive/complete round trip on `orders`; 100-queue cases also verify all 100 queues via the .NET administration SDK. Leave `--ui off` for the headless broker. `--ui on` is for historical builds with an in-process Explorer.
 
 ## Queue throughput benchmark
 
@@ -45,16 +149,16 @@ Requires the .NET 11 SDK (`global.json`) and, for Docker runs, a local image:
 
 ```sh
 # Native publish executable
-dotnet publish src/ServiceBusLite/ServiceBusLite.csproj -c Release -o /tmp/sbl-native
+dotnet publish src/ServiceBusLite.Native -c Release -o /tmp/sbl-native
 
 # Installed .NET tool from a local package feed
 feed=/tmp/sbl-tool-feed; tools=/tmp/sbl-tool
-dotnet pack src/ServiceBusLite/ServiceBusLite.csproj -c Release -o "$feed"
-version=$(dotnet msbuild src/ServiceBusLite/ServiceBusLite.csproj -getProperty:PackageVersion)
+dotnet pack src/ServiceBusLite.Tool -c Release -o "$feed"
+version=$(dotnet msbuild src/ServiceBusLite.Tool/ServiceBusLite.Tool.csproj -getProperty:PackageVersion)
 dotnet tool install ServiceBusLite --version "$version" --source "$feed" --tool-path "$tools"
 
 # Local container image
-docker build -t "servicebus-lite:0.1.0-preview.2" .
+docker build -t "servicebus-lite:0.1.0" .
 ```
 
 ## Run
@@ -64,7 +168,7 @@ Run from the repository root (Bash syntax; adapt paths and quoting for PowerShel
 ```sh
 dotnet run --file tests/benchmarks/startup.cs -c Release -- \
   --target native \
-  --broker /tmp/sbl-native/ServiceBusLite \
+  --broker /tmp/sbl-native/ServiceBusLite.Native \
   --cases memory,sqlite-reopen,entities-memory,entities-sqlite-reopen \
   --samples 5 \
   --idle-ms 1000 \
@@ -77,7 +181,7 @@ dotnet run --file tests/benchmarks/startup.cs -c Release -- \
 
 dotnet run --file tests/benchmarks/startup.cs -c Release -- \
   --target docker \
-  --image servicebus-lite:0.1.0-preview.2 \
+  --image servicebus-lite:0.1.0 \
   --samples 5 --output /tmp/sbl-bench-docker.json
 ```
 

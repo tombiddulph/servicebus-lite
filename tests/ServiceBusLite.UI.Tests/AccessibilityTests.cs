@@ -150,8 +150,10 @@ public sealed class AccessibilityTests(ITestOutputHelper output)
             await page.Keyboard.PressAsync("Escape");
             await Expect(Button(page, "Keep editing")).ToBeFocusedAsync();
             await page.Keyboard.PressAsync("Enter");
+            await Expect(body).ToBeFocusedAsync();
             await Expect(body).ToHaveValueAsync("unsent draft");
             await page.Keyboard.PressAsync("Escape");
+            await Expect(Button(page, "Keep editing")).ToBeFocusedAsync();
             await EnterAsync(Button(page, "Discard draft"));
             await Expect(Button(page, "Send message")).ToBeFocusedAsync();
             await Expect(panel.GetByRole(AriaRole.Status)).ToContainTextAsync("Peek before retrying");

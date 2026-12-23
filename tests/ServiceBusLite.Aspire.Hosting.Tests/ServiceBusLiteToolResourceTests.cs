@@ -24,7 +24,7 @@ public class ServiceBusLiteToolResourceTests
         var builder = DistributedApplication.CreateBuilder();
         using var empty = builder.FileSystemService.TempDirectory.CreateTempSubdirectory();
         var error = Assert.Throws<FileNotFoundException>(() => builder.AddServiceBusLiteTool("bus", empty.Path));
-        Assert.Contains("ServiceBusLite.0.1.0-preview.2.nupkg", error.FileName);
+        Assert.Contains("ServiceBusLite.0.1.0.nupkg", error.FileName);
         Assert.DoesNotContain(builder.Resources, r => r is ServiceBusLiteToolResource);
     }
 
@@ -33,13 +33,13 @@ public class ServiceBusLiteToolResourceTests
     {
         var builder = CreateBuilder();
         using var feed = builder.FileSystemService.TempDirectory.CreateTempSubdirectory("local feed ");
-        File.WriteAllText(Path.Combine(feed.Path, "ServiceBusLite.0.1.0-preview.2.nupkg"), "");
+        File.WriteAllText(Path.Combine(feed.Path, "ServiceBusLite.0.1.0.nupkg"), "");
         var bus = builder.AddServiceBusLiteTool("messaging", feed.Path).Resource;
         Assert.Equal("dotnet", bus.Command);
         var config = await ExecutionConfigurationBuilder.Create(bus).WithArgumentsConfig()
             .BuildAsync(new(DistributedApplicationOperation.Run), NullLogger.Instance, CancellationToken.None);
         Assert.Null(config.Exception);
-        Assert.Equal(["tool", "exec", "--yes", "--source", feed.Path, "ServiceBusLite@0.1.0-preview.2"],
+        Assert.Equal(["tool", "exec", "--yes", "--source", feed.Path, "ServiceBusLite@0.1.0"],
             config.Arguments.Select(a => a.Value));
         Assert.Single(bus.Annotations.OfType<HealthCheckAnnotation>());
         foreach (var endpoint in new[] { bus.AmqpEndpoint, bus.HttpEndpoint })

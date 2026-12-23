@@ -65,8 +65,10 @@ jobs:
       - run: bash .github/scripts/restore-dotnet.sh
       - name: Verify bundled notices against restored dependencies
         run: |
+          # Restore the RID packs separately so the solution build keeps its own assets.
+          dotnet restore src/ServiceBusLite.Native -r linux-x64 --artifacts-path "$RUNNER_TEMP/notices"
           python3 tools/release/generate_notices.py --check \
-            --assets src/ServiceBusLite/obj/project.assets.json \
+            --assets "$RUNNER_TEMP/notices/obj/ServiceBusLite.Native/project.assets.json" \
             --packages "${NUGET_PACKAGES:-$HOME/.nuget/packages}"
       - run: dotnet build --no-restore -c Release -warnaserror
       - run: bash .github/scripts/test-architecture-guard.sh
@@ -95,8 +97,8 @@ jobs:
     steps:
       - *checkout
       - *dotnet
-      - run: bash .github/scripts/restore-dotnet.sh src/ServiceBusLite/ServiceBusLite.csproj
-      - run: dotnet pack src/ServiceBusLite/ServiceBusLite.csproj --no-restore -c Release -warnaserror -o "$RUNNER_TEMP/feed"
+      - run: bash .github/scripts/restore-dotnet.sh src/ServiceBusLite.Tool/ServiceBusLite.Tool.csproj
+      - run: dotnet pack src/ServiceBusLite.Tool/ServiceBusLite.Tool.csproj --no-restore -c Release -warnaserror -o "$RUNNER_TEMP/feed"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         id: upload
         with:
@@ -129,7 +131,7 @@ jobs:
       - &install
         name: Install local package
         run: |
-          version=$(dotnet msbuild src/ServiceBusLite/ServiceBusLite.csproj -getProperty:PackageVersion)
+          version=$(dotnet msbuild src/ServiceBusLite.Tool/ServiceBusLite.Tool.csproj -getProperty:PackageVersion)
           NUGET_PACKAGES="$RUNNER_TEMP/tool-packages" dotnet tool install ServiceBusLite --version "$version" \
             --source "$RUNNER_TEMP/servicebus-lite-feed" --tool-path "$RUNNER_TEMP/servicebus-lite-tool"
           echo "SERVICEBUSLITE_BROKER=$RUNNER_TEMP/servicebus-lite-tool/servicebus-lite" >> "$GITHUB_ENV"

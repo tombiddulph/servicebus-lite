@@ -23,9 +23,10 @@ public class DistributedApplicationTests
         var probe = Path.Combine(AppContext.BaseDirectory, "Probe");
         var project = first.AddDotnetProject("project", Path.Combine(probe, "Probe.csproj"))
             .WithArgs("project").WithReference(left).WaitFor(left, WaitBehavior.StopOnResourceUnavailable);
-        // Reuse the project's portable build and the pinned image's .NET runtime.
-        first.AddContainer("worker", "servicebus-lite", tag)
-            .WithImagePullPolicy(ImagePullPolicy.Never)
+        // The broker image is headless and has no managed runtime.
+        first.AddContainer("worker", "mcr.microsoft.com/dotnet/aspnet", "11.0.1")
+            .WithImageSHA256("7307feb1b08419ff3d001b9f0280fbc090f5ec31f8de3caddac5b460e9e284a9")
+            .WithImagePullPolicy(ImagePullPolicy.Missing)
             .WithBindMount(Path.Combine(probe, "bin", "probe"), "/probe", isReadOnly: true)
             .WithEntrypoint("dotnet").WithArgs("/probe/Probe.dll", "worker")
             .WithReference(left).WaitFor(left, WaitBehavior.StopOnResourceUnavailable).WaitForCompletion(project);

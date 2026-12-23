@@ -1,12 +1,13 @@
 # Migrate from Microsoft's Service Bus emulator
 
 `servicebus-lite` replaces the Microsoft emulator’s Docker Compose stack and SQL
-Server dependency with a single local process. It keeps the familiar AMQP port
-`5672`, HTTP administration port `5300`, and `Config.json` shape while adding
-in-memory or SQLite storage, runtime entity administration, and an offline
-Explorer.
+Server dependency with a headless local native broker (also available as a .NET
+tool and managed debug build). It keeps the familiar AMQP port `5672`, HTTP
+administration port `5300`, and `Config.json` shape while adding in-memory or
+SQLite storage, runtime entity administration, and a separate offline Explorer
+host.
 
-This is a development preview for trusted local use with synthetic data only;
+Use the emulator on trusted local machines with synthetic data only;
 see [SECURITY.md](../SECURITY.md) and [browser safety](browser-safety.md).
 
 Stop any existing Microsoft emulator stack you own before reusing its ports:
@@ -24,29 +25,40 @@ docker compose down
 | AMQP messaging | `127.0.0.1:5672` | `Endpoint=sb://127.0.0.1:5672;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;` |
 | HTTP administration | `127.0.0.1:5300` | `Endpoint=sb://127.0.0.1:5300;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;` |
 | Readiness | `http://127.0.0.1:5300/health` | HTTP 200 `{"ready":true}` once AMQP is listening (HTTP 503 before) |
-| Explorer / JSON API | `http://127.0.0.1:5300/$explorer/` | On for loopback (`SERVICEBUSLITE_UI_ENABLED=false` disables); opt-in on container binds |
+| Explorer / JSON API | `http://127.0.0.1:5301/$explorer/` | Separate managed host started with `dotnet run --project src/ServiceBusLite.Explorer.Host`; broker must run as the same OS user with `SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED=true`; not served on `5300` and cannot cross container boundaries |
 
 Keep AMQP and HTTP endpoints separate: messaging clients use the AMQP port and
 `ServiceBusAdministrationClient` uses the HTTP port. Both require
-`UseDevelopmentEmulator=true` in the default plaintext setup.
+`UseDevelopmentEmulator=true` in the default plaintext setup. The headless
+broker always returns `404` for `/$explorer` and rejects
+`SERVICEBUSLITE_UI_ENABLED=true`.
 
 ## Ways to run
+
+The examples target `0.1.0`. Use source builds until the packages
+and images are published. For standalone broker and Explorer archives, see
+the [draft release notes](release-notes/0.1.0.md).
 
 To run alongside Microsoft’s emulator during migration, override host ports with
 `SERVICEBUSLITE_AMQP_PORT=15672` and `SERVICEBUSLITE_ADMIN_PORT=15300` (or
 Docker port mappings) and wait for `/health` before connecting clients:
 
-- **.NET tool:** run directly from NuGet.org with
-  `dnx ServiceBusLite@0.1.0-preview.2` or install globally via
+- **.NET tool:** run the headless broker directly from NuGet.org with
+  `dnx ServiceBusLite@0.1.0` or install globally via
   [docs/dotnet-tool.md](dotnet-tool.md).
-- **Docker:** pull `ghcr.io/tombiddulph/servicebus-lite:0.1.0-preview.2` (or
-  `tombiddulph/servicebus-lite:0.1.0-preview.2` on Docker Hub) via
-  [docs/docker.md](docker.md).
-- **Aspire 17:** use the published `ServiceBusLite.Aspire.Hosting` package
+- **Docker:** pull the headless Native AOT broker image
+  `ghcr.io/tombiddulph/servicebus-lite:0.1.0` (or
+  `tombiddulph/servicebus-lite:0.1.0` on Docker Hub) via
+  [docs/docker.md](docker.md). Explorer is not in the image.
+- **Aspire 17:** use the `ServiceBusLite.Aspire.Hosting` package
   ([Aspire hosting](../src/ServiceBusLite.Aspire.Hosting/README.md)),
   Docker-free [Aspire tool launcher](aspire-tool.md), or
-  [orders sample](../samples/Aspire/README.md).
-- **From source:** see the [README quick start](../README.md#quick-start).
+  [orders sample](../samples/Aspire/README.md). The container broker is
+  headless; see [Aspire hosting](aspire.md) for the separate Explorer channel.
+- **From source / managed debug:** run `dotnet run --project src/ServiceBusLite.Native`
+  and, for Explorer, `SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED=true` plus
+  `dotnet run --project src/ServiceBusLite.Explorer.Host`; see the
+  [README quick start](../README.md#quick-start).
 
 ## Config.json compatibility
 
@@ -107,8 +119,9 @@ var admin = new ServiceBusAdministrationClient(
 await admin.CreateQueueAsync("receipts");
 ```
 
-You can also manage entities in Explorer or via the
-[local JSON API](management-api.md).
+You can also manage entities in the separate [Explorer host](management-ui.md)
+or via its [local JSON API](management-api.md) on port `5301`; the API is not
+mounted on the broker administration port (`5300`).
 
 | Mode | Configuration | Survives restart | Notes |
 |---|---|---|---|
@@ -116,9 +129,10 @@ You can also manage entities in Explorer or via the
 | SQLite | `SERVICEBUSLITE_METADATA_PATH=/path/to/broker.db` | Yes | Persists dynamic topology, rules, messages, schedules, sessions, duplicate history, and dead letters |
 
 In SQLite mode, the parent directory must exist and be writable, and only one
-broker may open a database file at a time (lock contention returns transient
-`ServiceBusy`). Keep the database and its `-wal`/`-shm` sidecars together; never
-edit SQLite tables directly.
+broker may open a database file at a time. The broker takes an exclusive file
+lock on `SERVICEBUSLITE_METADATA_PATH` at startup and refuses a second writer.
+Keep the database and its `-wal`/`-shm` sidecars together; never edit SQLite
+tables directly.
 
 SQLite uses WAL mode with `synchronous=NORMAL` by default. `NORMAL` keeps the
 database consistent across process crashes and skips a WAL flush on every
@@ -192,11 +206,23 @@ calls use `ServiceBusAdministrationClient` over HTTP, not AMQP. See
 
 ### Logs without a container shell
 
-Container images may not include a shell. Inspect logs directly via
-`docker logs servicebus-lite`, Aspire’s dashboard/CLI (`aspire17 logs messaging`),
-or Explorer’s **Activity** and **Metrics** views. For redacted JSON
-per-operation logs on stdout, set `SERVICEBUSLITE_OPERATION_LOGS=true` (see
+The native container image has no shell, package manager, or `dotnet`. Inspect
+logs directly via `docker logs servicebus-lite`, Aspire’s dashboard/CLI
+(`aspire17 logs messaging`), or the separate [Explorer host](management-ui.md)
+**Activity** and **Metrics** views. For redacted JSON per-operation logs on
+stdout, set `SERVICEBUSLITE_OPERATION_LOGS=true` (see
 [telemetry](telemetry.md#operation-logs)).
+
+### Explorer cannot connect or will not start
+
+Explorer is a separate host at `http://127.0.0.1:5301/$explorer/` and does not
+exist on the broker administration port (`5300`). Start the broker with
+`SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED=true`, run both processes as the same
+OS user in the same OS namespace, and allow only one broker with local
+management enabled per OS user. A broker in Docker, another container, or a
+remote/WSL namespace cannot share the named-pipe channel with a host Explorer;
+run a host-process broker for local Explorer work. Remove `SERVICEBUSLITE_UI_ENABLED=true`
+from old container or broker setups, since the headless broker rejects it.
 
 ### Common runtime errors
 
@@ -210,8 +236,9 @@ per-operation logs on stdout, set `SERVICEBUSLITE_OPERATION_LOGS=true` (see
   `Config.json`; update via administration or use a fresh database. Existing
   messages and locks retain their original deadlines.
 - **`ServiceBusy` or startup storage error:** run only one broker per SQLite
-  file, retry transient lock contention, and confirm the storage directory or
-  Docker mount is writable by the broker user (UID `1654` in the container).
+  file (the broker holds an exclusive file lock), retry transient lock
+  contention, and confirm the storage directory or Docker mount is writable by
+  the broker user (UID `1654` in the container).
 - **Port or bind failure:** stop the old emulator or choose distinct ports with
   `SERVICEBUSLITE_AMQP_PORT` and `SERVICEBUSLITE_ADMIN_PORT`.
 - **Missing entity or oversized message:** create the entity first (names are

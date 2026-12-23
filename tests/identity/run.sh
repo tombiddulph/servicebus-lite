@@ -7,7 +7,7 @@ publish=(-c Release -warnaserror)
 if [[ ${2:-} == --no-build ]]; then
   publish+=(--no-build)
 fi
-dotnet publish src/ServiceBusLite "${publish[@]}" -o "$work/broker"
+dotnet publish src/ServiceBusLite.Native "${publish[@]}" -p:PublishAot=false -o "$work/broker"
 dotnet publish tests/identity "${publish[@]}" -o "$work/client"
 cp tests/identity/probe.sh "$work/"
 (
@@ -24,7 +24,8 @@ case "${1:-local}" in
     unshare --net bash -c 'ip link set lo up && exec bash probe.sh'
     ;;
   docker)
-    docker run --rm --network none --cap-drop ALL --user "$(id -u):$(id -g)" \
+    # Azure AMQP resolves the local hostname even for a numeric bind address.
+    docker run --rm --network none --hostname localhost --cap-drop ALL --user "$(id -u):$(id -g)" \
       -v "$work:/probe:ro" -w /probe --entrypoint bash \
       mcr.microsoft.com/dotnet/aspnet:11.0.1@sha256:7307feb1b08419ff3d001b9f0280fbc090f5ec31f8de3caddac5b460e9e284a9 probe.sh
     ;;

@@ -1,12 +1,80 @@
 # Local management UI and Service Bus Explorer
 
-Start the broker from the repository root and open `http://127.0.0.1:5300/$explorer/` in a browser with WebSockets enabled:
+Explorer is a separate managed offline Blazor application. The native broker
+does not host Razor, SignalR, or Explorer assets, and its administration listener
+on `5300` never serves `/$explorer` or the JSON API. Start the headless broker
+with the private local management channel enabled, then start the Explorer host
+in another terminal as the same OS user.
+
+## Install or upgrade
+
+The separate downloads are proposed for `0.1.0`. Published
+`0.1.0-preview.2` predates the split. Until `0.1.0` ships, use the source
+commands below. When upgrading, stop the old broker, back up SQLite with its
+WAL sidecars, remove `SERVICEBUSLITE_UI_ENABLED=true`, and move UI bookmarks
+and JSON API clients from the administration port to Explorer (default `5301`).
+
+1. Choose the [native broker for your platform](index.md#quick-start) and
+   `servicebus-lite-{version}-explorer.zip` from the same
+   [GitHub Release](https://github.com/tombiddulph/servicebus-lite/releases).
+   Compare both SHA-256 digests with `SHA256SUMS` and extract the archives
+   into separate fresh directories. Keep the SQLite library beside the broker.
+2. From the broker directory, run `SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED=true ./ServiceBusLite.Native`
+   on Linux or macOS. In Windows PowerShell, set `$env:SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED = 'true'`
+   and run `.\ServiceBusLite.Native.exe`.
+3. Install the **ASP.NET Core 11 runtime** for the portable Explorer host.
+   From its extracted directory, run `dotnet ServiceBusLite.Explorer.Host.dll`.
+   Open `http://127.0.0.1:5301/$explorer/` with WebSockets enabled.
+
+## Run from source
+
+From the repository root with the .NET 11 SDK:
 
 ```bash
-dotnet run --project src/ServiceBusLite
+# Terminal 1: headless broker (managed debug build of the native host)
+SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED=true dotnet run --project src/ServiceBusLite.Native
+
+# Terminal 2: separate managed Explorer host
+dotnet run --project src/ServiceBusLite.Explorer.Host
 ```
 
-Explorer serves a single local namespace with unchecked development credentials; use synthetic data on a trusted machine (see [SECURITY.md](../SECURITY.md) and [browser-safety.md](browser-safety.md)).
+Open `http://127.0.0.1:5301/$explorer/` in a browser with WebSockets enabled.
+The .NET tool can also run the broker side:
+`SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED=true dnx ServiceBusLite@0.1.0`.
+
+## Local management channel
+
+Explorer reads and sends through explicit bounded management contracts over
+local IPC rather than sharing broker objects. The broker must opt in with
+`SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED=true` (off by default).
+
+- **Same OS user and namespace only:** the transport is the .NET named pipe
+  `ServiceBusLite.Broker.Management.v1` with `PipeOptions.CurrentUserOnly`, and
+  discovery uses a per-user descriptor under the OS local application data
+  directory (falling back to a user-specific temporary directory). Only one
+  active local management channel is allowed per OS user; a second broker
+  attempting to enable it fails startup.
+- **No shared IPC across containers:** a broker container has its own user home,
+  descriptor filesystem, and pipe namespace. Explorer on the host, in another
+  container, or in a sidecar cannot connect to a containerised broker; published
+  loopback ports do not bridge the channel. Use a host-process broker and the
+  Explorer host on the same machine for local Explorer work. A custom image that
+  runs both broker and Explorer as the same user in one container can use the
+  channel; the published Docker image is broker-only.
+- **Fail-closed and bounded:** protocol version 1 is negotiated in the handshake,
+  the client receives only the broker's advertised capabilities, and requests
+  and responses are validated and time-limited by the broker. Missing or
+  incompatible channels make the Explorer host fail startup or return
+  `503 Unavailable`. The capability handshake restricts access to the same OS
+  user; it is not a security boundary between processes running as that user.
+- **Browser-facing security remains on the Explorer listener:** Explorer serves
+  its shell, static assets, SignalR hub, [JSON API](management-api.md), and
+  `/health` on `127.0.0.1:5301` by default (`SERVICEBUSLITE_EXPLORER_PORT`
+  changes the port). It is loopback-only and unauthenticated with unchecked
+  development credentials; use synthetic data on a trusted machine (see
+  [SECURITY.md](../SECURITY.md) and [browser-safety.md](browser-safety.md)).
+  Stopping the Explorer host stops its UI and JSON API; the broker keeps
+  serving AMQP, `/health`, and SDK Atom administration.
 
 ## Core workflows
 
@@ -40,7 +108,7 @@ In **Send message**, choose **Body format → JSON** for syntax highlighting, au
 
 - **Format JSON** and **Minify JSON** rewrite the draft explicitly (limit: 16 KiB and 32 nesting levels) and may change string escapes or line endings. Unedited imports and copies keep original bytes.
 - The inspector opens valid JSON objects and arrays up to 16 KiB in a read-only viewer regardless of content type. Switch between **Compact JSON** and **Text**, expand the body, **Copy view**, search with `Ctrl+F`, or use **Download original** for exact bytes.
-- The offline [CodeMirror bundle](../tools/json-editor/README.md) loads from the broker only when a JSON editor or viewer opens.
+- The offline [CodeMirror bundle](../tools/json-editor/README.md) loads from the local Explorer host only when a JSON editor or viewer opens.
 
 ## Bulk DLQ recovery
 
@@ -65,4 +133,4 @@ See [Review and recover dead letters](management-api.md#review-and-recover-dead-
 
 - **Topic routing and diagnostics:** See [diagnostic-workflows.md](diagnostic-workflows.md) for rule simulation, routing preview with [samples/Config.json](../samples/Config.json), retry tracing, templates, and captured-body replay.
 - **Configuration ownership and persistence:** Topics, subscriptions, and rules loaded from `Config.json` are read-only for administration; create your own entities to edit rules. Setting edits apply to future deliveries only. Set `SERVICEBUSLITE_METADATA_PATH` to a writable SQLite path to persist entities and messages across restarts; restarts always invalidate instance IDs, edit versions, active reviews, and lock handles.
-- **API, SDK, and hosting:** Use the [local management API](management-api.md) for automation and check [compatibility.md](compatibility.md) for portable SDK features. See [dotnet-tool.md](dotnet-tool.md), [docker.md](docker.md), the [Aspire hosting package](../src/ServiceBusLite.Aspire.Hosting/README.md), and the [Aspire sample](../samples/Aspire/README.md) for deployment options and disabling Explorer.
+- **API, SDK, and hosting:** Use the [local management API](management-api.md) for automation and check [compatibility.md](compatibility.md) for portable SDK features. See [dotnet-tool.md](dotnet-tool.md), [docker.md](docker.md), the [Aspire hosting package](../src/ServiceBusLite.Aspire.Hosting/README.md), and the [Aspire sample](../samples/Aspire/README.md) for deployment options. Docker and Aspire container brokers are headless and cannot share the private channel across a container boundary; run the Explorer host on the same OS user and namespace as a host-process broker. Stop the Explorer host to close its UI and API.

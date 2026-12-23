@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import subprocess
 
+import downloads
 import multiarch
 import private_rehearsal as release
 
@@ -19,6 +20,7 @@ def check_ci(commit):
     if api("commits/main")["sha"] != commit:
         raise release.CheckError("Candidate is no longer main")
     required = {
+        ("native-aot.yml", "push"): {f"Native AOT ({rid})" for rid in downloads.RIDS},
         ("test.yml", "push"): {"dotnet", "Java SDK live suite", "Python SDK smoke",
                                "JavaScript SDK smoke", "Go SDK smoke", "Rust SDK smoke"},
         ("integration.yml", "workflow_dispatch"): {
@@ -36,7 +38,9 @@ def check_ci(commit):
                 continue
             for job in api(f"actions/runs/{run['id']}/jobs?filter=latest")["jobs"]:
                 results.setdefault(job["name"], run["conclusion"] == job["conclusion"] == "success")
-            if expected <= results.keys():
+            # Push matrices must qualify in one run. Integration is dispatched
+            # separately for each architecture and may span multiple runs.
+            if event == "push" or expected <= results.keys():
                 break
         if not all(results.get(name) for name in expected):
             raise release.CheckError(f"Missing or unsuccessful candidate checks in {workflow}")
@@ -50,8 +54,8 @@ def check_dispatch(env, inputs, version, commit, operation):
     }
     if any(env.get(k) != v for k, v in expected.items()):
         raise release.CheckError("Expected a fresh owner dispatch from main")
-    if not release.VERSION_RE.fullmatch(version) or "-" not in version or "+" in version:
-        raise release.CheckError("Only exact prerelease versions are supported")
+    if not release.PUBLIC_VERSION_RE.fullmatch(version):
+        raise release.CheckError("Expected 0.MINOR.PATCH or 0.MINOR.PATCH-preview.N")
     if inputs.get("mode") == "rehearse" and operation in ("preflight", "bundle"):
         return
     if (inputs.get("mode") != "publish" or inputs.get("confirmed") != "true"
@@ -64,7 +68,7 @@ def packages(version):
 
 
 def filenames(version):
-    return (*packages(version), f"servicebus-lite-{version}.multi.oci.tar", "multiarch.json", "LICENSE",
+    return (*downloads.names(version), *packages(version), f"servicebus-lite-{version}.multi.oci.tar", "multiarch.json", "LICENSE",
             "THIRD-PARTY-NOTICES.md", "release-notes.md")
 
 
@@ -84,13 +88,15 @@ def verify(directory, version, commit, expected):
     report = multiarch.verify(directory / f"servicebus-lite-{version}.multi.oci.tar", commit, version)
     if report != json.loads((directory / "multiarch.json").read_text()):
         raise release.CheckError("Multi-platform index mismatch")
-    for name in packages(version):
+    for key, name in zip(release.PACKAGE_KEYS, packages(version), strict=True):
         path = directory / name
-        meta, _ = release.parse_nuspec(path)
+        meta, names = release.parse_nuspec(path)
         if (meta["version"] != version or f"{meta['id']}.{version}.nupkg" != name
+                or meta["id"] != release.ARTIFACTS[key]["id"]
                 or release.package_repository_diagnostics(name, meta, commit)
                 or release.package_license_diagnostics(name, meta)
-                or release.package_root_file_diagnostics(path, release.ROOT)):
+                or release.package_root_file_diagnostics(path, release.ROOT)
+                or release.package_payload_diagnostics(path, key, names)):
             raise release.CheckError("Package identity or metadata mismatch")
     return report["index"]
 
@@ -104,8 +110,9 @@ def bundle(temp, version, commit):
     if not all(notices[key]["distributionNoticeReady"] is True for key in release.ARTIFACTS):
         raise release.CheckError("Missing distribution notices")
     assets.mkdir()
-    *nugets, image, report, license_file, third_party, notes = filenames(version)
-    for name in nugets:
+    downloads.stage(temp, assets, version)
+    image, report, license_file, third_party, notes = filenames(version)[-5:]
+    for name in packages(version):
         shutil.copyfile(stage / "artifacts" / name, assets / name)
     for source in (multi / image, multi / report, release.ROOT / license_file, release.ROOT / third_party):
         shutil.copyfile(source, assets / source.name)

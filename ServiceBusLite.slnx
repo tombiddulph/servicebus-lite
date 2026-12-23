@@ -1,16 +1,20 @@
 <Solution>
   <Folder Name="/src/">
-    <Project Path="src/ServiceBusLite/ServiceBusLite.csproj" />
+    <Project Path="src/ServiceBusLite.Tool/ServiceBusLite.Tool.csproj" />
+    <Project Path="src/ServiceBusLite.Explorer.Host/ServiceBusLite.Explorer.Host.csproj" />
     <Project Path="src/ServiceBusLite.Testing/ServiceBusLite.Testing.csproj" />
     <Project Path="src/ServiceBusLite.Aspire.Hosting/ServiceBusLite.Aspire.Hosting.csproj" />
     <Project Path="src/ServiceBusLite.Broker/ServiceBusLite.Broker.csproj" />
     <Project Path="src/ServiceBusLite.Explorer/ServiceBusLite.Explorer.csproj" />
     <Project Path="src/ServiceBusLite.Management/ServiceBusLite.Management.csproj" />
+    <Project Path="src/ServiceBusLite.Native/ServiceBusLite.Native.csproj" />
   </Folder>
   <Folder Name="/tests/">
+    <Project Path="tests/ServiceBusLite.Explorer.Host.Tests/ServiceBusLite.Explorer.Host.Tests.csproj" />
     <Project Path="tests/identity/IdentityProbe.csproj" />
     <Project Path="tests/ServiceBusLite.Conformance/ServiceBusLite.Conformance.csproj" />
     <Project Path="tests/ServiceBusLite.Management.Tests/ServiceBusLite.Management.Tests.csproj" />
+    <Project Path="tests/ServiceBusLite.Native.Tests/ServiceBusLite.Native.Tests.csproj" />
     <Project Path="tests/ServiceBusLite.Tests/ServiceBusLite.Tests.csproj" />
     <Project Path="tests/ServiceBusLite.Aspire.Hosting.Tests/ServiceBusLite.Aspire.Hosting.Tests.csproj" />
   </Folder>

@@ -106,8 +106,7 @@ public sealed class ReceiveTests(ITestOutputHelper output)
         {
             var page = broker.Page;
             await page.GotoAsync("/health");
-            var admin = new ServiceBusAdministrationClient(
-                $"Endpoint=sb://{new Uri(page.Url).Authority};SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;");
+            var admin = new ServiceBusAdministrationClient(broker.AdministrationConnectionString);
             await admin.CreateQueueAsync(new CreateQueueOptions("short") { LockDuration = TimeSpan.FromSeconds(4) });
             await using var sender = broker.Client.CreateSender("short");
             await sender.SendMessageAsync(new("exclusive"));

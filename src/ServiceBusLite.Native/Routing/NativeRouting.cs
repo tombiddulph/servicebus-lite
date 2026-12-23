@@ -1,0 +1,576 @@
+using Microsoft.Azure.Amqp;
+using Microsoft.Azure.Amqp.Framing;
+using ServiceBusLite.Administration;
+using ServiceBusLite.Broker;
+using ServiceBusLite.Broker.Configuration;
+using ServiceBusLite.Broker.Filters;
+using ServiceBusLite.Broker.Routing;
+using ServiceBusLite.Native.Transport;
+
+namespace ServiceBusLite.Native.Routing;
+
+/// <summary>
+/// Native topic runtime: topic metadata events, subscription queues, topic routing,
+/// scheduling, duplicate detection and local queue/topic forwarding helpers.
+/// Queue metadata events are owned by the queue lifecycle host; this type only
+/// handles <see cref="QueueMetadataStore.TopicAdded"/>, topic updates and removals.
+/// </summary>
+internal sealed partial class NativeRouting : IDisposable
+{
+    internal const string EntityDisabledCondition = "com.microsoft:entity-disabled";
+
+    private readonly QueueMetadataStore _metadata;
+    private readonly NativeEntityRegistry _registry;
+    private readonly SqliteQueueStore? _sharedStorage;
+    private readonly TimeProvider _time;
+    private readonly SqlOptions _sqlOptions;
+    private readonly Lock _topologySync;
+    private volatile Dictionary<string, NativeTopicRuntime> _topics =
+        [with(StringComparer.OrdinalIgnoreCase)];
+    private readonly Action<TopicMetadata> _topicAddedHandler;
+    private readonly Action<string> _topicRemovedHandler;
+    private readonly Action<TopicMetadata, Action> _topicUpdatedHandler;
+    private readonly Func<string, Func<bool>, bool> _topicRemoveHandler;
+    private readonly bool _ownsStorage;
+    private volatile bool _disposed;
+
+    internal NativeRouting(
+        QueueMetadataStore metadata,
+        NativeEntityRegistry registry,
+        SqliteQueueStore? sharedStorage,
+        TimeProvider? timeProvider = null,
+        SqlOptions? sqlOptions = null)
+        : this(metadata, registry, sharedStorage, timeProvider, sqlOptions, ownsStorage: false)
+    {
+    }
+
+    internal NativeRouting(
+        QueueMetadataStore metadata,
+        NativeEntityRegistry registry,
+        string databasePath,
+        TimeProvider? timeProvider = null,
+        SqlOptions? sqlOptions = null)
+        : this(
+            metadata,
+            registry,
+            CreateSharedStorage(metadata, databasePath),
+            timeProvider,
+            sqlOptions,
+            ownsStorage: true)
+    {
+    }
+
+    private NativeRouting(
+        QueueMetadataStore metadata,
+        NativeEntityRegistry registry,
+        SqliteQueueStore? sharedStorage,
+        TimeProvider? timeProvider,
+        SqlOptions? sqlOptions,
+        bool ownsStorage)
+    {
+        ArgumentNullException.ThrowIfNull(metadata);
+        ArgumentNullException.ThrowIfNull(registry);
+        _metadata = metadata;
+        _registry = registry;
+        _sharedStorage = sharedStorage;
+        _time = timeProvider ?? TimeProvider.System;
+        _sqlOptions = sqlOptions ?? metadata.SqlOptions;
+        _topologySync = metadata.QueueSync;
+        _ownsStorage = ownsStorage;
+        _topicAddedHandler = AddTopic;
+        _topicRemovedHandler = RemoveTopicAfterEvent;
+        _topicUpdatedHandler = UpdateTopic;
+        _topicRemoveHandler = RemoveLiveTopic;
+
+        try
+        {
+            foreach (TopicMetadata topic in metadata.GetTopics())
+            {
+                RegisterTopic(topic);
+            }
+        }
+        catch
+        {
+            foreach (NativeTopicRuntime topic in _topics.Values.ToArray())
+            {
+                RemoveRuntime(topic, commit: static () => true);
+            }
+
+            if (_ownsStorage)
+            {
+                _sharedStorage?.Dispose();
+            }
+
+            throw;
+        }
+
+        metadata.TopicAdded += _topicAddedHandler;
+        metadata.TopicRemoved += _topicRemovedHandler;
+        metadata.UpdateLiveTopic = _topicUpdatedHandler;
+        metadata.RemoveLiveTopic = _topicRemoveHandler;
+    }
+
+    internal int TopicCount => _topics.Count;
+
+    internal bool TryGetTopic(string name, out NativeTopicRuntime runtime)
+    {
+        runtime = null!;
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            return false;
+        }
+
+        return _topics.TryGetValue(name, out runtime!);
+    }
+
+    internal IReadOnlyList<NativeTopicRuntime> GetTopics()
+    {
+        return [.. _topics.Values.OrderBy(topic => topic.Name, StringComparer.OrdinalIgnoreCase)];
+    }
+
+    internal NativeTopicRuntime GetTopic(string name) =>
+        TryGetTopic(name, out NativeTopicRuntime runtime)
+            ? runtime
+            : throw new KeyNotFoundException($"Topic '{name}' was not found.");
+
+    private static SqliteQueueStore CreateSharedStorage(QueueMetadataStore metadata, string databasePath)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(databasePath);
+        return new SqliteQueueStore(databasePath, metadata.SqliteSynchronous);
+    }
+
+    private void AddTopic(TopicMetadata metadata)
+    {
+        lock (_topologySync)
+        {
+            RegisterTopic(metadata);
+        }
+
+        if (_started)
+        {
+            RescheduleTopicScheduler();
+        }
+    }
+
+    private void RegisterTopic(TopicMetadata metadata)
+    {
+        ArgumentNullException.ThrowIfNull(metadata);
+        TopicConfiguration configuration = metadata.Configuration;
+        var routes = BuildSubscriptionDefinitions(configuration, _sqlOptions);
+        var subscriptions = new Dictionary<string, MessageQueue>(StringComparer.OrdinalIgnoreCase);
+        var registeredQueues = new List<string>();
+        MessageQueue? scheduled = null;
+        try
+        {
+            foreach ((SubscriptionConfiguration subscription, SubscriptionRouter router) in routes)
+            {
+                string queueName = SubscriptionQueueName(configuration.Name, subscription.Name);
+                var queue = CreateQueue(
+                    queueName,
+                    GetSubscriptionQueueOptions(configuration, subscription),
+                    loadFromStore: true);
+                subscriptions.Add(subscription.Name, queue);
+                registeredQueues.Add(queueName);
+                _registry.Register(queueName, queue, allowSend: false);
+            }
+
+            scheduled = CreateQueue(
+                ScheduledQueueName(configuration.Name),
+                GetTopicScheduledOptions(configuration),
+                loadFromStore: true,
+                topicName: configuration.Name);
+            scheduled.ScheduleChanged = RescheduleTopicScheduler;
+            _registry.Register(configuration.Name, scheduled, allowSend: true);
+
+            var publisher = new NativeTopicPublisher(
+                configuration.Name,
+                scheduled,
+                subscriptions,
+                routes,
+                configuration);
+            var runtime = new NativeTopicRuntime(
+                configuration,
+                metadata.IsConfigurationOwned,
+                subscriptions,
+                scheduled,
+                publisher);
+            var updated = new Dictionary<string, NativeTopicRuntime>(_topics, StringComparer.OrdinalIgnoreCase)
+            {
+                [configuration.Name] = runtime
+            };
+            _topics = updated;
+        }
+        catch
+        {
+            if (scheduled is not null)
+            {
+                _registry.Delete(configuration.Name);
+                scheduled.ScheduleChanged = null;
+                scheduled.Dispose();
+            }
+
+            foreach (string name in registeredQueues)
+            {
+                _registry.Delete(name);
+            }
+
+            foreach (MessageQueue queue in subscriptions.Values)
+            {
+                queue.Dispose();
+            }
+
+            throw;
+        }
+    }
+
+    private static List<(SubscriptionConfiguration Subscription, SubscriptionRouter Router)>
+        BuildSubscriptionDefinitions(TopicConfiguration configuration, SqlOptions sqlOptions)
+    {
+        var result = new List<(SubscriptionConfiguration, SubscriptionRouter)>(configuration.Subscriptions.Count);
+        foreach (SubscriptionConfiguration subscription in configuration.Subscriptions)
+        {
+            var router = SubscriptionRouter.FromConfiguration(subscription, sqlOptions);
+            result.Add((subscription, router));
+        }
+
+        return result;
+    }
+
+    private void UpdateTopic(TopicMetadata metadata, Action commit)
+    {
+        ArgumentNullException.ThrowIfNull(metadata);
+        ArgumentNullException.ThrowIfNull(commit);
+        lock (_topologySync)
+        {
+            if (!_topics.TryGetValue(metadata.Name, out NativeTopicRuntime? existing))
+            {
+                throw new KeyNotFoundException($"Topic '{metadata.Name}' is not live.");
+            }
+
+            TopicConfiguration configuration = metadata.Configuration;
+            var subscriptions = new Dictionary<string, MessageQueue>(StringComparer.OrdinalIgnoreCase);
+            var added = new List<MessageQueue>();
+            try
+            {
+                foreach (SubscriptionConfiguration subscription in configuration.Subscriptions)
+                {
+                    string queueName = SubscriptionQueueName(configuration.Name, subscription.Name);
+                    if (existing.Subscriptions.TryGetValue(subscription.Name, out MessageQueue? queue))
+                    {
+                        subscriptions.Add(subscription.Name, queue);
+                        continue;
+                    }
+
+                    queue = CreateQueue(
+                        queueName,
+                        GetSubscriptionQueueOptions(configuration, subscription),
+                        loadFromStore: false);
+                    added.Add(queue);
+                    subscriptions.Add(subscription.Name, queue);
+                    _registry.Register(queueName, queue, allowSend: false);
+                }
+
+                var roots = new List<(MessageQueue Queue, QueueOptions? Override)>
+                {
+                    (existing.Scheduled, GetTopicScheduledOptions(configuration)),
+                    (existing.Scheduled, null)
+                };
+                foreach (MessageQueue queue in existing.Subscriptions.Values)
+                {
+                    roots.Add((queue, null));
+                }
+
+                foreach (SubscriptionConfiguration subscription in configuration.Subscriptions)
+                {
+                    roots.Add((subscriptions[subscription.Name], GetSubscriptionQueueOptions(configuration, subscription)));
+                }
+
+                lock (existing.Publisher.SyncRoot)
+                {
+                    using QueueLockScope queueScope = LockForwardingClosure(roots);
+                    existing.Publisher.UpdateConfiguration(
+                        configuration,
+                        subscriptions,
+                        commit,
+                        _sqlOptions);
+                    UpdateQueueOptionsLocked(existing.Scheduled, GetTopicScheduledOptions(configuration));
+                    foreach (SubscriptionConfiguration subscription in configuration.Subscriptions)
+                    {
+                        if (existing.Subscriptions.TryGetValue(subscription.Name, out MessageQueue? queue))
+                        {
+                            UpdateQueueOptionsLocked(queue, GetSubscriptionQueueOptions(configuration, subscription));
+                        }
+                    }
+
+                    foreach (var removed in existing.Subscriptions
+                                 .Where(pair => !subscriptions.ContainsKey(pair.Key)))
+                    {
+                        DeleteSubscriptionQueue(removed.Value);
+                    }
+
+                    var updated = new Dictionary<string, NativeTopicRuntime>(_topics, StringComparer.OrdinalIgnoreCase)
+                    {
+                        [configuration.Name] = new NativeTopicRuntime(
+                            configuration,
+                            existing.IsConfigurationOwned,
+                            subscriptions,
+                            existing.Scheduled,
+                            existing.Publisher)
+                    };
+                    _topics = updated;
+                }
+            }
+            catch
+            {
+                foreach (MessageQueue queue in added)
+                {
+                    _registry.Delete(queue.Name);
+                    queue.Dispose();
+                }
+
+                throw;
+            }
+        }
+    }
+
+    private void RemoveTopicAfterEvent(string name)
+    {
+        bool changed = false;
+        lock (_topologySync)
+        {
+            if (_topics.TryGetValue(name, out NativeTopicRuntime? runtime))
+            {
+                RemoveRuntime(runtime, commit: static () => true);
+                changed = true;
+            }
+        }
+
+        if (changed && _started)
+        {
+            RescheduleTopicScheduler();
+        }
+    }
+
+    private bool RemoveLiveTopic(string name, Func<bool> commitDeletion)
+    {
+        ArgumentNullException.ThrowIfNull(commitDeletion);
+        lock (_topologySync)
+        {
+            if (!_topics.TryGetValue(name, out NativeTopicRuntime? topic))
+            {
+                return commitDeletion();
+            }
+
+            if (!RemoveRuntime(topic, commitDeletion))
+            {
+                return false;
+            }
+        }
+
+        if (_started)
+        {
+            RescheduleTopicScheduler();
+        }
+
+        return true;
+    }
+
+    private bool RemoveRuntime(NativeTopicRuntime topic, Func<bool> commit)
+    {
+        lock (topic.Publisher.SyncRoot)
+        {
+            using QueueLockScope scope = MessageQueue.AcquireLocks(
+                [topic.Scheduled, .. topic.Subscriptions.Values]);
+            if (!commit())
+            {
+                return false;
+            }
+
+            var updated = new Dictionary<string, NativeTopicRuntime>(_topics, StringComparer.OrdinalIgnoreCase);
+            updated.Remove(topic.Name);
+            _topics = updated;
+            topic.Publisher.MarkDeleted();
+            _registry.Delete(topic.Name);
+            foreach (MessageQueue queue in topic.Subscriptions.Values)
+            {
+                DeleteSubscriptionQueue(queue);
+            }
+
+            topic.Scheduled.ScheduleChanged = null;
+            topic.Scheduled.DeleteEntity(static () => true);
+            return true;
+        }
+    }
+
+    private void DeleteSubscriptionQueue(MessageQueue queue)
+    {
+        _registry.Delete(queue.Name);
+        queue.DeleteEntity(static () => true);
+    }
+
+    private MessageQueue CreateQueue(
+        string name,
+        QueueOptions options,
+        bool loadFromStore,
+        string? topicName = null)
+    {
+        var queue = new MessageQueue(name, options, _sharedStorage, null, loadFromStore, _time)
+        {
+            History = _registry.History,
+            TopicName = topicName,
+            Forwarder = ForwardQueueMessage,
+            DeadLetterForwarder = TryForwardDeadLetter
+        };
+        return queue;
+    }
+
+    internal static QueueOptions GetTopicScheduledOptions(TopicConfiguration topic)
+    {
+        ArgumentNullException.ThrowIfNull(topic);
+        return new QueueOptions
+        {
+            Status = GetTopicBindingStatus(topic.Properties.Status),
+            RequiresDuplicateDetection = topic.Properties.RequiresDuplicateDetection == true,
+            DuplicateDetectionHistoryTimeWindow =
+                topic.Properties.DuplicateDetectionHistoryTimeWindow ?? TimeSpan.FromMinutes(10)
+        };
+    }
+
+    // NativeEntityRegistry maps an entity name to a receive/send-capable MessageQueue.
+    // Topic publishing shares the scheduled queue, so map active/send-enabled topic
+    // statuses to ReceiveDisabled (send-only) to keep receiver links off the topic name.
+    private static MessagingStatus GetTopicBindingStatus(MessagingStatus status) => status switch
+    {
+        MessagingStatus.Active or MessagingStatus.ReceiveDisabled => MessagingStatus.ReceiveDisabled,
+        _ => MessagingStatus.Disabled
+    };
+
+    internal static QueueOptions GetSubscriptionQueueOptions(
+        TopicConfiguration topic,
+        SubscriptionConfiguration subscription)
+    {
+        ArgumentNullException.ThrowIfNull(topic);
+        ArgumentNullException.ThrowIfNull(subscription);
+        TimeSpan? ttl = subscription.Properties.DefaultMessageTimeToLive;
+        if (topic.Properties.DefaultMessageTimeToLive is { } topicTtl && (ttl is null || topicTtl < ttl.Value))
+        {
+            ttl = topicTtl;
+        }
+
+        return new QueueOptions
+        {
+            DefaultTimeToLive = ttl,
+            Status = subscription.Properties.Status,
+            MaxDeliveryCount = subscription.Properties.MaxDeliveryCount ?? 10,
+            LockDuration = subscription.Properties.LockDuration ?? TimeSpan.FromMinutes(1),
+            DeadLetterOnExpiration = subscription.Properties.DeadLetteringOnMessageExpiration ?? false,
+            RequiresSession = subscription.Properties.RequiresSession ?? false,
+            ForwardTo = subscription.Properties.ForwardTo,
+            ForwardDeadLetteredMessagesTo = subscription.Properties.ForwardDeadLetteredMessagesTo
+        };
+    }
+
+    private static string SubscriptionQueueName(string topicName, string subscriptionName) =>
+        $"{topicName}/Subscriptions/{subscriptionName}";
+
+    private static string ScheduledQueueName(string topicName) => $"{topicName}/$scheduled";
+
+    private static void UpdateQueueOptionsLocked(MessageQueue queue, QueueOptions options)
+    {
+        string? previousForwardTo = queue.Options.ForwardTo;
+        queue.UpdateOptions(options);
+        if (!string.Equals(previousForwardTo, queue.Options.ForwardTo, StringComparison.OrdinalIgnoreCase))
+        {
+            DrainForwardingSafely(queue);
+        }
+    }
+
+    internal static AmqpException DisabledException() => new(new Error
+    {
+        Condition = EntityDisabledCondition,
+        Description = "The messaging entity is disabled for this operation."
+    });
+
+    internal static Error DisabledError() => new()
+    {
+        Condition = EntityDisabledCondition,
+        Description = "The messaging entity is disabled for this operation."
+    };
+
+    internal static AmqpException NotFoundException() =>
+        new(AmqpErrorCode.NotFound, "The messaging entity could not be found.");
+
+    public void Dispose()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        lock (_topologySync)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _disposed = true;
+            _metadata.TopicAdded -= _topicAddedHandler;
+            _metadata.TopicRemoved -= _topicRemovedHandler;
+            _metadata.UpdateLiveTopic = null;
+            _metadata.RemoveLiveTopic = null;
+            StopSchedulerLocked();
+            foreach (NativeTopicRuntime topic in _topics.Values.ToArray())
+            {
+                lock (topic.Publisher.SyncRoot)
+                {
+                    topic.Publisher.MarkDeleted();
+                    _registry.Delete(topic.Name);
+                    foreach (MessageQueue queue in topic.Subscriptions.Values)
+                    {
+                        _registry.Delete(queue.Name);
+                        queue.Dispose();
+                    }
+
+                    topic.Scheduled.ScheduleChanged = null;
+                    topic.Scheduled.Dispose();
+                }
+            }
+
+            _topics = [with(StringComparer.OrdinalIgnoreCase)];
+            if (_ownsStorage)
+            {
+                _sharedStorage?.Dispose();
+            }
+        }
+    }
+}
+
+internal sealed class NativeTopicRuntime
+{
+    internal NativeTopicRuntime(
+        TopicConfiguration configuration,
+        bool isConfigurationOwned,
+        IReadOnlyDictionary<string, MessageQueue> subscriptions,
+        MessageQueue scheduled,
+        NativeTopicPublisher publisher)
+    {
+        Configuration = configuration;
+        IsConfigurationOwned = isConfigurationOwned;
+        Subscriptions = subscriptions;
+        Scheduled = scheduled;
+        Publisher = publisher;
+    }
+
+    internal TopicConfiguration Configuration { get; }
+
+    internal bool IsConfigurationOwned { get; }
+
+    internal string Name => Configuration.Name;
+
+    internal IReadOnlyDictionary<string, MessageQueue> Subscriptions { get; }
+
+    internal MessageQueue Scheduled { get; }
+
+    internal NativeTopicPublisher Publisher { get; }
+}

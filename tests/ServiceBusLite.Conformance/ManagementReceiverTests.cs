@@ -1,6 +1,5 @@
 using System.Net;
 using System.Net.Sockets;
-using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
 using ServiceBusLite.Administration;
@@ -112,7 +111,8 @@ public sealed class ManagementReceiverTests
         using var store = new QueueMetadataStore();
         using var host = new AmqpHost(FreePort(), store);
         var clock = new Clock();
-        RegisterQueue(host, new Broker.MessageQueue("clock", timeProvider: clock), true);
+        using var clockQueue = new Broker.MessageQueue("clock", timeProvider: clock);
+        host.Registry.Register(clockQueue.Name, clockQueue);
         host.Start();
         var reader = host.CreateManagementReader();
         var queue = await Queue(reader);
@@ -363,8 +363,6 @@ public sealed class ManagementReceiverTests
         Assert.Equal(error, (await Assert.ThrowsAsync<ManagementException>(action)).Error);
 
     // The host normally constructs its own queues with the system clock.
-    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "RegisterQueue")]
-    private static extern void RegisterQueue(AmqpHost host, Broker.MessageQueue queue, bool allowSend);
 
     private sealed class Clock : TimeProvider
     {

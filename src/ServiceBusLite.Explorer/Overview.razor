@@ -1,7 +1,7 @@
 @page "/"
 @implements IDisposable
 @inject IManagementReader Reader
-@inject NavigationManager Navigation
+@inject IServiceProvider Services
 
 <div class="heading">
     <h1>Namespace overview</h1>
@@ -36,12 +36,12 @@
     @if (broker is not null)
     {
         var uptime = checkedAt!.Value - broker.StartedAt.UtcDateTime;
-        var admin = new Uri(Navigation.BaseUri);
         <dl>
             <div><dt>Version</dt><dd>@broker.Version</dd></div>
             <div><dt>Started</dt><dd>@broker.StartedAt.UtcDateTime.ToString("yyyy-MM-dd HH:mm:ss") UTC</dd></div>
             <div><dt>Uptime</dt><dd>@uptime.Days d @uptime.Hours h @uptime.Minutes m @uptime.Seconds s</dd></div>
-            <div><dt>HTTP administration</dt><dd>@(admin.Scheme)://@admin.Authority</dd></div>
+            <div><dt>HTTP administration</dt><dd>@(broker.LocalAdminPort is int adminPort
+                ? $"http{(broker.AdminHttps ? "s" : "")}://127.0.0.1:{adminPort}" : "Check the broker port mapping")</dd></div>
         </dl>
         <details class="broker-details">
             <summary>Endpoints, configuration and limits</summary>
@@ -129,7 +129,7 @@ else if (backlog is not null)
                                     <td><a href="@row.DeadLetterLink" aria-label="@counts.DeadLetter dead letters in @row.Name">@counts.DeadLetter</a></td>
                                 }
                                 <td>
-                                    @if (entity.CanSend && Reader is IMessageSender)
+                                    @if (entity.CanSend && ExplorerServices.Supports<IMessageSender>(Services, Reader))
                                     {
                                         <a href="@(link)&compose=true" aria-label="Send to @row.Name">Send</a>
                                     }
@@ -162,7 +162,7 @@ else if (backlog is not null)
 }
 <section>
     <h2>Metrics</h2>
-    @if (Reader is IMetricReader)
+    @if (ExplorerServices.Supports<IMetricReader>(Services, Reader))
     {
         <p><a href="metrics">View throughput, delivery outcomes and backlog</a></p>
     }

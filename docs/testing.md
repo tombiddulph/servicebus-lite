@@ -5,10 +5,11 @@ dynamic IPv4 loopback ports, an empty namespace, and in-memory storage by defaul
 No child process, Docker, Explorer, or environment configuration is needed.
 The .NET and ASP.NET Core 11 runtimes are required.
 
-Add the package from NuGet.org to your .NET 11 test project:
+Add the candidate package to your .NET 11 test project using a local feed
+(see below) or NuGet.org after publication:
 
 ```sh
-dotnet add package ServiceBusLite.Testing --version 0.1.0-preview.2
+dotnet add package ServiceBusLite.Testing --version 0.1.0
 ```
 
 ```csharp
@@ -49,5 +50,5 @@ the host. Each host accepts placeholder credentials; use synthetic data only.
 
 To build a local package from the repository, run
 `dotnet pack src/ServiceBusLite.Testing -o ./artifacts` and add the resulting
-directory as a NuGet source alongside nuget.org. Reference the preview version
+directory as a NuGet source alongside nuget.org. Reference version `0.1.0`
 of `ServiceBusLite.Testing` from your test project.

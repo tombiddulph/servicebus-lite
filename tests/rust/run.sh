@@ -25,8 +25,8 @@ if [[ -n "$broker" ]]; then
   fi
   broker_command=("$broker")
 else
-  dotnet build src/ServiceBusLite -c Release --nologo -warnaserror
-  broker_command=(dotnet src/ServiceBusLite/bin/Release/net11.0/ServiceBusLite.dll)
+  dotnet build src/ServiceBusLite.Native -c Release --nologo -warnaserror
+  broker_command=(dotnet src/ServiceBusLite.Native/bin/Release/net11.0/ServiceBusLite.Native.dll)
 fi
 target=${CARGO_TARGET_DIR:-tests/rust/target}
 cargo build --locked --target-dir "$target" --manifest-path tests/rust/Cargo.toml

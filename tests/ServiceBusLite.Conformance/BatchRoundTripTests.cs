@@ -3,6 +3,7 @@ using System.Net.Sockets;
 using Amqp;
 using Amqp.Framing;
 using Azure.Messaging.ServiceBus;
+using ServiceBusLite.Native.Codec;
 using Xunit;
 
 namespace ServiceBusLite.Conformance;
@@ -92,12 +93,14 @@ public sealed class BatchRoundTripTests
     [Fact]
     public void RejectsMalformedBatchMessageEncoding()
     {
-        var batch = new Message(new List<Data> { new() { Binary = [0x00] } })
+        using var batch = new Message(new List<Data> { new() { Binary = [0x00] } })
         {
-            Format = 0x80013700
+            Format = AmqpMessageCodec.BatchedMessageFormat
         };
+        var encoded = batch.Encode();
+        var payload = encoded.Buffer.AsSpan(encoded.Offset, encoded.Length).ToArray();
 
-        Assert.Throws<InvalidDataException>(() => BatchDecoder.Decode(batch));
+        Assert.Throws<InvalidDataException>(() => AmqpMessageCodec.DecodeBatch(payload));
     }
 
     private static string ConnectionString(int port) =>

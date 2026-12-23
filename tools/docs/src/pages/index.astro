@@ -10,23 +10,22 @@ const base = import.meta.env.BASE_URL.endsWith('/')
 const href = (path: string) => `${base}${path.replace(/^\/+/, '')}`;
 const repoUrl = 'https://github.com/tombiddulph/servicebus-lite';
 
-const toolRun = 'dnx ServiceBusLite@0.1.0-preview.2';
+const toolRun = 'dnx ServiceBusLite@0.1.0';
 const toolInstall = [
-  'dotnet tool install -g ServiceBusLite --version 0.1.0-preview.2',
+  'dotnet tool install -g ServiceBusLite --version 0.1.0',
   'servicebus-lite',
 ].join('\n');
 const dotnetHealth = 'curl -fsS http://127.0.0.1:5300/health';
 const dockerRun = [
   'docker run --rm --name servicebus-lite \\',
   '  -e SERVICEBUSLITE_CONTAINER_BIND=true \\',
-  '  -e SERVICEBUSLITE_UI_ENABLED=true \\',
   '  -p 127.0.0.1:5672:5672 -p 127.0.0.1:5300:5300 \\',
-  '  ghcr.io/tombiddulph/servicebus-lite:0.1.0-preview.2',
+  '  ghcr.io/tombiddulph/servicebus-lite:0.1.0',
 ].join('\n');
 const sourceStart = [
   'git clone https://github.com/tombiddulph/servicebus-lite.git',
   'cd servicebus-lite',
-  'dotnet run --project src/ServiceBusLite',
+  'dotnet run --project src/ServiceBusLite.Native',
 ].join('\n');
 
 const features = [
@@ -42,7 +41,7 @@ const features = [
     icon: 'window',
     title: 'Offline Explorer',
     description:
-      'Peek, send, settle, preview topic routing, and recover dead letters in a built-in UI served entirely by the broker.',
+      'Peek, send, settle, preview topic routing, and recover dead letters in the separate offline Explorer.',
     linkLabel: 'Explorer guide',
     href: 'management-ui/',
   },
@@ -95,12 +94,12 @@ const moreGuides = [
   frontmatter={{
     title: 'Azure Service Bus, running locally.',
     description:
-      'A lightweight, clean-room Azure Service Bus emulator for local development and testing. Official SDKs, in-memory or SQLite storage, and a built-in offline Explorer.',
+      'A lightweight, clean-room Azure Service Bus emulator for local development and testing. Official SDKs, in-memory or SQLite storage, and an optional offline Explorer.',
     template: 'splash',
     hero: {
       title: 'Azure Service Bus,<br>running locally.',
       tagline:
-        'A lightweight, clean-room emulator for local development and testing. Connect official Azure Service Bus SDKs, choose in-memory or SQLite storage, and inspect every message in a built-in offline Explorer — no cloud subscription or SQL Server.',
+        'A lightweight, clean-room emulator for local development and testing. Connect official Azure Service Bus SDKs, choose in-memory or SQLite storage, and inspect messages with the separate offline Explorer. No cloud subscription or SQL Server required.',
       actions: [
         {
           text: 'Get started',
@@ -137,7 +136,7 @@ const moreGuides = [
                 <span class="shot-dots">
                   <span></span><span></span><span></span>
                 </span>
-                <span class="shot-address">127.0.0.1:5300/$explorer/</span>
+                <span class="shot-address">127.0.0.1:5301/$explorer/</span>
                 <span class="shot-label">Service Bus Lite · Explorer</span>
               </div>
               <Image
@@ -167,9 +166,9 @@ const moreGuides = [
             <p class="eyebrow">Quick start</p>
             <h2 id="quick-start-title">Up and running in seconds.</h2>
             <p class="section-lede">
-              Start the published <code>0.1.0-preview.2</code> broker with the .NET 11 tool or
-              multi-arch Docker image — no repository clone or SQL Server needed. Both start with a
-              default <code>orders</code> queue and bind only to loopback.
+              Build from source to try <code>0.1.0</code> before publication.
+              The tool and Docker commands below are for use after release.
+              See the <a href={href('release-notes/0.1.0/')}>planned native downloads</a>.
             </p>
           </header>
 
@@ -186,23 +185,22 @@ const moreGuides = [
                   <p class="step-label"><span class="step-num">2</span>Or install globally</p>
                   <Code code={toolInstall} lang="sh" />
                   <p class="code-hint">
-                    Open <code>http://127.0.0.1:5300/$explorer/</code>, then follow the
+                    Follow the
                     <a href={href('getting-started/')}>getting started guide</a> to send and receive
                     with the .NET SDK, or see the <a href={href('dotnet-tool/')}>.NET tool guide</a>.
                   </p>
                 </TabItem>
                 <TabItem label="Docker" icon="seti:docker">
                   <p class="tab-note">
-                    Published for Linux AMD64 and ARM64 on GHCR and Docker Hub
-                    (<code>tombiddulph/servicebus-lite:0.1.0-preview.2</code>). Explorer is opt-in
-                    on container binds.
+                    Planned for Linux AMD64 and ARM64 on GHCR and Docker Hub
+                    (<code>tombiddulph/servicebus-lite:0.1.0</code>). The container runs the headless broker.
                   </p>
                   <p class="step-label"><span class="step-num">1</span>Run the container</p>
                   <Code code={dockerRun} lang="sh" />
                   <p class="step-label"><span class="step-num">2</span>Check readiness</p>
                   <Code code={dotnetHealth} lang="sh" />
                   <p class="code-hint">
-                    Open <code>http://127.0.0.1:5300/$explorer/</code> for Explorer. See the
+                    See the
                     <a href={href('docker/')}>Docker guide</a> for SQLite persistence, custom ports,
                     and building from source.
                   </p>
@@ -217,7 +215,7 @@ const moreGuides = [
                   <p class="step-label"><span class="step-num">2</span>Check readiness</p>
                   <Code code={dotnetHealth} lang="sh" />
                   <p class="code-hint">
-                    Open <code>http://127.0.0.1:5300/$explorer/</code>, then follow the
+                    Follow the
                     <a href={href('getting-started/')}>getting started guide</a> to send and receive
                     with the .NET SDK.
                   </p>
@@ -238,8 +236,8 @@ const moreGuides = [
                   <dd><code>127.0.0.1:5300</code></dd>
                 </div>
                 <div>
-                  <dt>Explorer</dt>
-                  <dd><code>/$explorer/</code></dd>
+                  <dt>Separate Explorer</dt>
+                  <dd><a href={href('management-ui/')}>Start on port 5301</a></dd>
                 </div>
                 <div>
                   <dt>Default queue</dt>
@@ -247,7 +245,7 @@ const moreGuides = [
                 </div>
               </dl>
               <p class="aside-note">
-                Also on NuGet.org: <code>ServiceBusLite.Testing</code> for in-process .NET tests
+                Related packages: <code>ServiceBusLite.Testing</code> for in-process .NET tests
                 and <code>ServiceBusLite.Aspire.Hosting</code> for Aspire AppHosts.
               </p>
               <div class="aside-links">
@@ -262,7 +260,7 @@ const moreGuides = [
           <p class="preview-note">
             <Icon name="information" size="1.1rem" />
             <span>
-              <strong>Development preview.</strong> By default AMQP and HTTP bind to loopback without
+              <strong>Local development only.</strong> By default AMQP and HTTP bind to loopback without
               credential validation. Use synthetic data only on a trusted machine.
               <a href={`${repoUrl}/blob/main/SECURITY.md`}>Security notes</a>
             </span>
@@ -277,7 +275,7 @@ const moreGuides = [
           <p class="eyebrow">Built for local development</p>
           <h2 id="features-title">Real Service Bus behavior, sized for your machine.</h2>
           <p class="section-lede">
-            One process, official AMQP clients, optional SQLite persistence, and an offline Explorer
+            A headless broker, official AMQP clients, optional SQLite persistence, and a separate offline Explorer
             for the messages moving through it.
           </p>
         </header>
@@ -326,7 +324,7 @@ const moreGuides = [
           </nav>
         </div>
         <p class="footer-note">
-          Development preview · Use synthetic data on a trusted local machine. Independent project,
+          Use synthetic data on a trusted local machine. Independent project,
           not affiliated with or endorsed by Microsoft.
         </p>
       </div>

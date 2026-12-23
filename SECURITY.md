@@ -13,7 +13,7 @@ strings, keys, tokens, message bodies, database files, and raw traces.
 
 ## Local safety limits
 
-`servicebus-lite` is a development preview for trusted local testing. Keep it off
+`servicebus-lite` is for trusted local development and testing. Keep it off
 public and shared networks; it provides no production security or availability
 guarantees.
 
@@ -25,8 +25,11 @@ guarantees.
 - **HTTP administration (`127.0.0.1:5300`):** plaintext by default and always
   unauthenticated, even when AMQP TLS/SAS or opt-in
   [HTTPS administration](docs/https.md) (`SERVICEBUSLITE_ADMIN_HTTPS_PEM`) is
-  enabled. Anyone who can reach it can change or delete data. Set
-  `SERVICEBUSLITE_UI_ENABLED=false` to disable Explorer and its JSON API.
+  enabled. Anyone who can reach it can change or delete data. The broker
+  serves no UI. Leave `SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED` unset to
+  keep the private channel closed. The separate Explorer and its JSON API
+  are for a trusted local user; processes running as that user can read
+  the channel capability.
 - **Network exposure:** keep host ports bound to loopback, including when
   [using Docker](docs/docker.md). Avoid tunnels or port forwarding to other
   machines.

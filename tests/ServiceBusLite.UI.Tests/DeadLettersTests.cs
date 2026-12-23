@@ -2,7 +2,6 @@ using System.Globalization;
 using System.Text.Json;
 using Azure.Messaging.ServiceBus;
 using Microsoft.Playwright;
-using ServiceBusLite.Administration;
 using ServiceBusLite.Management;
 using Xunit;
 using Xunit.Abstractions;
@@ -67,36 +66,35 @@ public sealed class DeadLettersTests(ITestOutputHelper output)
         });
 
     [Fact]
-    public async Task PagesEntitiesAndLargeQueuesWithMissingReasonsAndUnavailableDetails()
+    public Task PagesEntitiesAndLargeQueuesWithMissingReasonsAndUnavailableDetails()
     {
         var reader = new Reader();
-        await using var server = await QueueAdministrationServer.StartAsync(reader: reader);
-        using var playwright = await Playwright.CreateAsync();
-        await using var browser = await playwright.Chromium.LaunchAsync();
-        var page = await browser.NewPageAsync();
-        await page.OpenExplorerAsync(new Uri(server.Endpoint, "/$explorer/dead-letters").AbsoluteUri);
-        await Expect(page.GetByRole(AriaRole.Alert)).ToContainTextAsync("counts unavailable");
-        await Expect(page.Locator("main")).Not.ToContainTextAsync("private-path");
-        reader.Available = true;
-        ILocator Button(string name) => page.GetByRole(AriaRole.Button, new() { Name = name, Exact = true });
-        await Button("Refresh").ClickAsync();
-        await Expect(page.GetByText("No dead letters on this entity page.")).ToBeVisibleAsync();
-        await Button("Next entity page").ClickAsync();
-        await Expect(page.GetByRole(AriaRole.Link, new() { Name = "queue-25", Exact = true })).ToBeVisibleAsync();
-        await Expect(page.Locator("main")).ToContainTextAsync("No reason provided × 25");
-        Assert.Equal(1, reader.PageReads);
-        Assert.Equal(0, reader.DetailReads);
-        await Button("Details for #1").ClickAsync();
-        await Expect(page.GetByRole(AriaRole.Alert)).ToContainTextAsync("Message unavailable");
-        Assert.Equal(1, reader.DetailReads);
-        await page.GetByLabel("Filter by reason").FillAsync("expired");
-        await Expect(page.GetByText("No matching messages on this DLQ page.")).ToBeVisibleAsync();
-        await Expect(page.GetByRole(AriaRole.Link, new() { Name = "Inspect 1 in queue-25" })).ToHaveCountAsync(0);
-        await Button("Next messages").ClickAsync();
-        await Expect(page.GetByRole(AriaRole.Link, new() { Name = "Inspect 101 in queue-25" })).ToBeVisibleAsync();
-        Assert.Equal(2, reader.PageReads);
-        await Button("First entity page").ClickAsync();
-        await Expect(page.GetByText("No dead letters on this entity page.")).ToBeVisibleAsync();
+        return BrowserBroker.RunWithReaderAsync(output, reader, async (page, endpoint) =>
+        {
+            await page.OpenExplorerAsync(new Uri(endpoint, "/$explorer/dead-letters").AbsoluteUri);
+            await Expect(page.GetByRole(AriaRole.Alert)).ToContainTextAsync("counts unavailable");
+            await Expect(page.Locator("main")).Not.ToContainTextAsync("private-path");
+            reader.Available = true;
+            ILocator Button(string name) => page.GetByRole(AriaRole.Button, new() { Name = name, Exact = true });
+            await Button("Refresh").ClickAsync();
+            await Expect(page.GetByText("No dead letters on this entity page.")).ToBeVisibleAsync();
+            await Button("Next entity page").ClickAsync();
+            await Expect(page.GetByRole(AriaRole.Link, new() { Name = "queue-25", Exact = true })).ToBeVisibleAsync();
+            await Expect(page.Locator("main")).ToContainTextAsync("No reason provided × 25");
+            Assert.Equal(1, reader.PageReads);
+            Assert.Equal(0, reader.DetailReads);
+            await Button("Details for #1").ClickAsync();
+            await Expect(page.GetByRole(AriaRole.Alert)).ToContainTextAsync("Message unavailable");
+            Assert.Equal(1, reader.DetailReads);
+            await page.GetByLabel("Filter by reason").FillAsync("expired");
+            await Expect(page.GetByText("No matching messages on this DLQ page.")).ToBeVisibleAsync();
+            await Expect(page.GetByRole(AriaRole.Link, new() { Name = "Inspect 1 in queue-25" })).ToHaveCountAsync(0);
+            await Button("Next messages").ClickAsync();
+            await Expect(page.GetByRole(AriaRole.Link, new() { Name = "Inspect 101 in queue-25" })).ToBeVisibleAsync();
+            Assert.Equal(2, reader.PageReads);
+            await Button("First entity page").ClickAsync();
+            await Expect(page.GetByText("No dead letters on this entity page.")).ToBeVisibleAsync();
+        });
     }
 
     private sealed class Reader : IManagementReader
@@ -116,7 +114,8 @@ public sealed class DeadLettersTests(ITestOutputHelper output)
 
             var offset = int.Parse(query.Continuation ?? "0", CultureInfo.InvariantCulture);
             var rows = Enumerable.Range(1, 25).Skip(offset).Take(query.Limit)
-                .Select(i => new EntitySummary(new(EntityKind.Queue, $"queue-{i}", Guid.Empty), false, true, true, true)).ToArray();
+                .Select(i => new EntitySummary(new(EntityKind.Queue, $"queue-{i}", new Guid(i, 0, 0, new byte[8])),
+                    false, true, true, true)).ToArray();
             var next = offset + rows.Length;
             return Task.FromResult(new EntityPage(rows, next < 25 ? next.ToString(CultureInfo.InvariantCulture) : null));
         }

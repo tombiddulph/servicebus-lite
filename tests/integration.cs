@@ -110,8 +110,12 @@ try
         Report("Docker smoke: OK");
         Run("build artifact probe", "dotnet", "build", "tests/artifacts/smoke.cs", "-c", "Release", "-p:TreatWarningsAsErrors=true",
             "--artifacts-path", Path.Combine(work, "check"), "-o", Path.Combine(work, "probe"));
-        Run("publish broker", "dotnet", "publish", $"src/{tool}", "-c", "Release", "-warnaserror",
-            "--artifacts-path", build, "--disable-build-servers", "-p:DebugType=None", "-o", Path.Combine(work, "published"));
+        Run("publish broker", "dotnet", "publish", "src/ServiceBusLite.Native/ServiceBusLite.Native.csproj",
+            "-c", "Release", "-warnaserror", "--artifacts-path", build, "--disable-build-servers",
+            "-p:DebugType=None", "-p:PublishAot=false", "-o", Path.Combine(work, "published"));
+        Run("publish explorer host", "dotnet", "publish", "src/ServiceBusLite.Explorer.Host/ServiceBusLite.Explorer.Host.csproj",
+            "-c", "Release", "-warnaserror", "--artifacts-path", build, "--disable-build-servers",
+            "-p:DebugType=None", "-o", Path.Combine(work, "explorer-host"));
         Pack(tool, feed, build);
         Inspect(tool, version);
         Pack(testing, feed, build);
@@ -173,15 +177,20 @@ finally
     }
 }
 
-string PackageVersion(string id) => Run($"{id} version", "dotnet", "msbuild", $"src/{id}/{id}.csproj", "-getProperty:PackageVersion");
+string Project(string id) => id == tool
+    ? "src/ServiceBusLite.Tool/ServiceBusLite.Tool.csproj"
+    : $"src/{id}/{id}.csproj";
+
+string PackageVersion(string id) =>
+    Run($"{id} version", "dotnet", "msbuild", Project(id), "-getProperty:PackageVersion");
 
 static bool Compatible(string version, string hostingVersion, string testingVersion, string label) =>
     Regex.IsMatch(version, @"^\d+\.\d+\.\d+(-[A-Za-z0-9.-]+)?\z") &&
     hostingVersion == version && testingVersion == version && label == version;
 
 void Pack(string id, string output, string artifacts) =>
-    Run($"pack {id}", "dotnet", "pack", $"src/{id}", "-c", "Release", "-warnaserror", "--disable-build-servers",
-        "--artifacts-path", artifacts, "-o", output, "-p:DebugType=None", $"-p:IncludeContentInPack={id != tool}");
+    Run($"pack {id}", "dotnet", "pack", Project(id), "-c", "Release", "-warnaserror", "--disable-build-servers",
+        "--artifacts-path", artifacts, "-o", output, "-p:DebugType=None");
 
 void Test(string project, params string[] options)
 {
@@ -291,61 +300,53 @@ void Artifacts(string version)
     SetEnvironmentVariable("DOTNET_CLI_HOME", work);
     SetEnvironmentVariable("DOTNET_GENERATE_ASPNET_CERTIFICATE", "false");
     SetEnvironmentVariable("DOTNET_CLI_TELEMETRY_OPTOUT", "1");
-    string[] modes = ["true", "false"];
     try
     {
-        foreach (var mode in modes)
-        {
-            SetEnvironmentVariable("NUGET_PACKAGES", Path.Combine(work, $"packages-{mode}"));
-            Run("install local tool", "dotnet", "tool", "install", tool, "--version", version, "--source", "feed",
-                "--tool-path", $"tool-{mode}");
-        }
+        SetEnvironmentVariable("NUGET_PACKAGES", Path.Combine(work, "packages-tool"));
+        Run("install local tool", "dotnet", "tool", "install", tool, "--version", version, "--source", "feed",
+            "--tool-path", "tool");
         if (!OperatingSystem.IsWindows())
         {
-            Run("protect installs", "chmod", "-R", "a-w", "published", "tool-true", "tool-false");
-            if (OperatingSystem.IsLinux() && Run("check permissions", "find", "published", "tool-true", "tool-false",
+            Run("protect installs", "chmod", "-R", "a-w", "published", "tool", "explorer-host");
+            if (OperatingSystem.IsLinux() && Run("check permissions", "find", "published", "tool", "explorer-host",
                 "-writable", "-print", "-quit") != "")
             {
                 throw new InvalidOperationException("Writable install.");
             }
 
-            Report("Artifact install: published executable and both tools are read-only.");
+            Report("Artifact install: published broker, tool and Explorer host are read-only.");
         }
-        foreach (var mode in modes)
+        var id = Run("create broker", "docker", "create", "--pull=never", "--read-only", "--tmpfs", "/tmp",
+            "--tmpfs", "/data:mode=1777", "-e", "SERVICEBUSLITE_METADATA_PATH=/data/broker.db",
+            "-e", "SERVICEBUSLITE_CONTAINER_BIND=true", "-e", "SERVICEBUSLITE_UI_ENABLED=false",
+            "-p", "127.0.0.1::5672", "-p", "127.0.0.1::5300", image);
+        try
         {
-            var id = Run("create broker", "docker", "create", "--pull=never", "--read-only", "--tmpfs", "/tmp",
-                "--tmpfs", "/data:mode=1777", "-e", "SERVICEBUSLITE_METADATA_PATH=/data/broker.db",
-                "-e", "SERVICEBUSLITE_CONTAINER_BIND=true", "-e", $"SERVICEBUSLITE_UI_ENABLED={mode}",
-                "-p", "127.0.0.1::5672", "-p", "127.0.0.1::5300", image);
-            try
+            Run("start broker", "docker", "start", id);
+            var user = Run("container user", "docker", "inspect", "-f", "{{.Config.User}}", id);
+            if (user is not ("1654" or "1654:1654"))
             {
-                Run("start broker", "docker", "start", id);
-                if (Run("container UID", "docker", "exec", id, "id", "-u") == "0")
-                {
-                    throw new InvalidOperationException();
-                }
-
-                Run("read-only container", "docker", "exec", id, "test", "!", "-w", "/app");
-                var http = Run("HTTP port", "docker", "port", id, "5300");
-                var amqp = Run("AMQP port", "docker", "port", id, "5672");
-                var output = Run($"artifact probe (Explorer={mode})", "dotnet", "probe/smoke.dll", mode, http, amqp, version);
-                foreach (var line in output.Split('\n').Where(l => l.StartsWith("Artifact host: ", StringComparison.Ordinal)))
-                {
-                    Report(line.Trim());
-                }
-
-                Run("SQLite data", "docker", "exec", id, "test", "-s", "/data/broker.db");
+                throw new InvalidOperationException($"Unexpected container user {user}.");
             }
-            finally { Run("remove broker", "docker", "rm", "-f", id); }
+
+            var http = Run("HTTP port", "docker", "port", id, "5300");
+            var amqp = Run("AMQP port", "docker", "port", id, "5672");
+            var output = Run("artifact probe", "dotnet", "probe/smoke.dll", http, amqp, version);
+            foreach (var line in output.Split('\n').Where(l => l.StartsWith("Artifact host: ", StringComparison.Ordinal)))
+            {
+                Report(line.Trim());
+            }
         }
-        Report($"Artifact smoke: OK ({version}, executable, tool and OCI {platform}, Explorer on/off)");
+        finally { Run("remove broker", "docker", "rm", "-f", id); }
+        Report($"Artifact smoke: OK ({version}, published broker, tool, OCI {platform} and separate Explorer host)");
     }
     finally
     {
         CurrentDirectory = repo;
-        if (!OperatingSystem.IsWindows() && Directory.Exists(Path.Combine(work, "tool-false")))
+        if (!OperatingSystem.IsWindows() && Directory.Exists(Path.Combine(work, "tool")))
         {
-            Run("restore permissions", "chmod", "-R", "u+w", $"{work}/published", $"{work}/tool-true", $"{work}/tool-false");
+            Run("restore permissions", "chmod", "-R", "u+w",
+                $"{work}/published", $"{work}/tool", $"{work}/explorer-host");
         }
     }
 }
@@ -372,7 +373,10 @@ void Inspect(string id, string version)
 
     foreach (var file in new[] { "README.md", "LICENSE", "THIRD-PARTY-NOTICES.md" })
     {
-        var source = file != "README.md" ? file : id == testing ? "docs/testing.md" : Path.Combine("src", id, file);
+        var source = file != "README.md" ? file
+            : id == testing ? "docs/testing.md"
+            : id == tool ? "src/ServiceBusLite.Tool/README.md"
+            : $"src/{id}/README.md";
         using var entry = new StreamReader((zip.GetEntry(file) ?? throw new InvalidDataException($"Missing {file} in {id}.")).Open());
         if (entry.ReadToEnd() != File.ReadAllText(source))
         {
@@ -380,20 +384,65 @@ void Inspect(string id, string version)
         }
     }
     if (zip.Entries.Any(e => Regex.IsMatch(e.Name,
-        @"^\.env($|\.)|^(appsettings.*|config|secrets)\.json$|\.(db|sqlite3?)(-.*)?$|\.(log|trx|pem|pfx|key|pdb|PackageAssets\.json)$",
+        @"^\.env($|\.)|^(appsettings.*|config|secrets)\.json$|\.(db|sqlite3?)(-.*)?$|\.(log|trx|pem|pfx|key|pdb|dbg|PackageAssets\.json)$",
         RegexOptions.IgnoreCase)))
     {
         throw new InvalidDataException("Unexpected data in package.");
     }
+    var entryNames = zip.Entries.Select(e => e.FullName).ToHashSet(StringComparer.Ordinal);
+    string[] requiredFiles;
+    if (id == tool)
+    {
+        if (!meta.Descendants(ns + "packageType").Any(t => (string?)t.Attribute("name") == "DotnetTool"))
+        {
+            throw new InvalidDataException("Incomplete tool package.");
+        }
 
-    if (id == tool ? !meta.Descendants(ns + "packageType").Any(t => (string?)t.Attribute("name") == "DotnetTool")
-        : zip.GetEntry($"lib/net11.0/{id}.dll") is null || (id == hosting && zip.GetEntry($"lib/net10.0/{id}.dll") is null))
+        requiredFiles =
+        [
+            "tools/net11.0/any/ServiceBusLite.Tool.dll",
+            "tools/net11.0/any/ServiceBusLite.Tool.runtimeconfig.json",
+            "tools/net11.0/any/ServiceBusLite.Native.dll",
+            "tools/net11.0/any/ServiceBusLite.Broker.dll",
+            "tools/net11.0/any/ServiceBusLite.Management.dll",
+            "tools/net11.0/any/DotnetToolSettings.xml",
+        ];
+    }
+    else if (id == testing)
+    {
+        requiredFiles =
+        [
+            "lib/net11.0/ServiceBusLite.Testing.dll",
+            "lib/net11.0/ServiceBusLite.Native.dll",
+            "lib/net11.0/ServiceBusLite.Broker.dll",
+            "lib/net11.0/ServiceBusLite.Management.dll",
+        ];
+    }
+    else
+    {
+        requiredFiles =
+        [
+            $"lib/net11.0/{id}.dll",
+            $"lib/net10.0/{id}.dll",
+        ];
+    }
+    if (requiredFiles.Any(required => !entryNames.Contains(required)))
     {
         throw new InvalidDataException("Incomplete package.");
     }
+    if (entryNames.Any(name =>
+        name.EndsWith("/ServiceBusLite.dll", StringComparison.OrdinalIgnoreCase) ||
+        name.EndsWith("/Amqp.Net.dll", StringComparison.OrdinalIgnoreCase) ||
+        name.Contains("ServiceBusLite.Explorer", StringComparison.OrdinalIgnoreCase) ||
+        name.Contains("/wwwroot/", StringComparison.OrdinalIgnoreCase) ||
+        name.EndsWith(".staticwebassets.endpoints.json", StringComparison.OrdinalIgnoreCase)))
+    {
+        throw new InvalidDataException("Legacy or Explorer payload in package.");
+    }
 
     Report($"Artifact package: {id} {version}, {zip.Entries.Count} entries, license {(meta.Element(ns + "license") == null ? "undeclared" : "declared")}.");
-    using var assets = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(build, "obj", id, "project.assets.json")));
+    var projectName = Path.GetFileNameWithoutExtension(Project(id));
+    using var assets = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(build, "obj", projectName, "project.assets.json")));
     var packages = assets.RootElement.GetProperty("project").GetProperty("restore").GetProperty("packagesPath").GetString()!;
     foreach (var item in assets.RootElement.GetProperty("libraries").EnumerateObject())
     {
@@ -443,7 +492,7 @@ string Run(string name, string command, params string[] arguments)
             // Exclude raw probe output, which can contain credentials, URLs or payloads.
             foreach (var line in output.Split('\n', StringSplitOptions.TrimEntries))
             {
-                if (Regex.IsMatch(line, @"^Probe: (container|published|tool) (startup|administration|send|peek|disabled|assets|browser|navigate|reload|interactive|inspect|compose|offline)\z"))
+                if (Regex.IsMatch(line, @"^Probe: (container|published|tool|explorer) (startup|administration|send|peek|disabled|assets|browser|navigate|reload|interactive|inspect|compose|offline)\z"))
                 {
                     Console.Error.WriteLine(line);
                 }

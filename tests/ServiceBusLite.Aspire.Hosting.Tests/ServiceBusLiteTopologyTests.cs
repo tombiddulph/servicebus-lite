@@ -101,6 +101,9 @@ public class ServiceBusLiteTopologyTests
         Assert.Equal("/data", mount.Target);
         Assert.Equal(ContainerMountType.Volume, mount.Type);
         Assert.False(mount.IsReadOnly);
+        Assert.Null(first.Resource.Entrypoint);
+        Assert.DoesNotContain(first.Resource.Annotations.OfType<CommandLineArgsCallbackAnnotation>(), _ => true);
+        Assert.Equal("/data/broker.db", ResolveEnvironment(first.Resource, "SERVICEBUSLITE_METADATA_PATH"));
         Assert.Throws<InvalidOperationException>(() => first.WithDataVolume("another"));
         Assert.Throws<InvalidOperationException>(() => second.WithDataVolume(mount.Source));
         second.WithDataVolume();
@@ -117,6 +120,10 @@ public class ServiceBusLiteTopologyTests
         await File.WriteAllTextAsync(path, source, ct);
         try
         {
+            if (!OperatingSystem.IsWindows())
+            {
+                File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.GroupRead | UnixFileMode.OtherRead);
+            }
             var builder = CreateBuilder();
             var bus = builder.AddServiceBusLite("generated").WithImageTag(Tag);
             bus.AddQueue("orders", 3, TimeSpan.FromMinutes(1), TimeSpan.FromHours(1), true);
@@ -234,6 +241,19 @@ public class ServiceBusLiteTopologyTests
         // Release the volume before the next AppHost starts or Docker removes it.
         builder.Configuration["DcpPublisher:WaitForResourceCleanup"] = "true";
         return builder;
+    }
+
+    private static string? ResolveEnvironment(ServiceBusLiteResource resource, string name)
+    {
+        var context = new EnvironmentCallbackContext(
+            new DistributedApplicationExecutionContext(DistributedApplicationOperation.Run),
+            resource, [], CancellationToken.None);
+        foreach (var annotation in resource.Annotations.OfType<EnvironmentCallbackAnnotation>())
+        {
+            annotation.Callback(context).GetAwaiter().GetResult();
+        }
+
+        return context.EnvironmentVariables.TryGetValue(name, out var value) ? value as string : null;
     }
 
     private static string Tag => Environment.GetEnvironmentVariable("SERVICEBUSLITE_TEST_IMAGE_TAG")!;

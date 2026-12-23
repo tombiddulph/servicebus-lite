@@ -75,6 +75,7 @@ export default defineConfig({
           collapsed: true,
           items: [
             { label: 'Architecture', slug: 'design/architecture' },
+            { label: 'ADR: Native AOT broker', slug: 'design/adr-native-aot' },
             { label: 'Message lifecycle', slug: 'design/message-lifecycle' },
             { label: 'Management specification', slug: 'design/management-spec' },
             { label: 'ADR: Blazor hosting', slug: 'design/adr-blazor-hosting' },
@@ -104,6 +105,11 @@ export default defineConfig({
             {
               label: 'Release notes',
               items: [
+                { label: '0.1.0 (draft)', slug: 'release-notes/0.1.0' },
+                {
+                  label: '0.1.0 (GitHub draft)',
+                  slug: 'release-notes/0.1.0.github',
+                },
                 { label: '0.1.0-preview.2', slug: 'release-notes/0.1.0-preview.2' },
                 {
                   label: '0.1.0-preview.2 (GitHub)',

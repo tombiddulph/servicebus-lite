@@ -25,7 +25,8 @@ artefacts, decompiled code, and private tracker links.
 
 ## Test from the repository root
 
-Install a stable .NET 11 SDK compatible with [global.json](global.json) and run
+Install the exact SDK pinned in [global.json](global.json) for reproducible
+Native AOT builds (`dotnet --list-sdks` shows installed versions) and run
 the solution tests (including .NET SDK conformance):
 
 ```sh

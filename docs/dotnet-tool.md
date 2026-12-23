@@ -1,24 +1,31 @@
 # Run as a .NET tool
 
-Run the `ServiceBusLite` .NET tool directly from NuGet.org without Docker.
-Requires the .NET 11 SDK (which includes the .NET 11 and ASP.NET Core 11 shared
-runtimes). For endpoints, client connection strings, multi-instance ports and
-general configuration, see the [package README](../src/ServiceBusLite/README.md)
-and [repository README](../README.md). Migrating from Microsoft's emulator? See
+Run the `ServiceBusLite` .NET tool without Docker. Before `0.1.0`
+reaches NuGet.org, use the local build instructions below.
+The tool is packed from `src/ServiceBusLite.Tool` and runs the same headless
+broker host as the Docker image and `src/ServiceBusLite.Native`, as a
+framework-dependent .NET application. It requires the .NET 11 SDK (which
+includes the .NET 11 and ASP.NET Core 11 shared runtimes). For endpoints, client
+connection strings, multi-instance ports and general configuration, see the
+[repository README](../README.md). Migrating from Microsoft's emulator? See
 [migration and troubleshooting](migration.md).
+
+The tool is headless: it serves AMQP, `/health`, SDK Atom administration, and
+optional `/metrics`, but not Explorer or `/$explorer/api/v1`. It contains no
+Explorer assets or AMQPNetLite dependency.
 
 ## Run from NuGet.org
 
 Run without a separate install step using `dnx` (included with the .NET 11 SDK):
 
 ```sh
-dnx ServiceBusLite@0.1.0-preview.2
+dnx ServiceBusLite@0.1.0
 ```
 
 Or install globally:
 
 ```sh
-dotnet tool install -g ServiceBusLite --version 0.1.0-preview.2
+dotnet tool install -g ServiceBusLite --version 0.1.0
 servicebus-lite
 ```
 
@@ -26,7 +33,7 @@ Or pin it in a repository tool manifest:
 
 ```sh
 dotnet new tool-manifest
-dotnet tool install ServiceBusLite --version 0.1.0-preview.2
+dotnet tool install ServiceBusLite --version 0.1.0
 dotnet tool run servicebus-lite
 ```
 
@@ -36,8 +43,37 @@ reusing the ports or a SQLite database file.
 
 Listeners stay on loopback unless `SERVICEBUSLITE_CONTAINER_BIND=true` is set
 for [Docker](docker.md). For safety limits and optional features, see
-[SECURITY.md](../SECURITY.md), [local TLS and SAS](tls-and-sas.md),
-[Explorer](management-ui.md) and [telemetry](telemetry.md).
+[SECURITY.md](../SECURITY.md), [local TLS and SAS](tls-and-sas.md), and
+[telemetry](telemetry.md).
+
+## Explorer with the tool
+
+The offline Explorer is a separate managed application, not part of the tool
+package. To use it, start the broker from your OS user on loopback with the
+private local management channel enabled, then start the Explorer host from the
+repository root in another terminal:
+
+```sh
+SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED=true servicebus-lite
+```
+
+```sh
+dotnet run --project src/ServiceBusLite.Explorer.Host
+```
+
+Open `http://127.0.0.1:5301/$explorer/`. The channel is limited to the same OS
+user and OS namespace, allows one active broker channel per user, and cannot
+connect across Docker containers. See the [Explorer guide](management-ui.md)
+and [browser safety](browser-safety.md).
+
+## Managed debugging from source
+
+To run the same broker host from source under the managed runtime (without
+packing the tool), use the Native project entry point:
+
+```sh
+dotnet run --project src/ServiceBusLite.Native
+```
 
 ## Build and install from a local feed
 
@@ -45,15 +81,15 @@ To pack and install from source instead of NuGet.org, run from the repository
 root:
 
 ```sh
-dotnet pack src/ServiceBusLite/ServiceBusLite.csproj -c Release -o ./src/ServiceBusLite/bin/tool-packages
+dotnet pack src/ServiceBusLite.Tool/ServiceBusLite.Tool.csproj -c Release -o "./local feed"
 ```
 
-Copy `ServiceBusLite.0.1.0-preview.2.nupkg` from `tool-packages` to a trusted
-local folder, then install the exact version into a private tool directory:
+Use only a trusted local folder. Install the exact version into a private tool
+directory:
 
 ```sh
-dotnet tool install ServiceBusLite --version 0.1.0-preview.2 \
-  --source "/path/to/local feed" --tool-path "./local tools"
+dotnet tool install ServiceBusLite --version 0.1.0 \
+  --source "./local feed" --tool-path "./local tools"
 "./local tools/servicebus-lite"
 ```
 
