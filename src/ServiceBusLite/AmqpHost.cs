@@ -48,12 +48,19 @@ public sealed partial class AmqpHost : IDisposable
         _timeProvider = timeProvider ?? TimeProvider.System;
         History = new Broker.Diagnostics.DiagnosticHistory(timeProvider: _timeProvider);
         ConnectionAuthorizations? authorizations = null;
-        SasTokenValidator? validator = null;
-        if (security?.Policies is { } policies)
+        ValidateCbsToken? validator = null;
+        if (security?.Identity is { } identity)
+        {
+            if (!IsTls || listenOnAllInterfaces || security.Policies is not null)
+                throw new ArgumentException("Synthetic identity requires exclusive loopback AMQPS.", nameof(security));
+            validator = identity.Validate;
+        }
+        else if (security?.Policies is { } policies)
+            validator = new SasTokenValidator(policies, security.SasNamespaceHost!).Validate;
+        if (validator is not null)
         {
             authorizations = new ConnectionAuthorizations();
             _authorizer = new LocalAuthorizer(authorizations);
-            validator = new SasTokenValidator(policies, security.SasNamespaceHost!);
         }
 
         var address = listenOnAllInterfaces ? "0.0.0.0" : "127.0.0.1";

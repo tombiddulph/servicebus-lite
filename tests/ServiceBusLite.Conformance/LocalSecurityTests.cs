@@ -7,6 +7,7 @@ using System.Text;
 using Amqp;
 using Amqp.Framing;
 using Amqp.Sasl;
+using Amqp.Transactions;
 using Amqp.Types;
 using Azure.Messaging.ServiceBus;
 using ServiceBusLite.Broker.Configuration;
@@ -501,6 +502,160 @@ public sealed class LocalSecurityTests
                 await receiver.ReceiveMessageAsync(TimeSpan.FromSeconds(2), ct);
             });
         }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Outstanding_deliveries_require_current_listen_on_the_same_connection(bool identitySession)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var key = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
+        var identity = identitySession ? SyntheticIdentity.Load(name => name switch
+        {
+            "SERVICEBUSLITE_IDENTITY_PORT" => "5301",
+            "SERVICEBUSLITE_IDENTITY_HEADER" => "sbl-0123456789abcdef0123456789abcdef",
+            _ => null
+        }) : null;
+        using var security = identity is null ? CreateSecurity(key, "Send,Listen")
+            : new LocalSecurityOptions(null, null, CreateCertificate()) { Identity = identity };
+        using var store = new ServiceBusLite.Administration.QueueMetadataStore();
+        store.SeedQueues(ConfigJsonParser.Parse($$$"""
+            {"UserConfig":{"Namespaces":[{"Name":"local","Queues":[
+              {"Name":"orders","Properties":{"RequiresSession":{{{(identitySession ? "true" : "false")}}} }}
+            ]}]}}
+            """), _ => Assert.Fail("Unexpected warning."));
+        var port = FreePort();
+        using var host = new AmqpHost(port, store, security: security);
+        host.Start();
+        var connection = await CreateAnonymousTlsFactory().CreateAsync(
+            new Address($"amqps://127.0.0.1:{port}"), timeout.Token);
+        try
+        {
+            var session = new Session(connection);
+            var cbs = new SenderLink(session, "token", "$cbs");
+            ReceiverLink Receiver(string group, int credit)
+            {
+                var source = new Source { Address = "orders" };
+                if (identitySession)
+                    source.FilterSet = new Map { [new Symbol("com.microsoft:session-filter")] = group };
+                var link = new ReceiverLink(session, Guid.NewGuid().ToString(),
+                    new Attach { Source = source, Target = new Target() }, null);
+                link.SetCredit(credit, autoRestore: false);
+                return link;
+            }
+
+            var expiry = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 4);
+            await AuthorizeOrdersAsync(cbs, key, expiry, identity);
+            var sender = new SenderLink(session, "send", "orders");
+            foreach (var group in new[] { "expired", "expired", "renewed" })
+            {
+                using var item = new Message(group) { Properties = new Properties { GroupId = group } };
+                await sender.SendAsync(item, CallTimeout);
+            }
+            var expired = Receiver("expired", 2);
+            using var first = await expired.ReceiveAsync(CallTimeout);
+            using var pending = await expired.ReceiveAsync(CallTimeout);
+            Assert.NotNull(first);
+            Assert.NotNull(pending);
+            var renewed = Receiver("renewed", 1);
+            using var third = await renewed.ReceiveAsync(CallTimeout);
+            Assert.NotNull(third);
+            var closed = new TaskCompletionSource<Error>(TaskCreationOptions.RunContinuationsAsynchronously);
+            expired.AddClosedCallback((_, error) => closed.TrySetResult(error));
+            var remaining = expiry - DateTimeOffset.UtcNow;
+            Assert.True(remaining > TimeSpan.Zero);
+            await Task.Delay(remaining + TimeSpan.FromMilliseconds(50), timeout.Token);
+            expired.Accept(first);
+            Assert.Equal(ErrorCode.UnauthorizedAccess, (await closed.Task.WaitAsync(CallTimeout)).Condition);
+
+            await AuthorizeOrdersAsync(cbs, key, DateTimeOffset.UtcNow.AddHours(1), identity);
+            renewed.Accept(third);
+            // The other delivery on the detached link must be released immediately.
+            var retry = Receiver("expired", 1);
+            using var redelivery = await retry.ReceiveAsync(CallTimeout);
+            Assert.NotNull(redelivery);
+            Assert.Equal("expired", redelivery.Body);
+            Assert.False(renewed.IsClosed);
+            // The renewed completion succeeded and both expired deliveries survived.
+            var reader = host.CreateManagementReader();
+            var entity = Assert.Single((await reader.ListEntitiesAsync(
+                new(Management.EntityKind.Queue), timeout.Token)).Items);
+            var counts = await reader.GetCountsAsync(entity.Id, timeout.Token);
+            Assert.Equal(2, counts.Active + counts.Locked);
+            retry.Accept(redelivery);
+        }
+        finally
+        {
+            await connection.CloseAsync(CallTimeout);
+        }
+    }
+
+    [Fact]
+    public async Task Transaction_cannot_commit_a_settlement_after_listen_expires()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var key = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
+        using var security = CreateSecurity(key, "Send,Listen");
+        var port = FreePort();
+        using var host = new AmqpHost(port, security: security);
+        host.Start();
+        var connection = await CreateAnonymousTlsFactory().CreateAsync(
+            new Address($"amqps://127.0.0.1:{port}"), timeout.Token);
+        try
+        {
+            var session = new Session(connection);
+            var controller = new SenderLink(session, "coordinator", new Attach
+            {
+                Source = new Source(), Target = new Coordinator()
+            }, null);
+            async Task<Outcome> Command(object command)
+            {
+                var result = new TaskCompletionSource<Outcome>(TaskCreationOptions.RunContinuationsAsynchronously);
+                using var request = new Message(command);
+                controller.Send(request, (_, _, outcome, _) => result.TrySetResult(outcome), null);
+                return await result.Task.WaitAsync(CallTimeout);
+            }
+
+            var expiry = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 4);
+            await AuthorizeOrdersAsync(new SenderLink(session, "token", "$cbs"), key, expiry);
+            var id = Assert.IsType<Declared>(await Command(new Declare())).TxnId;
+            using var item = new Message("staged");
+            await new SenderLink(session, "send", "orders").SendAsync(item, CallTimeout);
+            var receiver = new ReceiverLink(session, "receive", "orders");
+            receiver.SetCredit(1, autoRestore: false);
+            using var delivery = await receiver.ReceiveAsync(CallTimeout);
+            Assert.NotNull(delivery);
+            receiver.Complete(delivery, new TransactionalState { TxnId = id, Outcome = new Accepted() });
+            var remaining = expiry - DateTimeOffset.UtcNow;
+            Assert.True(remaining > TimeSpan.Zero);
+            await Task.Delay(remaining + TimeSpan.FromMilliseconds(50), timeout.Token);
+            var rejected = Assert.IsType<Rejected>(await Command(new Discharge { TxnId = id, Fail = false }));
+            Assert.Equal(ErrorCode.UnauthorizedAccess, rejected.Error.Condition);
+        }
+        finally
+        {
+            await connection.CloseAsync(CallTimeout);
+        }
+    }
+
+    private static async Task AuthorizeOrdersAsync(SenderLink cbs, string key, DateTimeOffset expires,
+        SyntheticIdentity? identity = null)
+    {
+        // Synthetic tickets have a fixed one-hour lifetime.
+        var token = identity is null
+            ? CreateToken("amqps://127.0.0.1/orders", "root", key, expires)
+            : identity.Issue(expires.AddHours(-1)).Value;
+        using var request = new Message(token)
+        {
+            Properties = new Properties(),
+            ApplicationProperties = new ApplicationProperties
+            {
+                ["operation"] = "put-token", ["name"] = "amqps://127.0.0.1/orders",
+                ["type"] = identity is null ? "servicebus.windows.net:sastoken" : "jwt"
+            }
+        };
+        await cbs.SendAsync(request, CallTimeout);
     }
 
     private static LocalSecurityOptions CreateSecurity(string key, string rights)

@@ -100,8 +100,25 @@ internal sealed class AuthorizingMessageSource(
         return await inner.GetMessageAsync(link).ConfigureAwait(false);
     }
 
-    public void DisposeMessage(ReceiveContext receiveContext, DispositionContext dispositionContext) =>
-        inner.DisposeMessage(receiveContext, dispositionContext);
+    public void DisposeMessage(ReceiveContext receiveContext, DispositionContext dispositionContext)
+    {
+        var link = dispositionContext.Link;
+        // AMQPNetLite releases pending deliveries after notifying link closure.
+        // Only that cleanup can bypass Listen; a live peer can also send Released.
+        if ((link.IsClosed && dispositionContext.DeliveryState is Released) ||
+            authorizer.IsAuthorized(link.Session.Connection, address, SasRights.Listen))
+        {
+            inner.DisposeMessage(receiveContext, dispositionContext);
+            return;
+        }
+
+        using var message = receiveContext.Message;
+        var error = LocalAuthorizer.UnauthorizedError();
+        // Already-settled dispositions cannot receive a rejection; signal the
+        // failure on the link too, leaving the connection available for renewal.
+        link.DisposeMessage(message, new Rejected { Error = error }, true);
+        link.Close(TimeSpan.Zero, error);
+    }
 }
 
 internal sealed class AuthorizingRequestProcessor(

@@ -8,6 +8,7 @@ using Amqp.Transactions;
 using Amqp.Types;
 using Microsoft.Data.Sqlite;
 using ServiceBusLite.Broker;
+using ServiceBusLite.Security;
 
 public sealed partial class AmqpHost
 {
@@ -102,6 +103,10 @@ public sealed partial class AmqpHost
                 };
             try
             {
+                // A grant can expire between the disposition and discharge.
+                if (_authorizer is { } authorizer && transaction.Settlements.Any(settlement =>
+                    !authorizer.IsAuthorized(owner.Connection, settlement.Queue.Name, SasRights.Listen)))
+                    return LocalAuthorizer.UnauthorizedError();
                 CommitTransactionLocked(transaction);
                 return null;
             }

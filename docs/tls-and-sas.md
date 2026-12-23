@@ -71,7 +71,10 @@ case-insensitively), and a resource path covering the target entity.
 Invalid tokens receive CBS `401 Unauthorized` (surfaced as
 `UnauthorizedAccessException` in the .NET SDK), and unauthenticated connections
 fail closed. Expiry is re-checked at operation time with no clock-skew
-allowance.
+allowance. Outstanding deliveries require a current `Listen` grant at
+settlement and again at transaction commit. A denied disposition closes
+the receiver link. The connection remains available for renewal, and the
+denied queue delivery can stay locked until its original deadline.
 
 ## .NET SDK client example
 

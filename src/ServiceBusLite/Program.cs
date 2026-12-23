@@ -20,6 +20,11 @@ try
         return Fail("SERVICEBUSLITE_AMQP_PORT and SERVICEBUSLITE_ADMIN_PORT must be different.");
     sqlOptions = SqlOptions.FromEnvironment(Environment.GetEnvironmentVariable);
     localSecurity = LocalSecurityLoader.Load(Environment.GetEnvironmentVariable);
+    if (localSecurity?.Identity is { } identity && (identity.Port == amqpPort || identity.Port == adminPort))
+    {
+        localSecurity.Dispose();
+        return Fail("SERVICEBUSLITE_IDENTITY_PORT must differ from both listener ports.");
+    }
 }
 catch (InvalidOperationException ex)
 {
@@ -85,6 +90,8 @@ try
             """<QueueDescription xmlns="http://schemas.microsoft.com/netservices/2010/10/servicebus/connect"/>"""));
     }
     using var host = new AmqpHost(amqpPort, store, listenOnAllInterfaces, security: security);
+    await using var identityServer = security?.Identity is { } identity
+        ? await identity.StartAsync() : null;
     await using var admin = await QueueAdministrationServer.StartAsync(
         store, port: adminPort, isReady: () => host.IsReady, listenOnAllInterfaces: listenOnAllInterfaces,
         reader: enableExplorer ? host.CreateManagementReader(config is not null) : null, adminAlias: adminAlias, uiOrigin: uiOrigin,
@@ -95,7 +102,9 @@ try
     Console.WriteLine($"AMQP ready on {bindAddress}:{amqpPort}. {adminScheme} administration on {bindAddress}:{adminPort}. Message storage: {storageMode}.");
     if (enableExplorer && !listenOnAllInterfaces)
         Console.WriteLine($"Explorer: {uiOrigin ?? $"{scheme}://127.0.0.1:{adminPort}"}/$explorer/");
-    if (host.IsSasValidationEnabled)
+    if (security?.Identity is { } localIdentity)
+        Console.Error.WriteLine($"Synthetic identity: http://127.0.0.1:{localIdentity.Port}/identity. AMQPS only; administration remains unauthenticated.");
+    else if (host.IsSasValidationEnabled)
         Console.Error.WriteLine($"WARNING: SAS policy validation is enabled for AMQP; {adminScheme} administration remains unauthenticated. Use synthetic credentials only.");
     else
         Console.Error.WriteLine("WARNING: development credentials are accepted without validation; use synthetic data only.");
@@ -112,7 +121,8 @@ catch (SqliteException ex)
 }
 catch (Exception ex) when (ex.GetBaseException() is SocketException)
 {
-    return Fail($"Cannot bind on {bindAddress}. Check that SERVICEBUSLITE_AMQP_PORT ({amqpPort}) and SERVICEBUSLITE_ADMIN_PORT ({adminPort}) are available.");
+    var extra = security?.Identity is { } identity ? $" and SERVICEBUSLITE_IDENTITY_PORT ({identity.Port})" : "";
+    return Fail($"Cannot bind on {bindAddress}. Check that SERVICEBUSLITE_AMQP_PORT ({amqpPort}) and SERVICEBUSLITE_ADMIN_PORT ({adminPort}){extra} are available.");
 }
 
 static int ReadPort(string name, int fallback)
