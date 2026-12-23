@@ -12,19 +12,19 @@ behaviour, test filters and expected skips.
 
 ## Reproduce the foundation gate
 
-On native Linux with the pinned SDK, clang, zlib development headers and
-Python 3, run from the repository root:
+On native Linux with the pinned SDK, clang and zlib development headers,
+run from the repository root:
 
 ```sh
 bash .github/scripts/test-native-aot-gate.sh
-python3 -m unittest discover -s tests/native
+dotnet run --file tests/native/driver.cs -c Release -- --self-test
 bash .github/scripts/native-aot.sh gate
 bash tests/native-baseline/run.sh targeted embedded
 ```
 
 The negative fixture must report **both** IL2026 and IL3050 as errors.
-`gate` chooses a fresh publish directory and prints its path. For a build
-container without Python, run `publish` instead of `gate`, then run
+`gate` chooses a fresh publish directory and prints its path. To separate
+build and runtime checks, run `publish` instead of `gate`, then run
 `bash .github/scripts/native-aot.sh launch --foundation /absolute/path/to/ServiceBusLite.Native`
 on the matching host. See the [driver contract](../../tests/native/README.md).
 

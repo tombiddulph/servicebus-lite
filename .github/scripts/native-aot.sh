@@ -8,7 +8,7 @@ set -Eeuo pipefail
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 expected_sdk=11.0.101
 default_project="$repo_root/src/ServiceBusLite.Native/ServiceBusLite.Native.csproj"
-default_driver="$repo_root/tests/native/driver.py"
+default_driver="$repo_root/tests/native/driver.cs"
 default_executable=ServiceBusLite.Native
 
 usage() {
@@ -25,7 +25,7 @@ publish:
 
 launch:
   Validates the published directory and invokes the reusable external driver:
-    python3 tests/native/driver.py --foundation /absolute/path/to/ServiceBusLite.Native
+    dotnet run --file tests/native/driver.cs -c Release -- --foundation /absolute/path/to/ServiceBusLite.Native
 
 gate:
   Runs publish followed by launch using the published executable.
@@ -34,7 +34,7 @@ Defaults:
   project    src/ServiceBusLite.Native/ServiceBusLite.Native.csproj
   rid        linux-x64 or linux-arm64 for the native host
   output     Fresh temporary directory; explicit --output must not already exist
-  driver     tests/native/driver.py
+  driver     tests/native/driver.cs
 EOF
 }
 
@@ -249,16 +249,10 @@ launch_driver() {
   validate_artifact "$output" "$(basename "$foundation")" "$target_arch"
 
   [[ -f "$driver" ]] || fail "external driver not found: $driver (run launch/gate from the integration tree)"
-  command -v python3 >/dev/null 2>&1 ||
-    fail "python3 is required to launch tests/native/driver.py; publish works inside sbl-aot-sdk:local and launch requires a native runner"
-  local driver_display=$driver
-  if [[ "$driver" == "$repo_root/tests/native/driver.py" ]]; then
-    driver_display=tests/native/driver.py
-  fi
-  echo "Native AOT launch: python3 $driver_display --foundation $foundation"
+  echo "Native AOT launch: dotnet run --file $driver -c Release -- --foundation $foundation"
   (
     cd "$repo_root"
-    python3 "$driver" --foundation "$foundation"
+    dotnet run --file "$driver" -c Release -- --foundation "$foundation"
   )
 }
 
