@@ -78,7 +78,7 @@ internal sealed partial class NativeRouting
         }
     }
 
-    private void RescheduleTopicScheduler()
+    internal void RescheduleTopicScheduler()
     {
         if (!_started || _disposed)
         {

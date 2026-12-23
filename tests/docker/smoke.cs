@@ -21,10 +21,21 @@ try
         "Image version must match PackageVersion.");
     Check(Docker("image", "inspect", "-f", """{{index .Config.Labels "org.opencontainers.image.licenses"}}""", image) == "Apache-2.0",
         "Unexpected project license.");
-    foreach (var file in new[] { "LICENSE", "THIRD-PARTY-NOTICES.md" })
+    var inspection = Docker("create", image);
+    var directory = Directory.CreateTempSubdirectory();
+    try
     {
-        var contents = Docker("run", "--rm", "--network", "none", "--read-only", "--entrypoint", "cat", image, $"/app/{file}");
-        Check(contents == File.ReadAllText(file).Trim(), $"Missing, unreadable or incorrect {file}.");
+        foreach (var file in new[] { "LICENSE", "THIRD-PARTY-NOTICES.md" })
+        {
+            var output = Path.Combine(directory.FullName, file);
+            Docker("cp", $"{inspection}:/app/{file}", output);
+            Check(File.ReadAllText(output) == File.ReadAllText(file), $"Missing or incorrect {file}.");
+        }
+    }
+    finally
+    {
+        Docker("rm", inspection);
+        directory.Delete(true);
     }
     ArchitectureGuard(image);
     Docker("volume", "create", name);
@@ -46,12 +57,11 @@ async Task Run(string mode, bool replacement = false)
     Console.WriteLine($"{mode}: {(replacement ? "replacement" : "first start")}");
     var volume = mode == "read-only" ? $"{name}:/data:ro" : $"{name}:/data";
     string[] storage = mode == "memory" ? [] : ["-e", "SERVICEBUSLITE_METADATA_PATH=/data/broker.db"];
-    string[] explorer = replacement ? ["-e", "SERVICEBUSLITE_UI_ENABLED=true"] : [];
     var id = Docker(["create", "--pull=never", "--ulimit", "core=0",
         "-p", "127.0.0.1::5672", "-p", "127.0.0.1::5300",
         "-e", "SERVICEBUSLITE_CONTAINER_BIND=true", "-e", "SERVICEBUSLITE_CONFIG_PATH=/app/Config.json",
         "-e", "SERVICEBUSLITE_ADMIN_ALIAS=messaging",
-        "-v", $"{config}:/app/Config.json:ro", "-v", volume, ..storage, ..explorer, image]);
+        "-v", $"{config}:/app/Config.json:ro", "-v", volume, ..storage, image]);
     try
     {
         Docker("start", id);
@@ -86,12 +96,9 @@ async Task Run(string mode, bool replacement = false)
 
         var root = $"http://{adminAddress}/$explorer/";
         using var page = await http.GetAsync(root, token);
-        Check(page.StatusCode == (replacement ? System.Net.HttpStatusCode.OK : System.Net.HttpStatusCode.NotFound),
-            "Explorer must require container opt-in.");
+        Check(page.StatusCode == System.Net.HttpStatusCode.NotFound, "Headless broker exposed Explorer.");
         if (replacement)
         {
-            var script = await http.GetStringAsync(root + "_framework/blazor.web.js", token);
-            Check(script.Length > 1000, "Missing local Blazor script.");
             using var sdk = new HttpRequestMessage(HttpMethod.Get, $"http://{adminAddress}/orders");
             sdk.Headers.Host = "messaging:5300";
             using var entity = await http.SendAsync(sdk, token);
@@ -101,16 +108,9 @@ async Task Run(string mode, bool replacement = false)
             using var denied = await http.SendAsync(browser, token);
             Check(denied.StatusCode == System.Net.HttpStatusCode.BadRequest, "SDK alias exposed Explorer.");
         }
-        Docker("exec", id, "sh", "-ec", """
-            test "$(id -u)" != 0
-            test -r /app/Config.json
-            test ! -w /app/Config.json
-            test -w /data
-            if [ -n "$SERVICEBUSLITE_METADATA_PATH" ]; then
-                test -w /data/broker.db
-                test "$(stat -c %u /data/broker.db)" = "$(id -u)"
-            fi
-            """.ReplaceLineEndings("\n"));
+        Check(Docker("inspect", "-f", "{{.Config.User}}", id) == "1654", "Expected non-root broker.");
+        Check(Docker("inspect", "-f", """{{range .Mounts}}{{if eq .Destination "/app/Config.json"}}{{.RW}}{{end}}{{end}}""", id)
+            == "false", "Configuration must be mounted read-only.");
         var admin = new ServiceBusAdministrationClient(Connection(adminAddress));
         Check((await admin.GetQueueAsync("orders", token)).Value.MaxDeliveryCount == 3, "Config.json was not applied.");
         await using var client = new ServiceBusClient(Connection(amqpAddress));

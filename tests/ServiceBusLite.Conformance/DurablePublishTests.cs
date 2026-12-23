@@ -67,7 +67,7 @@ public sealed class DurablePublishTests
 
             var restartedPort = GetFreeLoopbackPort();
             using var restarted = new AmqpHost(restartedPort, store);
-            restarted.AddTopic(topic);
+            Assert.True(restarted.Routing.TryGetTopic(topic.Name, out _));
             restarted.Start();
             await using var restartedClient = CreateClient(restartedPort);
             foreach (var subscription in new[] { "first", "second" })

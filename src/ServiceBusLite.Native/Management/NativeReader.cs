@@ -370,7 +370,7 @@ internal sealed partial class NativeReader(
         }
     }
 
-    private static Broker.Message StoredQueueMessage(MessageQueue queue, Broker.Message message) =>
+    internal static Broker.Message StoredQueueMessage(MessageQueue queue, Broker.Message message) =>
         queue.History is not { CaptureBodies: true } || message.DiagnosticBody is not null
             ? message
             : CloneMessage(message, diagnosticBody: ManagementEnvelope.CapturedBody(message));

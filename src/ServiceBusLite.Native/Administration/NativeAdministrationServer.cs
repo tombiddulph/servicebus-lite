@@ -63,7 +63,10 @@ public sealed class NativeAdministrationServer : IAsyncDisposable
         bool? prometheusEnabled = null,
         NativeAdministrationHooks? hooks = null)
     {
-        NativeAdministrationHooks effectiveHooks = hooks ?? new NativeAdministrationHooks();
+        NativeAdministrationHooks effectiveHooks = hooks ?? new NativeAdministrationHooks
+        {
+            StartOperation = Diagnostics.NativeTelemetry.StartHttpOperation
+        };
         bool enableMetrics = prometheusEnabled ?? ReadPrometheusEnabled();
         if (enableMetrics && effectiveHooks.MetricsWriter is null)
         {

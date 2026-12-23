@@ -283,8 +283,8 @@ public sealed class QueueConcurrencyTests
             RetryOptions = new ServiceBusRetryOptions { MaxRetries = 0, TryTimeout = TimeSpan.FromSeconds(10) }
         });
 
-    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "RegisterQueue")]
-    private static extern void RegisterQueue(AmqpHost host, Broker.MessageQueue queue, bool allowSend);
+    private static void RegisterQueue(AmqpHost host, Broker.MessageQueue queue, bool allowSend) =>
+        host.Registry.Register(queue.Name, queue, allowSend);
 
     [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "get_SyncRoot")]
     private static extern Lock QueueSyncRoot(Broker.MessageQueue queue);

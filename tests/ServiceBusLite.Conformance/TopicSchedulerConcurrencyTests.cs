@@ -1,6 +1,3 @@
-using System.Collections;
-using System.Reflection;
-using System.Runtime.CompilerServices;
 using System.Net;
 using System.Net.Sockets;
 using ServiceBusLite.Administration;
@@ -34,7 +31,7 @@ public sealed class TopicSchedulerConcurrencyTests
         Assert.True(time.LastChangeDue is { } laterDelay && laterDelay > TimeSpan.FromMinutes(5));
 
         time.BlockNextUtcNow();
-        var staleScan = Task.Run(() => RescheduleTopicScheduler(host), ct);
+        var staleScan = Task.Run(host.Routing.RescheduleTopicScheduler, ct);
         Task? earlierSend = null;
         try
         {
@@ -65,31 +62,8 @@ public sealed class TopicSchedulerConcurrencyTests
             $"Final scheduler delay was {last}; a stale later scan overwrote the earlier deadline.");
     }
 
-    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "RescheduleTopicScheduler")]
-    private static extern void RescheduleTopicScheduler(AmqpHost host);
-
-    private static DateTimeOffset NextScheduledDue(AmqpHost host)
-    {
-        var topics = (IDictionary)typeof(AmqpHost)
-            .GetField("_topics", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(host)!;
-        var earliest = DateTimeOffset.MaxValue;
-        foreach (DictionaryEntry entry in topics)
-        {
-            var scheduled = entry.Value!.GetType()
-                .GetProperty("Scheduled", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)!
-                .GetValue(entry.Value)!;
-            var state = scheduled.GetType()
-                .GetMethod("GetScheduledState", BindingFlags.Instance | BindingFlags.NonPublic)!
-                .Invoke(scheduled, null)!;
-            var hasScheduled = (bool)state.GetType().GetField("Item1")!.GetValue(state)!;
-            var nextDue = (DateTimeOffset)state.GetType().GetField("Item2")!.GetValue(state)!;
-            if (hasScheduled && nextDue < earliest)
-            {
-                earliest = nextDue;
-            }
-        }
-        return earliest;
-    }
+    private static DateTimeOffset NextScheduledDue(AmqpHost host) =>
+        host.Routing.GetNextScheduledDue() ?? DateTimeOffset.MaxValue;
 
     private static int FreePort()
     {

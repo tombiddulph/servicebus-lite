@@ -332,6 +332,9 @@ internal sealed partial class NativeManagementEndpoint
                 Subject = ensured.Subject,
                 ContentType = ensured.ContentType,
                 SessionId = ensured.SessionId,
+                PartitionKey = ensured.PartitionKey,
+                UserProperties = ensured.UserProperties,
+                DiagnosticBody = queue.History is { CaptureBodies: true } ? ManagementEnvelope.CapturedBody(ensured) : null,
             };
             pending.Add((queue, stored, scheduledFor));
         }

@@ -418,6 +418,10 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
         byte[] encoded = ReadEncodedMessage(message);
         uint format = message.MessageFormat ?? AmqpMessageCodec.MessageFormat;
         IReadOnlyList<BrokerMessage> decoded = AmqpMessageCodec.DecodeSend(encoded, format);
+        if (queue.History is { CaptureBodies: true })
+        {
+            decoded = [.. decoded.Select(item => NativeReader.StoredQueueMessage(queue, item))];
+        }
         if (decoded.Count == 0)
         {
             throw new InvalidDataException("The AMQP batch must contain at least one message.");
