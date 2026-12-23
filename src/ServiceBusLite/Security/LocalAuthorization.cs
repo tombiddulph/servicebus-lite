@@ -6,20 +6,22 @@ using Amqp.Listener;
 using Amqp.Types;
 
 namespace ServiceBusLite.Security;
-internal sealed class ConnectionAuthorizations
+internal sealed class ConnectionAuthorizations : ConnectionAuthorizations<Connection>;
+
+internal class ConnectionAuthorizations<TConnection> where TConnection : class
 {
     // Only the lifetime and reference identity of the connection matter here.
     // Never key grants by a peer-supplied container name or address.
-    private readonly ConditionalWeakTable<object, ConnectionAuthorization> _connections = [];
+    private readonly ConditionalWeakTable<TConnection, ConnectionAuthorization> _connections = [];
 
-    internal void AddGrant(object connection, SasGrant grant)
+    internal void AddGrant(TConnection connection, SasGrant grant)
     {
         ArgumentNullException.ThrowIfNull(connection);
         ArgumentNullException.ThrowIfNull(grant);
         _connections.GetOrCreateValue(connection).Add(grant);
     }
 
-    internal bool IsAuthorized(object? connection, string address, SasRights required, DateTimeOffset now)
+    internal bool IsAuthorized(TConnection? connection, string address, SasRights required, DateTimeOffset now)
     {
         if (connection is null || !_connections.TryGetValue(connection, out var authorization))
         {
@@ -64,13 +66,18 @@ internal sealed class ConnectionAuthorizations
     }
 }
 
-internal sealed class LocalAuthorizer(ConnectionAuthorizations authorizations, TimeProvider timeProvider)
+internal class LocalAuthorizer<TConnection>(ConnectionAuthorizations<TConnection> authorizations, TimeProvider timeProvider)
+    where TConnection : class
 {
-    internal ConnectionAuthorizations Authorizations => authorizations;
+    internal ConnectionAuthorizations<TConnection> Authorizations => authorizations;
 
-    internal bool IsAuthorized(object? connection, string address, SasRights required) =>
+    internal bool IsAuthorized(TConnection? connection, string address, SasRights required) =>
         authorizations.IsAuthorized(connection, address, required, timeProvider.GetUtcNow());
+}
 
+internal sealed class LocalAuthorizer(ConnectionAuthorizations authorizations, TimeProvider timeProvider)
+    : LocalAuthorizer<Connection>(authorizations, timeProvider)
+{
     internal static Error UnauthorizedError() =>
         new(ErrorCode.UnauthorizedAccess) { Description = "Unauthorized." };
 }

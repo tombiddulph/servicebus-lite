@@ -3,6 +3,8 @@ using System.Security.Cryptography;
 using System.Text;
 using ServiceBusLite.Security;
 using Xunit;
+using ConnectionAuthorizations = ServiceBusLite.Security.ConnectionAuthorizations<object>;
+using LocalAuthorizer = ServiceBusLite.Security.LocalAuthorizer<object>;
 
 namespace ServiceBusLite.Conformance;
 
