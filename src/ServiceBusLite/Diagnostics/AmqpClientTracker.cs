@@ -13,9 +13,9 @@ internal sealed class AmqpClientTracker
 {
     internal const int CapacityPerKind = 1024;
     private readonly Lock _sync = new();
-    private readonly Dictionary<IAmqpObject, AmqpConnectionSnapshot> _connections = [];
-    private readonly Dictionary<IAmqpObject, AmqpSessionSnapshot> _sessions = [];
-    private readonly Dictionary<IAmqpObject, AmqpLinkSnapshot> _links = [];
+    private readonly Dictionary<IAmqpObject, ConnectionState> _connections = [];
+    private readonly Dictionary<IAmqpObject, SessionState> _sessions = [];
+    private readonly Dictionary<IAmqpObject, LinkState> _links = [];
     private long _nextId;
     private int _omitted;
 
@@ -23,7 +23,11 @@ internal sealed class AmqpClientTracker
     {
         lock (_sync)
         {
-            return new([.. _connections.Values], [.. _sessions.Values], [.. _links.Values], _omitted > 0);
+            return new(
+                [.. _connections.Values.Select(connection => connection.Snapshot())],
+                [.. _sessions.Values.Select(session => session.Snapshot())],
+                [.. _links.Values.Select(link => link.Snapshot())],
+                _omitted > 0);
         }
     }
 
@@ -89,18 +93,18 @@ internal sealed class AmqpClientTracker
             switch (e.Id)
             {
                 case EventId.ConnectionRemoteOpen:
-                    opened = Add(_connections, e.Connection, new(++_nextId, containerHash, endpoint, now, now));
+                    opened = Add(_connections, e.Connection, new ConnectionState(++_nextId, containerHash, endpoint, now));
                     break;
                 case EventId.SessionRemoteOpen when _connections.TryGetValue(e.Connection, out var connection):
-                    _connections[e.Connection] = connection with { LastActivityUtc = now };
-                    opened = Add(_sessions, e.Session, new(++_nextId, connection.Id, now, now));
+                    connection.Touch(now);
+                    opened = Add(_sessions, e.Session, new SessionState(++_nextId, connection.Id, now));
                     break;
                 case EventId.LinkLocalOpen when _sessions.TryGetValue(e.Session, out var session)
                     && _connections.TryGetValue(e.Connection, out var parent):
-                    _connections[e.Connection] = parent with { LastActivityUtc = now };
-                    _sessions[e.Session] = session with { LastActivityUtc = now };
+                    parent.Touch(now);
+                    session.Touch(now);
                     var role = e.Link.Role ? "Sender" : "Receiver";
-                    opened = Add(_links, e.Link, new(++_nextId, session.Id, role, entityPath, now, now, 0));
+                    opened = Add(_links, e.Link, new LinkState(++_nextId, session.Id, role, entityPath, now));
                     break;
                 default:
                     return;
@@ -141,19 +145,70 @@ internal sealed class AmqpClientTracker
 
     private void Delivered(Event e)
     {
+        LinkState? link;
+        SessionState? session;
+        ConnectionState? connection;
         lock (_sync)
         {
-            if (!_links.TryGetValue(e.Link, out var link) ||
-                !_sessions.TryGetValue(e.Session, out var session) ||
-                !_connections.TryGetValue(e.Connection, out var connection))
+            if (!_links.TryGetValue(e.Link, out link) ||
+                !_sessions.TryGetValue(e.Session, out session) ||
+                !_connections.TryGetValue(e.Connection, out connection))
             {
                 return;
             }
-
-            var now = DateTimeOffset.UtcNow;
-            _links[e.Link] = link with { DeliveryCount = link.DeliveryCount + 1, LastActivityUtc = now };
-            _sessions[e.Session] = session with { LastActivityUtc = now };
-            _connections[e.Connection] = connection with { LastActivityUtc = now };
         }
+
+        var now = DateTimeOffset.UtcNow;
+        link.Delivered(now);
+        session.Touch(now);
+        connection.Touch(now);
+    }
+
+    private abstract class TrackedState(long id, DateTimeOffset startedUtc)
+    {
+        public readonly long Id = id;
+        public readonly DateTimeOffset StartedUtc = startedUtc;
+        private long _lastActivityUtcTicks = startedUtc.UtcTicks;
+
+        public DateTimeOffset LastActivityUtc => new(Interlocked.Read(ref _lastActivityUtcTicks), TimeSpan.Zero);
+
+        public void Touch(DateTimeOffset now) => Interlocked.Exchange(ref _lastActivityUtcTicks, now.UtcTicks);
+    }
+
+    private sealed class ConnectionState(long id, string? containerIdHash, string? remoteEndpoint, DateTimeOffset startedUtc)
+        : TrackedState(id, startedUtc)
+    {
+        public readonly string? ContainerIdHash = containerIdHash;
+        public readonly string? RemoteEndpoint = remoteEndpoint;
+
+        public AmqpConnectionSnapshot Snapshot() =>
+            new(Id, ContainerIdHash, RemoteEndpoint, StartedUtc, LastActivityUtc);
+    }
+
+    private sealed class SessionState(long id, long connectionId, DateTimeOffset startedUtc)
+        : TrackedState(id, startedUtc)
+    {
+        public readonly long ConnectionId = connectionId;
+
+        public AmqpSessionSnapshot Snapshot() =>
+            new(Id, ConnectionId, StartedUtc, LastActivityUtc);
+    }
+
+    private sealed class LinkState(long id, long sessionId, string role, string? entityPath, DateTimeOffset startedUtc)
+        : TrackedState(id, startedUtc)
+    {
+        public readonly long SessionId = sessionId;
+        public readonly string Role = role;
+        public readonly string? EntityPath = entityPath;
+        private long _deliveryCount;
+
+        public void Delivered(DateTimeOffset now)
+        {
+            Interlocked.Increment(ref _deliveryCount);
+            Touch(now);
+        }
+
+        public AmqpLinkSnapshot Snapshot() =>
+            new(Id, SessionId, Role, EntityPath, StartedUtc, LastActivityUtc, Interlocked.Read(ref _deliveryCount));
     }
 }

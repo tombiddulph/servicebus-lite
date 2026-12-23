@@ -147,11 +147,14 @@ internal static class ManagementApi
 
     private static ManagementException Invalid() => new(ManagementError.InvalidRequest, "Invalid query.");
 
-    private static void CheckFields(IQueryCollection q, params string[] fields)
+    private static void CheckFields(IQueryCollection q, params ReadOnlySpan<string> fields)
     {
-        if (q.Any(pair => pair.Value.Count != 1 || !fields.Contains(pair.Key, StringComparer.OrdinalIgnoreCase)))
+        foreach (var pair in q)
         {
-            throw Invalid();
+            if (pair.Value.Count != 1 || !fields.Contains(pair.Key, StringComparer.OrdinalIgnoreCase))
+            {
+                throw Invalid();
+            }
         }
     }
 

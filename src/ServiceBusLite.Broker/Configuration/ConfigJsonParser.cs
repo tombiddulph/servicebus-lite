@@ -288,7 +288,7 @@ public static class ConfigJsonParser
         return element;
     }
 
-    private static void Only(JsonElement obj, string path, params string[] allowed)
+    private static void Only(JsonElement obj, string path, params ReadOnlySpan<string> allowed)
     {
         if (obj.ValueKind == JsonValueKind.Undefined)
         {

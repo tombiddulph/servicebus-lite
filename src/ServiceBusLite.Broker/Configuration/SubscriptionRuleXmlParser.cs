@@ -466,7 +466,7 @@ public static class SubscriptionRuleXmlParser
         }
     }
 
-    private static void OnlyChildren(XElement parent, params string[] allowed)
+    private static void OnlyChildren(XElement parent, params ReadOnlySpan<string> allowed)
     {
         var seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (var child in parent.Elements())

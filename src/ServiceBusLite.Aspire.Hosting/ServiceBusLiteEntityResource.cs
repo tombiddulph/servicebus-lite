@@ -5,7 +5,7 @@ using System.Text.RegularExpressions;
 namespace Aspire.Hosting.ApplicationModel;
 
 /// <summary>A configured entity that uses its broker's namespace connection strings.</summary>
-public abstract class ServiceBusLiteEntityResource<TParent> : Resource, IResourceWithParent<TParent>, IResourceWithConnectionString
+public abstract partial class ServiceBusLiteEntityResource<TParent> : Resource, IResourceWithParent<TParent>, IResourceWithConnectionString
     where TParent : IResource
 {
     internal ServiceBusLiteEntityResource(TParent parent, ServiceBusLiteResource broker, string name, string path)
@@ -43,11 +43,14 @@ public abstract class ServiceBusLiteEntityResource<TParent> : Resource, IResourc
     private static string ResourceName(string broker, string path)
     {
         // Keep a readable prefix; punctuation, truncation and component boundaries must not alias.
-        var label = Regex.Replace($"{broker}-{path}", "[^A-Za-z0-9]+", "-");
+        var label = InvalidLabelCharacters().Replace($"{broker}-{path}", "-");
         label = label[..Math.Min(42, label.Length)].TrimEnd('-');
         var hash = SHA256.HashData(Encoding.UTF8.GetBytes($"{broker}/{path}"));
         return $"sbl-{label}-{Convert.ToHexStringLower(hash.AsSpan(0, 8))}";
     }
+
+    [GeneratedRegex("[^A-Za-z0-9]+")]
+    private static partial Regex InvalidLabelCharacters();
 }
 
 /// <summary>A queue declared at broker startup.</summary>

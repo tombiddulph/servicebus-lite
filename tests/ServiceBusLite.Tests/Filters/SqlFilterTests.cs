@@ -208,6 +208,60 @@ public class SqlFilterTests
             System, new Dictionary<string, object?> { ["Value"] = double.PositiveInfinity }));
     }
 
+    [Theory]
+    [InlineData("'abc'", "abc", true)]
+    [InlineData("'a_c'", "abc", true)]
+    [InlineData("'a_c'", "ac", false)]
+    [InlineData("'a%c'", "ac", true)]
+    [InlineData("'a%c'", "abbbc", true)]
+    [InlineData("'a%c'", "abbbd", false)]
+    [InlineData(@"'a\%c'", "a%c", true)]
+    [InlineData(@"'a\%c'", "abc", false)]
+    [InlineData(@"'a\_c'", "a_c", true)]
+    [InlineData(@"'a\_c'", "abc", false)]
+    [InlineData(@"'a\\c'", @"a\c", true)]
+    [InlineData("'%'", "", true)]
+    [InlineData("'%'", "a\nb", true)]
+    [InlineData("'_'", "\n", true)]
+    [InlineData("'a%'", "a", true)]
+    [InlineData("'%a%b%'", "xaybza", true)]
+    [InlineData("'%a%b%'", "xay", false)]
+    [InlineData("'a%c'", "a😀c", true)]
+    [InlineData("'a_'", "a😀", false)]
+    public void Like_matches_escapes_wildcards_and_newlines(string pattern, string value, bool expected)
+    {
+        var filter = SqlFilter.Parse($"user.Value LIKE {pattern}");
+        var user = new Dictionary<string, object?> { ["Value"] = value };
+
+        Assert.Equal(expected, filter.Matches(System, user));
+    }
+
+    [Fact]
+    public void Like_on_non_string_is_false_and_negated_like_on_non_string_is_true()
+    {
+        Assert.False(Match("user.Age LIKE '3%'"));
+        Assert.True(Match("user.Age NOT LIKE '3%'"));
+    }
+
+    [Fact]
+    public void In_literal_sets_preserve_numeric_coercion_null_semantics_and_non_finite_values()
+    {
+        var user = new Dictionary<string, object?> { ["Age"] = 30, ["Value"] = 1L };
+        Assert.True(SqlFilter.Parse("user.Age IN (30, 40.0, '30', TRUE)").Matches(System, user));
+        Assert.True(SqlFilter.Parse("user.Value IN (1.0)").Matches(System, user));
+        Assert.True(SqlFilter.Parse("user.Value IN (1e300)").Matches(
+            System, new Dictionary<string, object?> { ["Value"] = 1e300 }));
+        Assert.False(SqlFilter.Parse("user.Age IN (30, NULL)").Matches(
+            System, new Dictionary<string, object?> { ["Age"] = 31 }));
+        Assert.False(SqlFilter.Parse("user.Age NOT IN (30, NULL)").Matches(
+            System, new Dictionary<string, object?> { ["Age"] = 31 }));
+
+        var infinity = new Dictionary<string, object?> { ["Value"] = double.PositiveInfinity };
+        Assert.False(SqlFilter.Parse("user.Value IN (1, 2)").Matches(System, infinity));
+        Assert.False(SqlFilter.Parse("user.Value NOT IN (1, 2)").Matches(System, infinity));
+        Assert.True(SqlFilter.Parse("user.Value NOT IN ('x')").Matches(System, infinity));
+    }
+
     // --- invalid / unsupported syntax ---
 
     [Theory]

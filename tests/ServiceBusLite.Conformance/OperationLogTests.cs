@@ -153,6 +153,20 @@ public sealed class OperationLogTests
     }
 
     [Fact]
+    public void Unicode_targets_are_hashed_from_utf8()
+    {
+        using var environment = new LogEnvironment("true", otelEnabled: "false", sdkDisabled: "true");
+        using var capture = new LogCapture();
+        using (var operation = Telemetry.StartOperation("publish", targetKind: "queue", targetIdentity: "orders-😀"))
+        {
+            operation!.Succeed();
+        }
+
+        var line = Assert.Single(capture.OperationLines());
+        Assert.Equal("queue:" + ShortHash("orders-😀"), line.Document.RootElement.GetProperty("target").GetString());
+    }
+
+    [Fact]
     public async Task Default_and_invalid_settings_leave_logs_disabled()
     {
         foreach (var setting in new[] { null, "", "not-a-boolean", "false" })

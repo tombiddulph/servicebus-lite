@@ -216,7 +216,7 @@ internal sealed class QueueManagement(MessageQueue queue, AmqpHost host, bool sc
 
         var disposition = body["disposition-status"] as string
             ?? throw new ArgumentException("Missing management disposition-status.");
-        var lockToken = Convert.ToHexString(lockTokens[0].ToByteArray());
+        var lockToken = ToHex(lockTokens[0]);
         var sessionId = ReadSessionId(body);
         if (queue.RequiresSession)
         {
@@ -400,7 +400,7 @@ internal sealed class QueueManagement(MessageQueue queue, AmqpHost host, bool sc
         var expirations = new List<DateTime>();
         foreach (var token in ReadCollection(body, "lock-tokens"))
         {
-            if (token is not Guid guid || queue.RenewLock(Convert.ToHexString(guid.ToByteArray())) is not { } expiration)
+            if (token is not Guid guid || queue.RenewLock(ToHex(guid)) is not { } expiration)
             {
                 response["statusCode"] = 410;
                 response["statusDescription"] = "Message lock was lost.";
@@ -415,6 +415,13 @@ internal sealed class QueueManagement(MessageQueue queue, AmqpHost host, bool sc
         body[key] is IEnumerable values && values is not string
             ? values
             : throw new ArgumentException($"Missing management collection '{key}'.");
+
+    private static string ToHex(Guid value)
+    {
+        Span<byte> bytes = stackalloc byte[16];
+        _ = value.TryWriteBytes(bytes);
+        return Convert.ToHexString(bytes);
+    }
 
     private static string? OptionalString(Map body, string key) =>
         !body.ContainsKey(key) ? null

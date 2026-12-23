@@ -622,9 +622,16 @@ public sealed partial class AmqpHost : IDisposable
             if (protocolEvent.Id == EventId.SendDelivery)
             {
                 var delivery = (IDelivery)protocolEvent.Context;
-                delivery.Tag = delivery.UserToken is ReceiveContext { UserToken: string token }
-                    ? Convert.FromHexString(token)
-                    : Guid.NewGuid().ToByteArray();
+                if (delivery.UserToken is ReceiveContext { UserToken: string token })
+                {
+                    delivery.Tag = Convert.FromHexString(token);
+                }
+                else
+                {
+                    Span<byte> tag = stackalloc byte[16];
+                    _ = Guid.NewGuid().TryWriteBytes(tag);
+                    delivery.Tag = tag.ToArray();
+                }
             }
             else if (protocolEvent.Id == EventId.LinkLocalOpen)
             {
