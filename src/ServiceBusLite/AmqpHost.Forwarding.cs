@@ -138,7 +138,7 @@ public sealed partial class AmqpHost
         {
             var copy = new BrokerMessage
             {
-                Payload = message.Payload,
+                PayloadMemory = message.PayloadMemory,
                 MessageId = message.MessageId,
                 ContentType = message.ContentType,
                 CorrelationId = message.CorrelationId,

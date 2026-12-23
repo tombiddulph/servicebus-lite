@@ -112,7 +112,7 @@ internal sealed class QueueManagement(MessageQueue queue, AmqpHost host, bool sc
         {
             throw new ArgumentException("SessionId is only valid for session-enabled entities.");
         }
-        var messages = queue.Peek(count, from, sessionId)
+        var messages = queue.PeekForDelivery(count, from, sessionId)
             .Select(message =>
             {
                 using var wireMessage = AmqpHost.DecodeDelivery(message, peek: true);
@@ -161,7 +161,7 @@ internal sealed class QueueManagement(MessageQueue queue, AmqpHost host, bool sc
                 return SessionLockLost(properties: response);
             }
 
-            var sessionMessages = queue.RetrieveDeferredSession(sessionId, owner, sequenceNumbers, mode);
+            var sessionMessages = queue.RetrieveDeferredSessionForDelivery(sessionId, owner, sequenceNumbers, mode);
             if (sessionMessages is null)
             {
                 return SessionLockLost(properties: response);
@@ -175,7 +175,7 @@ internal sealed class QueueManagement(MessageQueue queue, AmqpHost host, bool sc
         }
         else
         {
-            receivedMessages = queue.RetrieveDeferred(sequenceNumbers, mode);
+            receivedMessages = queue.RetrieveDeferredForDelivery(sequenceNumbers, mode);
         }
         if (receivedMessages.Count == 0)
         {

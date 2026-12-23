@@ -42,7 +42,57 @@ public enum SettlementResult
 /// </summary>
 public sealed class Message
 {
-    public byte[] Payload { get; init; } = [];
+    private byte[]? _payload;
+    private ReadOnlyMemory<byte> _payloadMemory;
+
+    public Message()
+    {
+    }
+
+    private Message(Message source, bool clonePayload)
+    {
+        if (clonePayload)
+        {
+            _payload = source.PayloadMemory.ToArray();
+            _payloadMemory = _payload;
+        }
+        else
+        {
+            _payloadMemory = source.PayloadMemory;
+        }
+
+        MessageId = source.MessageId;
+        ContentType = source.ContentType;
+        CorrelationId = source.CorrelationId;
+        Subject = source.Subject;
+        PartitionKey = source.PartitionKey;
+        SessionId = source.SessionId;
+        TimeToLive = source.TimeToLive;
+        UserProperties = source.UserProperties.ToDictionary(
+            property => property.Key,
+            property => property.Value is byte[] bytes ? bytes.ToArray() : property.Value);
+        DeadLetterReason = source.DeadLetterReason;
+        DeadLetterDescription = source.DeadLetterDescription;
+    }
+
+    public byte[] Payload
+    {
+        get => _payload ??= _payloadMemory.IsEmpty ? [] : _payloadMemory.ToArray();
+        init
+        {
+            ArgumentNullException.ThrowIfNull(value);
+            _payload = value;
+            _payloadMemory = value;
+        }
+    }
+
+    internal ReadOnlyMemory<byte> PayloadMemory
+    {
+        get => _payloadMemory;
+        init => _payloadMemory = value;
+    }
+
+    internal Message Clone(bool clonePayload) => new(this, clonePayload);
 
     public string? MessageId { get; init; }
     public string? ContentType { get; init; }
@@ -79,7 +129,7 @@ public sealed class Message
         checks[^1] = check;
         return new Message
         {
-            Payload = Payload,
+            PayloadMemory = PayloadMemory,
             MessageId = MessageId,
             ContentType = ContentType,
             CorrelationId = CorrelationId,
@@ -122,6 +172,7 @@ public sealed class ReceivedMessage
     internal Message Message { get; }
 
     public byte[] Payload => Message.Payload;
+    internal ReadOnlyMemory<byte> PayloadMemory => Message.PayloadMemory;
     public string? MessageId => Message.MessageId;
     public string? ContentType => Message.ContentType;
     public string? CorrelationId => Message.CorrelationId;
@@ -244,8 +295,10 @@ public sealed partial class MessageQueue : IDisposable
     }
 
     /// <summary>Creates a durable queue whose messages are persisted to <paramref name="databasePath"/>.</summary>
-    public MessageQueue(string name, string databasePath, QueueOptions? options = null, TimeProvider? timeProvider = null)
-        : this(name, options, timeProvider, null, null, null, databasePath ?? throw new ArgumentNullException(nameof(databasePath)))
+    public MessageQueue(string name, string databasePath, QueueOptions? options = null, TimeProvider? timeProvider = null,
+        SqliteSynchronousMode sqliteSynchronous = SqliteSynchronousMode.Normal)
+        : this(name, options, timeProvider, null, null, null, databasePath ?? throw new ArgumentNullException(nameof(databasePath)),
+            sqliteSynchronous: sqliteSynchronous)
     {
     }
 
@@ -256,7 +309,8 @@ public sealed partial class MessageQueue : IDisposable
     }
 
     private MessageQueue(string name, QueueOptions? options, TimeProvider? timeProvider, object? sync, MessageQueue? parent,
-        SqliteQueueStore? store, string? databasePath = null, bool loadFromStore = true)
+        SqliteQueueStore? store, string? databasePath = null, bool loadFromStore = true,
+        SqliteSynchronousMode sqliteSynchronous = SqliteSynchronousMode.Normal)
     {
         Name = string.IsNullOrWhiteSpace(name)
             ? throw new ArgumentException("Queue name is required.", nameof(name))
@@ -268,7 +322,7 @@ public sealed partial class MessageQueue : IDisposable
         _storageKey = name.ToUpperInvariant();
         _ownsStore = databasePath is not null;
         _loadFromStore = loadFromStore;
-        _store = _ownsStore ? new SqliteQueueStore(databasePath!) : store;
+        _store = _ownsStore ? new SqliteQueueStore(databasePath!, sqliteSynchronous) : store;
         try
         {
             if (_store is not null && _loadFromStore)
@@ -395,14 +449,23 @@ public sealed partial class MessageQueue : IDisposable
     }
 
     /// <summary>Adds a message, assigning a sequence number, and returns it.</summary>
-    public long Enqueue(Message message)
+    public long Enqueue(Message message) => Enqueue(message, clonePayload: true);
+
+    /// <summary>Adds a message hidden until <paramref name="scheduledFor"/>, and returns its sequence number.</summary>
+    public long Schedule(Message message, DateTimeOffset scheduledFor) => Schedule(message, scheduledFor, clonePayload: true);
+
+    internal long EnqueueOwned(Message message) => Enqueue(message, clonePayload: false);
+
+    internal long ScheduleOwned(Message message, DateTimeOffset scheduledFor) => Schedule(message, scheduledFor, clonePayload: false);
+
+    private long Enqueue(Message message, bool clonePayload)
     {
         ArgumentNullException.ThrowIfNull(message);
         lock (_sync)
         {
             ThrowIfDisposed();
             var now = _time.GetUtcNow();
-            var entry = NewEntry(message, now, null);
+            var entry = NewEntry(message, now, null, clonePayload);
             if (!TryAllocateSequence(entry, message, now, out var sequence))
             {
                 return 0;
@@ -415,15 +478,14 @@ public sealed partial class MessageQueue : IDisposable
         }
     }
 
-    /// <summary>Adds a message hidden until <paramref name="scheduledFor"/>, and returns its sequence number.</summary>
-    public long Schedule(Message message, DateTimeOffset scheduledFor)
+    private long Schedule(Message message, DateTimeOffset scheduledFor, bool clonePayload)
     {
         ArgumentNullException.ThrowIfNull(message);
         lock (_sync)
         {
             ThrowIfDisposed();
             var now = _time.GetUtcNow();
-            var entry = NewEntry(message, scheduledFor, scheduledFor);
+            var entry = NewEntry(message, scheduledFor, scheduledFor, clonePayload);
             entry.State = MessageState.Scheduled;
             if (!TryAllocateSequence(entry, message, now, out var sequence))
             {
@@ -497,8 +559,8 @@ public sealed partial class MessageQueue : IDisposable
             batch.Any(item => item.Queue._sync != first._sync))
         {
             return [.. batch.Select(item => item.ScheduledFor is { } due
-                ? item.Queue.Schedule(item.Message, due)
-                : item.Queue.Enqueue(item.Message))];
+                ? item.Queue.ScheduleOwned(item.Message, due)
+                : item.Queue.EnqueueOwned(item.Message))];
         }
 
         lock (first._sync)
@@ -529,7 +591,7 @@ public sealed partial class MessageQueue : IDisposable
                 if (message.PublishTopic is null)
                 {
                     var now = queue._time.GetUtcNow();
-                    var entry = queue.NewEntry(message, scheduledFor ?? now, scheduledFor);
+                    var entry = queue.NewEntry(message, scheduledFor ?? now, scheduledFor, clonePayload: false);
                     entry.State = scheduledFor.HasValue ? MessageState.Scheduled : MessageState.Active;
                     entries[index] = entry;
                     count++;
@@ -772,7 +834,17 @@ public sealed partial class MessageQueue : IDisposable
         lock (_sync)
         {
             ProcessDue();
-            return RequiresSession ? null : ReceiveNext(mode);
+            return RequiresSession ? null : ReceiveNext(mode, clonePayload: true);
+        }
+    }
+
+    /// <summary>Broker-internal receive that shares the immutable stored payload with the caller.</summary>
+    internal ReceivedMessage? ReceiveForDelivery(ReceiveMode mode)
+    {
+        lock (_sync)
+        {
+            ProcessDue();
+            return RequiresSession ? null : ReceiveNext(mode, clonePayload: false);
         }
     }
 
@@ -897,8 +969,8 @@ public sealed partial class MessageQueue : IDisposable
                 .ToArray();
             if (_store is not null && locked.Length > 0)
             {
-                _store.UpdateBatch(_storageKey, [.. locked.Select(entry =>
-                    (entry.SequenceNumber, ToPersisted(entry, MessageState.Locked, entry.DeliveryCount, entry.LockToken, until)))]);
+                _store.UpdateLifecycleBatch(_storageKey, [.. locked.Select(entry =>
+                    new LifecycleUpdate(entry.SequenceNumber, MessageState.Locked, entry.DeliveryCount, entry.LockToken, until))]);
             }
             session.LockedUntil = until;
             NoteDue(until);
@@ -1009,7 +1081,15 @@ public sealed partial class MessageQueue : IDisposable
     /// Receives the next active message in one owned session in sequence order.
     /// Returns false when the session lock is no longer held.
     /// </summary>
-    public bool TryReceiveSession(string sessionId, string owner, ReceiveMode mode, out ReceivedMessage? received)
+    public bool TryReceiveSession(string sessionId, string owner, ReceiveMode mode, out ReceivedMessage? received) =>
+        TryReceiveSessionCore(sessionId, owner, mode, clonePayload: true, out received);
+
+    internal bool TryReceiveSessionForDelivery(string sessionId, string owner, ReceiveMode mode,
+        out ReceivedMessage? received) =>
+        TryReceiveSessionCore(sessionId, owner, mode, clonePayload: false, out received);
+
+    private bool TryReceiveSessionCore(string sessionId, string owner, ReceiveMode mode, bool clonePayload,
+        out ReceivedMessage? received)
     {
         lock (_sync)
         {
@@ -1028,7 +1108,7 @@ public sealed partial class MessageQueue : IDisposable
                 {
                     CommitDelete(entry);
                     Record(entry, ReceivedAndDeleted, nextAttempt: true);
-                    received = ToReceived(entry, MessageState.Active, null, null);
+                    received = ToReceived(entry, MessageState.Active, null, null, clonePayload);
                     return true;
                 }
 
@@ -1045,7 +1125,7 @@ public sealed partial class MessageQueue : IDisposable
                     AddDuration(_time.GetUtcNow(), Options.LockDuration);
                 CommitUpdate(entry, MessageState.Locked, deliveryCount, lockToken, lockedUntil);
                 Record(entry, Delivered);
-                received = ToReceived(entry, MessageState.Locked, lockToken, lockedUntil);
+                received = ToReceived(entry, MessageState.Locked, lockToken, lockedUntil, clonePayload);
                 return true;
             }
             return true;
@@ -1053,7 +1133,15 @@ public sealed partial class MessageQueue : IDisposable
     }
 
     /// <summary>Reads up to <paramref name="maxMessages"/> active messages without locking them.</summary>
-    public IReadOnlyList<ReceivedMessage> Peek(int maxMessages = 100, long fromSequenceNumber = 0, string? sessionId = null)
+    public IReadOnlyList<ReceivedMessage> Peek(int maxMessages = 100, long fromSequenceNumber = 0, string? sessionId = null) =>
+        PeekCore(maxMessages, fromSequenceNumber, sessionId, clonePayload: true);
+
+    internal IReadOnlyList<ReceivedMessage> PeekForDelivery(int maxMessages = 100, long fromSequenceNumber = 0,
+        string? sessionId = null) =>
+        PeekCore(maxMessages, fromSequenceNumber, sessionId, clonePayload: false);
+
+    private IReadOnlyList<ReceivedMessage> PeekCore(int maxMessages, long fromSequenceNumber, string? sessionId,
+        bool clonePayload)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxMessages);
         lock (_sync)
@@ -1063,7 +1151,7 @@ public sealed partial class MessageQueue : IDisposable
                 .Where(e => e.State == MessageState.Active && e.SequenceNumber >= fromSequenceNumber &&
                             (sessionId is null || e.Message.SessionId == sessionId))
                 .Take(maxMessages)
-                .Select(e => ToReceived(e, MessageState.Active, null, null))];
+                .Select(e => ToReceived(e, MessageState.Active, null, null, clonePayload))];
         }
     }
 
@@ -1149,7 +1237,7 @@ public sealed partial class MessageQueue : IDisposable
                 long textBytes = sizeof(char) * ((long)(message.MessageId?.Length ?? 0) + (message.Subject?.Length ?? 0)
                     + (message.DeadLetterReason?.Length ?? 0) + (message.DeadLetterDescription?.Length ?? 0)
                     + (message.ContentType?.Length ?? 0) + (message.CorrelationId?.Length ?? 0));
-                var size = textBytes + (includePayload ? message.Payload.Length : 0);
+                var size = textBytes + (includePayload ? message.PayloadMemory.Length : 0);
                 if (messages.Count == maxMessages || (messages.Count > 0 && size > maxBytes))
                 {
                     next = entry.SequenceNumber;
@@ -1160,7 +1248,7 @@ public sealed partial class MessageQueue : IDisposable
                 messages.Add(new MessageSnapshot(entry.SequenceNumber, entry.State, entry.DeliveryCount,
                     entry.EnqueuedTime, entry.ExpiresAt, entry.LockedUntil,
                     entry.State == MessageState.Scheduled ? entry.ScheduledFor : null,
-                    message.Payload.Length, includePayload && size <= maxBytes ? [.. message.Payload] : null,
+                    message.PayloadMemory.Length, includePayload && size <= maxBytes ? message.PayloadMemory.ToArray() : null,
                     text?.MessageId, text?.Subject, text?.DeadLetterReason, text?.DeadLetterDescription,
                     text?.ContentType, text?.CorrelationId)
                 {
@@ -1249,7 +1337,15 @@ public sealed partial class MessageQueue : IDisposable
     }
 
     /// <summary>Atomically retrieves deferred messages, or none if any requested sequence is unavailable.</summary>
-    public IReadOnlyList<ReceivedMessage> RetrieveDeferred(IReadOnlyList<long> sequenceNumbers, ReceiveMode mode)
+    public IReadOnlyList<ReceivedMessage> RetrieveDeferred(IReadOnlyList<long> sequenceNumbers, ReceiveMode mode) =>
+        RetrieveDeferredCore(sequenceNumbers, mode, clonePayload: true);
+
+    internal IReadOnlyList<ReceivedMessage> RetrieveDeferredForDelivery(IReadOnlyList<long> sequenceNumbers,
+        ReceiveMode mode) =>
+        RetrieveDeferredCore(sequenceNumbers, mode, clonePayload: false);
+
+    private IReadOnlyList<ReceivedMessage> RetrieveDeferredCore(IReadOnlyList<long> sequenceNumbers, ReceiveMode mode,
+        bool clonePayload)
     {
         if (sequenceNumbers.Distinct().Count() != sequenceNumbers.Count)
         {
@@ -1276,7 +1372,7 @@ public sealed partial class MessageQueue : IDisposable
                     Record(entry, DeferredRetrieved, nextAttempt: true);
                     Record(entry, ReceivedAndDeleted, nextAttempt: true);
                 }
-                return [.. validEntries.Select(entry => ToReceived(entry, MessageState.Active, null, null))];
+                return [.. validEntries.Select(entry => ToReceived(entry, MessageState.Active, null, null, clonePayload))];
             }
 
             if (!IsDeadLetterQueue && validEntries.FirstOrDefault(entry => entry.DeliveryCount >= Options.MaxDeliveryCount) is { } exhausted)
@@ -1289,8 +1385,8 @@ public sealed partial class MessageQueue : IDisposable
             var until = AddDuration(_time.GetUtcNow(), Options.LockDuration);
             var deliveries = validEntries.Select(entry =>
                 (Entry: entry, Token: NewToken(), Count: entry.DeliveryCount + 1)).ToArray();
-            _store?.UpdateBatch(_storageKey, [.. deliveries.Select(item =>
-                (item.Entry.SequenceNumber, ToPersisted(item.Entry, MessageState.Locked, item.Count, item.Token, until)))]);
+            _store?.UpdateLifecycleBatch(_storageKey, [.. deliveries.Select(item =>
+                new LifecycleUpdate(item.Entry.SequenceNumber, MessageState.Locked, item.Count, item.Token, until))]);
             foreach (var item in deliveries)
             {
                 SetState(item.Entry, MessageState.Locked);
@@ -1300,7 +1396,7 @@ public sealed partial class MessageQueue : IDisposable
                 NoteDue(until);
                 Record(item.Entry, DeferredRetrieved);
             }
-            return [.. deliveries.Select(item => ToReceived(item.Entry, MessageState.Locked, item.Token, until))];
+            return [.. deliveries.Select(item => ToReceived(item.Entry, MessageState.Locked, item.Token, until, clonePayload))];
         }
     }
 
@@ -1310,7 +1406,15 @@ public sealed partial class MessageQueue : IDisposable
     /// or belongs to another session.
     /// </summary>
     public IReadOnlyList<ReceivedMessage>? RetrieveDeferredSession(string sessionId, string owner,
-        IReadOnlyList<long> sequenceNumbers, ReceiveMode mode)
+        IReadOnlyList<long> sequenceNumbers, ReceiveMode mode) =>
+        RetrieveDeferredSessionCore(sessionId, owner, sequenceNumbers, mode, clonePayload: true);
+
+    internal IReadOnlyList<ReceivedMessage>? RetrieveDeferredSessionForDelivery(string sessionId, string owner,
+        IReadOnlyList<long> sequenceNumbers, ReceiveMode mode) =>
+        RetrieveDeferredSessionCore(sessionId, owner, sequenceNumbers, mode, clonePayload: false);
+
+    private IReadOnlyList<ReceivedMessage>? RetrieveDeferredSessionCore(string sessionId, string owner,
+        IReadOnlyList<long> sequenceNumbers, ReceiveMode mode, bool clonePayload)
     {
         if (sequenceNumbers.Distinct().Count() != sequenceNumbers.Count)
         {
@@ -1344,7 +1448,7 @@ public sealed partial class MessageQueue : IDisposable
                     Record(entry, DeferredRetrieved, nextAttempt: true);
                     Record(entry, ReceivedAndDeleted, nextAttempt: true);
                 }
-                return [.. validEntries.Select(entry => ToReceived(entry, MessageState.Active, null, null))];
+                return [.. validEntries.Select(entry => ToReceived(entry, MessageState.Active, null, null, clonePayload))];
             }
 
             if (!IsDeadLetterQueue && validEntries.FirstOrDefault(entry => entry.DeliveryCount >= Options.MaxDeliveryCount) is { } exhausted)
@@ -1358,8 +1462,8 @@ public sealed partial class MessageQueue : IDisposable
                 AddDuration(_time.GetUtcNow(), Options.LockDuration);
             var deliveries = validEntries.Select(entry =>
                 (Entry: entry, Token: NewToken(), Count: entry.DeliveryCount + 1)).ToArray();
-            _store?.UpdateBatch(_storageKey, [.. deliveries.Select(item =>
-                (item.Entry.SequenceNumber, ToPersisted(item.Entry, MessageState.Locked, item.Count, item.Token, until)))]);
+            _store?.UpdateLifecycleBatch(_storageKey, [.. deliveries.Select(item =>
+                new LifecycleUpdate(item.Entry.SequenceNumber, MessageState.Locked, item.Count, item.Token, until))]);
             foreach (var item in deliveries)
             {
                 SetState(item.Entry, MessageState.Locked);
@@ -1369,7 +1473,7 @@ public sealed partial class MessageQueue : IDisposable
                 NoteDue(until);
                 Record(item.Entry, DeferredRetrieved);
             }
-            return [.. deliveries.Select(item => ToReceived(item.Entry, MessageState.Locked, item.Token, until))];
+            return [.. deliveries.Select(item => ToReceived(item.Entry, MessageState.Locked, item.Token, until, clonePayload))];
         }
     }
 
@@ -1407,7 +1511,7 @@ public sealed partial class MessageQueue : IDisposable
         }
     }
 
-    private Entry NewEntry(Message message, DateTimeOffset enqueuedAt, DateTimeOffset? scheduledFor)
+    private Entry NewEntry(Message message, DateTimeOffset enqueuedAt, DateTimeOffset? scheduledFor, bool clonePayload = true)
     {
         var ttl = IsDeadLetterQueue ? null : message.TimeToLive;
         if (!IsDeadLetterQueue && Options.DefaultTimeToLive is TimeSpan entityTtl &&
@@ -1418,7 +1522,7 @@ public sealed partial class MessageQueue : IDisposable
 
         var entry = new Entry
         {
-            Message = CloneMessage(message),
+            Message = CloneMessage(message, clonePayload),
             EnqueuedTime = enqueuedAt,
             ExpiresAt = ttl is TimeSpan t && t > TimeSpan.Zero ? AddDuration(enqueuedAt, t) : null,
             ScheduledFor = scheduledFor,
@@ -1627,7 +1731,7 @@ public sealed partial class MessageQueue : IDisposable
         }
     }
 
-    private ReceivedMessage? ReceiveNext(ReceiveMode mode)
+    private ReceivedMessage? ReceiveNext(ReceiveMode mode, bool clonePayload)
     {
         while (_messages.Values.FirstOrDefault(e => e.State == MessageState.Active) is { } entry)
         {
@@ -1636,7 +1740,7 @@ public sealed partial class MessageQueue : IDisposable
                 return null;
             }
 
-            var received = Deliver(entry, mode);
+            var received = Deliver(entry, mode, clonePayload);
             if (received is not null)
             {
                 return received;
@@ -1645,13 +1749,13 @@ public sealed partial class MessageQueue : IDisposable
         return null;
     }
 
-    private ReceivedMessage? Deliver(Entry entry, ReceiveMode mode)
+    private ReceivedMessage? Deliver(Entry entry, ReceiveMode mode, bool clonePayload)
     {
         if (mode == ReceiveMode.ReceiveAndDelete)
         {
             CommitDelete(entry);
             Record(entry, ReceivedAndDeleted, nextAttempt: true);
-            return ToReceived(entry, MessageState.Active, null, null);
+            return ToReceived(entry, MessageState.Active, null, null, clonePayload);
         }
 
         var deliveryCount = entry.DeliveryCount + 1;
@@ -1666,7 +1770,7 @@ public sealed partial class MessageQueue : IDisposable
         var lockedUntil = AddDuration(_time.GetUtcNow(), Options.LockDuration);
         CommitUpdate(entry, MessageState.Locked, deliveryCount, lockToken, lockedUntil);
         Record(entry, Delivered);
-        return ToReceived(entry, MessageState.Locked, lockToken, lockedUntil);
+        return ToReceived(entry, MessageState.Locked, lockToken, lockedUntil, clonePayload);
     }
 
     private bool ExpireReleased(Entry entry, bool abandoned = false)
@@ -1850,7 +1954,7 @@ public sealed partial class MessageQueue : IDisposable
             }
 
             queue.ThrowIfDisposed();
-            var entry = queue.NewEntry(message, scheduledFor ?? now, scheduledFor);
+            var entry = queue.NewEntry(message, scheduledFor ?? now, scheduledFor, clonePayload: false);
             entry.State = scheduledFor.HasValue ? MessageState.Scheduled : MessageState.Active;
             if (deadLetter)
             {
@@ -2016,7 +2120,7 @@ public sealed partial class MessageQueue : IDisposable
     /// <summary>Persists an in-place change before mutating the live entry, so a failed write leaves memory untouched.</summary>
     private void CommitUpdate(Entry entry, MessageState state, int deliveryCount, string? lockToken, DateTimeOffset? lockedUntil)
     {
-        _store?.Update(_storageKey, entry.SequenceNumber, ToPersisted(entry, state, deliveryCount, lockToken, lockedUntil));
+        _store?.UpdateLifecycle(_storageKey, entry.SequenceNumber, state, deliveryCount, lockToken, lockedUntil);
         SetState(entry, state);
         entry.DeliveryCount = deliveryCount;
         entry.LockToken = lockToken;
@@ -2136,7 +2240,7 @@ public sealed partial class MessageQueue : IDisposable
     private static PersistedMessage ToPersisted(Entry entry, MessageState state, int deliveryCount, string? lockToken,
         DateTimeOffset? lockedUntil) =>
         new(
-            entry.Message.Payload,
+            entry.Message.PayloadMemory.ToArray(),
             entry.Message.MessageId,
             entry.Message.ContentType,
             entry.Message.CorrelationId,
@@ -2157,7 +2261,7 @@ public sealed partial class MessageQueue : IDisposable
 
     private static PersistedMessage ToDeadLetterPersisted(Entry entry, string reason, string? description) =>
         new(
-            entry.Message.Payload,
+            entry.Message.PayloadMemory.ToArray(),
             entry.Message.MessageId,
             entry.Message.ContentType,
             entry.Message.CorrelationId,
@@ -2180,7 +2284,7 @@ public sealed partial class MessageQueue : IDisposable
     {
         var message = new Message
         {
-            Payload = loaded.Message.Payload,
+            PayloadMemory = loaded.Message.Payload,
             MessageId = loaded.Message.MessageId,
             ContentType = loaded.Message.ContentType,
             CorrelationId = loaded.Message.CorrelationId,
@@ -2383,25 +2487,12 @@ public sealed partial class MessageQueue : IDisposable
         _ => encoded.Length > 1 ? encoded[1] : null,
     };
 
-    private static ReceivedMessage ToReceived(Entry entry, MessageState state, string? lockToken, DateTimeOffset? lockedUntil) =>
-        new(CloneMessage(entry.Message), entry.SequenceNumber, entry.DeliveryCount, entry.EnqueuedTime, entry.ExpiresAt, state, lockToken, lockedUntil);
+    private static ReceivedMessage ToReceived(Entry entry, MessageState state, string? lockToken, DateTimeOffset? lockedUntil,
+        bool clonePayload) =>
+        new(CloneMessage(entry.Message, clonePayload), entry.SequenceNumber, entry.DeliveryCount, entry.EnqueuedTime, entry.ExpiresAt, state, lockToken, lockedUntil);
 
-    private static Message CloneMessage(Message message) => new()
-    {
-        Payload = [.. message.Payload],
-        MessageId = message.MessageId,
-        ContentType = message.ContentType,
-        CorrelationId = message.CorrelationId,
-        Subject = message.Subject,
-        PartitionKey = message.PartitionKey,
-        SessionId = message.SessionId,
-        TimeToLive = message.TimeToLive,
-        UserProperties = message.UserProperties.ToDictionary(
-            property => property.Key,
-            property => property.Value is byte[] bytes ? bytes.ToArray() : property.Value),
-        DeadLetterReason = message.DeadLetterReason,
-        DeadLetterDescription = message.DeadLetterDescription,
-    };
+    private static Message CloneMessage(Message message, bool clonePayload = true) =>
+        message.Clone(clonePayload);
 
     private static string NewToken()
     {
