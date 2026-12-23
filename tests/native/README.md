@@ -30,3 +30,14 @@ dotnet run --file tests/native/driver.cs -c Release -- \
 The SDK checks single and batch sends, typed properties, body bytes,
 settlement and empty receive. It requires working delivery and CBS. Use
 independent wire tests for protocol details shared by the SDK and broker.
+
+## Linux publish size
+
+```sh
+dotnet run --file tests/native/payload.cs -c Release -- --self-test
+dotnet run --file tests/native/payload.cs -c Release -- /path/to/publish
+```
+
+The JSON inventory reports runtime and debug bytes separately, with SHA-256
+hashes for each file. It checks the foundation publish layout. Run the
+architecture guard and launch checks separately.
