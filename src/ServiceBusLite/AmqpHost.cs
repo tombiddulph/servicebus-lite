@@ -736,52 +736,68 @@ public sealed partial class AmqpHost : IDisposable
             return;
         }
 
-        var topics = _topics;
-        var earliest = DateTimeOffset.MaxValue;
-        foreach (var topic in topics.Values)
+        // Serialize the snapshot scan with the timer update so a stale scan cannot overwrite
+        // a timer armed from newer state. The scheduler lock stays a leaf lock; no queue,
+        // topic, or topology lock is taken while it is held.
+        lock (_schedulerSync)
         {
-            var (hasScheduled, nextDue) = topic.Scheduled.GetScheduledState();
-            if (hasScheduled && nextDue < earliest)
+            if (!_started || _disposed)
             {
-                earliest = nextDue;
+                return;
             }
+
+            var topics = _topics;
+            var earliest = DateTimeOffset.MaxValue;
+            foreach (var topic in topics.Values)
+            {
+                var (hasScheduled, nextDue) = topic.Scheduled.GetScheduledState();
+                if (hasScheduled && nextDue < earliest)
+                {
+                    earliest = nextDue;
+                }
+            }
+
+            var delay = Timeout.InfiniteTimeSpan;
+            if (earliest != DateTimeOffset.MaxValue)
+            {
+                var wait = earliest - _timeProvider.GetUtcNow();
+                if (wait < TimeSpan.Zero)
+                {
+                    wait = TimeSpan.Zero;
+                }
+                else if (wait > MaxTopicTimerDelay)
+                {
+                    wait = MaxTopicTimerDelay;
+                }
+
+                delay = wait;
+            }
+
+            SetTopicTimerLocked(delay);
         }
-
-        var delay = Timeout.InfiniteTimeSpan;
-        if (earliest != DateTimeOffset.MaxValue)
-        {
-            var wait = earliest - _timeProvider.GetUtcNow();
-            if (wait < TimeSpan.Zero)
-            {
-                wait = TimeSpan.Zero;
-            }
-            else if (wait > MaxTopicTimerDelay)
-            {
-                wait = MaxTopicTimerDelay;
-            }
-
-            delay = wait;
-        }
-
-        SetTopicTimer(delay);
     }
 
     private void SetTopicTimer(TimeSpan delay)
     {
         lock (_schedulerSync)
         {
-            if (_topicScheduler is null || !_started || _disposed)
-            {
-                return;
-            }
+            SetTopicTimerLocked(delay);
+        }
+    }
 
-            try
-            {
-                _topicScheduler.Change(delay, Timeout.InfiniteTimeSpan);
-            }
-            catch (ObjectDisposedException)
-            {
-            }
+    private void SetTopicTimerLocked(TimeSpan delay)
+    {
+        if (_topicScheduler is null || !_started || _disposed)
+        {
+            return;
+        }
+
+        try
+        {
+            _topicScheduler.Change(delay, Timeout.InfiniteTimeSpan);
+        }
+        catch (ObjectDisposedException)
+        {
         }
     }
 
