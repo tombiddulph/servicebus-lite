@@ -1,6 +1,8 @@
+using System.Buffers;
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using ServiceBusLite.Broker.Diagnostics;
 using static ServiceBusLite.Broker.Diagnostics.DiagnosticEventKind;
@@ -2211,13 +2213,77 @@ public sealed partial class MessageQueue : IDisposable
             return null;
         }
 
-        var stored = new Dictionary<string, string?[]>(properties.Count);
-        foreach (var (key, value) in properties)
+        var buffer = new ArrayBufferWriter<byte>();
+        using (var writer = new Utf8JsonWriter(buffer))
         {
-            stored[key] = EncodeProperty(value);
+            writer.WriteStartObject();
+            foreach (var (key, value) in properties)
+            {
+                writer.WritePropertyName(key);
+                WriteProperty(writer, value);
+            }
+            writer.WriteEndObject();
         }
 
-        return JsonSerializer.Serialize(stored);
+        return Encoding.UTF8.GetString(buffer.WrittenSpan);
+    }
+
+    private static void WriteProperty(Utf8JsonWriter writer, object? value)
+    {
+        writer.WriteStartArray();
+        switch (value)
+        {
+            case null:
+                writer.WriteStringValue("n");
+                writer.WriteNullValue();
+                break;
+            case string s:
+                writer.WriteStringValue("s");
+                writer.WriteStringValue(s);
+                break;
+            case bool b:
+                writer.WriteStringValue("b");
+                writer.WriteStringValue(b ? "1" : "0");
+                break;
+            case byte[] bytes:
+                writer.WriteStringValue("x");
+                writer.WriteStringValue(Convert.ToBase64String(bytes));
+                break;
+            case Guid g:
+                writer.WriteStringValue("g");
+                writer.WriteStringValue(g.ToString());
+                break;
+            case DateTimeOffset dto:
+                writer.WriteStringValue("t");
+                writer.WriteStringValue(dto.ToString("O", CultureInfo.InvariantCulture));
+                break;
+            case DateTime dt:
+                writer.WriteStringValue("t");
+                writer.WriteStringValue(new DateTimeOffset(dt).ToString("O", CultureInfo.InvariantCulture));
+                break;
+            case ulong ul:
+                writer.WriteStringValue("u");
+                writer.WriteStringValue(ul.ToString(CultureInfo.InvariantCulture));
+                break;
+            case sbyte or byte or short or ushort or int or uint or long:
+                writer.WriteStringValue("i");
+                writer.WriteStringValue(Convert.ToInt64(value, CultureInfo.InvariantCulture).ToString(CultureInfo.InvariantCulture));
+                break;
+            case float or double:
+                writer.WriteStringValue("d");
+                writer.WriteStringValue(Convert.ToDouble(value, CultureInfo.InvariantCulture).ToString("R", CultureInfo.InvariantCulture));
+                break;
+            case decimal m:
+                writer.WriteStringValue("m");
+                writer.WriteStringValue(m.ToString(CultureInfo.InvariantCulture));
+                break;
+            default:
+                // shortcut: uncommon property values use their string form until the broker needs their native types after recovery.
+                writer.WriteStringValue("s");
+                writer.WriteStringValue(Convert.ToString(value, CultureInfo.InvariantCulture));
+                break;
+        }
+        writer.WriteEndArray();
     }
 
     private static Dictionary<string, object?> DeserializeUserProperties(string? json)
@@ -2227,35 +2293,79 @@ public sealed partial class MessageQueue : IDisposable
             return [];
         }
 
-        var stored = JsonSerializer.Deserialize<Dictionary<string, string?[]>>(json)
-            ?? [];
-        var result = new Dictionary<string, object?>(stored.Count);
-        foreach (var (key, encoded) in stored)
+        var reader = new Utf8JsonReader(Encoding.UTF8.GetBytes(json));
+        if (!reader.Read())
         {
-            result[key] = DecodeProperty(encoded);
+            throw new JsonException("User properties must be a JSON object.");
         }
 
-        return result;
+        if (reader.TokenType == JsonTokenType.Null)
+        {
+            if (reader.Read())
+            {
+                throw new JsonException("Additional content after user properties JSON.");
+            }
+
+            return [];
+        }
+
+        if (reader.TokenType != JsonTokenType.StartObject)
+        {
+            throw new JsonException("User properties must be a JSON object.");
+        }
+
+        var result = new Dictionary<string, object?>();
+        while (reader.Read())
+        {
+            if (reader.TokenType == JsonTokenType.EndObject)
+            {
+                if (reader.Read())
+                {
+                    throw new JsonException("Additional content after user properties JSON.");
+                }
+
+                return result;
+            }
+
+            if (reader.TokenType != JsonTokenType.PropertyName)
+            {
+                throw new JsonException("Expected a property name.");
+            }
+
+            var key = reader.GetString()!;
+            if (!reader.Read() || reader.TokenType != JsonTokenType.StartArray)
+            {
+                throw new JsonException("Expected an encoded property array.");
+            }
+
+            result[key] = DecodeProperty(ReadEncodedProperty(ref reader));
+        }
+
+        throw new JsonException("Unexpected end of user properties JSON.");
     }
 
-    private static string?[] EncodeProperty(object? value) => value switch
+    private static string?[] ReadEncodedProperty(ref Utf8JsonReader reader)
     {
-        null => ["n", null],
-        string s => ["s", s],
-        bool b => ["b", b ? "1" : "0"],
-        byte[] bytes => ["x", Convert.ToBase64String(bytes)],
-        Guid g => ["g", g.ToString()],
-        DateTimeOffset dto => ["t", dto.ToString("O", CultureInfo.InvariantCulture)],
-        DateTime dt => ["t", new DateTimeOffset(dt).ToString("O", CultureInfo.InvariantCulture)],
-        ulong ul => ["u", ul.ToString(CultureInfo.InvariantCulture)],
-        sbyte or byte or short or ushort or int or uint or long =>
-            ["i", Convert.ToInt64(value, CultureInfo.InvariantCulture).ToString(CultureInfo.InvariantCulture)],
-        float or double =>
-            ["d", Convert.ToDouble(value, CultureInfo.InvariantCulture).ToString("R", CultureInfo.InvariantCulture)],
-        decimal m => ["m", m.ToString(CultureInfo.InvariantCulture)],
-        // shortcut: uncommon property values use their string form until the broker needs their native types after recovery.
-        _ => ["s", Convert.ToString(value, CultureInfo.InvariantCulture)],
-    };
+        var values = new List<string?>(2);
+        while (reader.Read())
+        {
+            switch (reader.TokenType)
+            {
+                case JsonTokenType.EndArray:
+                    return [.. values];
+                case JsonTokenType.String:
+                    values.Add(reader.GetString());
+                    break;
+                case JsonTokenType.Null:
+                    values.Add(null);
+                    break;
+                default:
+                    throw new JsonException("Encoded property values must be strings or null.");
+            }
+        }
+
+        throw new JsonException("Unterminated encoded property array.");
+    }
 
     private static object? DecodeProperty(string?[] encoded) => encoded switch
     {

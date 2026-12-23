@@ -113,6 +113,15 @@ public sealed class MessageSearchTests
         Assert.Equal([42L, 45L], stale);
         using var json = JsonDocument.Parse(stream.ToArray());
         var item = Assert.Single(json.RootElement.EnumerateArray());
+        Assert.Equal(
+        [
+            "Entity", "Subqueue", "SequenceNumber", "State", "EnqueuedAt", "DeliveryCount", "EncodedSize",
+            "MessageId", "CorrelationId", "Subject", "ContentType", "ExpiresAt", "LockedUntil", "ScheduledFor",
+            "DeadLetterReason", "DeadLetterDescription", "SystemProperties", "ApplicationProperties", "Annotations",
+            "BodyKind", "DataSectionLengths", "Body"
+        ], item.EnumerateObject().Select(property => property.Name));
+        Assert.Equal(["Kind", "Name", "Topic"],
+            item.GetProperty("Entity").EnumerateObject().Select(property => property.Name));
         Assert.Equal("9007199254740993", item.GetProperty("SequenceNumber").GetString());
         Assert.Equal(row.Body.ToArray(), item.GetProperty("Body").GetBytesFromBase64());
         Assert.Equal(row.DataSectionLengths, item.GetProperty("DataSectionLengths").Deserialize<int[]>());

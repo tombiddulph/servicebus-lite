@@ -65,6 +65,7 @@ public sealed class MessageCommandTests
             Assert.Equal(HttpStatusCode.RequestEntityTooLarge, (await Send(new string(' ', 256 * 1024 + 1))).StatusCode);
             foreach (var invalid in new[] { "null", "{}", """{"destination":null,"body":""}""",
                 json.Replace("AP8=", "invalid-marker"), json.Replace("Queue", "Subscription"),
+                json.Replace("\"kind\":\"Queue\"", "\"kind\":0"),
                 json.Replace("\"body\":", "\"body\":\"\",\"body\":") })
             {
                 using var rejected = await Send(invalid);

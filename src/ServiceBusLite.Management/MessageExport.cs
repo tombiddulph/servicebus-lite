@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace ServiceBusLite.Management;
 
@@ -34,12 +35,11 @@ public static class MessageExport
 
             var summary = detail.Summary;
             var key = summary.Key;
-            JsonSerializer.Serialize(writer, new
-            {
-                Entity = new { Kind = key.Entity.Kind.ToString(), key.Entity.Name, key.Entity.Topic },
-                Subqueue = key.Subqueue.ToString(),
-                SequenceNumber = key.SequenceNumber.ToString(CultureInfo.InvariantCulture),
-                State = summary.State.ToString(),
+            JsonSerializer.Serialize(writer, new MessageExportItem(
+                new MessageExportEntity(key.Entity.Kind.ToString(), key.Entity.Name, key.Entity.Topic),
+                key.Subqueue.ToString(),
+                key.SequenceNumber.ToString(CultureInfo.InvariantCulture),
+                summary.State.ToString(),
                 summary.EnqueuedAt,
                 summary.DeliveryCount,
                 summary.EncodedSize,
@@ -54,11 +54,10 @@ public static class MessageExport
                 detail.DeadLetterDescription,
                 detail.SystemProperties,
                 detail.ApplicationProperties,
-                Annotations = detail.Annotations.Where(p => !IsLockToken(p.Key)).ToDictionary(),
+                detail.Annotations.Where(p => !IsLockToken(p.Key)).ToDictionary(),
                 detail.BodyKind,
                 detail.DataSectionLengths,
-                detail.Body
-            });
+                detail.Body), MessageExportJsonContext.Default.MessageExportItem);
             if (writer.BytesCommitted + writer.BytesPending >= MaxBytes)
             {
                 throw new ManagementException(ManagementError.InvalidRequest, "Export exceeds 8 MiB.");
@@ -74,3 +73,32 @@ public static class MessageExport
         key.Equals("x-opt-lock-token", StringComparison.OrdinalIgnoreCase) ||
         key.Equals("com.microsoft:lock-token", StringComparison.OrdinalIgnoreCase);
 }
+
+internal sealed record MessageExportEntity(string Kind, string Name, string? Topic);
+
+internal sealed record MessageExportItem(
+    MessageExportEntity Entity,
+    string Subqueue,
+    string SequenceNumber,
+    string State,
+    DateTimeOffset EnqueuedAt,
+    int DeliveryCount,
+    int EncodedSize,
+    string? MessageId,
+    string? CorrelationId,
+    string? Subject,
+    string? ContentType,
+    DateTimeOffset? ExpiresAt,
+    DateTimeOffset? LockedUntil,
+    DateTimeOffset? ScheduledFor,
+    string? DeadLetterReason,
+    string? DeadLetterDescription,
+    IReadOnlyDictionary<string, PropertyValue> SystemProperties,
+    IReadOnlyDictionary<string, PropertyValue> ApplicationProperties,
+    IReadOnlyDictionary<string, PropertyValue> Annotations,
+    string BodyKind,
+    IReadOnlyList<int>? DataSectionLengths,
+    ReadOnlyMemory<byte> Body);
+
+[JsonSerializable(typeof(MessageExportItem))]
+internal sealed partial class MessageExportJsonContext : JsonSerializerContext;

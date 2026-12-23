@@ -22,10 +22,6 @@ internal static class Telemetry
     internal static readonly Meter Meter = new(MeterName);
     private static readonly Counter<long> Operations = Meter.CreateCounter<long>(
         "servicebuslite.operations", "{operation}");
-    private static readonly JsonSerializerOptions LogJson = new()
-    {
-        DefaultIgnoreCondition = JsonIgnoreCondition.Never
-    };
     internal static bool MetricsEnabled => Operations.Enabled;
     internal static bool OperationLogsEnabled =>
         bool.TryParse(Environment.GetEnvironmentVariable(OperationLogsEnvironmentVariable), out var enabled) && enabled;
@@ -191,7 +187,7 @@ internal static class Telemetry
                 outcome,
                 Math.Round(durationMs, 3),
                 traceId,
-                spanId), LogJson);
+                spanId), TelemetryJsonContext.Default.OperationLog);
             Console.Out.WriteLine(line);
         }
         catch
@@ -314,7 +310,7 @@ internal static class Telemetry
         }
     }
 
-    private sealed record OperationLog(
+    internal sealed record OperationLog(
         [property: JsonPropertyName("timestamp")] string Timestamp,
         [property: JsonPropertyName("event")] string Event,
         [property: JsonPropertyName("operation")] string Operation,
@@ -324,6 +320,10 @@ internal static class Telemetry
         [property: JsonPropertyName("trace_id")] string TraceId,
         [property: JsonPropertyName("span_id")] string SpanId);
 }
+
+[JsonSourceGenerationOptions(DefaultIgnoreCondition = JsonIgnoreCondition.Never)]
+[JsonSerializable(typeof(Telemetry.OperationLog), TypeInfoPropertyName = "OperationLog")]
+internal sealed partial class TelemetryJsonContext : JsonSerializerContext;
 
 internal sealed class TelemetryProviders(TracerProvider traces, MeterProvider metrics) : IDisposable
 {

@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Text.Json;
 using System.Xml;
 using System.Xml.Linq;
@@ -20,8 +21,15 @@ public static class SubscriptionRuleXmlParser
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         ArgumentNullException.ThrowIfNull(sqlOptions);
         var description = Description(atomXml, "SubscriptionDescription");
-        var properties = new Dictionary<string, object?>();
-        var rules = new List<Dictionary<string, object?>>();
+        TimeSpan? lockDuration = null;
+        TimeSpan? defaultTimeToLive = null;
+        bool? deadLetterOnExpiration = null;
+        int? maxDeliveryCount = null;
+        bool? requiresSession = null;
+        string? forwardTo = null;
+        string? forwardDeadLetteredMessagesTo = null;
+        var status = MessagingStatus.Active;
+        var rules = new List<RuleConfiguration>();
         var childNames = new HashSet<XName>();
 
         foreach (var element in description.Elements())
@@ -35,22 +43,29 @@ public static class SubscriptionRuleXmlParser
             switch (element.Name.LocalName)
             {
                 case "LockDuration":
+                    lockDuration = Duration(element, "$.Subscription.Properties.LockDuration");
+                    break;
                 case "DefaultMessageTimeToLive":
-                    properties[element.Name.LocalName] = XmlConvert.ToString(XmlConvert.ToTimeSpan(element.Value));
+                    defaultTimeToLive = Duration(element, "$.Subscription.Properties.DefaultMessageTimeToLive");
                     break;
                 case "DeadLetteringOnMessageExpiration":
+                    deadLetterOnExpiration = XmlConvert.ToBoolean(element.Value);
+                    break;
                 case "RequiresSession":
-                    properties[element.Name.LocalName] = XmlConvert.ToBoolean(element.Value);
+                    requiresSession = XmlConvert.ToBoolean(element.Value);
                     break;
                 case "MaxDeliveryCount":
-                    properties[element.Name.LocalName] = XmlConvert.ToInt32(element.Value);
+                    maxDeliveryCount = PositiveInt(element, "$.Subscription.Properties.MaxDeliveryCount");
                     break;
                 case "ForwardTo":
+                    forwardTo = ForwardingTargetValue(element, "$.Subscription.Properties.ForwardTo");
+                    break;
                 case "ForwardDeadLetteredMessagesTo":
-                    properties[element.Name.LocalName] = element.Value;
+                    forwardDeadLetteredMessagesTo = ForwardingTargetValue(
+                        element, "$.Subscription.Properties.ForwardDeadLetteredMessagesTo");
                     break;
                 case "DefaultRuleDescription":
-                    rules.Add(ParseRuleObject(element));
+                    rules.Add(ParseRuleObject(element, sqlOptions, "$.Subscription.Rules[" + rules.Count + "]"));
                     break;
                 case "DeadLetteringOnFilterEvaluationExceptions":
                     if (!XmlConvert.ToBoolean(element.Value))
@@ -67,8 +82,7 @@ public static class SubscriptionRuleXmlParser
 
                     break;
                 case "Status":
-                    properties[element.Name.LocalName] =
-                        MessagingStatusParser.ParseSubscription(element.Value).ToString();
+                    status = MessagingStatusParser.ParseSubscription(element.Value);
                     break;
                 case "UserMetadata":
                     if (element.Value.Length != 0)
@@ -98,14 +112,15 @@ public static class SubscriptionRuleXmlParser
             }
         }
 
-        var model = new Dictionary<string, object?>
-        {
-            ["Name"] = name,
-            ["Properties"] = properties,
-            ["Rules"] = rules
-        };
-        using var json = JsonDocument.Parse(JsonSerializer.Serialize(model));
-        return ConfigJsonParser.ParseSubscriptionElement(json.RootElement, sqlOptions);
+        return new SubscriptionConfiguration(name, new SubscriptionProperties(
+            deadLetterOnExpiration,
+            defaultTimeToLive,
+            lockDuration,
+            maxDeliveryCount,
+            requiresSession,
+            forwardDeadLetteredMessagesTo,
+            forwardTo,
+            status), rules);
     }
 
     public static RuleConfiguration ParseRule(string atomXml)
@@ -115,17 +130,18 @@ public static class SubscriptionRuleXmlParser
     {
         ArgumentNullException.ThrowIfNull(sqlOptions);
         var description = Description(atomXml, "RuleDescription");
-        var rule = ParseRuleObject(description);
-        using var json = JsonDocument.Parse(JsonSerializer.Serialize(rule));
-        return ConfigJsonParser.ParseRuleElement(json.RootElement, sqlOptions);
+        return ParseRuleObject(description, sqlOptions, "$.Rule");
     }
 
-    private static Dictionary<string, object?> ParseRuleObject(XElement description)
+    private static RuleConfiguration ParseRuleObject(XElement description, SqlOptions sqlOptions, string path)
     {
         var name = RequiredChild(description, "Name").Value;
+        RequireNonEmpty(name, $"{path}.Name");
         var filter = RequiredChild(description, "Filter");
         var type = XsiType(filter);
-        var properties = new Dictionary<string, object?>();
+        var propertiesPath = $"{path}.Properties";
+        RuleFilter ruleFilter;
+        string? actionExpression = null;
 
         switch (type)
         {
@@ -139,19 +155,22 @@ public static class SubscriptionRuleXmlParser
                 }
 
                 EmptyParameters(filter);
-                properties["FilterType"] = "Sql";
-                properties["SqlFilter"] = new { SqlExpression = expression };
                 if (description.Element(ServiceBus + "Action") is not null)
                 {
                     throw Unsupported(description.Element(ServiceBus + "Action")!);
                 }
 
+                ValidateSql(() => SqlFilter.Parse(expression, sqlOptions),
+                    $"{propertiesPath}.SqlFilter.SqlExpression", "filter");
+                ruleFilter = new SqlRuleFilter(expression);
                 break;
             case "SqlFilter":
                 OnlyChildren(filter, "SqlExpression", "Parameters");
                 EmptyParameters(filter);
-                properties["FilterType"] = "Sql";
-                properties["SqlFilter"] = new { SqlExpression = RequiredChild(filter, "SqlExpression").Value };
+                var sqlExpression = RequiredStringChild(filter, "SqlExpression",
+                    $"{propertiesPath}.SqlFilter.SqlExpression");
+                ValidateSql(() => SqlFilter.Parse(sqlExpression, sqlOptions),
+                    $"{propertiesPath}.SqlFilter.SqlExpression", "filter");
                 if (description.Element(ServiceBus + "Action") is { } sqlAction)
                 {
                     if (XsiType(sqlAction) != "SqlRuleAction")
@@ -161,12 +180,15 @@ public static class SubscriptionRuleXmlParser
 
                     OnlyChildren(sqlAction, "SqlExpression", "Parameters");
                     EmptyParameters(sqlAction);
-                    properties["Action"] = new { SqlExpression = RequiredChild(sqlAction, "SqlExpression").Value };
+                    actionExpression = RequiredStringChild(sqlAction, "SqlExpression",
+                        $"{propertiesPath}.Action.SqlExpression");
+                    ValidateSql(() => SqlAction.Parse(actionExpression, sqlOptions),
+                        $"{propertiesPath}.Action.SqlExpression", "action");
                 }
+                ruleFilter = new SqlRuleFilter(sqlExpression);
                 break;
             case "CorrelationFilter":
-                properties["FilterType"] = "Correlation";
-                properties["CorrelationFilter"] = ParseCorrelationFilter(filter);
+                ruleFilter = ParseCorrelationFilter(filter, $"{propertiesPath}.CorrelationFilter");
                 if (description.Element(ServiceBus + "Action") is not null)
                 {
                     throw Unsupported(description.Element(ServiceBus + "Action")!);
@@ -178,52 +200,131 @@ public static class SubscriptionRuleXmlParser
         }
 
         OnlyChildren(description, "Filter", "Action", "Name");
-        return new Dictionary<string, object?> { ["Name"] = name, ["Properties"] = properties };
+        return new RuleConfiguration(name, ruleFilter, actionExpression);
     }
 
-    private static Dictionary<string, object?> ParseCorrelationFilter(XElement filter)
+    private static CorrelationRuleFilter ParseCorrelationFilter(XElement filter, string path)
     {
         OnlyChildren(filter,
             "CorrelationId", "ContentType", "Label", "MessageId", "Properties", "ReplyTo",
             "ReplyToSessionId", "SessionId", "To");
-        var result = new Dictionary<string, object?>();
+        string? correlationId = null;
+        string? contentType = null;
+        string? label = null;
+        string? messageId = null;
+        string? replyTo = null;
+        string? replyToSessionId = null;
+        string? sessionId = null;
+        string? to = null;
+        IReadOnlyDictionary<string, JsonElement> properties = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
         foreach (var child in filter.Elements())
         {
             switch (child.Name.LocalName)
             {
                 case "CorrelationId":
+                    correlationId = child.Value;
+                    break;
                 case "ContentType":
+                    contentType = child.Value;
+                    break;
                 case "Label":
+                    label = child.Value;
+                    break;
                 case "MessageId":
+                    messageId = child.Value;
+                    break;
                 case "ReplyTo":
+                    replyTo = child.Value;
+                    break;
                 case "ReplyToSessionId":
+                    replyToSessionId = child.Value;
+                    break;
                 case "SessionId":
+                    sessionId = child.Value;
+                    break;
                 case "To":
-                    result[child.Name.LocalName] = child.Value;
+                    to = child.Value;
                     break;
                 case "Properties":
-                    result["Properties"] = ParseApplicationProperties(child);
+                    properties = ParseApplicationProperties(child, $"{path}.Properties");
                     break;
             }
         }
 
-        return result;
+        return new CorrelationRuleFilter(correlationId, contentType, label, messageId, replyTo,
+            replyToSessionId, sessionId, to, properties);
     }
 
-    private static Dictionary<string, object?> ParseApplicationProperties(XElement properties)
+    private static Dictionary<string, JsonElement> ParseApplicationProperties(XElement properties, string path)
     {
-        var result = new Dictionary<string, object?>(StringComparer.Ordinal);
+        var result = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
         foreach (var item in properties.Elements())
         {
             var key = RequiredChild(item, "Key").Value;
             var value = RequiredChild(item, "Value");
             OnlyChildren(item, "Key", "Value");
-            if (!result.TryAdd(key, ParseScalar(value)))
+            var element = ScalarElement(ParseScalar(value), $"{path}.{key}");
+            if (!result.TryAdd(key, element))
             {
                 throw new FormatException($"Correlation property '{key}' occurs more than once.");
             }
         }
         return result;
+    }
+
+    private static JsonElement ScalarElement(object value, string path)
+    {
+        var buffer = new ArrayBufferWriter<byte>();
+        using (var writer = new Utf8JsonWriter(buffer))
+        {
+            switch (value)
+            {
+                case string text:
+                    writer.WriteStringValue(text);
+                    break;
+                case bool flag:
+                    writer.WriteBooleanValue(flag);
+                    break;
+                case byte number:
+                    writer.WriteNumberValue(number);
+                    break;
+                case sbyte number:
+                    writer.WriteNumberValue(number);
+                    break;
+                case short number:
+                    writer.WriteNumberValue(number);
+                    break;
+                case ushort number:
+                    writer.WriteNumberValue(number);
+                    break;
+                case int number:
+                    writer.WriteNumberValue(number);
+                    break;
+                case uint number:
+                    writer.WriteNumberValue(number);
+                    break;
+                case long number:
+                    writer.WriteNumberValue(number);
+                    break;
+                case ulong number:
+                    writer.WriteNumberValue(number);
+                    break;
+                case decimal number:
+                    writer.WriteNumberValue(number);
+                    break;
+                case float number:
+                    writer.WriteNumberValue(number);
+                    break;
+                case double number:
+                    writer.WriteNumberValue(number);
+                    break;
+                default:
+                    throw new ConfigurationParseException("must be a non-null JSON scalar", path);
+            }
+        }
+
+        using var document = JsonDocument.Parse(buffer.WrittenMemory);
+        return document.RootElement.Clone();
     }
 
     private static object ParseScalar(XElement element)
@@ -255,6 +356,55 @@ public static class SubscriptionRuleXmlParser
             "double" => Finite(XmlConvert.ToDouble(element.Value)),
             _ => throw new NotSupportedException($"Correlation property type '{type}' is not supported.")
         };
+    }
+
+    private static TimeSpan Duration(XElement element, string path)
+    {
+        var duration = XmlConvert.ToTimeSpan(element.Value);
+        return duration > TimeSpan.Zero
+            ? duration
+            : throw new ConfigurationParseException("must be greater than zero", path);
+    }
+
+    private static int PositiveInt(XElement element, string path)
+    {
+        var value = XmlConvert.ToInt32(element.Value);
+        return value > 0
+            ? value
+            : throw new ConfigurationParseException("must be a positive 32-bit integer", path);
+    }
+
+    private static string? ForwardingTargetValue(XElement element, string path)
+    {
+        var target = ForwardingTarget.Parse(element.Value, out var error);
+        return error is null ? target : throw new ConfigurationParseException(error, path);
+    }
+
+    private static string RequiredStringChild(XElement parent, string name, string path)
+    {
+        var value = RequiredChild(parent, name).Value;
+        RequireNonEmpty(value, path);
+        return value;
+    }
+
+    private static void RequireNonEmpty(string value, string path)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            throw new ConfigurationParseException("must be a non-empty string", path);
+        }
+    }
+
+    private static void ValidateSql(Action parse, string path, string kind)
+    {
+        try
+        {
+            parse();
+        }
+        catch (SqlParseException exception)
+        {
+            throw new ConfigurationParseException($"invalid SQL {kind}: {exception.Message}", path, exception);
+        }
     }
 
     private static float Finite(float value) =>

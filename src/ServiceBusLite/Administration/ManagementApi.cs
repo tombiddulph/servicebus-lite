@@ -1,6 +1,4 @@
 using System.Globalization;
-using System.Text.Json;
-using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.Antiforgery;
 using Microsoft.AspNetCore.Http.Features;
 using ServiceBusLite.Management;
@@ -9,18 +7,14 @@ namespace ServiceBusLite.Administration;
 
 internal static class ManagementApi
 {
-    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
-    {
-        Converters = { new JsonStringEnumConverter() }
-    };
-
     public static void MapManagementApi(this IEndpointRouteBuilder routes)
     {
         var reads = routes.MapGroup("/api/v1").AddEndpointFilter(GuardRead);
         reads.MapGet("/antiforgery", (HttpContext context, IAntiforgery antiforgery) =>
-            Results.Json(new { requestToken = antiforgery.GetAndStoreTokens(context).RequestToken }));
+            Results.Json(new AntiforgeryResponse(antiforgery.GetAndStoreTokens(context).RequestToken),
+                ManagementApiJsonContext.Default.AntiforgeryResponse));
         reads.MapGet("/namespace", async (IManagementReader reader, CancellationToken ct) =>
-            Results.Json(await reader.GetBrokerAsync(ct), Json));
+            Results.Json(await reader.GetBrokerAsync(ct), ManagementApiJsonContext.Default.BrokerSummary));
         if (routes.ServiceProvider.GetService<IEntityManager>() is { } manager)
         {
             reads.MapGet("/entity", async (HttpRequest request, CancellationToken ct) =>
@@ -35,7 +29,7 @@ internal static class ManagementApi
 
                 var target = new EntityTarget(kind, Required(q, "name"),
                     kind == EntityKind.Subscription ? Required(q, "topic") : null);
-                return Results.Json(await manager.GetAsync(target, ct), Json);
+                return Results.Json(await manager.GetAsync(target, ct), ManagementApiJsonContext.Default.EntitySnapshot);
             });
         }
         if (routes.ServiceProvider.GetService<IRuleManager>() is { } rules)
@@ -45,7 +39,7 @@ internal static class ManagementApi
                 var q = request.Query;
                 CheckFields(q, "topic", "subscription");
                 var target = new EntityTarget(EntityKind.Subscription, Required(q, "subscription"), Required(q, "topic"));
-                return Results.Json(await rules.GetAsync(target, ct), Json);
+                return Results.Json(await rules.GetAsync(target, ct), ManagementApiJsonContext.Default.RuleSet);
             });
         }
         reads.MapGet("/entities", async (HttpRequest request, IManagementReader reader, CancellationToken ct) =>
@@ -64,12 +58,13 @@ internal static class ManagementApi
             }
 
             var query = new EntityQuery(kind, parent, q["search"], q["continuation"], Limit(q));
-            return Results.Json(await reader.ListEntitiesAsync(query, ct), Json);
+            return Results.Json(await reader.ListEntitiesAsync(query, ct), ManagementApiJsonContext.Default.EntityPage);
         });
         reads.MapGet("/counts", async (HttpRequest request, IManagementReader reader, CancellationToken ct) =>
         {
             CheckFields(request.Query, "kind", "name", "instanceId", "topic");
-            return Results.Json(await reader.GetCountsAsync(Target(request.Query), ct), Json);
+            return Results.Json(await reader.GetCountsAsync(Target(request.Query), ct),
+                ManagementApiJsonContext.Default.MessageCounts);
         });
         reads.MapGet("/messages", async (HttpRequest request, IManagementReader reader, CancellationToken ct) =>
         {
@@ -84,7 +79,8 @@ internal static class ManagementApi
 
             var query = new MessageQuery(target, Store(q, target), state,
                 q.ContainsKey("fromSequence") ? Number(q, "fromSequence") : 0, Limit(q));
-            return Results.Json(await reader.ListMessagesAsync(query, ct), Json);
+            return Results.Json(await reader.ListMessagesAsync(query, ct),
+                ManagementApiJsonContext.Default.MessagePage);
         });
         reads.MapGet("/message", (HttpRequest request, IManagementReader reader, CancellationToken ct) =>
             Detail(request.Query, reader, download: false, ct));
@@ -110,7 +106,7 @@ internal static class ManagementApi
 
         return download
             ? Results.Bytes(detail.Body, "application/octet-stream", "message.bin")
-            : Results.Json(detail, Json);
+            : Results.Json(detail, ManagementApiJsonContext.Default.MessageDetail);
     }
 
     private static async ValueTask<object?> GuardRead(EndpointFilterInvocationContext context, EndpointFilterDelegate next)
@@ -146,7 +142,8 @@ internal static class ManagementApi
         }
     }
 
-    private static IResult Error(string code, int status) => Results.Json(new { code }, statusCode: status);
+    private static IResult Error(string code, int status) =>
+        Results.Json(new ErrorResponse(code), ManagementApiJsonContext.Default.ErrorResponse, statusCode: status);
 
     private static ManagementException Invalid() => new(ManagementError.InvalidRequest, "Invalid query.");
 

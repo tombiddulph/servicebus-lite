@@ -149,7 +149,13 @@ public sealed class SyntheticIdentityTests
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         Assert.True(response.Headers.CacheControl?.NoStore);
         using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
-        var token = json.RootElement.GetProperty("access_token").GetString();
+        var payload = json.RootElement;
+        Assert.Equal(["access_token", "expires_on", "resource", "token_type"],
+            payload.EnumerateObject().Select(property => property.Name).Order(StringComparer.Ordinal));
+        var token = payload.GetProperty("access_token").GetString();
+        Assert.Equal("Bearer", payload.GetProperty("token_type").GetString());
+        Assert.Equal("https://servicebus.azure.net", payload.GetProperty("resource").GetString());
+        Assert.True(long.TryParse(payload.GetProperty("expires_on").GetString(), out _));
         Assert.True(identity.Validate("jwt", Audience, token, DateTimeOffset.UtcNow).IsValid);
 
         async Task Reject(HttpStatusCode expected, string path = Query, string? header = Header,
