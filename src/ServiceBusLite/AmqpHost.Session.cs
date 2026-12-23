@@ -563,7 +563,7 @@ public sealed partial class AmqpHost
 
             private ReceivedMessage? TryReceive(ReceiveMode mode, out bool lockLost)
             {
-                using var queueScope = host.LockForwardingClosure(queue);
+                // The caller holds the forwarding closure for the whole version/receive/CanWait scope.
                 lock (queue.SyncRoot)
                 {
                     lockLost = false;

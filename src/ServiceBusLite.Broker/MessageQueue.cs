@@ -246,14 +246,29 @@ public sealed record SessionAcquisition(string SessionId, DateTimeOffset LockedU
 /// </summary>
 internal sealed class QueueLockScope : IDisposable
 {
-    private readonly List<Lock> _locks;
-    private readonly HashSet<Guid> _ids;
+    private readonly Lock? _single;
+    private readonly Guid _singleId;
+    private readonly List<Lock>? _locks;
+    private readonly HashSet<Guid>? _ids;
     private bool _disposed;
+
+    private QueueLockScope(Lock single, Guid singleId)
+    {
+        _single = single;
+        _singleId = singleId;
+    }
 
     private QueueLockScope(List<Lock> locks, HashSet<Guid> ids)
     {
         _locks = locks;
         _ids = ids;
+    }
+
+    internal static QueueLockScope EnterSingle(Lock sync, Guid id)
+    {
+        var scope = new QueueLockScope(sync, id);
+        sync.Enter();
+        return scope;
     }
 
     internal static QueueLockScope Enter(IReadOnlyList<Lock> locks, IReadOnlySet<Guid> ids)
@@ -274,7 +289,8 @@ internal sealed class QueueLockScope : IDisposable
         }
     }
 
-    internal bool Contains(MessageQueue queue) => _ids.Contains(queue.LockId);
+    internal bool Contains(MessageQueue queue) =>
+        _single is not null ? _singleId == queue.LockId : _ids!.Contains(queue.LockId);
 
     public void Dispose()
     {
@@ -284,7 +300,13 @@ internal sealed class QueueLockScope : IDisposable
         }
 
         _disposed = true;
-        for (var index = _locks.Count - 1; index >= 0; index--)
+        if (_single is not null)
+        {
+            _single.Exit();
+            return;
+        }
+
+        for (var index = _locks!.Count - 1; index >= 0; index--)
         {
             _locks[index].Exit();
         }
@@ -522,6 +544,30 @@ public sealed partial class MessageQueue : IDisposable
     internal string LockKey => _lockKey;
     internal Guid LockId => _lockId;
     internal MessageQueue RootQueue => _parent ?? this;
+
+    internal bool RequiresForwardingClosure
+    {
+        get
+        {
+            var family = RootQueue;
+            var options = family.Options;
+            if (!string.IsNullOrEmpty(options.ForwardTo) ||
+                !string.IsNullOrEmpty(options.ForwardDeadLetteredMessagesTo))
+            {
+                return true;
+            }
+
+            if (ReferenceEquals(family, this))
+            {
+                return false;
+            }
+
+            options = Options;
+            return !string.IsNullOrEmpty(options.ForwardTo) ||
+                   !string.IsNullOrEmpty(options.ForwardDeadLetteredMessagesTo);
+        }
+    }
+
     public bool RequiresSession => (_parent ?? this).Options.RequiresSession;
     internal bool CanReceive => (_parent ?? this).Options.Status is
         Configuration.MessagingStatus.Active or Configuration.MessagingStatus.SendDisabled;
@@ -650,8 +696,26 @@ public sealed partial class MessageQueue : IDisposable
 
     // Deterministic total order for multi-entity operations: (LockKey, LockId), parent and DLQ
     // share one lock. Callers must not acquire topology, topic or transaction locks afterwards.
+    internal static QueueLockScope AcquireLock(MessageQueue queue) =>
+        QueueLockScope.EnterSingle(queue._sync, queue._lockId);
+
     internal static QueueLockScope AcquireLocks(IEnumerable<MessageQueue> queues)
     {
+        if (queues is IReadOnlyCollection<MessageQueue> { Count: 1 } single)
+        {
+            MessageQueue? only = null;
+            foreach (var queue in single)
+            {
+                only = queue;
+                break;
+            }
+
+            if (only is not null)
+            {
+                return AcquireLock(only);
+            }
+        }
+
         var ordered = queues
             .GroupBy(queue => (queue._lockKey, queue._lockId))
             .Select(group => group.First())
@@ -746,6 +810,45 @@ public sealed partial class MessageQueue : IDisposable
         if (batch.Count == 0 && source is null)
         {
             return [];
+        }
+
+        // Common single-queue send: no source/consumed hand-off, no topic markers,
+        // no forwarding on the queue family, and no forwarding on the target queue.
+        // Keep duplicate checks and custom forwarding delegates on the normal path.
+        if (source is null && consumed is null && batch.Count > 0 &&
+            batch[0].Message.PublishTopic is null &&
+            !batch[0].Queue.RequiresForwardingClosure)
+        {
+            var fastQueue = batch[0].Queue;
+            var sameQueue = true;
+            for (var index = 1; index < batch.Count; index++)
+            {
+                if (!ReferenceEquals(batch[index].Queue, fastQueue) ||
+                    batch[index].Message.PublishTopic is not null)
+                {
+                    sameQueue = false;
+                    break;
+                }
+            }
+
+            if (sameQueue)
+            {
+                fastQueue._sync.Enter();
+                try
+                {
+                    if (!fastQueue.RequiresForwardingClosure)
+                    {
+                        // ExpandForwarding still appends duplicate checks; with forwarding
+                        // disabled it cannot invoke Forwarder/DeadLetterForwarder delegates.
+                        var fastExpanded = ExpandForwarding(batch);
+                        return EnqueueBatchLocked(batch, fastExpanded, null, null);
+                    }
+                }
+                finally
+                {
+                    fastQueue._sync.Exit();
+                }
+            }
         }
 
         var (scope, expanded) = LockAndExpand(batch, source is null ? null : [source]);

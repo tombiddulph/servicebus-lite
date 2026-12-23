@@ -554,8 +554,21 @@ public sealed partial class AmqpHost : IDisposable
         }
     }
 
-    internal Broker.QueueLockScope LockForwardingClosure(Broker.MessageQueue root) =>
-        LockForwardingClosure([(root, null)]);
+    internal Broker.QueueLockScope LockForwardingClosure(Broker.MessageQueue root)
+    {
+        if (!root.RequiresForwardingClosure)
+        {
+            var scope = Broker.MessageQueue.AcquireLock(root);
+            if (!root.RequiresForwardingClosure)
+            {
+                return scope;
+            }
+
+            scope.Dispose();
+        }
+
+        return LockForwardingClosure([(root, null)]);
+    }
 
     private Broker.QueueLockScope LockForwardingClosure(
         IEnumerable<(Broker.MessageQueue Queue, Broker.QueueOptions? Override)> roots)
@@ -1261,7 +1274,7 @@ public sealed partial class AmqpHost : IDisposable
 
         private Broker.ReceivedMessage? TryReceive(ListenerLink link, Broker.ReceiveMode mode)
         {
-            using var queueScope = host?.LockForwardingClosure(queue);
+            // The caller holds the forwarding closure for the whole version/receive/CanWait scope.
             lock (queue.SyncRoot)
             {
                 if (Deleted || _paused.Contains(link))
