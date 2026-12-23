@@ -1,3 +1,4 @@
+using Microsoft.Data.Sqlite;
 using ServiceBusLite.Broker;
 using Xunit;
 
@@ -228,6 +229,81 @@ public class DurableMessageQueueTests : IDisposable
             Assert.Equal(42L, received.UserProperties["count"]);
             Assert.Equal(true, received.UserProperties["flag"]);
             Assert.Equal(new byte[] { 4, 5 }, received.UserProperties["bytes"]);
+        }
+    }
+
+    [Fact]
+    public void Reopen_round_trips_all_user_property_types_and_keeps_the_stored_json_shape()
+    {
+        var guid = Guid.Parse("01234567-89ab-cdef-0123-456789abcdef");
+        var offset = new DateTimeOffset(2026, 1, 2, 3, 4, 5, TimeSpan.Zero);
+        var utc = new DateTime(2026, 2, 3, 4, 5, 6, DateTimeKind.Utc);
+        var message = new Message
+        {
+            UserProperties = new Dictionary<string, object?>
+            {
+                ["null"] = null,
+                ["text"] = "hello",
+                ["flag"] = true,
+                ["bytes"] = new byte[] { 1, 2 },
+                ["guid"] = guid,
+                ["offset"] = offset,
+                ["utc"] = utc,
+                ["ulong"] = ulong.MaxValue,
+                ["sbyte"] = (sbyte)-2,
+                ["byte"] = (byte)7,
+                ["short"] = (short)-30,
+                ["ushort"] = (ushort)40,
+                ["int"] = -50,
+                ["uint"] = 60u,
+                ["long"] = long.MaxValue,
+                ["float"] = 1.25f,
+                ["double"] = 2.5,
+                ["decimal"] = 12.34m,
+                ["other"] = TimeSpan.FromSeconds(3),
+            }
+        };
+        using (var q = NewQueue())
+        {
+            q.Enqueue(message);
+        }
+
+        using (var connection = new SqliteConnection($"Data Source={Path.Combine(_directory, "queues.db")}"))
+        {
+            connection.Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = "select user_properties from queue_messages";
+            var json = Assert.IsType<string>(command.ExecuteScalar());
+            Assert.Contains("\"text\":[\"s\",\"hello\"]", json);
+            Assert.Contains("\"null\":[\"n\",null]", json);
+            Assert.Contains("\"bytes\":[\"x\",\"AQI=\"]", json);
+            Assert.Contains("\"int\":[\"i\",\"-50\"]", json);
+            Assert.Contains("\"decimal\":[\"m\",\"12.34\"]", json);
+        }
+
+        using (var q = NewQueue())
+        {
+            var received = q.Receive(ReceiveMode.ReceiveAndDelete)!;
+            Assert.True(received.UserProperties.ContainsKey("null"));
+            Assert.Null(received.UserProperties["null"]);
+            Assert.Equal("hello", received.UserProperties["text"]);
+            Assert.Equal(true, received.UserProperties["flag"]);
+            Assert.Equal(new byte[] { 1, 2 }, received.UserProperties["bytes"]);
+            Assert.Equal(guid, received.UserProperties["guid"]);
+            Assert.Equal(offset, received.UserProperties["offset"]);
+            Assert.Equal(new DateTimeOffset(utc), received.UserProperties["utc"]);
+            Assert.Equal(ulong.MaxValue, received.UserProperties["ulong"]);
+            Assert.Equal(-2L, received.UserProperties["sbyte"]);
+            Assert.Equal(7L, received.UserProperties["byte"]);
+            Assert.Equal(-30L, received.UserProperties["short"]);
+            Assert.Equal(40L, received.UserProperties["ushort"]);
+            Assert.Equal(-50L, received.UserProperties["int"]);
+            Assert.Equal(60L, received.UserProperties["uint"]);
+            Assert.Equal(long.MaxValue, received.UserProperties["long"]);
+            Assert.Equal(1.25d, received.UserProperties["float"]);
+            Assert.Equal(2.5d, received.UserProperties["double"]);
+            Assert.Equal(12.34m, received.UserProperties["decimal"]);
+            Assert.Equal("00:00:03", received.UserProperties["other"]);
         }
     }
 

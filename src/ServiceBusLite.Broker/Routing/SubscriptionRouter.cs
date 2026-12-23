@@ -6,7 +6,7 @@ namespace ServiceBusLite.Broker.Routing;
 
 public sealed partial class SubscriptionRouter
 {
-    private readonly object _rulesGate = new();
+    private readonly Lock _rulesGate = new();
     private readonly List<Rule> _rules = [Rule.Default];
 
     public static SubscriptionRouter FromConfiguration(SubscriptionConfiguration subscription)
@@ -119,7 +119,7 @@ public sealed partial class SubscriptionRouter
                 continue;
             }
 
-            var copy = Copy(systemProperties, applicationProperties);
+            var copy = Copy(systemProperties, applicationProperties, hasAction: true);
             rule.Action(copy.SystemProperties, copy.ApplicationProperties);
             routed.Add(copy);
             evaluated?.Invoke(rule, routed.Count - 1, copy);
@@ -129,8 +129,12 @@ public sealed partial class SubscriptionRouter
 
     private static RoutedMessage Copy(
         IReadOnlyDictionary<string, object?> systemProperties,
-        IReadOnlyDictionary<string, object?> applicationProperties) =>
-        new(CopyProperties(systemProperties), CopyProperties(applicationProperties));
+        IReadOnlyDictionary<string, object?> applicationProperties,
+        bool hasAction = false) =>
+        new(CopyProperties(systemProperties), CopyProperties(applicationProperties))
+        {
+            HasAction = hasAction
+        };
 
     private static Dictionary<string, object?> CopyProperties(IReadOnlyDictionary<string, object?> properties) =>
         properties.ToDictionary(
@@ -192,4 +196,7 @@ public sealed partial class SubscriptionRouter
 
 public sealed record RoutedMessage(
     Dictionary<string, object?> SystemProperties,
-    Dictionary<string, object?> ApplicationProperties);
+    Dictionary<string, object?> ApplicationProperties)
+{
+    internal bool HasAction { get; init; }
+}

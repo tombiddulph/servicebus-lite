@@ -19,6 +19,7 @@ internal sealed class LocalMetricSampler(Func<LocalMetricInput> read, TimeProvid
     private const int Capacity = 3600 / IntervalSeconds;
     private static readonly TimeSpan Interval = TimeSpan.FromSeconds(IntervalSeconds);
     private readonly TimeProvider _clock = timeProvider ?? TimeProvider.System;
+    private readonly Lock _gate = new();
     private readonly Queue<(long Timestamp, LocalMetricSample Sample)> _history = new(Capacity);
     private readonly Dictionary<int, IReadOnlyList<LocalMetricSample>> _windows = [];
     private readonly MeterListener? _listener = listenForOperations ? new() : null;
@@ -35,7 +36,7 @@ internal sealed class LocalMetricSampler(Func<LocalMetricInput> read, TimeProvid
             throw new ArgumentOutOfRangeException(nameof(windowMinutes));
         }
 
-        lock (_history)
+        lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             if (_history.Count == 0 || _clock.GetElapsedTime(_last) >= Interval)
@@ -149,7 +150,7 @@ internal sealed class LocalMetricSampler(Func<LocalMetricInput> read, TimeProvid
 
     public void Dispose()
     {
-        lock (_history)
+        lock (_gate)
         {
             _disposed = true;
             _listener?.Dispose();

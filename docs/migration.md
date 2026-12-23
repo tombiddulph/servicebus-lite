@@ -120,6 +120,14 @@ broker may open a database file at a time (lock contention returns transient
 `ServiceBusy`). Keep the database and its `-wal`/`-shm` sidecars together; never
 edit SQLite tables directly.
 
+SQLite uses WAL mode with `synchronous=NORMAL` by default. `NORMAL` keeps the
+database consistent across process crashes and skips a WAL flush on every
+commit; after an OS crash or power loss, commits since the last checkpoint may
+be rolled back. Set `SERVICEBUSLITE_SQLITE_SYNCHRONOUS=FULL` to flush every
+commit at the cost of lower write throughput. Existing databases migrate
+message and session timestamps from ISO-8601 text to UTC `INTEGER` ticks on
+open; back up the database and WAL sidecars before upgrading.
+
 For test isolation, prefer a fresh in-memory broker or a dedicated SQLite
 directory/volume per run rather than sharing or draining existing queues. Stop
 the broker cleanly (Ctrl+C or `SIGTERM`) before removing temporary directories

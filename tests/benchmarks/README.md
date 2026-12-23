@@ -13,6 +13,32 @@
 
 `sqlite` and `entities` are aliases for `sqlite-reopen` and `entities-memory`. Every launch checks HTTP `/health` and completes one send/receive/complete round trip on `orders`; 100-queue cases also verify all 100 queues via the .NET administration SDK. Explorer defaults to off (`--ui off`; pass `--ui on` to enable).
 
+## Queue throughput benchmark
+
+[`queue-throughput.cs`](queue-throughput.cs) is an opt-in .NET 11 file-based app for comparing in-memory queue throughput. It seeds a 100,000-message backlog (99,900 × 256 B and 100 × 250 KiB), runs 200 warm-up send/receive/complete pairs, then measures 3,000 pairs and reports completed pairs/s, pair p95, process CPU per pair, and managed allocation per pair. It uses only a dynamic loopback port and portable .NET APIs; it does not require Docker, `/proc`, PowerShell, or `flock`.
+
+Run from the repository root (Bash/zsh syntax; adapt the environment line for PowerShell):
+
+```sh
+DOTNET_TieredCompilation=0 dotnet run --file tests/benchmarks/queue-throughput.cs -c Release
+```
+
+Use `--warmup` and `--pairs` for shorter checks. To compare revisions, export each revision and copy the harness into its `tests/benchmarks/` directory so the relative `#:project` references build that revision. Run revisions in separate processes in alternating order and repeat the runs (for example, three rounds):
+
+```sh
+script="$(pwd)/tests/benchmarks/queue-throughput.cs"
+for rev in 45f14d9 e8d41a8; do
+  dir="$(mktemp -d "${TMPDIR%/}/sbl-queue-$rev.XXXXXX")"
+  git archive "$rev" | tar -x -C "$dir"
+  cp "$script" "$dir/tests/benchmarks/queue-throughput.cs"
+  echo "== $rev =="
+  (cd "$dir" && DOTNET_TieredCompilation=0 dotnet run --file tests/benchmarks/queue-throughput.cs -c Release)
+  rm -rf "$dir"
+done
+```
+
+This works on macOS (including Apple Silicon) and Linux without `flock` or other Linux-only tools. Avoid other CPU-heavy work during measurements.
+
 ## Prepare local targets
 
 Requires the .NET 11 SDK (`global.json`) and, for Docker runs, a local image:
@@ -70,6 +96,19 @@ dotnet run --file tests/benchmarks/startup.cs -c Release -- \
 - **`processStopMs` / `cleanupMs` / `teardownMs`**: Graceful stop (`SIGTERM` or `docker stop --time 10`, up to 10 s; Windows terminates directly), container removal, plus `forcedStop` and `exitCode`.
 - **SQLite footprint**: Sum of `.db`, `-wal` and `-shm` at idle (after final stop for native/tool; at last idle sample from `/data` for Docker).
 - **Summaries**: Nearest-rank p95 (with the default 5 samples, p95 equals the maximum sample).
+
+## Recorded SQLite reopen results
+
+Local native launch medians from `--cases sqlite-reopen,entities-sqlite-reopen --samples 5 --idle-ms 500` on Debian 13 x64, `.NET 11.0.1` / SDK `11.0.101`, AMD Ryzen 7 H 255, before and after issue #39 (timestamp `INTEGER` ticks, prepared commands, single-round-trip sequence allocation, lifecycle-only updates, default `synchronous=NORMAL`). Times are ms; values are median (p95).
+
+| Case | Build | Health | First AMQP | Total SQLite bytes |
+|---|---|---:|---:|---:|
+| `sqlite-reopen` | Before (`45f14d9`) | 232.4 (254.5) | 329.5 (391.4) | 45,056 |
+| `sqlite-reopen` | After | 223.3 (228.6) | 306.7 (311.0) | 45,056 |
+| `entities-sqlite-reopen` | Before (`45f14d9`) | 246.7 (255.6) | 331.8 (336.6) | 65,536 |
+| `entities-sqlite-reopen` | After | 237.0 (242.5) | 319.7 (325.8) | 65,536 |
+
+Setup runs were excluded; each measured launch reopens the same database and completes one send/receive/complete pair.
 
 ## Limitations
 

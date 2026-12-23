@@ -14,30 +14,35 @@ using BrokerMessage = ServiceBusLite.Broker.Message;
 namespace ServiceBusLite;
 public sealed class TopicEndpoint : IMessageProcessor
 {
-    private IReadOnlyList<(MessageQueue Queue, SubscriptionRouter Router)> _subscriptions;
+    private static readonly Symbol PartitionKeySymbol = new("x-opt-partition-key");
+
+    private sealed record TopicState(
+        IReadOnlyList<(MessageQueue Queue, SubscriptionRouter Router)> Subscriptions,
+        bool RequiresDuplicateDetection,
+        TimeSpan DuplicateWindow,
+        bool Deleted);
+
+    private volatile TopicState _state;
     private readonly MessageQueue? _scheduled;
-    private readonly object _sync;
+    private readonly Lock _sync = new();
     private readonly string _name;
     private readonly DuplicateHistory _duplicateHistory = new();
     private readonly TimeProvider _fallbackClock;
-    private bool _requiresDuplicateDetection;
-    private TimeSpan _duplicateWindow;
     private readonly AmqpHost? _host;
-    private bool _deleted;
 
     public int Credit => 100;
+    internal Lock SyncRoot => _sync;
 
     public TopicEndpoint(
         TopicConfiguration config,
         IReadOnlyDictionary<string, MessageQueue> subscriptions)
-        : this(config, subscriptions, new object(), null, new SqlOptions())
+        : this(config, subscriptions, null, new SqlOptions())
     {
     }
 
     internal TopicEndpoint(
         TopicConfiguration config,
         IReadOnlyDictionary<string, MessageQueue> subscriptions,
-        object sync,
         MessageQueue? scheduled,
         SqlOptions sqlOptions,
         AmqpHost? host = null)
@@ -46,12 +51,10 @@ public sealed class TopicEndpoint : IMessageProcessor
         ArgumentNullException.ThrowIfNull(subscriptions);
         _name = config.Name;
         _scheduled = scheduled;
-        _sync = sync;
-        _name = config.Name;
         _fallbackClock = scheduled?.Clock ?? subscriptions.Values.FirstOrDefault()?.Clock ?? TimeProvider.System;
-        (_requiresDuplicateDetection, _duplicateWindow) = DuplicateSettings(config);
+        var (requiresDuplicateDetection, duplicateWindow) = DuplicateSettings(config);
         _host = host;
-        _subscriptions = BuildSubscriptions(config, subscriptions, sqlOptions);
+        _state = new(BuildSubscriptions(config, subscriptions, sqlOptions), requiresDuplicateDetection, duplicateWindow, false);
     }
 
     private static (bool Required, TimeSpan Window) DuplicateSettings(TopicConfiguration config)
@@ -65,11 +68,14 @@ public sealed class TopicEndpoint : IMessageProcessor
         return (config.Properties.RequiresDuplicateDetection == true, window);
     }
 
-    private DuplicateDetectionContext? DuplicateContext() =>
-        _requiresDuplicateDetection
+    private DuplicateDetectionContext? DuplicateContext()
+    {
+        var state = _state;
+        return state.RequiresDuplicateDetection
             ? new DuplicateDetectionContext(_scheduled?.DuplicateHistory ?? _duplicateHistory,
-                (_scheduled?.Name ?? _name).ToUpperInvariant(), _duplicateWindow)
+                (_scheduled?.Name ?? _name).ToUpperInvariant(), state.DuplicateWindow)
             : null;
+    }
 
     internal void UpdateConfiguration(
         TopicConfiguration config,
@@ -83,8 +89,7 @@ public sealed class TopicEndpoint : IMessageProcessor
         {
             // Keep the old routes and queues usable if the metadata transaction fails.
             commit();
-            _subscriptions = routes;
-            (_requiresDuplicateDetection, _duplicateWindow) = duplicate;
+            _state = new(routes, duplicate.Required, duplicate.Window, _state.Deleted);
         }
     }
 
@@ -92,8 +97,7 @@ public sealed class TopicEndpoint : IMessageProcessor
     {
         lock (_sync)
         {
-            _deleted = true;
-            _subscriptions = [];
+            _state = new([], false, _state.DuplicateWindow, true);
             _duplicateHistory.Clear();
             _scheduled?.DuplicateHistory.Clear();
         }
@@ -104,10 +108,10 @@ public sealed class TopicEndpoint : IMessageProcessor
 
     private void PrepareStandalone(AmqpMessage message,
         List<(MessageQueue Queue, BrokerMessage Message, DateTimeOffset? ScheduledFor)> prepared,
-        List<PendingDuplicate>? duplicates)
+        List<PendingDuplicate>? duplicates, ReadOnlyMemory<byte>? encoded = null)
     {
         var start = prepared.Count;
-        PrepareSend(message, prepared);
+        PrepareSend(message, prepared, encoded);
         if (duplicates is null || DuplicateContext() is not { } context)
         {
             return;
@@ -168,45 +172,52 @@ public sealed class TopicEndpoint : IMessageProcessor
 
     public void Process(MessageContext messageContext)
     {
+        if (messageContext.DeliveryState is TransactionalState transactional)
+        {
+            ProcessTransactional(messageContext, transactional);
+            return;
+        }
+
         lock (_sync)
         {
-            if (_deleted)
+            if (_state.Deleted)
             {
                 messageContext.Complete(new Error(ErrorCode.NotFound));
                 return;
             }
 
             using var operation = Telemetry.StartOperation("publish", deferTrace: true, targetKind: "topic", targetIdentity: _name);
-            if (messageContext.Message.Encode().Length > AmqpHost.MaxMessageSize)
+            ReadOnlyMemory<byte>? encoded = null;
+            if (BatchDecoder.IsBatch(messageContext.Message))
             {
-                messageContext.Complete(new Error(AmqpHost.SizeExceeded));
-                return;
+                if (messageContext.Message.Encode().Length > AmqpHost.MaxMessageSize)
+                {
+                    messageContext.Complete(new Error(AmqpHost.SizeExceeded));
+                    return;
+                }
+            }
+            else
+            {
+                try
+                {
+                    encoded = AmqpHost.EncodeSend(messageContext.Message);
+                }
+                catch (AmqpException ex) when (ex.Error.Condition == AmqpHost.SizeExceeded)
+                {
+                    messageContext.Complete(ex.Error);
+                    return;
+                }
             }
             try
             {
                 var messages = BatchDecoder.Decode(messageContext.Message);
                 operation?.StartTrace(batch: messages);
-                if (messageContext.DeliveryState is TransactionalState transactional)
-                {
-                    if (_host is null)
-                    {
-                        throw new AmqpException(ErrorCode.NotAllowed, "Transactions are not enabled.");
-                    }
 
-                    _host.StageTopicSend(messageContext.Link.Session.Connection, transactional.TxnId, this, messages);
-                    AmqpHost.CompleteListenerMessage(messageContext, new TransactionalState
-                    {
-                        TxnId = transactional.TxnId,
-                        Outcome = new Accepted()
-                    });
-                    operation?.Succeed();
-                    return;
-                }
                 var prepared = new List<(MessageQueue Queue, BrokerMessage Message, DateTimeOffset? ScheduledFor)>();
                 var duplicates = _scheduled is null ? new List<PendingDuplicate>() : null;
-                foreach (var message in messages)
+                for (var index = 0; index < messages.Count; index++)
                 {
-                    PrepareStandalone(message, prepared, duplicates);
+                    PrepareStandalone(messages[index], prepared, duplicates, messages.Count == 1 ? encoded : null);
                 }
 
                 if (duplicates is not null)
@@ -227,7 +238,7 @@ public sealed class TopicEndpoint : IMessageProcessor
                 messageContext.Complete(AmqpStorageError.Create(exception));
                 return;
             }
-            catch (Exception ex) when (ex is InvalidDataException or AmqpException or ArgumentException or InvalidOperationException or InvalidCastException)
+            catch (Exception ex) when (ex is InvalidDataException or AmqpException or ArgumentException or InvalidOperationException or InvalidCastException or ObjectDisposedException)
             {
                 messageContext.Complete(new Error(ErrorCode.InvalidField));
                 return;
@@ -237,11 +248,68 @@ public sealed class TopicEndpoint : IMessageProcessor
         }
     }
 
+    private void ProcessTransactional(MessageContext messageContext, TransactionalState transactional)
+    {
+        using var operation = Telemetry.StartOperation("publish", deferTrace: true, targetKind: "topic", targetIdentity: _name);
+        ReadOnlyMemory<byte>? encoded = null;
+        if (BatchDecoder.IsBatch(messageContext.Message))
+        {
+            if (messageContext.Message.Encode().Length > AmqpHost.MaxMessageSize)
+            {
+                messageContext.Complete(new Error(AmqpHost.SizeExceeded));
+                return;
+            }
+        }
+        else
+        {
+            try
+            {
+                encoded = AmqpHost.EncodeSend(messageContext.Message);
+            }
+            catch (AmqpException ex) when (ex.Error.Condition == AmqpHost.SizeExceeded)
+            {
+                messageContext.Complete(ex.Error);
+                return;
+            }
+        }
+
+        try
+        {
+            if (_host is null)
+            {
+                throw new AmqpException(ErrorCode.NotAllowed, "Transactions are not enabled.");
+            }
+
+            var messages = BatchDecoder.Decode(messageContext.Message);
+            operation?.StartTrace(batch: messages);
+            _host.StageTopicSend(messageContext.Link.Session.Connection, transactional.TxnId, this, messages, encoded);
+            AmqpHost.CompleteListenerMessage(messageContext, new TransactionalState
+            {
+                TxnId = transactional.TxnId,
+                Outcome = new Accepted()
+            });
+            operation?.Succeed();
+        }
+        catch (AmqpException ex) when (ex.Error.Condition == AmqpHost.SizeExceeded ||
+            ex.Error.Condition == "com.microsoft:entity-disabled")
+        {
+            messageContext.Complete(ex.Error);
+        }
+        catch (Microsoft.Data.Sqlite.SqliteException exception)
+        {
+            messageContext.Complete(AmqpStorageError.Create(exception));
+        }
+        catch (Exception ex) when (ex is InvalidDataException or AmqpException or ArgumentException or InvalidOperationException or InvalidCastException or ObjectDisposedException)
+        {
+            messageContext.Complete(new Error(ErrorCode.InvalidField));
+        }
+    }
+
     internal Error? ValidateTransactionalSend()
     {
         lock (_sync)
         {
-            if (_deleted)
+            if (_state.Deleted)
             {
                 return new Error(ErrorCode.NotFound) { Description = "The messaging entity could not be found." };
             }
@@ -251,11 +319,11 @@ public sealed class TopicEndpoint : IMessageProcessor
     }
 
     internal IReadOnlyList<(MessageQueue Queue, BrokerMessage Message, DateTimeOffset? ScheduledFor)> PrepareTransactionalSend(
-        IReadOnlyList<AmqpMessage> messages)
+        IReadOnlyList<AmqpMessage> messages, ReadOnlyMemory<byte>? preEncoded = null)
     {
         lock (_sync)
         {
-            if (_deleted)
+            if (_state.Deleted)
             {
                 throw new AmqpException(ErrorCode.NotFound, "The messaging entity could not be found.");
             }
@@ -266,19 +334,45 @@ public sealed class TopicEndpoint : IMessageProcessor
             }
 
             var prepared = new List<(MessageQueue Queue, BrokerMessage Message, DateTimeOffset? ScheduledFor)>();
-            foreach (var message in messages)
+            for (var index = 0; index < messages.Count; index++)
             {
-                PrepareSend(message, prepared);
+                PrepareSend(messages[index], prepared, index == 0 ? preEncoded : null);
             }
 
             return prepared;
         }
     }
 
-    internal void PublishDue() => _scheduled?.PublishDue(pending =>
+    internal void PublishDue()
     {
-        var bytes = pending.Payload;
-        using var message = AmqpMessage.Decode(new ByteBuffer(bytes, 0, bytes.Length, bytes.Length));
+        lock (_sync)
+        {
+            PublishDueCore();
+        }
+    }
+
+    internal bool TryPublishDue()
+    {
+        if (!_sync.TryEnter())
+        {
+            return false;
+        }
+
+        try
+        {
+            PublishDueCore();
+            return true;
+        }
+        finally
+        {
+            _sync.Exit();
+        }
+    }
+
+    private void PublishDueCore() => _scheduled?.PublishDue(pending =>
+    {
+        var bytes = pending.PayloadMemory;
+        using var message = AmqpMessage.Decode(AmqpHost.ToByteBuffer(bytes));
         var prepared = new List<(MessageQueue Queue, BrokerMessage Message, DateTimeOffset? ScheduledFor)>();
         PrepareRoutes(message, bytes, prepared, null);
         return prepared;
@@ -288,7 +382,7 @@ public sealed class TopicEndpoint : IMessageProcessor
     {
         lock (_sync)
         {
-            if (_deleted)
+            if (_state.Deleted)
             {
                 throw new AmqpException(ErrorCode.NotFound, "Topic has been deleted.");
             }
@@ -336,7 +430,7 @@ public sealed class TopicEndpoint : IMessageProcessor
         List<(MessageQueue Queue, BrokerMessage Message, DateTimeOffset? ScheduledFor)> prepared)
     {
         ArgumentNullException.ThrowIfNull(message);
-        if (_deleted)
+        if (_state.Deleted)
         {
             throw new AmqpException(ErrorCode.NotFound, "Topic has been deleted.");
         }
@@ -348,8 +442,8 @@ public sealed class TopicEndpoint : IMessageProcessor
 
         var duplicate = DuplicateContext();
         var topicCheck = duplicate is null ? null : new DuplicateCheck(duplicate);
-        var encoded = message.Payload;
-        using var decoded = AmqpMessage.Decode(new ByteBuffer(encoded, 0, encoded.Length, encoded.Length));
+        var encoded = message.PayloadMemory;
+        using var decoded = AmqpMessage.Decode(AmqpHost.ToByteBuffer(encoded));
         var start = prepared.Count;
         if (_scheduled?.TopicName is { } topic)
         {
@@ -379,7 +473,8 @@ public sealed class TopicEndpoint : IMessageProcessor
         }
     }
 
-    internal void PrepareSend(AmqpMessage message, List<(MessageQueue Queue, BrokerMessage Message, DateTimeOffset? ScheduledFor)> prepared)
+    internal void PrepareSend(AmqpMessage message, List<(MessageQueue Queue, BrokerMessage Message, DateTimeOffset? ScheduledFor)> prepared,
+        ReadOnlyMemory<byte>? encoded = null)
     {
         ArgumentNullException.ThrowIfNull(message);
         if (_scheduled is { CanSend: false })
@@ -387,7 +482,7 @@ public sealed class TopicEndpoint : IMessageProcessor
             throw new AmqpException(AmqpHost.DisabledError());
         }
 
-        var encoded = AmqpHost.EncodeSend(message);
+        var payload = encoded ?? AmqpHost.EncodeSend(message);
         var capture = _scheduled?.History is { CaptureBodies: true };
         var check = _scheduled is not null && DuplicateContext() is { } duplicate
             ? new DuplicateCheck(duplicate)
@@ -397,7 +492,7 @@ public sealed class TopicEndpoint : IMessageProcessor
         if (_scheduled is not null && AmqpHost.ScheduledEnqueueTime(message) is { } due)
         {
             ReadProperties(message);
-            prepared.Add((_scheduled, AmqpHost.StoredEnvelope(message, encoded, captureBody: capture,
+            prepared.Add((_scheduled, AmqpHost.StoredEnvelope(message, payload, captureBody: capture,
                 duplicateChecks: checks), due));
             return;
         }
@@ -415,10 +510,10 @@ public sealed class TopicEndpoint : IMessageProcessor
             }, null));
         }
 
-        PrepareRoutes(message, encoded, prepared, body, topicCheck: check);
+        PrepareRoutes(message, payload, prepared, body, topicCheck: check);
     }
 
-    private void PrepareRoutes(AmqpMessage message, byte[] encoded,
+    private void PrepareRoutes(AmqpMessage message, ReadOnlyMemory<byte> encoded,
         List<(MessageQueue Queue, BrokerMessage Message, DateTimeOffset? ScheduledFor)> prepared, byte[]? body,
         DateTimeOffset? scheduledFor = null, bool readScheduledTime = true,
         IReadOnlyList<DuplicateCheck>? baseChecks = null, DuplicateCheck? topicCheck = null)
@@ -430,33 +525,42 @@ public sealed class TopicEndpoint : IMessageProcessor
 
         var checks = BuildChecks(baseChecks, topicCheck);
         var (systemProperties, applicationProperties) = ReadProperties(message);
+        var subscriptions = _state.Subscriptions;
+        var partitionKey = PartitionKey(message);
+        var timeToLive = AmqpHost.MessageTtl(message);
 
-        foreach (var (queue, router) in _subscriptions)
+        foreach (var (queue, router) in subscriptions)
         {
             var rules = new List<string>();
             var copies = router.RouteWithRules(systemProperties, applicationProperties, rules);
             for (var index = 0; index < copies.Count; index++)
             {
                 var routed = copies[index];
-                using var copy = AmqpMessage.Decode(new ByteBuffer(encoded, 0, encoded.Length, encoded.Length));
-                if (message.ApplicationProperties is not null || routed.ApplicationProperties.Count != 0)
-                {
-                    copy.ApplicationProperties = new ApplicationProperties();
-                    foreach (var property in routed.ApplicationProperties)
-                    {
-                        copy.ApplicationProperties[property.Key] = property.Value;
-                    }
-                }
-
                 var sessionId = StringProperty(routed.SystemProperties, "SessionId");
                 if (queue.RequiresSession && string.IsNullOrWhiteSpace(sessionId))
                 {
                     throw new AmqpException(ErrorCode.InvalidField, "SessionId is required for a session-enabled subscription.");
                 }
 
+                var payload = encoded;
+                if (routed.HasAction)
+                {
+                    using var copy = AmqpMessage.Decode(AmqpHost.ToByteBuffer(encoded));
+                    if (message.ApplicationProperties is not null || routed.ApplicationProperties.Count != 0)
+                    {
+                        copy.ApplicationProperties = new ApplicationProperties();
+                        foreach (var property in routed.ApplicationProperties)
+                        {
+                            copy.ApplicationProperties[property.Key] = property.Value;
+                        }
+                    }
+
+                    payload = Encode(copy);
+                }
+
                 prepared.Add((queue, new BrokerMessage
                 {
-                    Payload = Encode(copy),
+                    PayloadMemory = payload,
                     CopyRule = rules[index],
                     TopicCopy = true,
                     DiagnosticBody = body,
@@ -464,9 +568,9 @@ public sealed class TopicEndpoint : IMessageProcessor
                     ContentType = StringProperty(routed.SystemProperties, "ContentType"),
                     CorrelationId = StringProperty(routed.SystemProperties, "CorrelationId"),
                     Subject = StringProperty(routed.SystemProperties, "Subject"),
-                    PartitionKey = PartitionKey(message),
+                    PartitionKey = partitionKey,
                     SessionId = sessionId,
-                    TimeToLive = AmqpHost.MessageTtl(message),
+                    TimeToLive = timeToLive,
                     DuplicateChecks = checks,
                     UserProperties = routed.ApplicationProperties.ToDictionary(
                         property => property.Key,
@@ -524,7 +628,7 @@ public sealed class TopicEndpoint : IMessageProcessor
 
         foreach (var annotation in annotations)
         {
-            if (Equals(annotation.Key, new Symbol("x-opt-partition-key")))
+            if (Equals(annotation.Key, PartitionKeySymbol))
             {
                 return annotation.Value as string;
             }
@@ -533,10 +637,10 @@ public sealed class TopicEndpoint : IMessageProcessor
         return null;
     }
 
-    private static byte[] Encode(AmqpMessage message)
+    private static ReadOnlyMemory<byte> Encode(AmqpMessage message)
     {
         ByteBuffer encoded = message.Encode();
-        return encoded.Buffer.AsSpan(encoded.Offset, encoded.Length).ToArray();
+        return encoded.Buffer.AsMemory(encoded.Offset, encoded.Length);
     }
 
     private static void Add(Dictionary<string, object?> properties, string name, object? value)

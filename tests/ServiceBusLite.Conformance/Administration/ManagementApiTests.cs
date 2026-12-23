@@ -142,6 +142,18 @@ public sealed class ManagementApiTests
         await AssertError(failed, HttpStatusCode.ServiceUnavailable, "Unavailable");
     }
 
+    [Theory]
+    [InlineData(true, HttpStatusCode.OK, """{"ready":true}""")]
+    [InlineData(false, HttpStatusCode.ServiceUnavailable, """{"ready":false}""")]
+    public async Task Health_keeps_the_ready_wire_shape_and_status(bool ready, HttpStatusCode status, string body)
+    {
+        await using var server = await QueueAdministrationServer.StartAsync(isReady: () => ready);
+        using var http = new HttpClient { BaseAddress = server.Endpoint };
+        using var response = await http.GetAsync("/health");
+        Assert.Equal(status, response.StatusCode);
+        Assert.Equal(body, await response.Content.ReadAsStringAsync());
+    }
+
     [Fact]
     public async Task Disconnect_cancels_the_reader()
     {

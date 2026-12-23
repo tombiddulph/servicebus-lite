@@ -3,6 +3,7 @@ using System.Net.Sockets;
 using Microsoft.Data.Sqlite;
 using ServiceBusLite;
 using ServiceBusLite.Administration;
+using ServiceBusLite.Broker;
 using ServiceBusLite.Broker.Configuration;
 using ServiceBusLite.Broker.Filters;
 using ServiceBusLite.Security;
@@ -10,12 +11,14 @@ using ServiceBusLite.Security;
 int amqpPort, adminPort;
 string? httpsCertificatePath;
 SqlOptions sqlOptions;
+SqliteSynchronousMode sqliteSynchronous;
 LocalSecurityOptions? localSecurity;
 try
 {
     amqpPort = ReadPort("SERVICEBUSLITE_AMQP_PORT", 5672);
     adminPort = ReadPort("SERVICEBUSLITE_ADMIN_PORT", 5300);
     httpsCertificatePath = Environment.GetEnvironmentVariable("SERVICEBUSLITE_ADMIN_HTTPS_PEM");
+    sqliteSynchronous = ReadSqliteSynchronous("SERVICEBUSLITE_SQLITE_SYNCHRONOUS");
     if (amqpPort == adminPort)
     {
         return Fail("SERVICEBUSLITE_AMQP_PORT and SERVICEBUSLITE_ADMIN_PORT must be different.");
@@ -99,7 +102,7 @@ if (databasePath is not null && string.IsNullOrWhiteSpace(databasePath))
 
 try
 {
-    using var store = new QueueMetadataStore(databasePath, sqlOptions);
+    using var store = new QueueMetadataStore(databasePath, sqlOptions, sqliteSynchronous);
     if (config is not null)
     {
         store.SeedQueues(config, Console.Error.WriteLine);
@@ -169,6 +172,22 @@ static int ReadPort(string name, int fallback)
     }
 
     return port;
+}
+
+static SqliteSynchronousMode ReadSqliteSynchronous(string name)
+{
+    var raw = Environment.GetEnvironmentVariable(name);
+    if (raw is null)
+    {
+        return SqliteSynchronousMode.Normal;
+    }
+
+    return raw.Trim().ToUpperInvariant() switch
+    {
+        "NORMAL" => SqliteSynchronousMode.Normal,
+        "FULL" => SqliteSynchronousMode.Full,
+        _ => throw new InvalidOperationException($"{name} must be NORMAL or FULL.")
+    };
 }
 
 static int Fail(string message)

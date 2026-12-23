@@ -4,6 +4,7 @@ using System.Text;
 using System.Xml.Linq;
 using Azure.Messaging.ServiceBus.Administration;
 using ServiceBusLite.Broker.Configuration;
+using ServiceBusLite.Broker.Filters;
 using Xunit;
 using BrokerCorrelationRuleFilter = ServiceBusLite.Broker.Configuration.CorrelationRuleFilter;
 using BrokerSqlRuleFilter = ServiceBusLite.Broker.Configuration.SqlRuleFilter;
@@ -76,6 +77,53 @@ public sealed class SubscriptionRuleXmlWireTests
         Assert.Equal("notice", correlationFilter.Label);
         Assert.Equal("west", correlationFilter.Properties["region"].GetString());
         Assert.Equal(2, correlationFilter.Properties["priority"].GetInt32());
+    }
+
+    [Fact]
+    public void Parses_rule_scalars_directly_and_applies_supplied_sql_limits()
+    {
+        const string sqlRule = """
+            <entry xmlns="http://www.w3.org/2005/Atom">
+              <content type="application/xml">
+                <RuleDescription xmlns="http://schemas.microsoft.com/netservices/2010/10/servicebus/connect">
+                  <Name>limited</Name>
+                  <Filter xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="SqlFilter">
+                    <SqlExpression>a = 1 AND b = 2</SqlExpression>
+                  </Filter>
+                </RuleDescription>
+              </content>
+            </entry>
+            """;
+        Assert.Equal("a = 1 AND b = 2",
+            Assert.IsType<BrokerSqlRuleFilter>(SubscriptionRuleXmlParser.ParseRule(sqlRule).Filter).Expression);
+        Assert.Throws<ConfigurationParseException>(() =>
+            SubscriptionRuleXmlParser.ParseRule(sqlRule, new SqlOptions { MaxExpressions = 1 }));
+
+        const string correlationRule = """
+            <entry xmlns="http://www.w3.org/2005/Atom">
+              <content type="application/xml">
+                <RuleDescription xmlns="http://schemas.microsoft.com/netservices/2010/10/servicebus/connect">
+                  <Name>typed</Name>
+                  <Filter xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="CorrelationFilter">
+                    <Properties>
+                      <KeyValueOfstringanyType>
+                        <Key>flag</Key>
+                        <Value xmlns:xsd="http://www.w3.org/2001/XMLSchema" xsi:type="xsd:boolean">true</Value>
+                      </KeyValueOfstringanyType>
+                      <KeyValueOfstringanyType>
+                        <Key>number</Key>
+                        <Value xmlns:xsd="http://www.w3.org/2001/XMLSchema" xsi:type="xsd:unsignedLong">18446744073709551615</Value>
+                      </KeyValueOfstringanyType>
+                    </Properties>
+                  </Filter>
+                </RuleDescription>
+              </content>
+            </entry>
+            """;
+        var correlation = Assert.IsType<BrokerCorrelationRuleFilter>(
+            SubscriptionRuleXmlParser.ParseRule(correlationRule).Filter);
+        Assert.True(correlation.Properties["flag"].GetBoolean());
+        Assert.Equal(ulong.MaxValue, correlation.Properties["number"].GetUInt64());
     }
 
     [Fact]

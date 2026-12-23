@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using ServiceBusLite.Broker;
 using ServiceBusLite.Management;
 using SettlementResult = ServiceBusLite.Management.SettlementResult;
@@ -9,17 +8,20 @@ public sealed partial class AmqpHost
 {
     private sealed partial class ManagementReader : IManagementReceiver
     {
-        public IReceiveSession CreateSession() => new ReceiveSession(this, host._queueSync);
+        public IReceiveSession CreateSession() => new ReceiveSession(this, host._timeProvider);
 
-        private sealed class ReceiveSession(ManagementReader reader, object sync) : IReceiveSession
+        internal QueueLockScope LockQueue(MessageQueue queue) => host.LockForwardingClosure(queue);
+
+        private sealed class ReceiveSession(ManagementReader reader, TimeProvider clock) : IReceiveSession
         {
             // Access only under the registration lock. Each DLQ has its own instance ID.
+            private readonly Lock _gate = new();
             private readonly Dictionary<Guid, (Guid Queue, string Token, DateTimeOffset Until)> _locks = [];
             private bool _disposed;
 
             public void Dispose()
             {
-                lock (sync)
+                lock (_gate)
                 {
                     _disposed = true;
                     _locks.Clear();
@@ -44,7 +46,7 @@ public sealed partial class AmqpHost
                 var queue = reader.Resolve(entity, subqueue);
                 if (needed > 0 && _locks.Count + needed > 1000)
                 {
-                    var now = DateTimeOffset.UtcNow;
+                    var now = clock.GetUtcNow();
                     foreach (var (handle, owned) in _locks)
                     {
                         if (owned.Until <= now)
@@ -77,9 +79,10 @@ public sealed partial class AmqpHost
             {
                 // Decode the detached delivery itself: receive-and-delete has already removed it.
                 var key = new MessageKey(entity, subqueue, message.SequenceNumber);
+                var payload = message.PayloadMemory.ToArray();
                 var row = new MessageSnapshot(message.SequenceNumber, message.State, message.DeliveryCount,
-                    message.EnqueuedTime, message.ExpiresAt, message.LockedUntil, null, message.Payload.Length,
-                    message.Payload, message.MessageId, message.Subject, message.DeadLetterReason,
+                    message.EnqueuedTime, message.ExpiresAt, message.LockedUntil, null, payload.Length,
+                    payload, message.MessageId, message.Subject, message.DeadLetterReason,
                     message.DeadLetterDescription, message.ContentType, message.CorrelationId);
                 try
                 {
@@ -100,23 +103,32 @@ public sealed partial class AmqpHost
 
                 var mode = Mode(request.Mode, request.ConfirmDelete);
                 var waitMs = request.WaitSeconds * 1000;
-                var timer = Stopwatch.StartNew();
+                var started = clock.GetTimestamp();
                 var items = new List<Delivery>();
                 try
                 {
                     while (items.Count < request.MaxMessages)
                     {
+                        MessageQueue? waitQueue = null;
+                        long version = 0;
                         var (message, handle) = reader.WithBroker<(ReceivedMessage?, Guid?)>(() =>
                         {
-                            var queue = Target(request.Entity, request.Subqueue, mode == ReceiveMode.PeekLock ? 1 : 0);
-                            RequireReceive(queue);
-                            if (items.Count == 0 && waitMs > 0 && timer.ElapsedMilliseconds >= waitMs)
+                            lock (_gate)
                             {
-                                return default;
-                            }
+                                var queue = Target(request.Entity, request.Subqueue, mode == ReceiveMode.PeekLock ? 1 : 0);
+                                RequireReceive(queue);
+                                if (items.Count == 0 && waitMs > 0 &&
+                                    (long)clock.GetElapsedTime(started).TotalMilliseconds >= waitMs)
+                                {
+                                    return default;
+                                }
 
-                            var received = Commit(() => queue.Receive(mode));
-                            return (received, received is null ? null : Track(queue, received));
+                                using var queueScope = reader.LockQueue(queue);
+                                waitQueue = queue;
+                                version = queue.ChangeVersion;
+                                var received = Commit(() => queue.ReceiveForDelivery(mode));
+                                return (received, received is null ? null : Track(queue, received));
+                            }
                         }, cancellationToken);
                         if (message is not null)
                         {
@@ -133,13 +145,26 @@ public sealed partial class AmqpHost
                             break;
                         }
 
-                        var remaining = waitMs - timer.ElapsedMilliseconds;
+                        var remaining = waitMs - (long)clock.GetElapsedTime(started).TotalMilliseconds;
                         if (remaining <= 0)
                         {
                             return new([], TimedOut: true);
                         }
 
-                        await Task.Delay((int)Math.Min(100, remaining), cancellationToken).ConfigureAwait(false);
+                        if (waitQueue is null)
+                        {
+                            continue;
+                        }
+
+                        try
+                        {
+                            await waitQueue.WaitForChangeAsync(version, TimeSpan.FromMilliseconds(remaining), cancellationToken)
+                                .ConfigureAwait(false);
+                        }
+                        catch (ObjectDisposedException)
+                        {
+                            // The entity was deleted or recreated; resolve it again on the next iteration.
+                        }
                     }
                 }
                 catch (ManagementException ex) when (items.Count > 0)
@@ -165,15 +190,19 @@ public sealed partial class AmqpHost
                 var mode = Mode(request.Mode, request.ConfirmDelete);
                 var batch = reader.WithBroker(() =>
                 {
-                    var queue = Target(request.Entity, request.Subqueue, mode == ReceiveMode.PeekLock ? sequences.Length : 0);
-                    RequireReceive(queue);
-                    var messages = Commit(() => queue.RetrieveDeferred(sequences, mode));
-                    if (messages.Count == 0)
+                    lock (_gate)
                     {
-                        throw new ManagementException(ManagementError.NotFound, "Deferred batch is unavailable.");
-                    }
+                        var queue = Target(request.Entity, request.Subqueue, mode == ReceiveMode.PeekLock ? sequences.Length : 0);
+                        RequireReceive(queue);
+                        using var queueScope = reader.LockQueue(queue);
+                        var messages = Commit(() => queue.RetrieveDeferredForDelivery(sequences, mode));
+                        if (messages.Count == 0)
+                        {
+                            throw new ManagementException(ManagementError.NotFound, "Deferred batch is unavailable.");
+                        }
 
-                    return messages.Select(m => (Message: m, Handle: Track(queue, m))).ToArray();
+                        return messages.Select(m => (Message: m, Handle: Track(queue, m))).ToArray();
+                    }
                 }, cancellationToken);
                 return Task.FromResult(new ReceiveResult([.. batch.Select(item =>
                     Decode(request.Entity, request.Subqueue, item.Message, item.Handle))]));
@@ -217,35 +246,39 @@ public sealed partial class AmqpHost
 
             private SettlementResult Settle(SettlementRequest request, Guid handle)
             {
-                var queue = Target(request.Entity, request.Subqueue);
-                if (!_locks.TryGetValue(handle, out var owned) || owned.Queue != queue.InstanceId)
+                lock (_gate)
                 {
-                    return new(handle, SettlementOutcome.LockLost);
-                }
-
-                // The queue checks expiry and the current token at mutation time, including after renewal.
-                if (request.Action == SettlementAction.Renew)
-                {
-                    if (Commit(() => queue.RenewLock(owned.Token)) is { } until)
+                    var queue = Target(request.Entity, request.Subqueue);
+                    if (!_locks.TryGetValue(handle, out var owned) || owned.Queue != queue.InstanceId)
                     {
-                        _locks[handle] = (owned.Queue, owned.Token, until);
-                        return new(handle, SettlementOutcome.Succeeded, until);
+                        return new(handle, SettlementOutcome.LockLost);
                     }
-                    _locks.Remove(handle);
-                    return new(handle, SettlementOutcome.LockLost);
-                }
 
-                var result = Commit(() => request.Action switch
-                {
-                    SettlementAction.Complete => queue.Complete(owned.Token),
-                    SettlementAction.Abandon => queue.Abandon(owned.Token),
-                    SettlementAction.Defer => queue.Defer(owned.Token),
-                    SettlementAction.DeadLetter => queue.DeadLetter(owned.Token, request.Reason!, request.Description),
-                    _ => throw Invalid()
-                });
-                _locks.Remove(handle);
-                return new(handle, result == Broker.SettlementResult.Success
-                    ? SettlementOutcome.Succeeded : SettlementOutcome.LockLost);
+                    using var queueScope = reader.LockQueue(queue);
+                    // The queue checks expiry and the current token at mutation time, including after renewal.
+                    if (request.Action == SettlementAction.Renew)
+                    {
+                        if (Commit(() => queue.RenewLock(owned.Token)) is { } until)
+                        {
+                            _locks[handle] = (owned.Queue, owned.Token, until);
+                            return new(handle, SettlementOutcome.Succeeded, until);
+                        }
+                        _locks.Remove(handle);
+                        return new(handle, SettlementOutcome.LockLost);
+                    }
+
+                    var result = Commit(() => request.Action switch
+                    {
+                        SettlementAction.Complete => queue.Complete(owned.Token),
+                        SettlementAction.Abandon => queue.Abandon(owned.Token),
+                        SettlementAction.Defer => queue.Defer(owned.Token),
+                        SettlementAction.DeadLetter => queue.DeadLetter(owned.Token, request.Reason!, request.Description),
+                        _ => throw Invalid()
+                    });
+                    _locks.Remove(handle);
+                    return new(handle, result == Broker.SettlementResult.Success
+                        ? SettlementOutcome.Succeeded : SettlementOutcome.LockLost);
+                }
             }
         }
     }

@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Xml;
 using System.Xml.Linq;
 using Microsoft.Data.Sqlite;
@@ -12,11 +13,13 @@ public sealed partial class QueueMetadataStore : IDisposable
 {
     internal static readonly XNamespace ServiceBusNamespace =
         "http://schemas.microsoft.com/netservices/2010/10/servicebus/connect";
-    private readonly object _gate = new();
+    private static readonly SearchValues<char> InvalidEntityNameCharacters = CreateInvalidEntityNameCharacters();
+    private readonly Lock _gate = new();
     private readonly SqliteConnection _connection;
     internal SqlOptions SqlOptions { get; }
+    internal Broker.SqliteSynchronousMode SqliteSynchronous { get; }
     internal string? DatabasePath { get; }
-    internal object QueueSync { get; } = new();
+    internal Lock QueueSync { get; } = new();
     private readonly Dictionary<string, TopicMetadata> _topics = [with(StringComparer.OrdinalIgnoreCase)];
     private readonly Dictionary<string, Dictionary<string, string>> _versions = [with(StringComparer.OrdinalIgnoreCase)];
 
@@ -51,13 +54,21 @@ public sealed partial class QueueMetadataStore : IDisposable
     internal event Action<QueueMetadata>? Updated;
     internal event Action<string>? Removed;
     internal Func<string, Func<bool>, bool>? RemoveLiveQueue { get; set; }
+    internal Func<string, Func<bool>, bool>? RemoveLiveTopic { get; set; }
     internal event Action<TopicMetadata>? TopicAdded;
     internal Action<TopicMetadata, Action>? UpdateLiveTopic { get; set; }
     internal event Action<string>? TopicRemoved;
 
-    public QueueMetadataStore(string? databasePath = null, SqlOptions? sqlOptions = null)
+    public QueueMetadataStore(string? databasePath = null, SqlOptions? sqlOptions = null,
+        Broker.SqliteSynchronousMode sqliteSynchronous = Broker.SqliteSynchronousMode.Normal)
     {
         SqlOptions = sqlOptions ?? new SqlOptions();
+        if (!Enum.IsDefined(sqliteSynchronous))
+        {
+            throw new ArgumentOutOfRangeException(nameof(sqliteSynchronous));
+        }
+
+        SqliteSynchronous = sqliteSynchronous;
         if (databasePath is not null)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(databasePath);
@@ -451,15 +462,15 @@ public sealed partial class QueueMetadataStore : IDisposable
 
                 ValidateForwardingWith(topic: topic);
 
-                using var transaction = BeginMetadataTransaction();
-                if (transaction is not null)
-                {
-                    SaveTopology(transaction, topic);
-                }
-
                 TopicAdded?.Invoke(topic);
                 try
                 {
+                    using var transaction = BeginMetadataTransaction();
+                    if (transaction is not null)
+                    {
+                        SaveTopology(transaction, topic);
+                    }
+
                     transaction?.Commit();
                 }
                 catch
@@ -494,13 +505,26 @@ public sealed partial class QueueMetadataStore : IDisposable
 
                 RejectInboundForwarding(GetAll(), _topics.Values, name, "Topic");
 
-                using var transaction = BeginMetadataTransaction();
-                if (transaction is not null)
+                bool DeleteMetadata()
                 {
-                    DeleteTopology(transaction, existing);
+                    using var transaction = BeginMetadataTransaction();
+                    if (transaction is not null)
+                    {
+                        DeleteTopology(transaction, existing);
+                    }
+
+                    transaction?.Commit();
+                    return true;
                 }
 
-                transaction?.Commit();
+                var removed = RemoveLiveTopic is { } remove
+                    ? remove(name, DeleteMetadata)
+                    : DeleteMetadata();
+                if (!removed)
+                {
+                    return TopicMutationResult.NotFound;
+                }
+
                 _topics.Remove(name);
                 _versions.Remove(name);
                 TopicRemoved?.Invoke(name);
@@ -597,9 +621,22 @@ public sealed partial class QueueMetadataStore : IDisposable
         !string.IsNullOrWhiteSpace(name) &&
         !name.StartsWith('$') &&
         !name.Equals("health", StringComparison.OrdinalIgnoreCase) &&
-        !name.Contains('/') &&
-        !name.Contains('\\') &&
-        !name.Any(character => char.IsWhiteSpace(character) || char.IsControl(character));
+        !name.AsSpan().ContainsAny(InvalidEntityNameCharacters);
+
+    private static SearchValues<char> CreateInvalidEntityNameCharacters()
+    {
+        var characters = new List<char>();
+        for (int value = char.MinValue; value <= char.MaxValue; value++)
+        {
+            char character = (char)value;
+            if (character is '/' or '\\' || char.IsWhiteSpace(character) || char.IsControl(character))
+            {
+                characters.Add(character);
+            }
+        }
+
+        return SearchValues.Create(characters.ToArray());
+    }
 
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Usage", "CA2208",
         Justification = "Both callers validate their config argument and report that parameter to the caller.")]
@@ -897,12 +934,6 @@ public sealed partial class QueueMetadataStore : IDisposable
                     DescriptionXml = descriptionXml ?? existing.DescriptionXml
                 };
                 ValidateForwardingWith(topic: updated);
-                using var transaction = BeginMetadataTransaction();
-                if (transaction is not null)
-                {
-                    SaveTopology(transaction, updated);
-                    DeleteChangedSubscriptionRows(transaction, existing, updated);
-                }
 
                 if (UpdateLiveTopic is { } update)
                 {
@@ -918,7 +949,17 @@ public sealed partial class QueueMetadataStore : IDisposable
                 _versions.Remove(topicName);
                 return TopicMutationResult.Success;
 
-                void Commit() => transaction?.Commit();
+                void Commit()
+                {
+                    using var transaction = BeginMetadataTransaction();
+                    if (transaction is not null)
+                    {
+                        SaveTopology(transaction, updated);
+                        DeleteChangedSubscriptionRows(transaction, existing, updated);
+                    }
+
+                    transaction?.Commit();
+                }
             }
     }
 

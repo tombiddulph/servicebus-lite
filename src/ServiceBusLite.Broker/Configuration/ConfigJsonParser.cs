@@ -124,12 +124,6 @@ public static class ConfigJsonParser
         return new TopicConfiguration(name, topicProperties, subscriptions);
     }
 
-    internal static SubscriptionConfiguration ParseSubscriptionElement(JsonElement element, SqlOptions sqlOptions) =>
-        ParseSubscription(element, "$.Subscription", sqlOptions);
-
-    internal static RuleConfiguration ParseRuleElement(JsonElement element, SqlOptions sqlOptions) =>
-        ParseRule(element, "$.Rule", sqlOptions);
-
     private static SubscriptionConfiguration ParseSubscription(JsonElement element, string path, SqlOptions sqlOptions)
     {
         var obj = Object(element, path);
@@ -294,7 +288,7 @@ public static class ConfigJsonParser
         return element;
     }
 
-    private static void Only(JsonElement obj, string path, params string[] allowed)
+    private static void Only(JsonElement obj, string path, params ReadOnlySpan<string> allowed)
     {
         if (obj.ValueKind == JsonValueKind.Undefined)
         {

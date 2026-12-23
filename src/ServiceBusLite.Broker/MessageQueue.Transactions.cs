@@ -23,19 +23,17 @@ public sealed partial class MessageQueue
         internal EntryState[] Entries { get; }
         internal long Sequence { get; }
         internal int[] StateCounts { get; }
-        internal DateTimeOffset NextDue { get; }
         internal MessageQueue? DeadLetterQueue { get; }
         internal DuplicateHistory.Snapshot DuplicateHistory { get; }
 
         internal TransactionCheckpoint(MessageQueue queue, EntryState[] entries, long sequence,
-            int[] stateCounts, DateTimeOffset nextDue, MessageQueue? deadLetterQueue,
+            int[] stateCounts, MessageQueue? deadLetterQueue,
             DuplicateHistory.Snapshot duplicateHistory)
         {
             Queue = queue;
             Entries = entries;
             Sequence = sequence;
             StateCounts = stateCounts;
-            NextDue = nextDue;
             DeadLetterQueue = deadLetterQueue;
             DuplicateHistory = duplicateHistory;
         }
@@ -58,7 +56,8 @@ public sealed partial class MessageQueue
         {
             ThrowIfDisposed();
             ProcessDue();
-            return _messages.Values.Any(entry => entry.State == MessageState.Locked && entry.LockToken == lockToken);
+            return _lockedByToken.TryGetValue(lockToken, out var entry) &&
+                entry.State == MessageState.Locked && entry.LockToken == lockToken;
         }
     }
 
@@ -81,7 +80,7 @@ public sealed partial class MessageQueue
     {
         lock (_sync)
         {
-            var entries = _messages.Values.Select(entry => new TransactionCheckpoint.EntryState(
+            var entries = _orderedMessages.Select(entry => new TransactionCheckpoint.EntryState(
                 entry,
                 entry.State,
                 entry.DeliveryCount,
@@ -94,7 +93,7 @@ public sealed partial class MessageQueue
                 entry.Message.DeadLetterReason,
                 entry.Message.DeadLetterDescription)).ToArray();
             return new TransactionCheckpoint(this, entries, _sequence, (int[])_stateCounts.Clone(),
-                _nextDue, _deadLetterQueue, _duplicateHistory.Capture());
+                _deadLetterQueue, _duplicateHistory.Capture());
         }
     }
 
@@ -102,7 +101,7 @@ public sealed partial class MessageQueue
     {
         lock (_sync)
         {
-            _messages.Clear();
+            ClearContents();
             Array.Clear(_stateCounts);
             foreach (var state in checkpoint.Entries)
             {
@@ -118,13 +117,17 @@ public sealed partial class MessageQueue
                 entry.Message.DeadLetterReason = state.DeadLetterReason;
                 entry.Message.DeadLetterDescription = state.DeadLetterDescription;
                 _messages.Add(entry.SequenceNumber, entry);
+                _orderedMessages.Add(entry);
                 _stateCounts[(int)entry.State]++;
+                AddStateIndex(entry);
+                IncrementSessionCount(entry);
             }
             _sequence = checkpoint.Sequence;
             Array.Copy(checkpoint.StateCounts, _stateCounts, _stateCounts.Length);
-            _nextDue = checkpoint.NextDue;
             _deadLetterQueue = checkpoint.DeadLetterQueue;
             _duplicateHistory.Restore(checkpoint.DuplicateHistory);
+            RebuildDeadlines();
+            Pulse();
         }
     }
 }

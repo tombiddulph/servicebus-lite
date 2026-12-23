@@ -18,6 +18,7 @@ public sealed partial class AmqpHost
     private const string CoordinatorAddress = "$coordinator";
     private readonly Dictionary<Connection, Dictionary<string, BrokerTransaction>> _transactionsByConnection =
         [with(ConnectionIdentityComparer.Instance)];
+    private readonly Lock _transactionSync = new();
     private readonly TransactionCoordinator _transactionCoordinator;
 
     private enum TransactionSettlementKind
@@ -61,7 +62,7 @@ public sealed partial class AmqpHost
 
     internal byte[] DeclareTransaction(TransactionCoordinator.CoordinatorLinkEndpoint owner)
     {
-        lock (_queueSync)
+        lock (_transactionSync)
         {
             if (_disposed)
             {
@@ -88,7 +89,8 @@ public sealed partial class AmqpHost
     internal Error? DischargeTransaction(byte[] txnId, bool fail,
         TransactionCoordinator.CoordinatorLinkEndpoint owner)
     {
-        lock (_queueSync)
+        lock (_topologySync)
+        lock (_transactionSync)
         {
             var key = TransactionKey(txnId);
             if (!_transactionsByConnection.TryGetValue(owner.Connection, out var transactions) ||
@@ -156,7 +158,7 @@ public sealed partial class AmqpHost
 
     internal void RollbackTransactions(TransactionCoordinator.CoordinatorLinkEndpoint owner)
     {
-        lock (_queueSync)
+        lock (_transactionSync)
         {
             if (!_transactionsByConnection.TryGetValue(owner.Connection, out var transactions))
             {
@@ -179,9 +181,9 @@ public sealed partial class AmqpHost
     }
 
     private void StageQueueSend(Connection connection, byte[]? txnId, QueueEndpoint endpoint, MessageQueue queue,
-        IReadOnlyList<Amqp.Message> messages)
+        IReadOnlyList<Amqp.Message> messages, ReadOnlyMemory<byte>? preEncoded = null)
     {
-        lock (_queueSync)
+        lock (_transactionSync)
         {
             var transaction = GetTransactionLocked(connection, txnId);
             ThrowIfTransactionFailed(transaction);
@@ -190,6 +192,7 @@ public sealed partial class AmqpHost
                 throw new AmqpException(ErrorCode.NotFound, "The messaging entity could not be found.");
             }
 
+            using var queueScope = LockForwardingClosure(queue);
             if (!queue.CanSend)
             {
                 throw new AmqpException(DisabledError());
@@ -197,15 +200,16 @@ public sealed partial class AmqpHost
 
             RequireWithinLimits(transaction, 1, messages.Count, 0);
             var pending = new List<(MessageQueue, Broker.Message, DateTimeOffset?)>(messages.Count);
-            foreach (var message in messages)
+            for (var index = 0; index < messages.Count; index++)
             {
+                var message = messages[index];
                 if (queue.RequiresSession && string.IsNullOrWhiteSpace(message.Properties?.GroupId))
                 {
                     throw new AmqpException(ErrorCode.InvalidField,
                         "SessionId is required when sending to a session-enabled entity.");
                 }
 
-                PrepareQueueSend(message, queue, pending);
+                PrepareQueueSend(message, queue, pending, index == 0 ? preEncoded : null);
             }
             var pendingBytes = StagedBytes(pending);
             RequireWithinLimits(transaction, 1, pending.Count, pendingBytes);
@@ -221,14 +225,14 @@ public sealed partial class AmqpHost
     }
 
     internal void StageTopicSend(Connection connection, byte[]? txnId, TopicEndpoint endpoint,
-        IReadOnlyList<Amqp.Message> messages)
+        IReadOnlyList<Amqp.Message> messages, ReadOnlyMemory<byte>? preEncoded = null)
     {
-        lock (_queueSync)
+        lock (_transactionSync)
         {
             var transaction = GetTransactionLocked(connection, txnId);
             ThrowIfTransactionFailed(transaction);
             RequireWithinLimits(transaction, 1, 0, 0);
-            var prepared = endpoint.PrepareTransactionalSend(messages);
+            var prepared = endpoint.PrepareTransactionalSend(messages, preEncoded);
             var expanded = MessageQueue.ExpandForwarding(prepared);
             var bytes = StagedBytes(expanded);
             RequireWithinLimits(transaction, 1, expanded.Count, bytes);
@@ -243,10 +247,11 @@ public sealed partial class AmqpHost
     internal void StageSettlement(Connection connection, byte[]? txnId, MessageQueue queue, string lockToken,
         TransactionalState state)
     {
-        lock (_queueSync)
+        lock (_transactionSync)
         {
             var transaction = GetTransactionLocked(connection, txnId);
             ThrowIfTransactionFailed(transaction);
+            using var queueScope = MessageQueue.AcquireLocks([queue]);
             if (!queue.HasLockedMessage(lockToken))
             {
                 throw new AmqpException(LockLostError());
@@ -333,7 +338,7 @@ public sealed partial class AmqpHost
         long bytes = 0;
         foreach (var item in batch)
         {
-            bytes += item.Message.Payload.Length + (item.Message.DiagnosticBody?.Length ?? 0);
+            bytes += item.Message.PayloadMemory.Length + (item.Message.DiagnosticBody?.Length ?? 0);
         }
 
         return bytes;
@@ -412,17 +417,31 @@ public sealed partial class AmqpHost
             settlement.Queue.CollectTransactionTargets(roots);
         }
 
-        ExpandTransactionForwardingTargets(roots);
+        while (true)
+        {
+            ExpandTransactionForwardingTargets(roots);
+            var closure = CollectForwardingClosure(roots.Select(queue => (queue, (Broker.QueueOptions?)null)));
+            var before = roots.Count;
+            foreach (var queue in closure)
+            {
+                queue.CollectTransactionTargets(roots);
+            }
+            if (roots.Count == before)
+            {
+                break;
+            }
+        }
 
         var targets = new HashSet<MessageQueue>();
         foreach (var queue in roots)
         {
-            queue.PrepareTransaction();
+            queue.CollectTransactionTargets(targets);
         }
 
+        using var queueScope = MessageQueue.AcquireLocks(targets);
         foreach (var queue in roots)
         {
-            queue.CollectTransactionTargets(targets);
+            queue.PrepareTransaction();
         }
 
         var checkpoints = targets.Select(queue => queue.CaptureTransactionCheckpoint()).ToArray();

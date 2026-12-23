@@ -159,6 +159,51 @@ public sealed class TopicEndpointTests
     }
 
     [Fact]
+    public void Large_actionless_and_action_copies_keep_payload_and_properties_separate()
+    {
+        var config = ConfigJsonParser.Parse("""
+            {"UserConfig":{"Namespaces":[{"Name":"ns","Topics":[{"Name":"events","Subscriptions":[
+              {"Name":"all"},
+              {"Name":"acted","Rules":[{"Name":"filter","Properties":{"FilterType":"Sql","SqlFilter":{"SqlExpression":"user.kind = 'x'"},"Action":{"SqlExpression":"SET routed = 'yes'"}}}]},
+              {"Name":"explicit","Rules":[{"Name":"notice","Properties":{"FilterType":"Correlation","CorrelationFilter":{"Label":"notice"}}}]}
+            ]}]}]}}
+            """).Topics[0];
+        var subscriptions = new Dictionary<string, MessageQueue>
+        {
+            ["all"] = new MessageQueue("all"),
+            ["acted"] = new MessageQueue("acted"),
+            ["explicit"] = new MessageQueue("explicit")
+        };
+        var endpoint = new TopicEndpoint(config, subscriptions);
+        var body = Enumerable.Range(0, 250 * 1024).Select(index => (byte)(index % 251)).ToArray();
+        var message = new AmqpMessage
+        {
+            BodySection = new Data { Binary = body },
+            Properties = new Properties { Subject = "notice" },
+            ApplicationProperties = new ApplicationProperties()
+        };
+        message.Properties.SetMessageId("large-message");
+        message.ApplicationProperties["kind"] = "x";
+        message.ApplicationProperties["binary"] = new byte[] { 3, 4 };
+
+        endpoint.ProcessMessage(message);
+
+        foreach (var (name, queue) in subscriptions)
+        {
+            var routed = Assert.Single(queue.Peek());
+            using var decoded = AmqpMessage.Decode(new ByteBuffer(
+                routed.Payload, 0, routed.Payload.Length, routed.Payload.Length));
+            Assert.Equal(body, Assert.IsType<Data>(decoded.BodySection).Binary);
+            Assert.Equal("large-message", decoded.Properties.GetMessageId());
+            Assert.Equal("notice", decoded.Properties.Subject);
+            Assert.Equal("x", decoded.ApplicationProperties["kind"]);
+            Assert.Equal(new byte[] { 3, 4 }, Assert.IsType<byte[]>(decoded.ApplicationProperties["binary"]));
+            Assert.Equal(name == "acted", decoded.ApplicationProperties.Map.ContainsKey("routed"));
+            Assert.Equal(name == "acted", routed.UserProperties.ContainsKey("routed"));
+        }
+    }
+
+    [Fact]
     public void Rejects_unknown_filter_configuration_before_endpoint_creation()
     {
         var topic = new TopicConfiguration(

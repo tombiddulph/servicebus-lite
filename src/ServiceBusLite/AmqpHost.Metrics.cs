@@ -52,76 +52,75 @@ public sealed partial class AmqpHost
         {
             var bytes = DatabaseBytes(host._store?.DatabasePath);
             var workingSet = Environment.WorkingSet;
-            lock (host._queueSync)
+            if (!host.IsReady)
             {
-                if (!host.IsReady)
-                {
-                    return default;
-                }
+                return default;
+            }
 
-                var entities = new Dictionary<string, Counter>(StringComparer.OrdinalIgnoreCase);
-                void Include(string path, EntityId id)
-                {
-                    var counter = _entities.TryGetValue(path, out var existing) && existing.Id == id
-                        ? existing : new Counter(id);
-                    counter.Links = 0;
-                    entities[path] = counter;
-                }
-                foreach (var endpoint in host._queues.Values.Take(MaxEntities))
-                {
-                    var queue = endpoint.Queue;
-                    var path = queue.Name;
-                    var split = endpoint.AllowSend ? -1 : path.LastIndexOf(Subscription, StringComparison.OrdinalIgnoreCase);
-                    Include(path, split < 0 ? new(EntityKind.Queue, path, queue.InstanceId)
-                        : new(EntityKind.Subscription, path[(split + Subscription.Length)..], queue.InstanceId, path[..split]));
-                }
-                foreach (var topic in host._topics.Values.Take(MaxEntities - entities.Count))
-                {
-                    Include(topic.Configuration.Name, new(EntityKind.Topic, topic.Configuration.Name, topic.Scheduled.InstanceId));
-                }
+            var queueSnapshot = host._queues;
+            var topicSnapshot = host._topics;
+            var entities = new Dictionary<string, Counter>(StringComparer.OrdinalIgnoreCase);
+            void Include(string path, EntityId id)
+            {
+                var counter = _entities.TryGetValue(path, out var existing) && existing.Id == id
+                    ? existing : new Counter(id);
+                counter.Links = 0;
+                entities[path] = counter;
+            }
+            foreach (var endpoint in queueSnapshot.Values.Take(MaxEntities))
+            {
+                var queue = endpoint.Queue;
+                var path = queue.Name;
+                var split = endpoint.AllowSend ? -1 : path.LastIndexOf(Subscription, StringComparison.OrdinalIgnoreCase);
+                Include(path, split < 0 ? new(EntityKind.Queue, path, queue.InstanceId)
+                    : new(EntityKind.Subscription, path[(split + Subscription.Length)..], queue.InstanceId, path[..split]));
+            }
+            foreach (var topic in topicSnapshot.Values.Take(MaxEntities - entities.Count))
+            {
+                Include(topic.Configuration.Name, new(EntityKind.Topic, topic.Configuration.Name, topic.Scheduled.InstanceId));
+            }
 
-                _entities = entities;
-                bool truncated = entities.Count != host._queues.Count + host._topics.Count;
-                bool gap = ReadEvents();
-                var amqp = host.GetAmqpSnapshot();
-                bool knownLinks = !amqp.IsTruncated && amqp.Links.All(link => link.EntityPath is not null);
-                if (knownLinks)
+            _entities = entities;
+            bool truncated = entities.Count != queueSnapshot.Count + topicSnapshot.Count;
+            bool gap = ReadEvents();
+            var amqp = host.GetAmqpSnapshot();
+            bool knownLinks = !amqp.IsTruncated && amqp.Links.All(link => link.EntityPath is not null);
+            if (knownLinks)
+            {
+                foreach (var link in amqp.Links)
                 {
-                    foreach (var link in amqp.Links)
+                    if (entities.TryGetValue(MainPath(link.EntityPath!), out var counter))
                     {
-                        if (entities.TryGetValue(MainPath(link.EntityPath!), out var counter))
-                        {
-                            counter.Links++;
-                        }
+                        counter.Links++;
                     }
                 }
-
-                var inputs = new Dictionary<EntityId, LocalMetricInput>();
-                long active = 0, locked = 0, deferred = 0, scheduled = 0;
-                long main = 0, dead = 0;
-                foreach (var (path, counter) in entities)
-                {
-                    var queue = counter.Id.Kind == EntityKind.Topic ? host._topics[path].Scheduled : host._queues[path].Queue;
-                    var depth = queue.MetricDepth();
-                    var states = depth.States;
-                    active += states.Active;
-                    locked += states.Locked;
-                    deferred += states.Deferred;
-                    scheduled += states.Scheduled;
-                    main += depth.Main;
-                    dead += depth.Dead;
-                    inputs.Add(counter.Id, new(counter.Totals, new(states.Active, states.Locked, states.Deferred,
-                        states.Scheduled, depth.Dead, Links: knownLinks ? counter.Links : null, MainDepth: depth.Main)));
-                }
-                MetricGauges gauges = truncated ? default : new(active, locked, deferred, scheduled, dead, MainDepth: main);
-                return new(_totals, gauges with
-                {
-                    Connections = amqp.IsTruncated ? null : amqp.Connections.Count,
-                    Links = amqp.IsTruncated ? null : amqp.Links.Count,
-                    WorkingSetBytes = workingSet,
-                    SqliteBytes = bytes
-                }, inputs, truncated, gap);
             }
+
+            var inputs = new Dictionary<EntityId, LocalMetricInput>();
+            long active = 0, locked = 0, deferred = 0, scheduled = 0;
+            long main = 0, dead = 0;
+            foreach (var (path, counter) in entities)
+            {
+                var queue = counter.Id.Kind == EntityKind.Topic ? topicSnapshot[path].Scheduled : queueSnapshot[path].Queue;
+                var depth = queue.MetricDepth();
+                var states = depth.States;
+                active += states.Active;
+                locked += states.Locked;
+                deferred += states.Deferred;
+                scheduled += states.Scheduled;
+                main += depth.Main;
+                dead += depth.Dead;
+                inputs.Add(counter.Id, new(counter.Totals, new(states.Active, states.Locked, states.Deferred,
+                    states.Scheduled, depth.Dead, Links: knownLinks ? counter.Links : null, MainDepth: depth.Main)));
+            }
+            MetricGauges gauges = truncated ? default : new(active, locked, deferred, scheduled, dead, MainDepth: main);
+            return new(_totals, gauges with
+            {
+                Connections = amqp.IsTruncated ? null : amqp.Connections.Count,
+                Links = amqp.IsTruncated ? null : amqp.Links.Count,
+                WorkingSetBytes = workingSet,
+                SqliteBytes = bytes
+            }, inputs, truncated, gap);
         }
 
         private bool ReadEvents()

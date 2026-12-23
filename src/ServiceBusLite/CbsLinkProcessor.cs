@@ -10,18 +10,20 @@ internal delegate SasTokenValidation ValidateCbsToken(string? type, string? audi
 internal sealed class CbsLinkProcessor : ILinkProcessor
 {
     private const int MaxPendingResponses = 100;
-    private readonly object _sync = new();
+    private readonly Lock _sync = new();
     private readonly Dictionary<Session, CbsSession> _sessions = [];
     private readonly ValidateCbsToken? _validator;
     private readonly ConnectionAuthorizations? _authorizations;
     private readonly TransactionCoordinator? _transactions;
+    private readonly TimeProvider _timeProvider;
 
     internal CbsLinkProcessor(ValidateCbsToken? validator = null, ConnectionAuthorizations? authorizations = null,
-        TransactionCoordinator? transactions = null)
+        TransactionCoordinator? transactions = null, TimeProvider? timeProvider = null)
     {
         _validator = validator;
         _authorizations = authorizations;
         _transactions = transactions;
+        _timeProvider = timeProvider ?? TimeProvider.System;
     }
 
     public void Process(AttachContext attachContext)
@@ -95,7 +97,7 @@ internal sealed class CbsLinkProcessor : ILinkProcessor
         SasTokenValidation validation;
         try
         {
-            validation = _validator(tokenType, audience, token, DateTimeOffset.UtcNow);
+            validation = _validator(tokenType, audience, token, _timeProvider.GetUtcNow());
         }
         catch (Exception)
         {
@@ -134,7 +136,7 @@ internal sealed class CbsLinkProcessor : ILinkProcessor
 
     private sealed class CbsSession(CbsLinkProcessor owner, Session session)
     {
-        private readonly object _sync = new();
+        private readonly Lock _sync = new();
         private readonly Queue<Message> _pendingResponses = new();
         private ListenerLink? _requestLink;
         private ListenerLink? _responseLink;

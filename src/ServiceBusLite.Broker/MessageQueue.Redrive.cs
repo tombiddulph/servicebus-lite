@@ -8,30 +8,34 @@ public sealed partial class MessageQueue
         IReadOnlyList<(MessageQueue Queue, Message Message, DateTimeOffset? ScheduledFor)> batch,
         RemovalPreview.Candidate? reviewed = null)
     {
-        lock (_sync)
+        // Moves only commit atomically into queues backed by this queue's store.
+        if (batch.Any(item => item.Queue._store != _store ||
+            item.ScheduledFor.HasValue || item.Queue.IsDeadLetterQueue))
         {
-            // EnqueueBatch can fall back to individual sends for independent in-memory queues.
-            if (batch.Any(item => item.Queue._sync != _sync || item.Queue._store != _store ||
-                item.ScheduledFor.HasValue || item.Queue.IsDeadLetterQueue))
-            {
-                return (RedriveStatus.Unsupported, []);
-            }
+            return (RedriveStatus.Unsupported, []);
+        }
 
-            // A topic publication marker records diagnostics but creates no delivery.
-            if (batch.All(item => item.Message.PublishTopic is not null))
-            {
-                return (RedriveStatus.NoMatch, []);
-            }
+        // A topic publication marker records diagnostics but creates no delivery.
+        if (batch.All(item => item.Message.PublishTopic is not null))
+        {
+            return (RedriveStatus.NoMatch, []);
+        }
 
-            if (_disposed || _parent?._disposed == true || !_messages.TryGetValue(sequenceNumber, out var entry) ||
-                entry.State != MessageState.Active || entry.ExpiresAt <= _time.GetUtcNow() ||
-                reviewed is { } item && (item.Sequence != sequenceNumber || item.DeliveryCount != entry.DeliveryCount ||
-                    !item.Identity.TryGetTarget(out var original) || original != entry.Message))
+        var (scope, expanded) = LockAndExpand(batch, [this]);
+        using (scope)
+        {
+            lock (_sync)
             {
-                return (RedriveStatus.Conflict, []);
-            }
+                if (_disposed || _parent?._disposed == true || !_messages.TryGetValue(sequenceNumber, out var entry) ||
+                    entry.State != MessageState.Active || entry.ExpiresAt <= _time.GetUtcNow() ||
+                    reviewed is { } item && (item.Sequence != sequenceNumber || item.DeliveryCount != entry.DeliveryCount ||
+                        !item.Identity.TryGetTarget(out var original) || original != entry.Message))
+                {
+                    return (RedriveStatus.Conflict, []);
+                }
 
-            return (RedriveStatus.Committed, EnqueueBatch(batch, this, entry));
+                return (RedriveStatus.Committed, EnqueueBatchLocked(batch, expanded, this, entry));
+            }
         }
     }
 }

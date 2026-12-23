@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using Amqp;
 using Amqp.Framing;
 using Amqp.Listener;
@@ -17,7 +16,7 @@ public sealed partial class AmqpHost
     private const string TimeoutKey = "com.microsoft:timeout";
     private readonly Dictionary<Connection, Dictionary<string, (string OwnerToken, ListenerLink Link)>> _sessionLinks =
         [with(ConnectionIdentityComparer.Instance)];
-    private readonly object _sessionLinkSync = new();
+    private readonly Lock _sessionLinkSync = new();
 
     internal string? ResolveSessionOwner(Connection? connection, string? linkName)
     {
@@ -208,16 +207,17 @@ public sealed partial class AmqpHost
 
             var address = ResolveQueueAddress(attach, clientIsReceiver: true);
             MessageQueue? queue;
-            lock (host._queueSync)
+            var queues = host._queues;
+            if (address is null || !queues.TryGetValue(MainQueuePath(address), out var endpoint) || endpoint.Deleted)
             {
-                if (address is null || !host._queues.TryGetValue(MainQueuePath(address), out var endpoint))
-                {
-                    context.Complete(new Error(ErrorCode.NotFound) { Description = "The messaging entity could not be found." });
-                    return;
-                }
-                queue = address.EndsWith("/$DEADLETTERQUEUE", StringComparison.Ordinal)
-                    ? endpoint.DeadLetters!.Queue
-                    : endpoint.Queue;
+                context.Complete(new Error(ErrorCode.NotFound) { Description = "The messaging entity could not be found." });
+                return;
+            }
+            queue = address.EndsWith("/$DEADLETTERQUEUE", StringComparison.Ordinal)
+                ? endpoint.DeadLetters!.Queue
+                : endpoint.Queue;
+            using (host.LockForwardingClosure(queue))
+            {
                 if (!queue.RequiresSession)
                 {
                     context.Complete(new Error(ErrorCode.NotAllowed)
@@ -237,10 +237,9 @@ public sealed partial class AmqpHost
             if (requested is not null)
             {
                 SessionAcquisition? lease;
-                lock (host._queueSync)
+                using (host.LockForwardingClosure(queue))
                 {
-                    if (host._queues.Values.All(endpoint =>
-                            !ReferenceEquals(endpoint.Queue, queue) && !ReferenceEquals(endpoint.DeadLetters?.Queue, queue)))
+                    if (!IsRegistered(host, queue))
                     {
                         context.Complete(new Error(ErrorCode.NotFound) { Description = "The messaging entity could not be found." });
                         return;
@@ -261,11 +260,16 @@ public sealed partial class AmqpHost
 
             var timeoutMs = ReadTimeout(attach);
             SessionAcquisition? immediate;
-            lock (host._queueSync)
+            using (host.LockForwardingClosure(queue))
             {
                 if (!host.IsReady)
                 {
                     context.Complete(new Error(ErrorCode.InternalError) { Description = "Broker is not ready." });
+                    return;
+                }
+                if (!IsRegistered(host, queue))
+                {
+                    context.Complete(new Error(ErrorCode.NotFound) { Description = "The messaging entity could not be found." });
                     return;
                 }
                 immediate = queue.AcquireNextSession(owner);
@@ -278,11 +282,30 @@ public sealed partial class AmqpHost
             _ = WaitForNextSessionAsync(context, queue, owner, timeoutMs);
         }
 
+        private static bool IsRegistered(AmqpHost host, MessageQueue queue)
+        {
+            var queues = host._queues;
+            return queues.Values.Any(endpoint =>
+                ReferenceEquals(endpoint.Queue, queue) || ReferenceEquals(endpoint.DeadLetters?.Queue, queue));
+        }
+
         private async Task WaitForNextSessionAsync(AttachContext context, MessageQueue queue, string owner, long timeoutMs)
         {
-            var stopwatch = Stopwatch.StartNew();
+            var clock = host._timeProvider;
+            var started = clock.GetTimestamp();
+            using var closed = new CancellationTokenSource();
             try
             {
+                context.Link.AddClosedCallback((_, _) =>
+                {
+                    try
+                    {
+                        closed.Cancel();
+                    }
+                    catch (ObjectDisposedException)
+                    {
+                    }
+                });
                 while (true)
                 {
                     if (host._disposed || !host._started)
@@ -296,15 +319,16 @@ public sealed partial class AmqpHost
                     }
 
                     SessionAcquisition? lease = null;
-                    lock (host._queueSync)
+                    long version = 0;
+                    using (host.LockForwardingClosure(queue))
                     {
                         if (host._disposed || !host._started)
                         {
                             return;
                         }
 
-                        if (host._queues.Values.Any(endpoint =>
-                                ReferenceEquals(endpoint.Queue, queue) || ReferenceEquals(endpoint.DeadLetters?.Queue, queue)))
+                        version = queue.ChangeVersion;
+                        if (IsRegistered(host, queue))
                         {
                             lease = queue.AcquireNextSession(owner);
                         }
@@ -315,7 +339,7 @@ public sealed partial class AmqpHost
                         return;
                     }
 
-                    var remaining = timeoutMs - stopwatch.ElapsedMilliseconds;
+                    var remaining = timeoutMs - (long)clock.GetElapsedTime(started).TotalMilliseconds;
                     if (remaining <= 0)
                     {
                         context.Complete(new Error("com.microsoft:timeout")
@@ -324,7 +348,33 @@ public sealed partial class AmqpHost
                         });
                         return;
                     }
-                    await Task.Delay((int)Math.Min(25, remaining)).ConfigureAwait(false);
+                    try
+                    {
+                        await queue.WaitForChangeAsync(version, TimeSpan.FromMilliseconds(remaining), closed.Token)
+                            .ConfigureAwait(false);
+                    }
+                    catch (ObjectDisposedException)
+                    {
+                        if (context.Link.IsClosed || host._disposed || !host._started)
+                        {
+                            return;
+                        }
+
+                        // The entity was removed while waiting; keep the request bounded by its timeout.
+                        try
+                        {
+                            var retry = Math.Min(remaining, 60_000);
+                            await Task.Delay(TimeSpan.FromMilliseconds(retry), closed.Token).ConfigureAwait(false);
+                        }
+                        catch (OperationCanceledException)
+                        {
+                            return;
+                        }
+                    }
+                    catch (OperationCanceledException) when (closed.IsCancellationRequested)
+                    {
+                        return;
+                    }
                 }
             }
             catch (Exception ex) when (ex is ObjectDisposedException or AmqpException or InvalidOperationException)
@@ -353,7 +403,8 @@ public sealed partial class AmqpHost
                 host.RegisterSessionLink(context.Link, owner);
                 context.Link.AddClosedCallback((_, _) => source.Release());
                 var address = ResolveQueueAddress(context.Attach, clientIsReceiver: true)!;
-                context.Complete(new DrainableSessionSource(source, host.AuthorizeReceiver(source, address), context.Link), 0);
+                var authorized = host.AuthorizeReceiver(source, address, source.Release);
+                context.Complete(new DrainableSessionSource(source, authorized, context.Link), 0);
             }
             catch (Exception ex) when (ex is ObjectDisposedException or AmqpException or InvalidOperationException)
             {
@@ -429,11 +480,14 @@ public sealed partial class AmqpHost
                     {
                         _paused = true;
                     }
+
+                    queue.NotifyWaiters();
                 }
             }
 
             public void Release()
             {
+                using var queueScope = host.LockForwardingClosure(queue);
                 lock (queue.SyncRoot)
                 {
                     if (_released)
@@ -455,6 +509,7 @@ public sealed partial class AmqpHost
                     finally
                     {
                         host.UnregisterSessionLink(link, owner);
+                        queue.NotifyWaiters();
                     }
                 }
             }
@@ -464,26 +519,34 @@ public sealed partial class AmqpHost
                 var mode = current.SettleOnSend ? ReceiveMode.ReceiveAndDelete : ReceiveMode.PeekLock;
                 try
                 {
-                    ReceivedMessage? received = TryReceive(mode, out var lockLost);
-                    if (lockLost)
+                    while (true)
                     {
-                        CloseLockLost();
-                        return null!;
-                    }
-                    if (received is null && !current.IsDraining)
-                    {
-                        await Task.Delay(25).ConfigureAwait(false);
-                        if (!current.IsClosed)
+                        long version;
+                        ReceivedMessage? received;
+                        bool lockLost;
+                        using (host.LockForwardingClosure(queue))
                         {
+                            version = queue.ChangeVersion;
                             received = TryReceive(mode, out lockLost);
-                            if (lockLost)
+                            if (!lockLost && received is null &&
+                                (current.IsClosed || current.IsDraining || !CanWait(current)))
                             {
-                                CloseLockLost();
                                 return null!;
                             }
                         }
+
+                        if (lockLost)
+                        {
+                            CloseLockLost();
+                            return null!;
+                        }
+                        if (received is not null)
+                        {
+                            return Delivery(current, received);
+                        }
+
+                        await queue.WaitForChangeAsync(version).ConfigureAwait(false);
                     }
-                    return received is null ? null! : Delivery(current, received);
                 }
                 catch (ObjectDisposedException)
                 {
@@ -491,8 +554,17 @@ public sealed partial class AmqpHost
                 }
             }
 
+            private bool CanWait(ListenerLink current)
+            {
+                lock (queue.SyncRoot)
+                {
+                    return !_released && !_paused && !link.IsClosed && !current.IsClosed;
+                }
+            }
+
             private ReceivedMessage? TryReceive(ReceiveMode mode, out bool lockLost)
             {
+                // The caller holds the forwarding closure for the whole version/receive/CanWait scope.
                 lock (queue.SyncRoot)
                 {
                     lockLost = false;
@@ -500,7 +572,7 @@ public sealed partial class AmqpHost
                     {
                         return null;
                     }
-                    if (!queue.TryReceiveSession(sessionId, owner, mode, out var received))
+                    if (!queue.TryReceiveSessionForDelivery(sessionId, owner, mode, out var received))
                     {
                         lockLost = true;
                         return null;
@@ -536,6 +608,7 @@ public sealed partial class AmqpHost
                 {
                     if (receiveContext.UserToken is string token)
                     {
+                        using var queueScope = host.LockForwardingClosure(queue);
                         lock (queue.SyncRoot)
                         {
                             if (deliveryState is TransactionalState)

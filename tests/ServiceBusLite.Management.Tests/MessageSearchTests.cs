@@ -80,6 +80,27 @@ public sealed class MessageSearchTests
     }
 
     [Fact]
+    public async Task Body_text_allows_tab_cr_and_lf_but_rejects_other_control_characters()
+    {
+        var reader = new ManagementExamples();
+        var row = reader.Messages[0] with
+        {
+            Body = "line1\r\nline2\tend"u8.ToArray(),
+            BodyKind = "value:string"
+        };
+        reader.Messages.Clear();
+        reader.Messages.Add(row);
+
+        var allowed = await reader.SearchMessagesAsync(new MessageSearchQuery(Orders, BodyContains: "line2"), 0, default);
+        Assert.Equal(row.Summary, Assert.Single(allowed.Items));
+
+        reader.Messages[0] = row with { Body = new byte[] { 0x61, 0xC2, 0x85, 0x62 } };
+        var rejected = await reader.SearchMessagesAsync(new MessageSearchQuery(Orders, BodyContains: "a"), 0, default);
+        Assert.Empty(rejected.Items);
+        Assert.Equal(1, rejected.NonText);
+    }
+
+    [Fact]
     public async Task ExportOnlyIncludesCurrentSelectionAndPreservesTypedDataWithoutInternalKeys()
     {
         var reader = new ManagementExamples();
@@ -113,6 +134,15 @@ public sealed class MessageSearchTests
         Assert.Equal([42L, 45L], stale);
         using var json = JsonDocument.Parse(stream.ToArray());
         var item = Assert.Single(json.RootElement.EnumerateArray());
+        Assert.Equal(
+        [
+            "Entity", "Subqueue", "SequenceNumber", "State", "EnqueuedAt", "DeliveryCount", "EncodedSize",
+            "MessageId", "CorrelationId", "Subject", "ContentType", "ExpiresAt", "LockedUntil", "ScheduledFor",
+            "DeadLetterReason", "DeadLetterDescription", "SystemProperties", "ApplicationProperties", "Annotations",
+            "BodyKind", "DataSectionLengths", "Body"
+        ], item.EnumerateObject().Select(property => property.Name));
+        Assert.Equal(["Kind", "Name", "Topic"],
+            item.GetProperty("Entity").EnumerateObject().Select(property => property.Name));
         Assert.Equal("9007199254740993", item.GetProperty("SequenceNumber").GetString());
         Assert.Equal(row.Body.ToArray(), item.GetProperty("Body").GetBytesFromBase64());
         Assert.Equal(row.DataSectionLengths, item.GetProperty("DataSectionLengths").Deserialize<int[]>());

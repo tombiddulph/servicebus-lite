@@ -5,6 +5,13 @@ Unreleased entries describe work merged on `main`; published releases follow
 
 ## [Unreleased]
 
+### Changed
+
+- The container image now publishes target-architecture, framework-dependent
+  ReadyToRun assemblies. This reduces startup CPU and first-AMQP latency and
+  selects only the target RID's native SQLite asset; see the
+  [R2R/Native AOT report](docs/maintainers/startup-packaging.md).
+
 ## [0.1.0-preview.2] - 2026-12-23
 
 ### Added

@@ -11,7 +11,8 @@ and platforms.
 - Maintaining pinned SDK coverage (.NET, Python, JavaScript, Java, Go, Rust) and
   framework probes (Aspire, MassTransit, Azure Functions, Testcontainers).
 - Keeping startup, memory, and local administration performance measured when
-  storage or packaging changes (see [benchmarks](../tests/benchmarks/README.md)).
+  storage or packaging changes (see [benchmarks](../tests/benchmarks/README.md)
+  and the [R2R/Native AOT report](maintainers/startup-packaging.md)).
 - Expanding optional differential checks and macOS Playwright shortcut parity
   (native Linux ARM64, Apple Silicon host checks, and Docker Desktop `linux/arm64`
   lanes are verified; see [ARM64 notes](maintainers/arm64.md)).

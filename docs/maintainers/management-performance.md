@@ -41,9 +41,44 @@ Measured sequentially in isolated Release processes (`.NET 11.0.1`, Chromium hea
 
 In both stores, managed memory returned within ~2.5 MiB of cold after the 3-minute default Blazor disconnected circuit timeout. Bounded body search returned a continuation before cancellation took effect; [`MessageSearchTests.cs`](../../tests/ServiceBusLite.Management.Tests/MessageSearchTests.cs) separately verifies cancellation during detail fetches.
 
+## Issue #38 secondary-index regression check
+
+One before/after in-memory run of the 100,000-message backlog on the same host (`.NET 11.0.1`, Chromium headless shell, `DOTNET_TieredCompilation=0`). Single-run throughput on a shared host is noisy; browsing latencies show worst p50/p95 across browsing and capture phases.
+
+### Concurrent AMQP throughput — completed send/complete pairs/s (pair p95 ms)
+
+| Store | UI disabled | Idle | Browsing | Browsing + capture | Disconnected | Offline, circuit retained |
+|---|---:|---:|---:|---:|---:|---:|
+| Before | 7,017 (0.2) | 5,476 (0.2) | 5,187 (0.4) | 5,192 (0.4) | 6,008 (0.2) | 6,462 (0.3) |
+| After | 7,310 (0.2) | 6,437 (0.2) | 5,121 (0.4) | 4,821 (0.4) | 7,372 (0.2) | 6,512 (0.2) |
+
+### UI latency (ms)
+
+| Metric | Before p50 / p95 | After p50 / p95 |
+|---|---:|---:|
+| First interactive | 636 / — | 650 / — |
+| Entity + 100 | 113 / — | 118 / — |
+| Warm 100 rows | 37.1 / 45.4 | 37.8 / 55.3 |
+| 256 B detail | 37.3 / 43.0 | 41.1 / 45.4 |
+| 250 KiB detail | 35.2 / 41.1 | 37.7 / 41.1 |
+
+Warm closed managed heap increased from 122.9 to 131.9 MiB on the seeded backlog (ordered/active/session/lock indexes and deadline heap); reconnect growth stayed within the 4 MiB cap (maximum 0.74 MiB after the change).
+
+### SQLite write-path before/after (issue #39)
+
+Measured with the same 100,000-message backlog, Azure SDK send/receive/complete pair, loopback AMQP host, administration server, and disabled history as the benchmark's `disabled` phase above, on ext4 (`BENCH_DIR` outside `/tmp`), `.NET 11.0.1`, `DOTNET_TieredCompilation=0`, and 300 measured pairs after 10 warm-up pairs. The browser phases were not rerun in the optimisation environment (Chromium was unavailable), so the table above remains the last full-UI reference.
+
+| Build | SQLite `synchronous` | Completed pairs/s | Pair p95 (ms) |
+|---|---|---:|---:|
+| Before (`45f14d9`) | `FULL` | 139.5 median across 5 runs (88.6–195.3) | 10.1 |
+| After, lifecycle updates + prepared commands + `RETURNING` | `FULL` | 188.2 (186.9–189.5) | 8.6 |
+| After, default | `NORMAL` | 1,468.6 (1,290.6–1,646.7) | 0.8 |
+
+The `FULL` row isolates the write-path reductions (lifecycle-only updates, cached prepared commands, single-round-trip sequence allocation, periodic duplicate-history pruning); the `NORMAL` row adds WAL's reduced sync frequency. Rates varied with shared-host load.
+
 ## Workload summary
 
-- Real loopback AMQP host, Azure SDK producer/consumer pair (PeekLock + Complete), Kestrel administration server, Blazor Explorer, and headless Chromium against in-memory and WAL SQLite (`synchronous=FULL`) stores.
+- Real loopback AMQP host, Azure SDK producer/consumer pair (PeekLock + Complete), Kestrel administration server, Blazor Explorer, and headless Chromium against in-memory and WAL SQLite stores. The reference table above used `synchronous=FULL`; the current default is `NORMAL` (see [storage durability](../migration.md#runtime-administration-and-storage)).
 - Exercises six phases in order: UI disabled → idle → browsing sequences 50,000–69,000 with a frozen Activity tab → browsing with metadata capture on → cancelled absent-term body search → disconnected.
 - Verifies history eviction after 100,000 publishes (10,000 retained), shared metric sample lists, and three WebSocket disconnect/reconnect cycles (two explicit, one offline tab close) until `aspnetcore.components.circuit.active` reaches `0`.
 
