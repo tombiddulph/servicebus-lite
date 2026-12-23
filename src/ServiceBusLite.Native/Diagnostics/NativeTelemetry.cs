@@ -33,7 +33,7 @@ internal static class NativeTelemetry
 }
 
 /// <summary>Disposable operation scope wrapping the shared telemetry operation.</summary>
-internal sealed class NativeOperation(ServiceBusLite.Telemetry.Operation operation) : IDisposable
+internal sealed class NativeOperation(ServiceBusLite.Telemetry.Operation operation) : Administration.INativeAdministrationOperation
 {
     private ServiceBusLite.Telemetry.Operation? _operation = operation;
 
@@ -87,7 +87,7 @@ internal sealed class NativeOperation(ServiceBusLite.Telemetry.Operation operati
         }
     }
 
-    internal void Succeed() => _operation?.Succeed();
+    public void Succeed() => _operation?.Succeed();
 
     public void Dispose() => Interlocked.Exchange(ref _operation, null)?.Dispose();
 }

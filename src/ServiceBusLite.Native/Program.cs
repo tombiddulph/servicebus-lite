@@ -15,7 +15,7 @@ using ServiceBusLite.Security;
 
 namespace ServiceBusLite.Native;
 
-internal static class Program
+public static class Program
 {
     private const string FoundationSmokeArgument = "--foundation-smoke";
     private const string ListenerSmokeArgument = "--listener-smoke";
@@ -180,10 +180,16 @@ internal static class Program
             {
                 store.TryAdd(new QueueMetadata("orders", AmqpHost.DefaultQueueXml));
             }
+            using var telemetry = Diagnostics.NativeTelemetry.StartIfEnabled();
             using var host = new AmqpHost(amqp, store, container, security: security);
             await using var identity = security?.Identity is { } provider ? await provider.StartAsync().ConfigureAwait(false) : null;
             await using var server = await NativeAdministrationServer.StartAsync(store, port: admin,
                 isReady: () => host.IsReady, listenOnAllInterfaces: container, adminAlias: alias,
+                hooks: new NativeAdministrationHooks
+                {
+                    MetricsWriter = (context, ct) => host.DiagnosticsSource.Prometheus.WriteResponseAsync(context, ct),
+                    StartOperation = Diagnostics.NativeTelemetry.StartHttpOperation
+                },
                 httpsCertificatePath: Environment.GetEnvironmentVariable("SERVICEBUSLITE_ADMIN_HTTPS_PEM")).ConfigureAwait(false);
             host.Start();
             Console.WriteLine($"AMQP ready on {(container ? "0.0.0.0" : "127.0.0.1")}:{amqp}. Administration port: {admin}.");

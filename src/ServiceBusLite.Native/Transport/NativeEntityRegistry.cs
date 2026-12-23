@@ -41,6 +41,7 @@ internal sealed record NativeEntityChange(
 
 internal sealed class NativeEntityRegistry
 {
+    internal Broker.Diagnostics.DiagnosticHistory? History { get; init; }
     private sealed record Entry(NativeEntityBinding Binding, MessageQueue DeadLetterQueue);
 
     private readonly object _gate = new();
@@ -143,6 +144,10 @@ internal sealed class NativeEntityRegistry
         Changed?.Invoke(change);
         return change.Current!;
     }
+
+    internal void NotifyUpdated(NativeEntityBinding binding, MessagingStatus previous) =>
+        Changed?.Invoke(new NativeEntityChange(NativeEntityChangeKind.Updated, binding.EntityName,
+            binding.Generation, binding, binding, previous, binding.RootQueue.Options.Status));
 
     internal bool Delete(string name, long? expectedGeneration = null)
     {

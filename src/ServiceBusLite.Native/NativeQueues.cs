@@ -1,6 +1,7 @@
 using ServiceBusLite.Administration;
 using ServiceBusLite.Broker;
 using ServiceBusLite.Native.Transport;
+using ServiceBusLite.Native.Routing;
 
 namespace ServiceBusLite.Native;
 
@@ -12,13 +13,15 @@ internal sealed class NativeQueues : IDisposable
     private readonly Dictionary<string, NativeEntityBinding> _queues = [with(StringComparer.OrdinalIgnoreCase)];
     private bool _disposed;
 
-    internal NativeEntityRegistry Registry { get; } = new();
+    internal NativeEntityRegistry Registry { get; }
     internal SqliteQueueStore? Storage { get; }
+    internal NativeRouting Routing { get; private set; } = null!;
 
     internal NativeQueues(QueueMetadataStore metadata, TimeProvider clock)
     {
         _metadata = metadata;
         _clock = clock;
+        Registry = new NativeEntityRegistry { History = new Broker.Diagnostics.DiagnosticHistory(timeProvider: clock) };
         Storage = metadata.DatabasePath is { } path ? new SqliteQueueStore(path, metadata.SqliteSynchronous) : null;
         try
         {
@@ -28,10 +31,13 @@ internal sealed class NativeQueues : IDisposable
                 {
                     throw new InvalidOperationException("This metadata store already has a broker.");
                 }
+                Routing = new NativeRouting(metadata, Registry, Storage, clock);
                 foreach (var queue in metadata.GetAll())
                 {
                     Add(queue);
                 }
+                Routing.DrainPendingForwarding(_queues.Values.Select(q => q.RootQueue));
+                Routing.DrainPendingForwarding();
                 metadata.Added += Add;
                 metadata.Updated += Update;
                 metadata.RemoveLiveQueue = Remove;
@@ -50,7 +56,11 @@ internal sealed class NativeQueues : IDisposable
         lock (_metadata.QueueSync)
         {
             var options = QueueMetadataOptionsMapper.Parse(metadata.DescriptionXml);
-            var queue = new MessageQueue(metadata.Name, options, Storage, sync: null, timeProvider: _clock);
+            var queue = new MessageQueue(metadata.Name, options, Storage, sync: null, timeProvider: _clock)
+            {
+                History = Registry.History
+            };
+            Routing.ConfigureQueueForwarding(queue);
             try
             {
                 _queues.Add(metadata.Name, Registry.Register(metadata.Name, queue));
@@ -67,8 +77,10 @@ internal sealed class NativeQueues : IDisposable
     {
         lock (_metadata.QueueSync)
         {
-            Registry.Update(metadata.Name, QueueMetadataOptionsMapper.Parse(metadata.DescriptionXml),
-                _queues[metadata.Name].Generation);
+            var binding = _queues[metadata.Name];
+            var previous = binding.RootQueue.Options.Status;
+            Routing.UpdateQueueOptions(binding.RootQueue, QueueMetadataOptionsMapper.Parse(metadata.DescriptionXml));
+            Registry.NotifyUpdated(binding, previous);
         }
     }
 
@@ -106,6 +118,7 @@ internal sealed class NativeQueues : IDisposable
                 binding.RootQueue.Dispose();
             }
             _queues.Clear();
+            Routing?.Dispose();
             Storage?.Dispose();
             return true;
         });

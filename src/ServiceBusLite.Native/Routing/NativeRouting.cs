@@ -416,6 +416,7 @@ internal sealed partial class NativeRouting : IDisposable
     {
         var queue = new MessageQueue(name, options, _sharedStorage, null, loadFromStore, _time)
         {
+            History = _registry.History,
             TopicName = topicName,
             Forwarder = ForwardQueueMessage,
             DeadLetterForwarder = TryForwardDeadLetter

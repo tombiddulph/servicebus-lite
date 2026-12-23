@@ -2,6 +2,10 @@ using ServiceBusLite.Administration;
 using ServiceBusLite.Broker.Filters;
 using ServiceBusLite.Native;
 using ServiceBusLite.Native.Management;
+using ServiceBusLite.Native.Diagnostics;
+using ServiceBusLite.Native.Routing;
+using ServiceBusLite.Native.Sessions;
+using ServiceBusLite.Native.Transactions;
 using ServiceBusLite.Native.QueueDelivery;
 using ServiceBusLite.Native.Security;
 using ServiceBusLite.Native.Transport;
@@ -18,6 +22,13 @@ public sealed class AmqpHost : IDisposable
     private readonly NativeCbsEndpoint _cbs;
     private readonly NativeManagementEndpoint _management;
     private readonly NativeGrants? _grants;
+    private readonly NativeSessions _sessions;
+    private readonly NativeTransactions _transactions;
+    internal NativeDiagnostics DiagnosticsSource { get; }
+    internal NativeRouting Routing => _queues.Routing;
+    internal QueueMetadataStore Store { get; }
+    internal DateTimeOffset StartedAt { get; }
+    internal int? LocalAmqpPort { get; }
     private readonly TimeProvider _clock;
     private int _disposed;
 
@@ -36,6 +47,8 @@ public sealed class AmqpHost : IDisposable
             throw new ArgumentException("Synthetic identity requires loopback AMQPS.", nameof(security));
         }
         _clock = timeProvider ?? TimeProvider.System;
+        StartedAt = _clock.GetUtcNow();
+        LocalAmqpPort = listenOnAllInterfaces ? null : port;
         IsSasValidationEnabled = security?.Policies is not null;
         if (security is { Policies: not null } or { Identity: not null })
         {
@@ -48,11 +61,24 @@ public sealed class AmqpHost : IDisposable
                 store = _ownedStore = new QueueMetadataStore(sqlOptions: sqlOptions);
                 store.TryAdd(new QueueMetadata("orders", DefaultQueueXml));
             }
+            Store = store;
             _queues = new NativeQueues(store, _clock);
+            DiagnosticsSource = new NativeDiagnostics(Registry, Snapshot, Registry.History, isReady: () => IsReady,
+                databasePath: store.DatabasePath, timeProvider: _clock, listenForOperations: true);
             _cbs = _grants is null ? NativeCbsEndpoint.CreateUnsecuredLoopback(_clock)
                 : new NativeCbsEndpoint(_grants.Validate, _clock);
-            _delivery = new QueueDeliveryHook();
-            _management = new NativeManagementEndpoint(Registry, AuthorizeManagement);
+            _sessions = new NativeSessions(Registry, _clock, () => IsReady);
+            _transactions = new NativeTransactions(new NativeTransactionOptions
+            {
+                Grants = _grants, TimeProvider = _clock, Registry = Registry, MessageStore = _queues.Storage,
+                Routing = new NativeTransactionRoutingHooks
+                {
+                    ResolveTarget = address => Registry.TryGet(address, out var target) ? target.RootQueue : null,
+                    CollectTargets = (_, targets) => Routing.ExpandTransactionForwardingTargets(targets)
+                }
+            });
+            _delivery = new QueueDeliveryHook(_sessions);
+            _management = new NativeManagementEndpoint(Registry, AuthorizeManagement, _sessions.ResolveSessionOwner);
             _listener = new NativeListener(new NativeListenerOptions
             {
                 Port = port,
@@ -61,7 +87,8 @@ public sealed class AmqpHost : IDisposable
                 TimeProvider = _clock
             }, Registry, new NativeListenerHooks
             {
-                Delivery = _delivery, Management = _management, Cbs = _cbs, Grants = _grants
+                Delivery = _delivery, Management = _management, Cbs = _cbs, Grants = _grants,
+                SessionAttach = _sessions, Coordinator = _transactions, ConnectionEvent = DiagnosticsSource.OnConnectionEvent
             });
         }
         catch
@@ -88,12 +115,26 @@ public sealed class AmqpHost : IDisposable
         return _grants is null || _grants.IsAuthorized(id, entity, right, _clock.GetUtcNow());
     }
 
-    public void Start() => _listener.Start();
+    internal void AddTopic(Broker.Configuration.TopicConfiguration topic)
+    {
+        if (Store.TryAddTopic(TopicMetadataOptionsMapper.FromConfiguration(topic)) != TopicMutationResult.Success)
+        {
+            throw new InvalidOperationException("Topic already exists.");
+        }
+    }
+
+    public void Start()
+    {
+        _listener.Start();
+        Routing.Start();
+    }
 
     internal void AdvanceTime()
     {
+        Routing.AdvanceTime();
         foreach (var binding in Registry.Snapshot())
         {
+            using var scope = Routing.LockForwardingClosure(binding.RootQueue);
             binding.RootQueue.ProcessTimeChange();
         }
     }
@@ -107,7 +148,10 @@ public sealed class AmqpHost : IDisposable
         _listener?.Dispose();
         _management?.Dispose();
         _delivery?.Dispose();
+        _transactions?.Dispose();
+        _sessions?.Dispose();
         _cbs?.Dispose();
+        DiagnosticsSource?.Dispose();
         _queues?.Dispose();
         _ownedStore?.Dispose();
     }
