@@ -8,7 +8,7 @@ and platforms.
 
 ## Current focus
 
-- Maintaining pinned SDK coverage (.NET, Python, JavaScript, Java, Go) and
+- Maintaining pinned SDK coverage (.NET, Python, JavaScript, Java, Go, Rust) and
   framework probes (Aspire, MassTransit, Azure Functions, Testcontainers).
 - Keeping startup, memory, and local administration performance measured when
   storage or packaging changes (see [benchmarks](../tests/benchmarks/README.md)).
@@ -23,6 +23,7 @@ and platforms.
 - **Differential reference runs:** opt-in comparisons against authorised,
   dedicated Azure and Microsoft emulator targets
   ([differential-conformance.md](maintainers/differential-conformance.md)).
-- **Publication sign-off:** release evidence, licensing, third-party notice
-  review, and separate release-owner approval for each registry
+- **Ongoing release sign-off:** release evidence, licensing, third-party notice
+  review, and separate release-owner approval for each registry before promoting
+  new previews or a stable release
   ([release-runbook.md](maintainers/release-runbook.md)).

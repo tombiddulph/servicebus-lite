@@ -5,7 +5,7 @@ dynamic IPv4 loopback ports, an empty namespace, and in-memory storage by defaul
 No child process, Docker, Explorer, or environment configuration is needed.
 The .NET and ASP.NET Core 11 runtimes are required.
 
-Add the package to your .NET 11 test project from a feed containing the preview:
+Add the package from NuGet.org to your .NET 11 test project:
 
 ```sh
 dotnet add package ServiceBusLite.Testing --version 0.1.0-preview.2

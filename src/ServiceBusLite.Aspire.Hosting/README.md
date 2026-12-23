@@ -7,26 +7,23 @@ Run a local Azure Service Bus emulator from a .NET 11 Aspire 17.0.2 AppHost
 
 ## Quick start
 
-Configure a [local NuGet feed](https://github.com/tombiddulph/servicebus-lite/blob/main/docs/aspire-exports.md)
-containing `ServiceBusLite.Aspire.Hosting.0.1.0-preview.2.nupkg`, build the
-local container image (`servicebus-lite:local`, see
-[Docker](https://github.com/tombiddulph/servicebus-lite/blob/main/docs/docker.md)),
-and add the exact package reference to the AppHost project only:
+Add the published package from NuGet.org to your AppHost project only:
 
-```xml
-<ItemGroup>
-  <PackageReference Include="ServiceBusLite.Aspire.Hosting" Version="[0.1.0-preview.2]" />
-</ItemGroup>
+```sh
+dotnet add package ServiceBusLite.Aspire.Hosting --version 0.1.0-preview.2
 ```
 
-Register the broker and wait for readiness:
+Register the broker using the published multi-arch image (`ghcr.io/tombiddulph/servicebus-lite:0.1.0-preview.2`, also mirrored on Docker Hub as `tombiddulph/servicebus-lite:0.1.0-preview.2`) and wait for readiness:
 
 ```csharp
 using Aspire.Hosting;
 using Aspire.Hosting.ApplicationModel;
 
 var builder = DistributedApplication.CreateBuilder(args);
-var bus = builder.AddServiceBusLite("messaging").WithManagementUi();
+var bus = builder.AddServiceBusLite("messaging")
+    .WithImage("ghcr.io/tombiddulph/servicebus-lite", "0.1.0-preview.2")
+    .WithImagePullPolicy(ImagePullPolicy.Missing)
+    .WithManagementUi();
 bus.AddQueue("orders").WithExplorerLink();
 builder.AddDotnetProject("worker", "../Worker/Worker.csproj")
     .WithReference(bus)
@@ -37,8 +34,13 @@ builder.Build().Run();
 - `AddServiceBusLite` registers a local-only container and rejects publishing;
   guard local registrations with `builder.ExecutionContext.IsRunMode` in
   deployable AppHosts.
-- The container image must exist locally (override with
-  `.WithImage("my-local-image", "my-tag")`).
+- By default `AddServiceBusLite` uses a locally built `servicebus-lite:local`
+  image with `ImagePullPolicy.Never`; chain `.WithImage(...)` and
+  `.WithImagePullPolicy(ImagePullPolicy.Missing)` as shown above to pull the
+  published preview image instead, or build locally via
+  [Docker](https://github.com/tombiddulph/servicebus-lite/blob/main/docs/docker.md#build-from-source).
+  For local NuGet feed and Aspire CLI setup, see
+  [CLI discovery and TypeScript exports](https://github.com/tombiddulph/servicebus-lite/blob/main/docs/aspire-exports.md).
 - `WithManagementUi()` enables Explorer and pins its origin to the run's
   `http://localhost:<port>`; open **Resources → messaging → Explorer** in the
   Aspire dashboard. Omit it to keep Explorer off.
