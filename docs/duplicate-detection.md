@@ -63,7 +63,7 @@ Enable duplicate detection in `Config.json` or via HTTP administration:
 - **In-memory:** history is process-local, lost on restart, and prunes expired
   entries periodically.
 - **SQLite:** history persists alongside messages and session state across
-  restarts; expired rows are pruned during accepted writes.
+  restarts; expired rows are pruned periodically after accepted writes.
 - **Atomic commits and transactions:** duplicate checks, message inserts,
   forwarding hops, and history updates share one transaction. Failed commits,
   failed batches, rolled-back AMQP transactions, or over-limit transactions

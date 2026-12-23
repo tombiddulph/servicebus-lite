@@ -82,7 +82,7 @@ public sealed partial class AmqpHost : IDisposable
         _host.AddressResolver = (_, attach) => !attach.Role && attach.Target is Amqp.Transactions.Coordinator
             ? CoordinatorAddress
             : ResolveQueueAddress(attach, attach.Role);
-        _messageStore = store?.DatabasePath is { } path ? new Broker.SqliteQueueStore(path) : null;
+        _messageStore = store?.DatabasePath is { } path ? new Broker.SqliteQueueStore(path, store.SqliteSynchronous) : null;
         if (store is null)
         {
             RegisterQueue(CreateQueue("orders", options: null), allowSend: true);

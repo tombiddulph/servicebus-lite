@@ -15,6 +15,7 @@ public sealed partial class QueueMetadataStore : IDisposable
     private readonly object _gate = new();
     private readonly SqliteConnection _connection;
     internal SqlOptions SqlOptions { get; }
+    internal Broker.SqliteSynchronousMode SqliteSynchronous { get; }
     internal string? DatabasePath { get; }
     internal object QueueSync { get; } = new();
     private readonly Dictionary<string, TopicMetadata> _topics = [with(StringComparer.OrdinalIgnoreCase)];
@@ -55,9 +56,16 @@ public sealed partial class QueueMetadataStore : IDisposable
     internal Action<TopicMetadata, Action>? UpdateLiveTopic { get; set; }
     internal event Action<string>? TopicRemoved;
 
-    public QueueMetadataStore(string? databasePath = null, SqlOptions? sqlOptions = null)
+    public QueueMetadataStore(string? databasePath = null, SqlOptions? sqlOptions = null,
+        Broker.SqliteSynchronousMode sqliteSynchronous = Broker.SqliteSynchronousMode.Normal)
     {
         SqlOptions = sqlOptions ?? new SqlOptions();
+        if (!Enum.IsDefined(sqliteSynchronous))
+        {
+            throw new ArgumentOutOfRangeException(nameof(sqliteSynchronous));
+        }
+
+        SqliteSynchronous = sqliteSynchronous;
         if (databasePath is not null)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(databasePath);

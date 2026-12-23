@@ -242,8 +242,10 @@ public sealed partial class MessageQueue : IDisposable
     }
 
     /// <summary>Creates a durable queue whose messages are persisted to <paramref name="databasePath"/>.</summary>
-    public MessageQueue(string name, string databasePath, QueueOptions? options = null, TimeProvider? timeProvider = null)
-        : this(name, options, timeProvider, null, null, null, databasePath ?? throw new ArgumentNullException(nameof(databasePath)))
+    public MessageQueue(string name, string databasePath, QueueOptions? options = null, TimeProvider? timeProvider = null,
+        SqliteSynchronousMode sqliteSynchronous = SqliteSynchronousMode.Normal)
+        : this(name, options, timeProvider, null, null, null, databasePath ?? throw new ArgumentNullException(nameof(databasePath)),
+            sqliteSynchronous: sqliteSynchronous)
     {
     }
 
@@ -254,7 +256,8 @@ public sealed partial class MessageQueue : IDisposable
     }
 
     private MessageQueue(string name, QueueOptions? options, TimeProvider? timeProvider, object? sync, MessageQueue? parent,
-        SqliteQueueStore? store, string? databasePath = null, bool loadFromStore = true)
+        SqliteQueueStore? store, string? databasePath = null, bool loadFromStore = true,
+        SqliteSynchronousMode sqliteSynchronous = SqliteSynchronousMode.Normal)
     {
         Name = string.IsNullOrWhiteSpace(name)
             ? throw new ArgumentException("Queue name is required.", nameof(name))
@@ -266,7 +269,7 @@ public sealed partial class MessageQueue : IDisposable
         _storageKey = name.ToUpperInvariant();
         _ownsStore = databasePath is not null;
         _loadFromStore = loadFromStore;
-        _store = _ownsStore ? new SqliteQueueStore(databasePath!) : store;
+        _store = _ownsStore ? new SqliteQueueStore(databasePath!, sqliteSynchronous) : store;
         try
         {
             if (_store is not null && _loadFromStore)
@@ -895,8 +898,8 @@ public sealed partial class MessageQueue : IDisposable
                 .ToArray();
             if (_store is not null && locked.Length > 0)
             {
-                _store.UpdateBatch(_storageKey, [.. locked.Select(entry =>
-                    (entry.SequenceNumber, ToPersisted(entry, MessageState.Locked, entry.DeliveryCount, entry.LockToken, until)))]);
+                _store.UpdateLifecycleBatch(_storageKey, [.. locked.Select(entry =>
+                    new LifecycleUpdate(entry.SequenceNumber, MessageState.Locked, entry.DeliveryCount, entry.LockToken, until))]);
             }
             session.LockedUntil = until;
             NoteDue(until);
@@ -1287,8 +1290,8 @@ public sealed partial class MessageQueue : IDisposable
             var until = AddDuration(_time.GetUtcNow(), Options.LockDuration);
             var deliveries = validEntries.Select(entry =>
                 (Entry: entry, Token: NewToken(), Count: entry.DeliveryCount + 1)).ToArray();
-            _store?.UpdateBatch(_storageKey, [.. deliveries.Select(item =>
-                (item.Entry.SequenceNumber, ToPersisted(item.Entry, MessageState.Locked, item.Count, item.Token, until)))]);
+            _store?.UpdateLifecycleBatch(_storageKey, [.. deliveries.Select(item =>
+                new LifecycleUpdate(item.Entry.SequenceNumber, MessageState.Locked, item.Count, item.Token, until))]);
             foreach (var item in deliveries)
             {
                 SetState(item.Entry, MessageState.Locked);
@@ -1356,8 +1359,8 @@ public sealed partial class MessageQueue : IDisposable
                 AddDuration(_time.GetUtcNow(), Options.LockDuration);
             var deliveries = validEntries.Select(entry =>
                 (Entry: entry, Token: NewToken(), Count: entry.DeliveryCount + 1)).ToArray();
-            _store?.UpdateBatch(_storageKey, [.. deliveries.Select(item =>
-                (item.Entry.SequenceNumber, ToPersisted(item.Entry, MessageState.Locked, item.Count, item.Token, until)))]);
+            _store?.UpdateLifecycleBatch(_storageKey, [.. deliveries.Select(item =>
+                new LifecycleUpdate(item.Entry.SequenceNumber, MessageState.Locked, item.Count, item.Token, until))]);
             foreach (var item in deliveries)
             {
                 SetState(item.Entry, MessageState.Locked);
@@ -2014,7 +2017,7 @@ public sealed partial class MessageQueue : IDisposable
     /// <summary>Persists an in-place change before mutating the live entry, so a failed write leaves memory untouched.</summary>
     private void CommitUpdate(Entry entry, MessageState state, int deliveryCount, string? lockToken, DateTimeOffset? lockedUntil)
     {
-        _store?.Update(_storageKey, entry.SequenceNumber, ToPersisted(entry, state, deliveryCount, lockToken, lockedUntil));
+        _store?.UpdateLifecycle(_storageKey, entry.SequenceNumber, state, deliveryCount, lockToken, lockedUntil);
         SetState(entry, state);
         entry.DeliveryCount = deliveryCount;
         entry.LockToken = lockToken;

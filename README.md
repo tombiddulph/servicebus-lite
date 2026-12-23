@@ -106,6 +106,7 @@ Set `SERVICEBUSLITE_UI_ENABLED=false` to disable Explorer, its WebSocket endpoin
 | Environment variable | Default | Purpose |
 |---|---|---|
 | `SERVICEBUSLITE_METADATA_PATH` | *(in-memory)* | SQLite file path in an existing writable directory to persist entities, rules, messages, schedules, dead letters, and locks. Run one broker per file. |
+| `SERVICEBUSLITE_SQLITE_SYNCHRONOUS` | `NORMAL` | WAL sync mode for SQLite: `NORMAL` syncs at checkpoints (may lose recent commits after an OS crash or power loss); `FULL` syncs every commit. |
 | `SERVICEBUSLITE_CONFIG_PATH` | *(none)* | Startup topology file (see [samples/Config.json](samples/Config.json)). Seeds missing queues; loads topics, subscriptions, and [rules](docs/filters.md) on every startup. |
 | `SERVICEBUSLITE_AMQP_PORT` | `5672` | Loopback AMQP listener port (`127.0.0.1`). |
 | `SERVICEBUSLITE_ADMIN_PORT` | `5300` | Loopback HTTP administration and Explorer port (`127.0.0.1`). |
