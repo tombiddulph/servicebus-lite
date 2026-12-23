@@ -42,7 +42,6 @@ public enum SettlementResult
 /// </summary>
 public sealed class Message
 {
-    private byte[]? _payload;
     private ReadOnlyMemory<byte> _payloadMemory;
 
     public Message()
@@ -51,15 +50,7 @@ public sealed class Message
 
     private Message(Message source, bool clonePayload)
     {
-        if (clonePayload)
-        {
-            _payload = source.PayloadMemory.ToArray();
-            _payloadMemory = _payload;
-        }
-        else
-        {
-            _payloadMemory = source.PayloadMemory;
-        }
+        _payloadMemory = clonePayload ? source.PayloadMemory.ToArray() : source.PayloadMemory;
 
         MessageId = source.MessageId;
         ContentType = source.ContentType;
@@ -77,11 +68,10 @@ public sealed class Message
 
     public byte[] Payload
     {
-        get => _payload ??= _payloadMemory.IsEmpty ? [] : _payloadMemory.ToArray();
+        get => _payloadMemory.IsEmpty ? [] : _payloadMemory.ToArray();
         init
         {
             ArgumentNullException.ThrowIfNull(value);
-            _payload = value;
             _payloadMemory = value;
         }
     }
