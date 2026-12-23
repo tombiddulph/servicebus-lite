@@ -10,6 +10,7 @@ using ServiceBusLite.Broker;
 using ServiceBusLite.Broker.Configuration;
 using ServiceBusLite.Native.Security;
 using ServiceBusLite.Native.Transport;
+using ServiceBusLite.Security;
 
 namespace ServiceBusLite.Native;
 
@@ -20,11 +21,6 @@ internal static class Program
 
     private static readonly string[] UnsupportedSecurityVariables =
     [
-        "SERVICEBUSLITE_TLS_CERT_PATH",
-        "SERVICEBUSLITE_TLS_KEY_PATH",
-        "SERVICEBUSLITE_TLS_KEY_PASSWORD",
-        "SERVICEBUSLITE_SAS_POLICIES_PATH",
-        "SERVICEBUSLITE_SAS_NAMESPACE_HOST",
         "SERVICEBUSLITE_IDENTITY_PORT",
         "SERVICEBUSLITE_IDENTITY_HEADER",
         "SERVICEBUSLITE_ADMIN_HTTPS_PEM",
@@ -39,13 +35,20 @@ internal static class Program
         var listen = args[0] == ListenerSmokeArgument;
 
         NativeConfiguration configuration;
+        LocalSecurityOptions? security;
         try
         {
             configuration = ReadConfiguration();
+            security = LocalSecurityLoader.Load(Environment.GetEnvironmentVariable);
         }
-        catch (InvalidOperationException ex)
+        catch (Exception ex) when (ex is InvalidOperationException or LocalSecurityConfigurationException)
         {
             return Fail(ex.Message, 1);
+        }
+        using var credentials = security;
+        if (!listen && credentials is not null)
+        {
+            return Fail("TLS configuration requires --listener-smoke.", 1);
         }
 
         FoundationDatabase database;
@@ -73,10 +76,15 @@ internal static class Program
         using var active = listen ? new MessageQueue("native-smoke") : null;
         using var disabled = listen ? new MessageQueue("disabled", new QueueOptions { Status = MessagingStatus.Disabled }) : null;
         var registry = new NativeEntityRegistry();
-        // Configuration validation above rejects all secured and non-loopback settings.
-        using var cbs = listen ? NativeCbsEndpoint.CreateUnsecuredLoopback() : null;
-        using var listener = listen ? new NativeListener(new NativeListenerOptions { Port = configuration.AmqpPort },
-            registry, new NativeListenerHooks { Delivery = new AttachOnlyDelivery(), Cbs = cbs }) : null;
+        var grants = credentials?.Policies is not null ? new NativeGrants(credentials) : null;
+        using var cbs = !listen ? null : grants is null
+            ? NativeCbsEndpoint.CreateUnsecuredLoopback()
+            : new NativeCbsEndpoint(grants.Validate);
+        using var listener = listen ? new NativeListener(new NativeListenerOptions
+        {
+            Port = configuration.AmqpPort,
+            TlsCertificate = credentials?.TlsCertificate,
+        }, registry, new NativeListenerHooks { Delivery = new AttachOnlyDelivery(), Cbs = cbs, Grants = grants }) : null;
         if (listener is not null)
         {
             registry.Register(active!.Name, active);

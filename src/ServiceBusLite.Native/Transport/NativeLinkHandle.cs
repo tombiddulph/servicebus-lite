@@ -1,5 +1,6 @@
 using Microsoft.Azure.Amqp;
 using Microsoft.Azure.Amqp.Framing;
+using ServiceBusLite.Security;
 
 namespace ServiceBusLite.Native.Transport;
 
@@ -40,6 +41,10 @@ internal sealed class NativeLinkHandle
     }
 
     public long Id { get; }
+    internal Security.NativeGrants? Grants { get; init; }
+    internal TimeProvider Clock { get; init; } = TimeProvider.System;
+    internal bool IsAuthorized => Entity is null || Grants is null ||
+        Grants.IsAuthorized(ConnectionId, Entity.Address, IsLocalReceiver ? SasRights.Send : SasRights.Listen, Clock.GetUtcNow());
     public long ConnectionId { get; }
     public long SessionId { get; }
     public NativeLinkKind Kind { get; }
@@ -73,7 +78,7 @@ internal sealed class NativeLinkHandle
             throw new InvalidOperationException("The local link is not a sender.");
         }
 
-        if (Entity is { } entity && (!_registry.IsCurrent(entity) || !entity.CanReceive))
+        if (!IsAuthorized || (Entity is { } entity && (!_registry.IsCurrent(entity) || !entity.CanReceive)))
         {
             return false;
         }

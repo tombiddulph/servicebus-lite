@@ -9,6 +9,7 @@ using Microsoft.Azure.Amqp.Sasl;
 using Microsoft.Azure.Amqp.Transaction;
 using Microsoft.Azure.Amqp.Transport;
 using ServiceBusLite.Broker.Configuration;
+using ServiceBusLite.Security;
 
 namespace ServiceBusLite.Native.Transport;
 
@@ -41,6 +42,10 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
         ArgumentNullException.ThrowIfNull(registry);
         ArgumentNullException.ThrowIfNull(hooks);
         options.Validate();
+        if (hooks.Grants is not null && (options.TlsCertificate is null || hooks.Cbs is null))
+        {
+            throw new ArgumentException("Grant validation requires TLS and a CBS endpoint.", nameof(hooks));
+        }
 
         _options = options;
         _registry = registry;
@@ -398,6 +403,7 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
                 if (!rejected)
                 {
                     _connections.Add(connection, state);
+                    _hooks.Grants?.Open(state.Id);
                 }
             }
 
@@ -537,6 +543,11 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
                     endpointHook = _hooks.Management;
                 }
             }
+            else if (_hooks.Grants is { } grants && !grants.IsAuthorized(sessionState.ConnectionId,
+                normalizedAddress, localReceiver ? SasRights.Send : SasRights.Listen, _time.GetUtcNow()))
+            {
+                rejectError = Unauthorized();
+            }
             else if (!_registry.TryGet(normalizedAddress, out entity))
             {
                 rejectError = NotFoundError();
@@ -655,7 +666,11 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
             entity,
             _registry,
             _options.MaxOutboundInFlight,
-            closedCts.Token);
+            closedCts.Token)
+        {
+            Grants = _hooks.Grants,
+            Clock = _time,
+        };
         var state = new LinkState(
             id,
             sessionState.Connection,
@@ -758,6 +773,10 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
 
         if (linkState.Entity is { } binding)
         {
+            if (!linkState.Handle.IsAuthorized)
+            {
+                throw new AmqpException(Unauthorized());
+            }
             if (!_registry.IsCurrent(binding))
             {
                 throw NotFound();
@@ -976,7 +995,11 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
         {
             if (state.Entity is { } entity)
             {
-                if (!_registry.IsCurrent(entity))
+                if (!handle.IsAuthorized)
+                {
+                    result = NativeInboundResult.Reject(new AmqpException(Unauthorized()));
+                }
+                else if (!_registry.IsCurrent(entity))
                 {
                     result = NativeInboundResult.Reject(new AmqpException(NotFoundError()));
                 }
@@ -1061,6 +1084,11 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
             return;
         }
 
+        if (!state.Handle.IsAuthorized)
+        {
+            state.Handle.Close(Unauthorized());
+            return;
+        }
         try
         {
             if (state.DeliveryHook is { } deliveryHook)
@@ -1080,6 +1108,11 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
 
     private void HandleOutboundDisposition(LinkState state, Delivery delivery)
     {
+        if (!state.Handle.IsAuthorized)
+        {
+            state.Handle.Close(Unauthorized());
+            return;
+        }
         state.Handle.OnOutboundDisposition(delivery);
         try
         {
@@ -1224,6 +1257,7 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
             {
                 return;
             }
+            _hooks.Grants?.Close(state.Id);
 
             links = [.. _links.Values.Where(link => link.ConnectionId == state.Id)];
             foreach (LinkState link in links)
@@ -1540,6 +1574,7 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
 
         foreach (ConnectionState connection in connections)
         {
+            _hooks.Grants?.Close(connection.Id);
             Emit(
                 NativeConnectionEventKind.ConnectionClosed,
                 connection.Id,
@@ -1573,6 +1608,9 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
 
     private static Error NotFoundError() =>
         new() { Condition = AmqpErrorCode.NotFound, Description = "The messaging entity could not be found." };
+
+    private static Error Unauthorized() =>
+        new() { Condition = AmqpErrorCode.UnauthorizedAccess, Description = "Unauthorized." };
 
     private static Error DisabledError() =>
         new() { Condition = "com.microsoft:entity-disabled", Description = "The messaging entity is disabled for this operation." };

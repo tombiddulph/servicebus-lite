@@ -86,6 +86,7 @@ internal sealed record NativeListenerOptions
 
 internal sealed class NativeListenerHooks
 {
+    public Security.NativeGrants? Grants { get; init; }
     public NativeDeliveryHook? Delivery { get; init; }
     public NativeSessionAttachHook? SessionAttach { get; init; }
     public NativeEndpointHook? Cbs { get; init; }
