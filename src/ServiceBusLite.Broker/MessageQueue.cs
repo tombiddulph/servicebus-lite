@@ -191,6 +191,53 @@ public sealed record SessionAcquisition(string SessionId, DateTimeOffset LockedU
 /// Due work (scheduled activation, lock and TTL expiry) is processed deterministically on
 /// access — there are no background timers.
 /// </summary>
+internal sealed class QueueLockScope : IDisposable
+{
+    private readonly List<Lock> _locks;
+    private readonly HashSet<Guid> _ids;
+    private bool _disposed;
+
+    private QueueLockScope(List<Lock> locks, HashSet<Guid> ids)
+    {
+        _locks = locks;
+        _ids = ids;
+    }
+
+    internal static QueueLockScope Enter(IReadOnlyList<Lock> locks, IReadOnlySet<Guid> ids)
+    {
+        var scope = new QueueLockScope([.. locks], [.. ids]);
+        try
+        {
+            foreach (var item in locks)
+            {
+                item.Enter();
+            }
+            return scope;
+        }
+        catch
+        {
+            scope.Dispose();
+            throw;
+        }
+    }
+
+    internal bool Contains(MessageQueue queue) => _ids.Contains(queue.LockId);
+
+    public void Dispose()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _disposed = true;
+        for (var index = _locks.Count - 1; index >= 0; index--)
+        {
+            _locks[index].Exit();
+        }
+    }
+}
+
 [SuppressMessage("Naming", "CA1711:Identifiers should not have incorrect suffix", Justification = "MessageQueue is the domain concept: a logical Service Bus queue.")]
 public sealed partial class MessageQueue : IDisposable
 {
@@ -219,7 +266,9 @@ public sealed partial class MessageQueue : IDisposable
         public DateTimeOffset? LockedUntil { get; set; }
     }
 
-    private readonly object _sync;
+    private readonly Lock _sync;
+    private readonly string _lockKey;
+    private readonly Guid _lockId;
     private readonly TimeProvider _time;
     private readonly SortedDictionary<long, Entry> _messages = [];
     private readonly Dictionary<string, SessionEntry> _sessions = [with(StringComparer.Ordinal)];
@@ -235,6 +284,7 @@ public sealed partial class MessageQueue : IDisposable
     private readonly DuplicateHistory _duplicateHistory = new();
     // Removing an entry can leave an early deadline. At worst we scan once before the next event.
     private DateTimeOffset _nextDue = DateTimeOffset.MaxValue;
+    private volatile QueueOptions _options;
 
     public MessageQueue(string name, QueueOptions? options = null, TimeProvider? timeProvider = null)
         : this(name, options, timeProvider, null, null, null)
@@ -247,21 +297,25 @@ public sealed partial class MessageQueue : IDisposable
     {
     }
 
-    internal MessageQueue(string name, QueueOptions? options, SqliteQueueStore? store, object sync, bool loadFromStore = true,
-        TimeProvider? timeProvider = null)
-        : this(name, options, timeProvider, sync, null, store, loadFromStore: loadFromStore)
+    internal MessageQueue(string name, QueueOptions? options, SqliteQueueStore? store, Lock? sync, bool loadFromStore = true,
+        TimeProvider? timeProvider = null, string? lockKey = null, Guid? lockId = null)
+        : this(name, options, timeProvider, sync, null, store, loadFromStore: loadFromStore, lockKey: lockKey, lockId: lockId)
     {
     }
 
-    private MessageQueue(string name, QueueOptions? options, TimeProvider? timeProvider, object? sync, MessageQueue? parent,
-        SqliteQueueStore? store, string? databasePath = null, bool loadFromStore = true)
+    private MessageQueue(string name, QueueOptions? options, TimeProvider? timeProvider, Lock? sync, MessageQueue? parent,
+        SqliteQueueStore? store, string? databasePath = null, bool loadFromStore = true,
+        string? lockKey = null, Guid? lockId = null)
     {
         Name = string.IsNullOrWhiteSpace(name)
             ? throw new ArgumentException("Queue name is required.", nameof(name))
             : name;
-        Options = ValidateOptions(options ?? new QueueOptions());
+        _options = ValidateOptions(options ?? new QueueOptions());
         _time = timeProvider ?? TimeProvider.System;
-        _sync = sync ?? new object();
+        _lockKey = lockKey ?? "queue:" + Name;
+
+        _lockId = lockId ?? Guid.NewGuid();
+        _sync = sync ?? new Lock();
         _parent = parent;
         _storageKey = name.ToUpperInvariant();
         _ownsStore = databasePath is not null;
@@ -308,7 +362,7 @@ public sealed partial class MessageQueue : IDisposable
     public DiagnosticHistory? History { get; init; }
     internal string? TopicName { get; init; }
 
-    public QueueOptions Options { get; private set; }
+    public QueueOptions Options => _options;
 
     /// <summary>Broker routing for messages sent to an entity with <see cref="QueueOptions.ForwardTo"/>.</summary>
     internal ForwardingRouter? Forwarder { get; set; }
@@ -318,7 +372,10 @@ public sealed partial class MessageQueue : IDisposable
 
     // Check permissions and perform the operation under the same lock as live settings
     // updates. Dead-letter receivers follow the parent without copying stale options.
-    internal object SyncRoot => _sync;
+    internal Lock SyncRoot => _sync;
+    internal string LockKey => _lockKey;
+    internal Guid LockId => _lockId;
+    internal MessageQueue RootQueue => _parent ?? this;
     public bool RequiresSession => (_parent ?? this).Options.RequiresSession;
     internal bool CanReceive => (_parent ?? this).Options.Status is
         Configuration.MessagingStatus.Active or Configuration.MessagingStatus.SendDisabled;
@@ -330,7 +387,7 @@ public sealed partial class MessageQueue : IDisposable
         lock (_sync)
         {
             ThrowIfDisposed();
-            Options = ValidateOptions(options);
+            _options = ValidateOptions(options);
         }
     }
 
@@ -373,7 +430,8 @@ public sealed partial class MessageQueue : IDisposable
                 ThrowIfDisposed();
                 return _deadLetterQueue ??= new MessageQueue($"{Name}/$deadletterqueue",
                     new QueueOptions { MaxDeliveryCount = int.MaxValue, DeadLetterOnExpiration = false },
-                     _time, _sync, this, _store, loadFromStore: _loadFromStore)
+                     _time, _sync, this, _store, loadFromStore: _loadFromStore,
+                     lockKey: _lockKey, lockId: _lockId)
                 { IsDeadLetterQueue = true, History = History };
             }
         }
@@ -435,12 +493,26 @@ public sealed partial class MessageQueue : IDisposable
         }
     }
 
+    // Deterministic total order for multi-entity operations: (LockKey, LockId), parent and DLQ
+    // share one lock. Callers must not acquire topology, topic or transaction locks afterwards.
+    internal static QueueLockScope AcquireLocks(IEnumerable<MessageQueue> queues)
+    {
+        var ordered = queues
+            .GroupBy(queue => (queue._lockKey, queue._lockId))
+            .Select(group => group.First())
+            .OrderBy(queue => queue._lockKey, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(queue => queue._lockId)
+            .ToArray();
+        return QueueLockScope.Enter([.. ordered.Select(queue => queue._sync)], ordered.Select(queue => queue._lockId).ToHashSet());
+    }
+
     internal static long[] EnqueueBatch(IReadOnlyList<(MessageQueue Queue, Message Message, DateTimeOffset? ScheduledFor)> batch) =>
         EnqueueBatch(batch, null, null);
 
     /// <summary>
-    /// Resolve forwarding chains for an already-routed batch. Callers hold the shared
-    /// broker lock. The returned list contains only terminal destinations or topic markers.
+    /// Resolve forwarding chains for an already-routed batch using immutable queue options
+    /// and topology snapshots. The returned list contains only terminal destinations or
+    /// topic markers; callers lock every returned queue before applying the batch.
     /// </summary>
     internal static List<(MessageQueue Queue, Message Message, DateTimeOffset? ScheduledFor)> ExpandForwarding(
         IReadOnlyList<(MessageQueue Queue, Message Message, DateTimeOffset? ScheduledFor)> batch)
@@ -470,7 +542,7 @@ public sealed partial class MessageQueue : IDisposable
             var forwarded = forwarder(item.Queue, message, item.ScheduledFor, path);
             foreach (var target in forwarded)
             {
-                if (target.Queue._store != item.Queue._store || target.Queue._sync != item.Queue._sync)
+                if (target.Queue._store != item.Queue._store)
                 {
                     throw new InvalidOperationException("A forwarded batch must share one store.");
                 }
@@ -481,6 +553,38 @@ public sealed partial class MessageQueue : IDisposable
         return expanded;
     }
 
+    private static (QueueLockScope Scope, List<(MessageQueue Queue, Message Message, DateTimeOffset? ScheduledFor)> Expanded)
+        LockAndExpand(IReadOnlyList<(MessageQueue Queue, Message Message, DateTimeOffset? ScheduledFor)> batch,
+            IEnumerable<MessageQueue>? extra = null)
+    {
+        while (true)
+        {
+            var preview = ExpandForwarding(batch);
+            var queues = new List<MessageQueue>(batch.Count + preview.Count + 8);
+            foreach (var item in batch)
+            {
+                queues.Add(item.Queue);
+            }
+            foreach (var item in preview)
+            {
+                queues.Add(item.Queue);
+            }
+            if (extra is not null)
+            {
+                queues.AddRange(extra);
+            }
+
+            var scope = AcquireLocks(queues);
+            var expanded = ExpandForwarding(batch);
+            if (expanded.All(item => scope.Contains(item.Queue)))
+            {
+                return (scope, expanded);
+            }
+
+            scope.Dispose();
+        }
+    }
+
     private static long[] EnqueueBatch(IReadOnlyList<(MessageQueue Queue, Message Message, DateTimeOffset? ScheduledFor)> batch,
         MessageQueue? source, Entry? consumed)
     {
@@ -489,199 +593,199 @@ public sealed partial class MessageQueue : IDisposable
             return [];
         }
 
-        var first = source ?? batch[0].Queue;
-        // Standalone TopicEndpoint callers may supply independently synchronized queues.
-        if (first._store is null && first.TopicName is null && batch.Count > 1 &&
-            batch.Any(item => item.Queue._sync != first._sync))
+        var (scope, expanded) = LockAndExpand(batch, source is null ? null : [source]);
+        using (scope)
         {
-            return [.. batch.Select(item => item.ScheduledFor is { } due
-                ? item.Queue.Schedule(item.Message, due)
-                : item.Queue.Enqueue(item.Message))];
-        }
-
-        lock (first._sync)
-        {
-            var expanded = ExpandForwarding(batch);
             if (expanded.Count == 0 && consumed is null)
             {
                 return [];
             }
 
-            var entries = new Entry?[expanded.Count];
-            var probes = new List<(DuplicateDetectionContext Context, DuplicateProbe Probe)>();
-            var probeByCheck = new Dictionary<DuplicateCheck, int>(ReferenceEqualityComparer.Instance);
-            var itemProbes = new int?[expanded.Count];
-            var count = 0;
-            // Redrive and queue activation are internal moves; topic scheduled activation
-            // still checks duplicate-enabled entities reached through forwarding.
-            var checkDuplicates = consumed is null || source?.TopicName is not null;
+            return EnqueueBatchLocked(batch, expanded, source, consumed);
+        }
+    }
+
+    private static long[] EnqueueBatchLocked(
+        IReadOnlyList<(MessageQueue Queue, Message Message, DateTimeOffset? ScheduledFor)> batch,
+        List<(MessageQueue Queue, Message Message, DateTimeOffset? ScheduledFor)> expanded,
+        MessageQueue? source, Entry? consumed)
+    {
+        var first = source ?? batch[0].Queue;
+        var entries = new Entry?[expanded.Count];
+        var probes = new List<(DuplicateDetectionContext Context, DuplicateProbe Probe)>();
+        var probeByCheck = new Dictionary<DuplicateCheck, int>(ReferenceEqualityComparer.Instance);
+        var itemProbes = new int?[expanded.Count];
+        var count = 0;
+        // Redrive and queue activation are internal moves; topic scheduled activation
+        // still checks duplicate-enabled entities reached through forwarding.
+        var checkDuplicates = consumed is null || source?.TopicName is not null;
+        for (var index = 0; index < expanded.Count; index++)
+        {
+            var (queue, message, scheduledFor) = expanded[index];
+            if (queue._store != first._store)
+            {
+                throw new InvalidOperationException("A durable batch must share one store.");
+            }
+
+            queue.ThrowIfDisposed();
+            if (message.PublishTopic is null)
+            {
+                var now = queue._time.GetUtcNow();
+                var entry = queue.NewEntry(message, scheduledFor ?? now, scheduledFor);
+                entry.State = scheduledFor.HasValue ? MessageState.Scheduled : MessageState.Active;
+                entries[index] = entry;
+                count++;
+            }
+
+            if (!checkDuplicates || message.MessageId is not { } messageId || message.DuplicateChecks.Count == 0)
+            {
+                continue;
+            }
+
+            int? previous = null;
+            foreach (var check in message.DuplicateChecks)
+            {
+                if (!probeByCheck.TryGetValue(check, out var probeIndex))
+                {
+                    var context = check.Context;
+                    var probeNow = queue._time.GetUtcNow();
+                    probeIndex = probes.Count;
+                    probeByCheck.Add(check, probeIndex);
+                    probes.Add((context, new DuplicateProbe(context.Key, messageId, probeNow,
+                        AddDuration(probeNow, context.Window), previous)));
+                }
+                previous = probeIndex;
+            }
+            itemProbes[index] = previous;
+        }
+
+        List<StoreBatchInsert>? persisted = null;
+        int?[]? insertRows = null;
+        if (first._store is not null)
+        {
+            persisted = [with(count)];
+            insertRows = new int?[expanded.Count];
             for (var index = 0; index < expanded.Count; index++)
             {
-                var (queue, message, scheduledFor) = expanded[index];
-                if (queue._store != first._store || queue._sync != first._sync)
-                {
-                    throw new InvalidOperationException("A durable batch must share one store.");
-                }
-
-                queue.ThrowIfDisposed();
-                if (message.PublishTopic is null)
-                {
-                    var now = queue._time.GetUtcNow();
-                    var entry = queue.NewEntry(message, scheduledFor ?? now, scheduledFor);
-                    entry.State = scheduledFor.HasValue ? MessageState.Scheduled : MessageState.Active;
-                    entries[index] = entry;
-                    count++;
-                }
-
-                if (!checkDuplicates || message.MessageId is not { } messageId || message.DuplicateChecks.Count == 0)
-                {
-                    continue;
-                }
-
-                int? previous = null;
-                foreach (var check in message.DuplicateChecks)
-                {
-                    if (!probeByCheck.TryGetValue(check, out var probeIndex))
-                    {
-                        var context = check.Context;
-                        var probeNow = queue._time.GetUtcNow();
-                        probeIndex = probes.Count;
-                        probeByCheck.Add(check, probeIndex);
-                        probes.Add((context, new DuplicateProbe(context.Key, messageId, probeNow,
-                            AddDuration(probeNow, context.Window), previous)));
-                    }
-                    previous = probeIndex;
-                }
-                itemProbes[index] = previous;
-            }
-
-            List<StoreBatchInsert>? persisted = null;
-            int?[]? insertRows = null;
-            if (first._store is not null)
-            {
-                persisted = [with(count)];
-                insertRows = new int?[expanded.Count];
-                for (var index = 0; index < expanded.Count; index++)
-                {
-                    if (entries[index] is not { } entry)
-                    {
-                        continue;
-                    }
-
-                    insertRows[index] = persisted.Count;
-                    persisted.Add(new StoreBatchInsert(expanded[index].Queue._storageKey, ToPersisted(entry), itemProbes[index]));
-                }
-            }
-
-            StoreBatchResult? write = null;
-            if (first._store is not null && (persisted!.Count > 0 || probes.Count > 0 || consumed is not null))
-            {
-                write = first._store.InsertBatch(
-                    [.. probes.Select(item => item.Probe)],
-                    persisted!,
-                    consumed is null ? null : (first._storageKey, consumed.SequenceNumber));
-            }
-
-            var accepted = new bool[probes.Count];
-            if (probes.Count > 0)
-            {
-                if (write is not null)
-                {
-                    accepted = write.Accepted;
-                }
-                else
-                {
-                    for (var index = 0; index < probes.Count; index++)
-                    {
-                        var (context, probe) = probes[index];
-                        accepted[index] = probe.DependsOn is { } dependency && !accepted[dependency]
-                            ? false
-                            : context.History.TryAccept(context.Key, probe.MessageId, probe.Now, probe.ExpiresAt);
-                    }
-                }
-            }
-
-            var dropped = new bool[expanded.Count];
-            for (var index = 0; index < expanded.Count; index++)
-            {
-                if (itemProbes[index] is { } probe && !accepted[probe])
-                {
-                    dropped[index] = true;
-                    continue;
-                }
                 if (entries[index] is not { } entry)
                 {
                     continue;
                 }
 
-                var queue = expanded[index].Queue;
-                var sequence = first._store is null
-                    ? ++queue._sequence
-                    : write!.Sequences[insertRows![index]!.Value];
-                entry.SequenceNumber = sequence;
-                queue.TrackAdd(entry);
-                queue._sequence = Math.Max(queue._sequence, sequence);
+                insertRows[index] = persisted.Count;
+                persisted.Add(new StoreBatchInsert(expanded[index].Queue._storageKey, ToPersisted(entry), itemProbes[index]));
             }
+        }
 
-            if (consumed is not null)
+        StoreBatchResult? write = null;
+        if (first._store is not null && (persisted!.Count > 0 || probes.Count > 0 || consumed is not null))
+        {
+            write = first._store.InsertBatch(
+                [.. probes.Select(item => item.Probe)],
+                persisted!,
+                consumed is null ? null : (first._storageKey, consumed.SequenceNumber));
+        }
+
+        var accepted = new bool[probes.Count];
+        if (probes.Count > 0)
+        {
+            if (write is not null)
             {
-                first.TrackRemove(consumed.SequenceNumber);
+                accepted = write.Accepted;
+            }
+            else
+            {
+                for (var index = 0; index < probes.Count; index++)
+                {
+                    var (context, probe) = probes[index];
+                    accepted[index] = probe.DependsOn is { } dependency && !accepted[dependency]
+                        ? false
+                        : context.History.TryAccept(context.Key, probe.MessageId, probe.Now, probe.ExpiresAt);
+                }
+            }
+        }
+
+        var dropped = new bool[expanded.Count];
+        for (var index = 0; index < expanded.Count; index++)
+        {
+            if (itemProbes[index] is { } probe && !accepted[probe])
+            {
+                dropped[index] = true;
+                continue;
+            }
+            if (entries[index] is not { } entry)
+            {
+                continue;
             }
 
-            var sequences = new long[count];
-            var row = 0;
+            var queue = expanded[index].Queue;
+            var sequence = first._store is null
+                ? ++queue._sequence
+                : write!.Sequences[insertRows![index]!.Value];
+            entry.SequenceNumber = sequence;
+            queue.TrackAdd(entry);
+            queue._sequence = Math.Max(queue._sequence, sequence);
+        }
+
+        if (consumed is not null)
+        {
+            first.TrackRemove(consumed.SequenceNumber);
+        }
+
+        var sequences = new long[count];
+        var row = 0;
+        for (var index = 0; index < expanded.Count; index++)
+        {
+            if (entries[index] is not null)
+            {
+                sequences[row++] = dropped[index] ? 0 : entries[index]!.SequenceNumber;
+            }
+        }
+
+        if (first.History is { } history)
+        {
+            DiagnosticMessage? publication = null;
+            if (consumed is { State: MessageState.Scheduled })
+            {
+                first.Record(consumed, Activated);
+                publication = consumed.Identity;
+            }
+            else if (consumed is not null)
+            {
+                first.Record(consumed, Removed);
+            }
+
             for (var index = 0; index < expanded.Count; index++)
             {
-                if (entries[index] is not null)
+                if (dropped[index])
                 {
-                    sequences[row++] = dropped[index] ? 0 : entries[index]!.SequenceNumber;
+                    continue;
+                }
+
+                var (queue, message, due) = expanded[index];
+                if (message.PublishTopic is { } topic)
+                {
+                    publication = new DiagnosticMessage(message.MessageId, message.CorrelationId);
+                    history.Record(Published, publication, topic, body: message.DiagnosticBody);
+                }
+                else if (message.CopyRule is { } rule && publication is not null)
+                {
+                    var entry = entries[index]!;
+                    entry.Identity = publication.CreateCopy();
+                    queue.Record(entry, Copied, rule, body: message.DiagnosticBody);
+                }
+                else
+                {
+                    queue.Record(entries[index]!, due.HasValue ? Scheduled : Published, body: message.DiagnosticBody);
                 }
             }
-
-            if (first.History is { } history)
-            {
-                DiagnosticMessage? publication = null;
-                if (consumed is { State: MessageState.Scheduled })
-                {
-                    first.Record(consumed, Activated);
-                    publication = consumed.Identity;
-                }
-                else if (consumed is not null)
-                {
-                    first.Record(consumed, Removed);
-                }
-
-                for (var index = 0; index < expanded.Count; index++)
-                {
-                    if (dropped[index])
-                    {
-                        continue;
-                    }
-
-                    var (queue, message, due) = expanded[index];
-                    if (message.PublishTopic is { } topic)
-                    {
-                        publication = new DiagnosticMessage(message.MessageId, message.CorrelationId);
-                        history.Record(Published, publication, topic, body: message.DiagnosticBody);
-                    }
-                    else if (message.CopyRule is { } rule && publication is not null)
-                    {
-                        var entry = entries[index]!;
-                        entry.Identity = publication.CreateCopy();
-                        queue.Record(entry, Copied, rule, body: message.DiagnosticBody);
-                    }
-                    else
-                    {
-                        queue.Record(entries[index]!, due.HasValue ? Scheduled : Published, body: message.DiagnosticBody);
-                    }
-                }
-            }
-            return sequences;
         }
+        return sequences;
     }
 
     internal void PublishDue(Func<Message, List<(MessageQueue Queue, Message Message, DateTimeOffset? ScheduledFor)>> route)
     {
+        List<Entry> due;
         lock (_sync)
         {
             ThrowIfDisposed();
@@ -696,30 +800,46 @@ public sealed partial class MessageQueue : IDisposable
                 return;
             }
 
-            var earliest = DateTimeOffset.MaxValue;
-            List<Entry>? due = null;
+            due = [];
             foreach (var entry in _messages.Values)
             {
-                if (entry.ScheduledFor is not { } scheduledFor)
+                if (entry.ScheduledFor is { } scheduledFor && scheduledFor <= now)
                 {
-                    continue;
-                }
-
-                if (scheduledFor <= now)
-                {
-                    (due ??= []).Add(entry);
-                }
-                else if (scheduledFor < earliest)
-                {
-                    earliest = scheduledFor;
+                    due.Add(entry);
                 }
             }
-            if (due is not null)
+        }
+
+        foreach (var entry in due.OrderBy(item => item.ScheduledFor))
+        {
+            var batch = route(entry.Message);
+            var (scope, expanded) = LockAndExpand(batch, [this]);
+            using (scope)
             {
-                foreach (var entry in due.OrderBy(entry => entry.ScheduledFor))
+                lock (_sync)
                 {
-                    var batch = route(entry.Message);
-                    EnqueueBatch(batch, this, entry);
+                    ThrowIfDisposed();
+                    var currentNow = _time.GetUtcNow();
+                    if (!_messages.TryGetValue(entry.SequenceNumber, out var current) ||
+                        !ReferenceEquals(current, entry) || current.State != MessageState.Scheduled ||
+                        current.ScheduledFor > currentNow)
+                    {
+                        continue;
+                    }
+
+                    EnqueueBatchLocked(batch, expanded, this, entry);
+                }
+            }
+        }
+
+        lock (_sync)
+        {
+            var earliest = DateTimeOffset.MaxValue;
+            foreach (var entry in _messages.Values)
+            {
+                if (entry.State == MessageState.Scheduled && entry.ScheduledFor is { } scheduledFor && scheduledFor < earliest)
+                {
+                    earliest = scheduledFor;
                 }
             }
             _nextDue = earliest;
@@ -1842,7 +1962,7 @@ public sealed partial class MessageQueue : IDisposable
                 continue;
             }
 
-            if (queue.IsDeadLetterQueue || queue._store != _store || queue._sync != _sync)
+            if (queue.IsDeadLetterQueue || queue._store != _store)
             {
                 return false;
             }

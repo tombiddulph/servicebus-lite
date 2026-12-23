@@ -14,14 +14,18 @@ public sealed partial class AmqpHost
             private sealed record Review(Guid Id, EntityId Entity, Subqueue Scope, DateTimeOffset Expiry,
                 RemovalPreview Plan, Recovery? Recovery = null);
 
+            private readonly Lock _gate = new();
             private Review? _pending;
 
             public RemovalReview Preview(RemovalSelection selection, CancellationToken cancellationToken) =>
                 reader.WithBroker(() =>
                 {
-                    var review = _pending = Freeze(selection);
-                    var plan = review.Plan;
-                    return new RemovalReview(review.Id, review.Expiry, plan.Eligible, plan.Skipped, plan.Stale);
+                    lock (_gate)
+                    {
+                        var review = _pending = Freeze(selection);
+                        var plan = review.Plan;
+                        return new RemovalReview(review.Id, review.Expiry, plan.Eligible, plan.Skipped, plan.Stale);
+                    }
                 }, cancellationToken);
 
             private Review Freeze(RemovalSelection selection)
@@ -64,11 +68,15 @@ public sealed partial class AmqpHost
             public RemovalOutcome Remove(ConfirmRemoval confirmation, CancellationToken cancellationToken) =>
                 reader.WithBroker(() =>
                 {
-                    var pending = Take(confirmation, redrive: false);
-                    var queue = reader.Resolve(pending.Entity, pending.Scope);
-                    RequireReceive(queue);
-                    var result = Commit(() => queue.RemoveAvailable(pending.Plan, cancellationToken));
-                    return new RemovalOutcome(result.Removed, result.Skipped, result.Stale);
+                    lock (_gate)
+                    {
+                        var pending = Take(confirmation, redrive: false);
+                        var queue = reader.Resolve(pending.Entity, pending.Scope);
+                        RequireReceive(queue);
+                        using var queueScope = reader.LockQueue(queue);
+                        var result = Commit(() => queue.RemoveAvailable(pending.Plan, cancellationToken));
+                        return new RemovalOutcome(result.Removed, result.Skipped, result.Stale);
+                    }
                 }, cancellationToken);
         }
     }

@@ -24,7 +24,12 @@ public sealed partial class AmqpHost
                 return new(source, null, []);
             }
 
-            var topic = host._topics[source.Topic!];
+            var topics = host._topics;
+            if (!topics.TryGetValue(source.Topic!, out var topic) ||
+                !ReferenceEquals(topic.Subscriptions.GetValueOrDefault(source.Name), queue))
+            {
+                throw new ManagementException(ManagementError.StaleTarget, "Entity changed. Refresh the entity list.");
+            }
             if (topic.Configuration.Subscriptions.Sum(s => Math.Max(1, s.Rules.Count)) > 100)
             {
                 throw new ManagementException(ManagementError.InvalidRequest, "Batch recovery supports up to 100 routing rules.");
@@ -111,9 +116,16 @@ public sealed partial class AmqpHost
                     throw Invalid();
                 }
 
-                var review = reader.WithBroker(() =>
-                    Freeze(selection) with { Recovery = reader.RecoveryTarget(selection.Entity) }, cancellationToken);
-                var recovery = review.Recovery!;
+                Review? review = null;
+                reader.WithBroker<object?>(() =>
+                {
+                    lock (_gate)
+                    {
+                        review = Freeze(selection) with { Recovery = reader.RecoveryTarget(selection.Entity) };
+                    }
+                    return null;
+                }, cancellationToken);
+                var recovery = review!.Recovery!;
                 var items = new List<RedriveItem>();
                 foreach (var id in review.Plan.Skipped)
                 {
@@ -144,14 +156,30 @@ public sealed partial class AmqpHost
                         items.Add(new(item.Sequence, new Dictionary<string, int>(), "Cannot encode or route"));
                     }
                 }
-                reader.WithBroker(() => _pending = review, cancellationToken);
+                reader.WithBroker<object?>(() =>
+                {
+                    lock (_gate)
+                    {
+                        _pending = review;
+                    }
+                    return null;
+                }, cancellationToken);
                 return new(review.Id, review.Expiry, recovery.Destination, items);
             }
 
             public IReadOnlyList<RedriveResult> Redrive(ConfirmRemoval confirmation, CancellationToken cancellationToken,
                 Action<RedriveResult>? progress = null)
             {
-                var review = reader.WithBroker(() => Take(confirmation, redrive: true), cancellationToken);
+                Review? taken = null;
+                reader.WithBroker<object?>(() =>
+                {
+                    lock (_gate)
+                    {
+                        taken = Take(confirmation, redrive: true);
+                    }
+                    return null;
+                }, cancellationToken);
+                var review = taken!;
                 var recovery = review.Recovery!;
                 var results = new List<RedriveResult>();
                 var stop = false;
