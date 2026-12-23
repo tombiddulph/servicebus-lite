@@ -2,8 +2,8 @@
 
 This is the implementation plan for [#52](https://github.com/tombiddulph/servicebus-lite/issues/52)
 on `feature/native-aot`, starting from `fee79f6`. It implements the
-[Native AOT decision](../design/adr-native-aot.md). The release process still
-uses the [current four-artifact policy](release-policy.md).
+[Native AOT decision](../design/adr-native-aot.md). See the
+[release policy](release-policy.md) for registry artefacts and separate downloads.
 
 The [Explorer inventory](native-explorer-inventory.md) maps in-process calls
 to existing routes and identifies missing contracts for the process split.
@@ -186,7 +186,12 @@ Use native Linux x64 and ARM64 runners. Cross-compilation, the old
 [ARM64 test results](arm64.md) and Docker Desktop on macOS do not establish
 native execution of the new binary. Keep macOS ARM64 qualification separate.
 
-## Candidate inventory for release engineering
+## Historical candidate inventory for release engineering
+
+The original handoff below predates the proposed `0.1.0-preview.3` inventory.
+See the [release runbook](release-runbook.md#release-verification-checklist)
+for the five native archives and portable Explorer ZIP. These are GitHub
+Release downloads; the four registry destinations remain unchanged.
 
 Proposed handoff for [#66](https://github.com/tombiddulph/servicebus-lite/issues/66);
 release-owner review is required before the staging or promotion tools change.

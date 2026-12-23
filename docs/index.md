@@ -1,5 +1,8 @@
 # servicebus-lite
 
+> **Proposed `0.1.0-preview.3`:** Published `0.1.0-preview.2` predates the
+> broker and Explorer split. Until preview.3 ships, use the source commands below.
+
 A lightweight, clean-room Azure Service Bus emulator for local development and testing. Run a headless broker with in-memory or SQLite storage, connect with official Azure Service Bus SDKs, and inspect traffic in a separate offline Blazor Explorer — with no Azure subscription, SQL Server, or fixed entity quotas.
 
 - **Drop-in official SDK support:** works over AMQP 1.0 TCP with .NET, Python, JavaScript, Java, Go, and Rust using standard `UseDevelopmentEmulator=true` connection strings.
@@ -15,20 +18,20 @@ A lightweight, clean-room Azure Service Bus emulator for local development and t
 
 ## Quick start
 
-Start the headless broker using the published `0.1.0-preview.2` .NET tool or container image (no Azure account or external database needed).
+The package, image and download examples target preview.3 once published.
 
 ### 1. Start the broker
 
 **Option A — .NET tool (NuGet.org, requires the [.NET 11 SDK](../global.json)):**
 
 ```sh
-dnx ServiceBusLite@0.1.0-preview.2
+dnx ServiceBusLite@0.1.0-preview.3
 ```
 
 Or install globally:
 
 ```sh
-dotnet tool install -g ServiceBusLite --version 0.1.0-preview.2
+dotnet tool install -g ServiceBusLite --version 0.1.0-preview.3
 servicebus-lite
 ```
 
@@ -40,12 +43,26 @@ The tool runs the headless broker only; it does not include Explorer or its JSON
 docker run --rm --name servicebus-lite \
   -e SERVICEBUSLITE_CONTAINER_BIND=true \
   -p 127.0.0.1:5672:5672 -p 127.0.0.1:5300:5300 \
-  ghcr.io/tombiddulph/servicebus-lite:0.1.0-preview.2
+  ghcr.io/tombiddulph/servicebus-lite:0.1.0-preview.3
 ```
 
-Also mirrored on Docker Hub as `tombiddulph/servicebus-lite:0.1.0-preview.2`. The image contains the native headless broker, not Explorer, Blazor, a shell, or `dotnet`. The administration port serves `/health` and SDK Atom administration only; see the [Docker guide](docker.md).
+Also mirrored on Docker Hub as `tombiddulph/servicebus-lite:0.1.0-preview.3`. The image contains the native headless broker, not Explorer, Blazor, a shell, or `dotnet`. The administration port serves `/health` and SDK Atom administration only; see the [Docker guide](docker.md).
 
-**Option C — From source for managed debugging:**
+**Option C — Native download (no .NET runtime required):**
+
+From [GitHub Releases](https://github.com/tombiddulph/servicebus-lite/releases), choose the archive for your machine, replacing `{version}` with `0.1.0-preview.3` and `{rid}` with one of the following:
+
+| Platform | RID | Archive | Run after extraction |
+|---|---|---|---|
+| Windows | `win-x64`, `win-arm64` | `servicebus-lite-{version}-{rid}.zip` | `.\ServiceBusLite.Native.exe` |
+| macOS (Apple silicon) | `osx-arm64` | `servicebus-lite-{version}-{rid}.tar.gz` | `./ServiceBusLite.Native` |
+| Linux | `linux-x64`, `linux-arm64` | `servicebus-lite-{version}-{rid}.tar.gz` | `./ServiceBusLite.Native` |
+
+Compare the archive's SHA-256 digest (`Get-FileHash` on Windows, `shasum -a 256` on macOS or `sha256sum` on Linux) with `SHA256SUMS` from the same release. Extract the entire archive into a fresh directory and run from there. Keep the bundled SQLite library beside the executable, even for in-memory use.
+
+**Upgrading from preview.2:** Stop the broker and back up the SQLite database with its WAL sidecars. Remove `SERVICEBUSLITE_UI_ENABLED=true`. Install the new archive, update your image tag, or run `dotnet tool update -g ServiceBusLite --version 0.1.0-preview.3`. For the UI or JSON API, start the matching Explorer separately on port `5301`.
+
+**Option D — From source for managed debugging:**
 
 ```sh
 dotnet run --project src/ServiceBusLite.Native
@@ -63,7 +80,7 @@ curl -fsS http://127.0.0.1:5300/health
 
 Connect an SDK client, or start the separate offline Explorer below. Press `Ctrl+C` to stop (in-memory state is discarded on shutdown).
 
-To use Explorer, keep the broker on loopback as your OS user with `SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED=true` (for example `SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED=true dotnet run --project src/ServiceBusLite.Native` or `SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED=true dnx ServiceBusLite@0.1.0-preview.2`), then start the managed Explorer host in another terminal from the repository root:
+To use Explorer, set `SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED=true` before starting the loopback broker as your OS user. In another terminal, run `dotnet ServiceBusLite.Explorer.Host.dll` from the extracted `servicebus-lite-{version}-explorer.zip` (portable, requires the ASP.NET Core 11 runtime), or run from the repository root:
 
 ```sh
 dotnet run --project src/ServiceBusLite.Explorer.Host
@@ -119,15 +136,16 @@ The same connection string works across all [tested SDKs](compatibility.md#sdks)
 
 ## Packages, images, and ways to run
 
-All prebuilt artefacts for `0.1.0-preview.2` are published from the same commit (checksum manifests are on the [GitHub release](https://github.com/tombiddulph/servicebus-lite/releases)):
+Planned downloads and packages for `0.1.0-preview.3` (see [GitHub Releases](https://github.com/tombiddulph/servicebus-lite/releases) for published versions and checksums):
 
 | Artefact | Where to get it | Guide |
 | --- | --- | --- |
-| **.NET tool** | `dnx ServiceBusLite@0.1.0-preview.2` · `dotnet tool install -g ServiceBusLite --version 0.1.0-preview.2` | [.NET tool](dotnet-tool.md) |
-| **Docker image** | `ghcr.io/tombiddulph/servicebus-lite:0.1.0-preview.2` · `tombiddulph/servicebus-lite:0.1.0-preview.2` (headless Native AOT broker) | [Docker](docker.md) |
-| **Explorer host (from source)** | `dotnet run --project src/ServiceBusLite.Explorer.Host` | [Explorer guide](management-ui.md) |
-| **In-process test host** | `dotnet add package ServiceBusLite.Testing --version 0.1.0-preview.2` | [In-process testing](testing.md) |
-| **Aspire hosting** | `dotnet add package ServiceBusLite.Aspire.Hosting --version 0.1.0-preview.2` | [Aspire hosting](../src/ServiceBusLite.Aspire.Hosting/README.md) |
+| **.NET tool** | `dnx ServiceBusLite@0.1.0-preview.3` · `dotnet tool install -g ServiceBusLite --version 0.1.0-preview.3` | [.NET tool](dotnet-tool.md) |
+| **Docker image** | `ghcr.io/tombiddulph/servicebus-lite:0.1.0-preview.3` · `tombiddulph/servicebus-lite:0.1.0-preview.3` (headless Native AOT broker) | [Docker](docker.md) |
+| **Native broker** | Platform archive from GitHub Releases | [Quick start](#quick-start) |
+| **Explorer host** | Portable Explorer ZIP or source | [Explorer guide](management-ui.md) |
+| **In-process test host** | `dotnet add package ServiceBusLite.Testing --version 0.1.0-preview.3` | [In-process testing](testing.md) |
+| **Aspire hosting** | `dotnet add package ServiceBusLite.Aspire.Hosting --version 0.1.0-preview.3` | [Aspire hosting](../src/ServiceBusLite.Aspire.Hosting/README.md) |
 
 ## Documentation map
 

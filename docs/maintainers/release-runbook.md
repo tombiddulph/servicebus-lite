@@ -6,7 +6,7 @@ Operational procedures for verifying, promoting, and maintaining releases. For v
 
 Configure [NuGet trusted publishing](https://www.nuget.org/account/trustedpublishing) for GitHub owner `tombiddulph`, repository `servicebus-lite`, workflow `nuget.yml`, and environment `nuget`:
 
-- Scope **Glob Patterns and Packages** to `ServiceBusLite`, `ServiceBusLite.Aspire.Hosting` and `ServiceBusLite.Testing` (one ID per line). Before preview.2, permit first publication of `ServiceBusLite.Testing`. After publication, restrict permissions to new versions of owned IDs.
+- Scope **Glob Patterns and Packages** to `ServiceBusLite`, `ServiceBusLite.Aspire.Hosting` and `ServiceBusLite.Testing` (one ID per line). Since preview.2 published `ServiceBusLite.Testing`, restrict permissions to new versions of owned IDs.
 - Store the policy creator's NuGet profile name in the `nuget` environment secret `NUGET_USER` (never a password or API key).
 - Restrict the `nuget` environment to `main`, require owner review (self-review enabled for sole maintainer), and disable administrator bypass.
 - Test authentication by dispatching **Preview release** on `main` in `login` mode. It requests `id-token: write` without checkout, build, or upload, and issues a one-hour temporary key. Authentication alone does not establish package ownership or authorise a release.
@@ -28,20 +28,24 @@ For personal Docker Hub accounts, use a short-lived read/write token (no delete 
 The owner dispatches [Preview release](../../.github/workflows/nuget.yml) from `main`. PRs and ordinary pushes cannot publish; GitHub Environment approvals govern public promotion.
 
 1. **Confirm CI on the merged SHA:** Wait for **Test** to pass, then run **Integration** with `all` and `arm64` on the same SHA. The workflow checks 14 named jobs, `main` HEAD, and the absence of an existing version tag.
-2. **Optional separate `rehearse` dispatch (default mode):** Checks the three NuGet packages, notices, OCI image, two-platform index, checksums and release notes without uploading or tagging. The `publish` build also runs candidate verification and negative tests before staging.
-3. **Review and dispatch `publish`:** Complete the checklist below, verify `docs/release-notes/<version>.github.md`, and confirm immutable releases remain enabled in repository settings (Actions cannot inspect this admin setting). Dispatch `publish` with the exact prerelease version (without `v`). Approving `release-candidate` publishes a **publicly downloadable** 7-day Actions artifact containing only the nine release files.
+2. **Optional `rehearse` dispatch (default mode):** Both `rehearse` and `publish` upload the five native archives as temporary Actions artifacts (one-day retention) for the build job. Verify the three NuGet packages, OCI image and two-platform index, native archives, Explorer ZIP, notices, checksums and release notes. Rehearsal creates no tag, registry publication or GitHub Release.
+3. **Review and dispatch `publish`:** Complete the checklist below, verify `docs/release-notes/<version>.github.md`, and confirm immutable releases remain enabled in repository settings (Actions cannot inspect this admin setting). Dispatch `publish` with the exact prerelease version (without `v`). Approving `release-candidate` allows the build to stage a **publicly downloadable** 7-day Actions artifact containing only the 15 release files.
 4. **Approve each registry once:** Review the build SHA and checksums for all three packages before approving `nuget` and `github-packages` separately. Each job pushes the tool, Aspire and Testing in that order. An error stops that job; earlier uploads remain published. Approve `dockerhub` and `ghcr` separately for the image. All four jobs download the same artifact ID and verify checksums and the exact file set without rebuilding. Avoid concurrent external pushes while copying image tags.
-5. **Publish GitHub prerelease:** After all uploads succeed, verify registry visibility and consumer installs, confirm immutable releases are still enabled, and approve `github-release`. This creates `v<version>` at the tested SHA, uploads packages, multi-platform archive, index report, licence, notices, release notes, and `SHA256SUMS`, verifies GitHub asset digests, publishes a non-latest prerelease, and checks the `immutable` flag.
+5. **Publish GitHub prerelease:** After all uploads succeed, verify registry visibility and consumer installs, confirm immutable releases are still enabled, and approve `github-release`. This creates `v<version>` at the tested SHA, uploads three packages, the multi-platform archive, index report, licence, notices, release notes, five native archives, Explorer ZIP and `SHA256SUMS`, verifies GitHub asset digests, publishes a non-latest prerelease, and checks the `immutable` flag.
 6. **Handle failures conservatively:** Never auto-retry or overwrite published versions. Inspect destinations, tags, and drafts, preserve evidence, and cut a new version for fixes.
 
 ## Release verification checklist
 
-### Preview.2 inventory
+### Proposed preview.3 inventory
 
-- [ ] **.NET tool (`ServiceBusLite.0.1.0-preview.2.nupkg`):** Install from a local feed, run `servicebus-lite`, and verify the README .NET SDK example.
-- [ ] **Aspire hosting library (`ServiceBusLite.Aspire.Hosting.0.1.0-preview.2.nupkg`):** Restore `samples/Aspire` from a local feed across both target frameworks (`net10.0` and `net11.0`).
-- [ ] **Testing library (`ServiceBusLite.Testing.0.1.0-preview.2.nupkg`):** Run `bash tests/embedded/run.sh /absolute/path/to/feed 0.1.0-preview.2` with the candidate package.
-- [ ] **Linux image (`servicebus-lite:0.1.0-preview.2`):** Confirm non-root user, OCI revision label, `/app` notices, and loopback startup.
+- [ ] **Native broker:** Extract `servicebus-lite-{version}-{rid}.zip` (`win-x64`, `win-arm64`) or `servicebus-lite-{version}-{rid}.tar.gz` (`osx-arm64`, `linux-x64`, `linux-arm64`) on each matching platform. Launch `ServiceBusLite.Native` (`.exe` on Windows) with its bundled SQLite library and verify persistence across restart.
+- [ ] **Explorer:** Extract `servicebus-lite-{version}-explorer.zip` separately. Run `dotnet ServiceBusLite.Explorer.Host.dll` with the ASP.NET Core 11 runtime and verify the same-user channel against the matching broker.
+- [ ] **Checksums:** Confirm `SHA256SUMS` covers the other 14 files, including all six new archives, exactly once.
+
+- [ ] **.NET tool (`ServiceBusLite.0.1.0-preview.3.nupkg`):** Install from a local feed, run `servicebus-lite`, and verify the README .NET SDK example.
+- [ ] **Aspire hosting library (`ServiceBusLite.Aspire.Hosting.0.1.0-preview.3.nupkg`):** Restore `samples/Aspire` from a local feed across both target frameworks (`net10.0` and `net11.0`).
+- [ ] **Testing library (`ServiceBusLite.Testing.0.1.0-preview.3.nupkg`):** Run `bash tests/embedded/run.sh /absolute/path/to/feed 0.1.0-preview.3` with the candidate package.
+- [ ] **Linux image (`servicebus-lite:0.1.0-preview.3`):** Confirm non-root user, OCI revision label, `/app` notices, and loopback startup.
 
 ### Pre-promotion checks
 
@@ -55,7 +59,7 @@ The owner dispatches [Preview release](../../.github/workflows/nuget.yml) from `
 
 - [ ] **Test** workflow green (Release build, .NET conformance, installed-tool Python/JS/Java/Go/Rust checks).
 - [ ] **Integration → `browser`** green, including host/origin checks, manual accessibility ([explorer-accessibility.md](explorer-accessibility.md)), and opt-in backlog benchmark ([management-performance.md](management-performance.md)).
-- [ ] **Integration → `oci`** green (persistence, startup failures, negative version tests, and all 6 executable/tool/image × Explorer on/off combinations).
+- [ ] **Integration → `oci`** green (persistence, startup failures, negative version tests and headless broker checks).
 - [ ] Local API automation ([management-api.md](../management-api.md)) and Explorer recovery walkthrough ([management-ui.md](../management-ui.md)) verified.
 
 ### Aspire and ARM64 verification

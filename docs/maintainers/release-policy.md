@@ -4,16 +4,22 @@ This document defines versioning, changelog, approval, and rollback policy for S
 
 ## Versioning policy
 
-All four distribution artefacts share one Semantic Versioning 2.0.0 version built from a single clean commit:
+The four registry artefacts and all GitHub Release downloads share one Semantic Versioning 2.0.0 version built from a single clean commit. Registry artefacts:
 
 - .NET tool package `ServiceBusLite` (`PackageVersion`)
 - Aspire NuGet package `ServiceBusLite.Aspire.Hosting` (`PackageVersion`)
 - Embedded host NuGet package `ServiceBusLite.Testing` (`PackageVersion`)
 - Headless Native AOT OCI image `servicebus-lite` (`org.opencontainers.image.version` label)
 
-Rehearsal also validates the separate managed Explorer publish directory.
-Explorer has no approved registry destination. Keep it out of all four
-artefacts until a separate distribution decision is recorded.
+Proposed `0.1.0-preview.3` adds six GitHub Release downloads to the published
+preview.2 inventory without changing registry destinations:
+
+- `servicebus-lite-{version}-{rid}.zip` for `win-x64` and `win-arm64`.
+- `servicebus-lite-{version}-{rid}.tar.gz` for `osx-arm64`, `linux-x64` and `linux-arm64`.
+- `servicebus-lite-{version}-explorer.zip` for the portable managed host.
+
+Each native archive pairs `ServiceBusLite.Native` (`.exe` on Windows) with its
+platform SQLite library. Keep Explorer separate from every broker distribution.
 
 Do not version these artefacts independently. Pre-1.0 releases use `0.MINOR.PATCH` and previews use `0.MINOR.PATCH-preview.N` (starting at `0.1.0-preview.1`). Breaking changes may increment `MINOR` with an explicit **Upgrade notes** entry; patches carry compatible fixes; new candidates increment the preview number. Build metadata is never used to distinguish published artefacts. Promoting to a stable release requires a separate recorded release-owner decision.
 
@@ -26,7 +32,7 @@ Do not version these artefacts independently. Pre-1.0 releases use `0.MINOR.PATC
 
 Releases are event-driven with no promised calendar dates. A preview candidate is eligible only when all of the following hold:
 
-1. **Clean candidate:** Built from one clean commit with matching versions across all four artefacts.
+1. **Clean candidate:** Built from one clean commit with matching versions across registry artefacts and downloads.
 2. **Test workflow green:** Release build (`-warnaserror`), .NET unit and conformance suites, and Python, JavaScript, Java, Go and Rust SDK checks pass.
 3. **Integration lanes green:** Browser safety, manual accessibility, OCI persistence and negative version checks, Aspire isolated AppHosts, and native ARM64 checks pass for the candidate SHA (with any skips recorded explicitly).
 4. **Offline rehearsal verified:** `private_rehearsal.py verify` and its negative cases pass (rejecting version mismatches, checksum tampering, missing notices, invalid approval config, failing tests, and unsafe workflow changes).
@@ -35,7 +41,7 @@ Releases are event-driven with no promised calendar dates. A preview candidate i
 
 ## Artefact, notice, and workflow invariants
 
-- **Checksums and inventories:** Every staged artefact, inventory, notice file, provenance file, and release note is covered by `checksums.sha256`. Package/archive inventories must match exact bytes and contain no runtime data, build outputs, or prerelease dependencies.
+- **Checksums and inventories:** Local `checksums.sha256` covers staged artefacts, inventories, notices, provenance and release notes. GitHub Release `SHA256SUMS` covers the other 14 assets, including the six additional downloads (15 assets total). Verify exact inventories and reject runtime data, unintended build outputs and prerelease dependencies.
 - **Licences and notices:** All three NuGet packages declare `Apache-2.0` and ship root `README.md`, `LICENSE`, and `THIRD-PARTY-NOTICES.md`. The OCI image carries matching `LICENSE` and `THIRD-PARTY-NOTICES.md` under `/app` plus the candidate `org.opencontainers.image.revision` label.
 - **Provenance:** Local `provenance.json` records commit, tree, versions, SDK, input/artefact hashes, and `publicationAuthorized: false`. It is local evidence, not a hosted attestation.
 - **Workflow safety:** Pull requests use read-only permissions. Only manually dispatched promotion and registry-check workflows may access registry credentials. The reviewed Pages workflow can deploy documentation from `main` to the `github-pages` environment. Changes to these three workflows require review and updated hashes in `private_rehearsal.py`.
@@ -53,6 +59,6 @@ Every release note must include current upgrade guidance and compatibility notes
 
 1. Stop affected broker instances, AppHosts, and container clients.
 2. Record the failed version, commit SHA, artefact SHA-256 digests, and redacted failure logs.
-3. Restore the previous known-good pinned tool/Aspire version or image digest. Never retag or overwrite a published version; issue a new version for fixes.
+3. Restore the previous known-good pinned packages, image digest or matching broker and Explorer installations. Never retag or overwrite a published version; issue a new version for fixes.
 4. Restore the pre-upgrade SQLite backup (with WAL sidecars) if the older build cannot read the store.
 5. Where a registry supports it, unlist or deprecate the faulty version without deleting audit evidence. Keep unaffected destinations untouched.

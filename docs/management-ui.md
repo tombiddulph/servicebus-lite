@@ -4,7 +4,31 @@ Explorer is a separate managed offline Blazor application. The native broker
 does not host Razor, SignalR, or Explorer assets, and its administration listener
 on `5300` never serves `/$explorer` or the JSON API. Start the headless broker
 with the private local management channel enabled, then start the Explorer host
-from the repository root in another terminal:
+in another terminal as the same OS user.
+
+## Install or upgrade
+
+The separate downloads are proposed for `0.1.0-preview.3`. Published
+`0.1.0-preview.2` predates the split. Until preview.3 ships, use the source
+commands below. When upgrading, stop the old broker, back up SQLite with its
+WAL sidecars, remove `SERVICEBUSLITE_UI_ENABLED=true`, and move UI bookmarks
+and JSON API clients from the administration port to Explorer (default `5301`).
+
+1. Choose the [native broker for your platform](index.md#quick-start) and
+   `servicebus-lite-{version}-explorer.zip` from the same
+   [GitHub Release](https://github.com/tombiddulph/servicebus-lite/releases).
+   Compare both SHA-256 digests with `SHA256SUMS` and extract the archives
+   into separate fresh directories. Keep the SQLite library beside the broker.
+2. From the broker directory, run `SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED=true ./ServiceBusLite.Native`
+   on Linux or macOS. In Windows PowerShell, set `$env:SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED = 'true'`
+   and run `.\ServiceBusLite.Native.exe`.
+3. Install the **ASP.NET Core 11 runtime** for the portable Explorer host.
+   From its extracted directory, run `dotnet ServiceBusLite.Explorer.Host.dll`.
+   Open `http://127.0.0.1:5301/$explorer/` with WebSockets enabled.
+
+## Run from source
+
+From the repository root with the .NET 11 SDK:
 
 ```bash
 # Terminal 1: headless broker (managed debug build of the native host)
@@ -16,7 +40,7 @@ dotnet run --project src/ServiceBusLite.Explorer.Host
 
 Open `http://127.0.0.1:5301/$explorer/` in a browser with WebSockets enabled.
 The .NET tool can also run the broker side:
-`SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED=true dnx ServiceBusLite@0.1.0-preview.2`.
+`SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED=true dnx ServiceBusLite@0.1.0-preview.3`.
 
 ## Local management channel
 
