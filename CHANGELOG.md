@@ -5,42 +5,51 @@ Unreleased entries describe work merged on `main`; published releases follow
 
 ## [Unreleased]
 
+## [0.1.0-preview.2] - Unreleased
+
+### Added
+
+- `ServiceBusLite.Testing` starts an isolated broker inside a .NET 11 test
+  process. Set `InitialTime` and call `AdvanceTime` to test broker deadlines
+  without waiting for wall time.
+- Opt-in HTTPS administration (`SERVICEBUSLITE_ADMIN_HTTPS_PEM`).
+- Experimental synthetic managed identity for local AMQPS clients using
+  `ManagedIdentityCredential` or `DefaultAzureCredential`.
+
+### Compatibility
+
+- Verified MassTransit topology provisioning over HTTPS and added a loopback
+  probe for the pinned development version of the Azure Rust SDK.
+- Documented Apple Silicon and Docker Desktop ARM64 results and limitations.
+
+### Documentation
+
+- Added the [documentation site](https://tombiddulph.github.io/servicebus-lite/).
+  See the [preview.2 release notes](docs/release-notes/0.1.0-preview.2.md)
+  for installation, upgrade and rollback instructions.
+
+## [0.1.0-preview.1] - 2026-12-22
+
 ### Added
 
 - Exclusive sessions, local transactions, duplicate detection, and ordered
   auto-forwarding. See [docs/scope.md](docs/scope.md#supported-features) for
   supported combinations.
-- Optional AMQP TLS and SAS policy validation, opt-in HTTPS administration
-  (`SERVICEBUSLITE_ADMIN_HTTPS_PEM`), Prometheus scraping, and redacted
+- Optional AMQP TLS and SAS policy validation, Prometheus scraping and redacted
   operation logs.
-- `ServiceBusLite.Testing` for isolated in-process .NET integration tests with
-  dynamic loopback ports and deterministic manual broker time (`InitialTime` and
-  `AdvanceTime`).
 - Java and Go SDK suites, MassTransit and Azure Functions probes, Testcontainers
   fixtures, and private reset support.
-- Automated offline release rehearsal and artefact verification in
-  `tools/release/private_rehearsal.py`.
-
-### Fixed
-
-- Administration pagination and entity suspension, receiver drain and session
-  window handling, and JavaScript SASL handoff.
-
-### Documentation
-
-- Documented separate release-owner approvals and manual promotion for the .NET
-  tool, Aspire NuGet package, and OCI image.
-
-## [0.1.0-preview.1] - Unreleased
-
-### Added
-
 - Local Azure Service Bus emulator with queues, topics, subscriptions, rules,
   batches, scheduling, deferred messages, dead-lettering, and SQLite persistence.
 - Offline Explorer, OTLP diagnostics, .NET tool packaging, Aspire 17 integration,
   and Docker image build.
 - NuGet package READMEs, Apache-2.0 metadata, and bundled third-party notices
   for the .NET tool, Aspire library, and container image.
+
+### Fixed
+
+- Administration pagination and entity suspension, receiver drain and session
+  window handling, and JavaScript SASL handoff.
 
 ### Compatibility
 

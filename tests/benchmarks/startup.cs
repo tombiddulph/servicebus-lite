@@ -268,7 +268,7 @@ internal sealed record BenchmarkOptions(
         Examples:
           dotnet run --file tests/benchmarks/startup.cs -c Release -- --target native --broker src/ServiceBusLite/bin/Release/net11.0/publish/ServiceBusLite --samples 5 --output /tmp/sbl-native.json
           dotnet run --file tests/benchmarks/startup.cs -c Release -- --target tool --broker "/path/to/local tools/servicebus-lite" --samples 5
-          dotnet run --file tests/benchmarks/startup.cs -c Release -- --target docker --image servicebus-lite:0.1.0-preview.1 --samples 5
+          dotnet run --file tests/benchmarks/startup.cs -c Release -- --target docker --image servicebus-lite:0.1.0-preview.2 --samples 5
         """;
 
     public static BenchmarkOptions? Parse(string[] args)

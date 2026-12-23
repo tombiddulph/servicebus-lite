@@ -28,7 +28,7 @@ version=$(dotnet msbuild src/ServiceBusLite/ServiceBusLite.csproj -getProperty:P
 dotnet tool install ServiceBusLite --version "$version" --source "$feed" --tool-path "$tools"
 
 # Local container image
-docker build -t "servicebus-lite:0.1.0-preview.1" .
+docker build -t "servicebus-lite:0.1.0-preview.2" .
 ```
 
 ## Run
@@ -51,7 +51,7 @@ dotnet run --file tests/benchmarks/startup.cs -c Release -- \
 
 dotnet run --file tests/benchmarks/startup.cs -c Release -- \
   --target docker \
-  --image servicebus-lite:0.1.0-preview.1 \
+  --image servicebus-lite:0.1.0-preview.2 \
   --samples 5 --output /tmp/sbl-bench-docker.json
 ```
 

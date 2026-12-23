@@ -105,5 +105,7 @@ nav:
       - Explorer accessibility: maintainers/explorer-accessibility.md
       - Management performance: maintainers/management-performance.md
       - Release notes:
+          - 0.1.0-preview.2: release-notes/0.1.0-preview.2.md
+          - 0.1.0-preview.2 (GitHub): release-notes/0.1.0-preview.2.github.md
           - 0.1.0-preview.1: release-notes/0.1.0-preview.1.md
           - 0.1.0-preview.1 (GitHub): release-notes/0.1.0-preview.1.github.md

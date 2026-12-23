@@ -18,11 +18,11 @@ dotnet pack src/ServiceBusLite/ServiceBusLite.csproj -c Release -o ./src/Service
 
 ## Install and run from a local feed
 
-Copy `ServiceBusLite.0.1.0-preview.1.nupkg` from `tool-packages` to a trusted
+Copy `ServiceBusLite.0.1.0-preview.2.nupkg` from `tool-packages` to a trusted
 local folder, then install the exact version into a private tool directory:
 
 ```sh
-dotnet tool install ServiceBusLite --version 0.1.0-preview.1 \
+dotnet tool install ServiceBusLite --version 0.1.0-preview.2 \
   --source "/path/to/local feed" --tool-path "./local tools"
 "./local tools/servicebus-lite"
 ```

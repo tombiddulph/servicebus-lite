@@ -8,14 +8,14 @@ Run a local Azure Service Bus emulator from a .NET 11 Aspire 17.0.2 AppHost
 ## Quick start
 
 Configure a [local NuGet feed](https://github.com/tombiddulph/servicebus-lite/blob/main/docs/aspire-exports.md)
-containing `ServiceBusLite.Aspire.Hosting.0.1.0-preview.1.nupkg`, build the
+containing `ServiceBusLite.Aspire.Hosting.0.1.0-preview.2.nupkg`, build the
 local container image (`servicebus-lite:local`, see
 [Docker](https://github.com/tombiddulph/servicebus-lite/blob/main/docs/docker.md)),
 and add the exact package reference to the AppHost project only:
 
 ```xml
 <ItemGroup>
-  <PackageReference Include="ServiceBusLite.Aspire.Hosting" Version="[0.1.0-preview.1]" />
+  <PackageReference Include="ServiceBusLite.Aspire.Hosting" Version="[0.1.0-preview.2]" />
 </ItemGroup>
 ```
 

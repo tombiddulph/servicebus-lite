@@ -1613,6 +1613,10 @@ The 16 MIT texts are kept inside the bundle itself and are not repeated here.
 
 ## Not bundled in the tool or OCI application layer
 
+- **Embedded testing library:** `ServiceBusLite.Testing` contains the test host
+  and the project's broker, management and Explorer assemblies. The consuming
+  project restores Azure.Messaging.ServiceBus and the other NuGet dependencies
+  separately. Review the Testing dependency inventory for their licence terms.
 - **Aspire hosting library:** `src/ServiceBusLite.Aspire.Hosting` is a separate
   dependency-only NuGet library. It declares `Aspire.Hosting` 17.0.2 and
   `YamlDotNet` 18.1.2 (plus transitive dependencies resolved by the consuming

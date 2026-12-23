@@ -11,7 +11,7 @@ LABEL org.opencontainers.image.title="Service Bus Lite" \
       org.opencontainers.image.licenses="Apache-2.0" \
       org.opencontainers.image.documentation="https://github.com/tombiddulph/servicebus-lite/blob/main/docs/docker.md" \
       org.opencontainers.image.source="https://github.com/tombiddulph/servicebus-lite" \
-      org.opencontainers.image.version="0.1.0-preview.1"
+      org.opencontainers.image.version="0.1.0-preview.2"
 WORKDIR /app
 COPY --from=build --chown=$APP_UID:$APP_UID /data/ /data/
 COPY --from=build /app/publish .

@@ -4,10 +4,11 @@ This document defines versioning, changelog, approval, and rollback policy for S
 
 ## Versioning policy
 
-All three distribution artefacts share one Semantic Versioning 2.0.0 version built from a single clean commit:
+All four distribution artefacts share one Semantic Versioning 2.0.0 version built from a single clean commit:
 
 - .NET tool package `ServiceBusLite` (`PackageVersion`)
 - Aspire NuGet package `ServiceBusLite.Aspire.Hosting` (`PackageVersion`)
+- Embedded host NuGet package `ServiceBusLite.Testing` (`PackageVersion`)
 - OCI image `servicebus-lite` (`org.opencontainers.image.version` label)
 
 Do not version these artefacts independently. Pre-1.0 releases use `0.MINOR.PATCH` and previews use `0.MINOR.PATCH-preview.N` (starting at `0.1.0-preview.1`). Breaking changes may increment `MINOR` with an explicit **Upgrade notes** entry; patches carry compatible fixes; new candidates increment the preview number. Build metadata is never used to distinguish published artefacts. Promoting to a stable release requires a separate recorded release-owner decision.
@@ -21,19 +22,19 @@ Do not version these artefacts independently. Pre-1.0 releases use `0.MINOR.PATC
 
 Releases are event-driven with no promised calendar dates. A preview candidate is eligible only when all of the following hold:
 
-1. **Clean candidate:** Built from one clean commit with matching versions across all three artefacts.
-2. **Test workflow green:** Release build (`-warnaserror`), .NET unit and conformance suites, and Python, JavaScript, Java, and Go SDK checks pass.
+1. **Clean candidate:** Built from one clean commit with matching versions across all four artefacts.
+2. **Test workflow green:** Release build (`-warnaserror`), .NET unit and conformance suites, and Python, JavaScript, Java, Go and Rust SDK checks pass.
 3. **Integration lanes green:** Browser safety, manual accessibility, OCI persistence and negative version checks, Aspire isolated AppHosts, and native ARM64 checks pass for the candidate SHA (with any skips recorded explicitly).
 4. **Offline rehearsal verified:** `private_rehearsal.py verify` and its negative cases pass (rejecting version mismatches, checksum tampering, missing notices, invalid approval config, failing tests, and unsafe workflow changes).
 5. **Licensing and notices approved:** Licence expressions (`Apache-2.0`), bundled `LICENSE` / `THIRD-PARTY-NOTICES.md` / `README.md`, base-image terms, and package contents have recorded owner review.
-6. **Separate destination approvals:** Each artefact (`.NET tool`, `Aspire` package, `OCI` image) and each registry mirror requires its own approval before publication.
+6. **Separate destination approvals:** Each artefact (.NET tool, Aspire package, Testing package, OCI image) and each registry mirror requires its own approval before publication.
 
 ## Artefact, notice, and workflow invariants
 
 - **Checksums and inventories:** Every staged artefact, inventory, notice file, provenance file, and release note is covered by `checksums.sha256`. Package/archive inventories must match exact bytes and contain no runtime data, build outputs, or prerelease dependencies.
-- **Licences and notices:** Both NuGet packages declare `Apache-2.0` and ship root `README.md`, `LICENSE`, and `THIRD-PARTY-NOTICES.md`. The OCI image carries matching `LICENSE` and `THIRD-PARTY-NOTICES.md` under `/app` plus the candidate `org.opencontainers.image.revision` label.
+- **Licences and notices:** All three NuGet packages declare `Apache-2.0` and ship root `README.md`, `LICENSE`, and `THIRD-PARTY-NOTICES.md`. The OCI image carries matching `LICENSE` and `THIRD-PARTY-NOTICES.md` under `/app` plus the candidate `org.opencontainers.image.revision` label.
 - **Provenance:** Local `provenance.json` records commit, tree, versions, SDK, input/artefact hashes, and `publicationAuthorized: false`. It is local evidence, not a hosted attestation.
-- **Workflow safety:** Pull-request and ordinary push workflows remain read-only with no secrets or publication commands. Only the manually dispatched promotion and registry-check workflows may access credentials.
+- **Workflow safety:** Pull requests use read-only permissions. Only manually dispatched promotion and registry-check workflows may access registry credentials. The reviewed Pages workflow can deploy documentation from `main` to the `github-pages` environment. Changes to these three workflows require review and updated hashes in `private_rehearsal.py`.
 
 For staging directory guards, offline build boundaries, and the optional offline approval-record JSON schema, see [`tools/release/README.md`](../../tools/release/README.md).
 
