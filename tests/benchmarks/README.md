@@ -6,7 +6,8 @@
 
 `profile.cs` runs a separate broker on disposable loopback ports. A single
 SDK client sends, receives, checks the ID and completes one 256-byte message
-at a time. It reports pairs/s and broker CPU time after 200 warm-ups. Use
+at a time. It reports pairs/s, p95 and p99 pair latency, and broker CPU
+time per pair after 200 warm-ups. Use
 `memory` or `sqlite` and 10–600 measured seconds. Profiles cover the process
 lifetime including startup. Run without the fourth argument for a control.
 This workload differs from the backlog benchmark below.
@@ -14,6 +15,31 @@ This workload differs from the backlog benchmark below.
 Only profile synthetic workloads. Profiles can contain paths, method names
 and host metadata. Use trusted, architecture-matched profiling libraries;
 the broker loads them as native code. These tools stay outside the image.
+
+### Unprofiled Linux x64 comparison (2026-12-23)
+
+One client, separate Release broker processes, 15 seconds per run, three
+rounds. Run `dotnet run --file tests/benchmarks/profile.cs -c Release -- BROKER memory 15`
+and repeat with `sqlite`. For each storage mode rotate the order from
+previous (`fee79f6`), managed, AOT to managed, AOT, previous and then AOT,
+previous, managed. The new builds used the optimized implementation from
+`bb404e6`, before the final review fixes. Each metric below is the median
+of the three run values; ranges show all observed throughput variation.
+
+| Storage | Broker | Pairs/s (range) | Broker CPU ms/pair | p95 ms | p99 ms |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Memory | Previous | 6,705 (6,107–6,839) | 0.270 | 0.272 | 0.364 |
+| Memory | Managed | 6,277 (5,924–6,742) | 0.240 | 0.292 | 0.373 |
+| Memory | AOT | 6,496 (5,282–6,782) | 0.235 | 0.234 | 0.393 |
+| SQLite | Previous | 4,501 (2,079–4,786) | 0.333 | 0.430 | 0.540 |
+| SQLite | Managed | 4,071 (4,071–4,091) | 0.397 | 0.451 | 0.584 |
+| SQLite | AOT | 4,291 (4,241–4,384) | 0.348 | 0.341 | 0.468 |
+
+AOT median throughput was 3.1% lower in memory and 4.7% lower with SQLite
+than the previous broker. AOT median p95 improved for both. The previous
+SQLite broker had one slow run (6.008 ms p99); the shared host and short
+samples limit confidence. These numbers describe serial round trips and
+do not establish maximum throughput or the effect of thread-pool tuning.
 
 ### Managed broker
 
@@ -124,7 +150,7 @@ version=$(dotnet msbuild src/ServiceBusLite.Tool/ServiceBusLite.Tool.csproj -get
 dotnet tool install ServiceBusLite --version "$version" --source "$feed" --tool-path "$tools"
 
 # Local container image
-docker build -t "servicebus-lite:0.1.0-preview.2" .
+docker build -t "servicebus-lite:0.1.0-preview.3" .
 ```
 
 ## Run
@@ -147,7 +173,7 @@ dotnet run --file tests/benchmarks/startup.cs -c Release -- \
 
 dotnet run --file tests/benchmarks/startup.cs -c Release -- \
   --target docker \
-  --image servicebus-lite:0.1.0-preview.2 \
+  --image servicebus-lite:0.1.0-preview.3 \
   --samples 5 --output /tmp/sbl-bench-docker.json
 ```
 

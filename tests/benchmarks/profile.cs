@@ -120,17 +120,24 @@ try
         {
             await PairAsync();
         }
+        var durations = new List<long>(seconds * 10000);
         var cpu = broker.TotalProcessorTime;
         var timer = Stopwatch.StartNew();
-        long count = 0;
         while (timer.Elapsed.TotalSeconds < seconds)
         {
+            var before = Stopwatch.GetTimestamp();
             await PairAsync();
-            count++;
+            durations.Add(Stopwatch.GetTimestamp() - before);
         }
         timer.Stop();
+        var used = broker.TotalProcessorTime - cpu;
+        durations.Sort();
+        var count = durations.Count;
+        double Percentile(double fraction) =>
+            durations[(int)Math.Ceiling(count * fraction) - 1] * 1000d / Stopwatch.Frequency;
         Console.WriteLine($"Completed={count} pairs/s={count / timer.Elapsed.TotalSeconds:F1} " +
-            $"broker CPU ms/pair={(broker.TotalProcessorTime - cpu).TotalMilliseconds / count:F3} end={DateTimeOffset.UtcNow:O}");
+            $"broker CPU ms/pair={used.TotalMilliseconds / count:F3} " +
+            $"p95_ms={Percentile(.95):F3} p99_ms={Percentile(.99):F3} end={DateTimeOffset.UtcNow:O}");
 
         async Task PairAsync()
         {
@@ -148,7 +155,7 @@ try
     {
         await StopAsync(broker);
     }
-    if (start.Environment["CPUPROFILE"] is { } profile && new FileInfo(profile).Length == 0)
+    if (start.Environment.TryGetValue("CPUPROFILE", out var profile) && profile is not null && new FileInfo(profile).Length == 0)
     {
         throw new InvalidOperationException("The CPU profiler produced no data.");
     }

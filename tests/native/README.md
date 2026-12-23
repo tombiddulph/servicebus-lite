@@ -29,10 +29,11 @@ Unix also checks graceful SIGTERM shutdown.
 
 Look for `PASS <rid>:` and the archive path under `bin/native/`. Keep the
 `.sha256` file alongside the `.zip` (Windows) or `.tar.gz` (Unix). To report
-results, share the platform, sizes and PASS lines or the first error. These
-are review builds without release signing or macOS notarization. Standalone
-archives have no registry destination. The manual Native AOT workflow keeps
-review archives as temporary CI artifacts.
+results, share the platform, sizes and PASS lines or the first error.
+The manual Native AOT workflow keeps temporary review artifacts. The
+[Preview release workflow](../../docs/maintainers/release-runbook.md)
+builds its own archives using `--release RID OUTPUT_DIRECTORY` on matching
+runners and verifies them before including them in GitHub Releases.
 
 ## Linux process probes
 
