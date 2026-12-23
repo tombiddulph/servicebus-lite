@@ -45,12 +45,12 @@ Requires the .NET 11 SDK (`global.json`) and, for Docker runs, a local image:
 
 ```sh
 # Native publish executable
-dotnet publish src/ServiceBusLite/ServiceBusLite.csproj -c Release -o /tmp/sbl-native
+dotnet publish src/ServiceBusLite.Native -c Release -o /tmp/sbl-native
 
 # Installed .NET tool from a local package feed
 feed=/tmp/sbl-tool-feed; tools=/tmp/sbl-tool
-dotnet pack src/ServiceBusLite/ServiceBusLite.csproj -c Release -o "$feed"
-version=$(dotnet msbuild src/ServiceBusLite/ServiceBusLite.csproj -getProperty:PackageVersion)
+dotnet pack src/ServiceBusLite.Tool -c Release -o "$feed"
+version=$(dotnet msbuild src/ServiceBusLite.Tool/ServiceBusLite.Tool.csproj -getProperty:PackageVersion)
 dotnet tool install ServiceBusLite --version "$version" --source "$feed" --tool-path "$tools"
 
 # Local container image
@@ -64,7 +64,7 @@ Run from the repository root (Bash syntax; adapt paths and quoting for PowerShel
 ```sh
 dotnet run --file tests/benchmarks/startup.cs -c Release -- \
   --target native \
-  --broker /tmp/sbl-native/ServiceBusLite \
+  --broker /tmp/sbl-native/ServiceBusLite.Native \
   --cases memory,sqlite-reopen,entities-memory,entities-sqlite-reopen \
   --samples 5 \
   --idle-ms 1000 \

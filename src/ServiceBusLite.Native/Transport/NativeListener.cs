@@ -149,6 +149,14 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
 
             try
             {
+                // Azure AMQP treats a host matching the machine name as a
+                // wildcard bind, even when the supplied host is an IP literal.
+                if (!_options.ListenOnAllInterfaces &&
+                    (Environment.GetEnvironmentVariable("COMPUTERNAME") == "127.0.0.1" ||
+                     System.Net.Dns.GetHostEntry(string.Empty).HostName == "127.0.0.1"))
+                {
+                    throw new InvalidOperationException("Cannot safely bind AMQP to loopback with this machine name.");
+                }
                 _listener.Open();
                 _listener.Listen(OnAcceptTransport);
             }
@@ -1218,9 +1226,9 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
             }
 
             bool canReceive = status is MessagingStatus.Active or MessagingStatus.SendDisabled;
-            bool canSend = status is MessagingStatus.Active or MessagingStatus.ReceiveDisabled;
-            bool allowed = link.LocalReceiver ? canSend : canReceive;
-            if (allowed)
+            // Reject disabled sends per delivery, as on a fresh sender link.
+            // Detaching here races the next transfer and loses the SDK error.
+            if (link.LocalReceiver || canReceive)
             {
                 Interlocked.Exchange(ref link.CloseWhenIdleError, null);
                 continue;

@@ -84,6 +84,12 @@ jobs:
             dotnet run --file tests/native/driver.cs -c Release -- --listener "$broker" -- dotnet run --file "tests/native/$client.cs" -c Release -- '{port}'
           done
           dotnet run --file tests/native/security.cs -c Release -- "$broker"
+      - name: Verify durable messaging and the separate Explorer across restart
+        run: |
+          dotnet publish src/ServiceBusLite.Explorer.Host -c Release -warnaserror -o "$RUNNER_TEMP/explorer"
+          dotnet run --file tests/native/restart.cs -c Release -- \
+            "$RUNNER_TEMP/native-aot/${{ matrix.rid }}/ServiceBusLite.Native" \
+            "$RUNNER_TEMP/explorer/ServiceBusLite.Explorer.Host"
       - name: Verify published native artifacts against host architecture
         run: |
           dotnet run --file tests/architecture/guard.cs -c Release -- \

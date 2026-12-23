@@ -9,6 +9,7 @@
     <RootNamespace>ServiceBusLite.Native</RootNamespace>
     <IsPackable>false</IsPackable>
     <PublishAot>true</PublishAot>
+    <EnableRequestDelegateGenerator>true</EnableRequestDelegateGenerator>
     <OptimizationPreference>Size</OptimizationPreference>
     <IsAotCompatible>true</IsAotCompatible>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>

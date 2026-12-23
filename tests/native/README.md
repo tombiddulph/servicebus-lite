@@ -21,15 +21,24 @@ For the managed baseline, create the queue through Atom and run the official
 .NET SDK in a separate process:
 
 ```sh
-dotnet build src/ServiceBusLite -c Release
+dotnet build src/ServiceBusLite.Native -c Release
 dotnet run --file tests/native/driver.cs -c Release -- \
-  --managed-baseline src/ServiceBusLite/bin/Release/net11.0/ServiceBusLite \
+  --managed-baseline src/ServiceBusLite.Native/bin/Release/net11.0/ServiceBusLite.Native \
   -- dotnet run --file tests/native/interop.cs -c Release -- '{port}'
 ```
 
 The SDK checks single and batch sends, typed properties, body bytes,
 settlement and empty receive. It requires working delivery and CBS. Use
 independent wire tests for protocol details shared by the SDK and broker.
+
+Verify the published broker and separate Explorer together, including SQLite
+recovery, transactional routing, forwarding, session state and IPC reads:
+
+```sh
+dotnet publish src/ServiceBusLite.Explorer.Host -c Release -o /tmp/sbl-explorer
+dotnet run --file tests/native/restart.cs -c Release -- \
+  /path/to/ServiceBusLite.Native /tmp/sbl-explorer/ServiceBusLite.Explorer.Host
+```
 
 ## Linux publish size
 

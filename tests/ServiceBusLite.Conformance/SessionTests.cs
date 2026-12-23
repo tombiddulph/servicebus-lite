@@ -28,11 +28,12 @@ public sealed class SessionTests
         await using var first = client.CreateReceiver("orders");
         await using var next = client.CreateReceiver("orders");
 
-        // The sessions collection runs without parallel tests. Pause the writer
-        // after sending the transfer, while it still owns the session command queue.
+        // The SDK and broker share the logger. The transfer callback runs after
+        // the write, and the broker may send END from another thread.
         var listener = Microsoft.Azure.Amqp.AmqpTrace.FrameLogger;
         using var resume = new ManualResetEventSlim();
         int heldChannel = -1;
+        int endsWritten = 0;
         var paused = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var ending = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var overtookEnd = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -62,12 +63,13 @@ public sealed class SessionTests
                     return;
                 }
 
-                if (!sending && command.StartsWith("end", StringComparison.OrdinalIgnoreCase))
+                if (sending && command.StartsWith("end", StringComparison.OrdinalIgnoreCase))
                 {
+                    Interlocked.Increment(ref endsWritten);
                     ending.TrySetResult();
                 }
 
-                if (!resume.IsSet && sending && command.StartsWith("begin", StringComparison.OrdinalIgnoreCase) &&
+                if (Volatile.Read(ref endsWritten) < 2 && sending && command.StartsWith("begin", StringComparison.OrdinalIgnoreCase) &&
                     frame.Contains("remote-channel", StringComparison.Ordinal))
                 {
                     overtookEnd.TrySetResult();
@@ -75,14 +77,15 @@ public sealed class SessionTests
             };
             Assert.NotNull(await first.ReceiveMessageAsync(CallTimeout, ct));
             await paused.Task.WaitAsync(ct);
-            await first.CloseAsync(ct);
+            var closing = first.CloseAsync(ct);
             await ending.Task.WaitAsync(ct);
             var receive = next.ReceiveMessageAsync(CallTimeout, ct);
             // Give a pipelined BEGIN the opportunity to overtake the blocked END.
             await Task.WhenAny(overtookEnd.Task, Task.Delay(250, ct));
             resume.Set();
-            Assert.False(overtookEnd.Task.IsCompleted, "Channel reused before END was written.");
+            await closing;
             var message = await receive;
+            Assert.False(overtookEnd.Task.IsCompleted, "Channel reused before END was written.");
             Assert.NotNull(message);
             Assert.Equal("held", message.Body.ToString());
             Assert.Equal(2, message.DeliveryCount);
