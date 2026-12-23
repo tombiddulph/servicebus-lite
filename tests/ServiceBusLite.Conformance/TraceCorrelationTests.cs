@@ -3,7 +3,9 @@ using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using Azure.Messaging.ServiceBus;
+using ServiceBusLite.Administration;
 using ServiceBusLite.Management;
+using ServiceBusLite.Native.Codec;
 using Xunit;
 
 namespace ServiceBusLite.Conformance;
@@ -86,7 +88,9 @@ public sealed class TraceCorrelationTests
     public async Task Reviewed_recovery_traces_only_the_confirmed_publish_with_the_original_parent()
     {
         var port = FreePort();
-        using var host = new AmqpHost(port);
+        using var store = new QueueMetadataStore();
+        Assert.True(store.TryAdd(new QueueMetadata("orders", AmqpHost.DefaultQueueXml)));
+        using var host = new AmqpHost(port, store);
         host.Start();
         await using var client = Client(port);
         await using var sender = client.CreateSender("orders");
@@ -96,7 +100,7 @@ public sealed class TraceCorrelationTests
         Assert.NotNull(delivery);
         await receiver.DeadLetterMessageAsync(delivery);
 
-        var reader = host.CreateManagementReader();
+        var reader = new NativeReader(host, store, TimeProvider.System, configFile: null);
         var queue = Assert.Single((await reader.ListEntitiesAsync(new(EntityKind.Queue), default)).Items).Id;
         var session = ((IMessageRemoval)reader).CreateRemovalSession();
         var spans = new ConcurrentQueue<Activity>();
@@ -193,15 +197,17 @@ public sealed class TraceCorrelationTests
         Assert.Equal(ActivityStatusCode.Error, failure.Status);
         AssertRedacted(failure);
 
-        using var traced = new Amqp.Message
+        var traced = AmqpMessageCodec.DecodeEnvelope(AmqpMessageCodec.Encode(new AmqpMessageContent
         {
-            ApplicationProperties = new Amqp.Framing.ApplicationProperties { ["traceparent"] = First }
-        };
-        using var missing = new Amqp.Message();
+            ApplicationProperties = new Dictionary<string, object?> { ["traceparent"] = First }
+        }));
+        var missing = AmqpMessageCodec.DecodeEnvelope(AmqpMessageCodec.Encode(new AmqpMessageContent()));
+        IReadOnlyList<IReadOnlyDictionary<string, object?>?> traceBatch =
+            [traced.ApplicationProperties, missing.ApplicationProperties];
         using (var operation = Telemetry.StartOperation("publish", deferTrace: true))
         {
             Assert.NotNull(operation);
-            operation.StartTrace(batch: [traced, missing]);
+            operation.StartTrace(batch: traceBatch);
             Assert.Same(ambient, Activity.Current);
             operation.Succeed();
         }

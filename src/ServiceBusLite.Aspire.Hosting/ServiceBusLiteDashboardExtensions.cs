@@ -2,18 +2,21 @@ using Aspire.Hosting.ApplicationModel;
 
 namespace Aspire.Hosting;
 
-/// <summary>Configures dashboard links and broker telemetry for a local ServiceBus Lite container.</summary>
+/// <summary>Configures the private management channel and broker telemetry for a local ServiceBus Lite container.</summary>
 public static class ServiceBusLiteDashboardExtensions
 {
-    /// <summary>Enables Explorer on the existing administration listener and links it from the dashboard.</summary>
+    /// <summary>
+    /// Opts in to the broker's private local management channel for a separately managed Explorer process.
+    /// The channel uses a fixed .NET named pipe scoped to the current OS user and cannot cross a container boundary.
+    /// </summary>
     /// <param name="builder">The broker resource.</param>
-    /// <param name="enabled">Set to false to disable Explorer and hide its links.</param>
+    /// <param name="enabled">Set to false to disable the private management channel.</param>
     /// <returns>The broker resource builder.</returns>
     [AspireExport]
     public static IResourceBuilder<ServiceBusLiteResource> WithManagementUi(
         this IResourceBuilder<ServiceBusLiteResource> builder, bool enabled = true)
     {
-        Dashboard(builder).ManagementUi = enabled;
+        Dashboard(builder).LocalManagement = enabled;
         return builder;
     }
 
@@ -28,47 +31,45 @@ public static class ServiceBusLiteDashboardExtensions
         return builder.WithOtlpExporter().WithEnvironment("SERVICEBUSLITE_OTEL_ENABLED", "true");
     }
 
-    /// <summary>Links this queue to Explorer when its broker has the management UI enabled.</summary>
+    /// <summary>
+    /// Retained for source compatibility. A headless native broker container has no in-container Explorer and its
+    /// private named pipe cannot be reached across container boundaries, so no Explorer link is added.
+    /// </summary>
     [AspireExport("withQueueExplorerLink")]
     public static IResourceBuilder<ServiceBusLiteQueueResource> WithExplorerLink(
-        this IResourceBuilder<ServiceBusLiteQueueResource> builder) =>
-        ExplorerLink(builder, builder.Resource.Broker, $"entities?queue={Uri.EscapeDataString(builder.Resource.EntityName)}");
+        this IResourceBuilder<ServiceBusLiteQueueResource> builder)
+    {
+        ArgumentNullException.ThrowIfNull(builder);
+        return builder;
+    }
 
-    /// <summary>Links this topic to Explorer when its broker has the management UI enabled.</summary>
+    /// <summary>
+    /// Retained for source compatibility. A headless native broker container has no in-container Explorer and its
+    /// private named pipe cannot be reached across container boundaries, so no Explorer link is added.
+    /// </summary>
     [AspireExport("withTopicExplorerLink")]
     public static IResourceBuilder<ServiceBusLiteTopicResource> WithExplorerLink(
-        this IResourceBuilder<ServiceBusLiteTopicResource> builder) =>
-        ExplorerLink(builder, builder.Resource.Broker, $"entities?topic={Uri.EscapeDataString(builder.Resource.EntityName)}");
+        this IResourceBuilder<ServiceBusLiteTopicResource> builder)
+    {
+        ArgumentNullException.ThrowIfNull(builder);
+        return builder;
+    }
 
-    /// <summary>Links this subscription to Explorer when its broker has the management UI enabled.</summary>
+    /// <summary>
+    /// Retained for source compatibility. A headless native broker container has no in-container Explorer and its
+    /// private named pipe cannot be reached across container boundaries, so no Explorer link is added.
+    /// </summary>
     [AspireExport("withSubscriptionExplorerLink")]
     public static IResourceBuilder<ServiceBusLiteSubscriptionResource> WithExplorerLink(
         this IResourceBuilder<ServiceBusLiteSubscriptionResource> builder)
     {
-        var subscription = builder.Resource;
-        return ExplorerLink(builder, subscription.Broker,
-            $"entities?topic={Uri.EscapeDataString(subscription.Parent.EntityName)}&subscription={Uri.EscapeDataString(subscription.EntityName)}");
+        ArgumentNullException.ThrowIfNull(builder);
+        return builder;
     }
-
-    private static IResourceBuilder<T> ExplorerLink<T>(IResourceBuilder<T> builder, ServiceBusLiteResource bus, string path)
-        where T : IResource =>
-        builder.WithUrls(context =>
-        {
-            if (bus.TryGetLastAnnotation<DashboardAnnotation>(out var dashboard) && dashboard.ManagementUi)
-            {
-                context.Urls.Add(new()
-                {
-                    Endpoint = bus.HttpEndpoint,
-                    Url = $"http://localhost:{bus.HttpEndpoint.Port}/$explorer/{path}",
-                    DisplayText = "Explorer",
-                    DisplayOrder = 1
-                });
-            }
-        });
 
     private sealed class DashboardAnnotation : IResourceAnnotation
     {
-        public bool ManagementUi { get; set; }
+        public bool LocalManagement { get; set; }
     }
 
     private static DashboardAnnotation Dashboard(IResourceBuilder<ServiceBusLiteResource> builder)
@@ -84,8 +85,7 @@ public static class ServiceBusLiteDashboardExtensions
         bus.Annotations.Add(dashboard);
         // The broker's own network would resolve this endpoint to the container port.
         var http = bus.GetEndpoint(bus.HttpEndpoint.EndpointName, KnownNetworkIdentifiers.LocalhostNetwork);
-        var origin = ReferenceExpression.Create($"http://localhost:{http.Property(EndpointProperty.Port)}");
-        ExplorerLink(builder, bus, "")
+        builder
             .WithResourceTypeDisplayName("ServiceBus Lite")
             .WithIconName("MailMultiple")
             .WithUrlForEndpoint(http, url =>
@@ -95,11 +95,8 @@ public static class ServiceBusLiteDashboardExtensions
             })
             .WithEnvironment(context =>
             {
-                context.EnvironmentVariables["SERVICEBUSLITE_UI_ENABLED"] = dashboard.ManagementUi ? "true" : "false";
-                if (dashboard.ManagementUi)
-                {
-                    context.EnvironmentVariables["SERVICEBUSLITE_UI_ORIGIN"] = origin;
-                }
+                context.EnvironmentVariables["SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED"] =
+                    dashboard.LocalManagement ? "true" : "false";
             });
         return dashboard;
     }
