@@ -25,7 +25,7 @@ class MultiarchTests(unittest.TestCase):
     def test_architecture_independent_app_files(self):
         amd = {
             "app/ServiceBusLite.dll": "amd-assembly",
-            "app/Amqp.Net.dll": "amd-amqp",
+            "app/RuntimeDependency.dll": "amd-amqp",
             "app/libe_sqlite3.so": "amd-sqlite",
             "app/ServiceBusLite.deps.json": "amd-deps",
             "app/ServiceBusLite.staticwebassets.endpoints.json": "amd-assets",
@@ -35,7 +35,7 @@ class MultiarchTests(unittest.TestCase):
         arm = dict(amd)
         arm.update({
             "app/ServiceBusLite.dll": "arm-assembly",
-            "app/Amqp.Net.dll": "arm-amqp",
+            "app/RuntimeDependency.dll": "arm-amqp",
             "app/libe_sqlite3.so": "arm-sqlite",
             "app/ServiceBusLite.deps.json": "arm-deps",
             "app/ServiceBusLite.staticwebassets.endpoints.json": "arm-assets",
