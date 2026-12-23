@@ -75,6 +75,7 @@ export default defineConfig({
           collapsed: true,
           items: [
             { label: 'Architecture', slug: 'design/architecture' },
+            { label: 'ADR: Native AOT broker', slug: 'design/adr-native-aot' },
             { label: 'Message lifecycle', slug: 'design/message-lifecycle' },
             { label: 'Management specification', slug: 'design/management-spec' },
             { label: 'ADR: Blazor hosting', slug: 'design/adr-blazor-hosting' },

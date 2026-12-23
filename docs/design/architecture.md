@@ -1,5 +1,8 @@
 # Architecture
 
+For the planned transport replacement and Explorer process split, see
+[ADR: Native AOT broker and separate Explorer](adr-native-aot.md).
+
 ## Clean-room policy
 
 This repository uses public, legitimate sources only:
