@@ -2,7 +2,77 @@
 
 [`startup.cs`](startup.cs) is an **opt-in** .NET 11 file-based app for measuring local broker startup, first AMQP round trip, CPU, memory and teardown using `Azure.Messaging.ServiceBus` **7.21.0**. It is not part of normal CI, never builds the broker or pulls container images (`--pull=never`), runs only on dynamic loopback ports, and removes only the temporary directories, containers and volumes it creates (see [SECURITY.md](../../SECURITY.md)).
 
-## Cases
+## Sustained broker profiling (Linux, opt-in)
+
+`profile.cs` runs a separate broker on disposable loopback ports. A single
+SDK client sends, receives, checks the ID and completes one 256-byte message
+at a time. It reports pairs/s and broker CPU time after 200 warm-ups. Use
+`memory` or `sqlite` and 10–600 measured seconds. Profiles cover the process
+lifetime including startup. Run without the fourth argument for a control.
+This workload differs from the backlog benchmark below.
+
+Only profile synthetic workloads. Profiles can contain paths, method names
+and host metadata. Use trusted, architecture-matched profiling libraries;
+the broker loads them as native code. These tools stay outside the image.
+
+### Managed broker
+
+Extract the [Grafana .NET profiler](https://github.com/grafana/pyroscope-dotnet/releases)
+for the host libc/architecture into its own directory. The harness sets
+CoreCLR profiling, preload and CPU, allocation and contention settings only
+for the child broker. The profiler pushes directly to Pyroscope. Version
+1.6.3 loaded on Linux x64 with .NET 11.0.1 in local testing; verify runtime
+support with Grafana before relying on this combination.
+
+```sh
+dotnet publish src/ServiceBusLite.Native -c Release -p:PublishAot=false -o bin/profile-managed
+export PYROSCOPE_SERVER_ADDRESS=https://your-pyroscope-host
+dotnet run --file tests/benchmarks/profile.cs -c Release -- \
+  bin/profile-managed/ServiceBusLite.Native sqlite 60 /path/to/profiler
+```
+
+Look for `servicebus-lite-managed-sqlite` or `servicebus-lite-managed-memory`.
+An exit code of zero verifies messaging, not server ingestion.
+
+### Native AOT CPU profile without a host agent
+
+Use the strict Linux publish with its matching `.dbg` beside the executable.
+Install gperftools, GNU binutils, elfutils, the standalone
+[`pprof`](https://github.com/google/pprof) tool and Grafana `profilecli`.
+The raw `.prof` file must be a fresh path. This mode uses process-local CPU
+sampling, with no eBPF permissions or CoreCLR profiler.
+
+```sh
+export SBL_LIBPROFILER=/absolute/path/to/libprofiler.so.0
+broker=/absolute/path/to/ServiceBusLite.Native
+work=$(mktemp -d)
+dotnet run --file tests/benchmarks/profile.cs -c Release -- \
+  "$broker" memory 60 "$work/broker.prof"
+eu-unstrip -o "$work/broker" "$broker" "$broker.dbg"
+pprof -symbolize=fastlocal -proto -output="$work/cpu.pb.gz" \
+  "$work/broker" "$work/broker.prof"
+pprof -symbolize=none -top "$work/cpu.pb.gz"
+```
+
+Use the same host and libraries as the recording. Passing just the `.dbg`
+file as the binary can give incorrect addresses. Verify that the stack
+contains broker methods before uploading:
+
+```sh
+pprof -symbolize=none -top -cum -focus=ServiceBusLite_Native "$work/cpu.pb.gz"
+```
+
+Sampling can include unresolved
+system frames and can overrepresent spinning threads. Use an unprofiled
+control to measure throughput. Upload explicitly to the trusted endpoint
+using the time of upload, since the raw profile lacks a capture timestamp:
+
+```sh
+profilecli upload --url="$PYROSCOPE_SERVER_ADDRESS" --override-timestamp \
+  --extra-labels=service_name=servicebus-lite-native-memory "$work/cpu.pb.gz"
+```
+
+## Startup cases
 
 | Case | Storage | Config | Measured launches |
 | --- | --- | --- | --- |
