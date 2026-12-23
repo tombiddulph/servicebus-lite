@@ -9,6 +9,11 @@ The [Explorer inventory](native-explorer-inventory.md) maps in-process calls
 to existing routes and identifies missing contracts for the process split.
 Use the [protocol baseline](native-protocol-baseline.md) for existing SDK
 behaviour, test filters and expected skips.
+The [wire corpus](../../tests/native-baseline/corpus/README.md) records the
+legacy encodings. The [SQLite fixture](../../tests/native-baseline/storage/README.md)
+checks storage and recovery independently of the transport. Both are
+reference checks; the new codec and native process still need to consume
+those fixtures to establish compatibility.
 
 ## Reproduce the foundation gate
 
