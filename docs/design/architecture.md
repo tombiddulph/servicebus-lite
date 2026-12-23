@@ -38,7 +38,7 @@ AMQP clients (5672)    Atom SDKs (5300)       Browser (5301)
 - **`ServiceBusLite.Broker`** — Protocol-independent broker core: queues, lifecycle transitions, metadata store, correlation/SQL filters and actions, duplicate detection, and in-memory or SQLite write-through persistence.
 - **`ServiceBusLite.Management`** — Dependency-free read/command contracts shared by the JSON API and Explorer, keeping HTTP, AMQP, and SQLite types out of management contracts.
 - **`ServiceBusLite.Explorer.Host`** — Separate managed process serving the offline `ServiceBusLite.Explorer` Razor Class Library and JSON API under `/$explorer`. The broker owns the storage, locks and receive sessions. See [management UI](../management-ui.md).
-- **`ServiceBusLite.Aspire.Hosting`** — Optional AppHost package that starts the broker and supplies SDK connection strings. The standalone host starts without Aspire, network access, or telemetry collectors.
+- **`ServiceBusLite.Aspire.Hosting`** — Optional AppHost package that starts the container or `.NET` tool broker, monitors entity counts, and supplies SDK connection strings. Source-only repository modules (`ServiceBusLite.Aspire.Hosting.Azure` and `ServiceBusLite.Aspire.Hosting.InProcess`) add `AddAzureServiceBus` run-mode substitution and in-process AppHost testing via `<ProjectReference>`. The standalone host starts without Aspire, network access, or telemetry collectors.
 - **`ServiceBusLite.Testing`** — Embedded in-process test host (`ServiceBusLiteHost`) that starts isolated brokers on dynamic loopback ports with optional SQLite storage, `Config.json` seeding, and deterministic manual broker time ([testing guide](../testing.md)).
 
 ## Safety, overload, and recovery

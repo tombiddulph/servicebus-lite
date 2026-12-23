@@ -1,8 +1,8 @@
 # CI entry points
 
-**Test** runs automatically on PRs and pushes to `main` across fresh `ubuntu-24.04` VMs. On PRs, `ci_changes.py` compares the tested merge tree with the base commit. Ordinary documentation changes run only change detection and its tests. `docs/testing.md` and `CHANGELOG.md` also run the .NET checks. SDK test changes select the affected SDKs, and .NET test changes select the Release build, solution tests and isolated Docker identity probe. Shared or unknown paths and every push to `main` run all checks.
+**Test** runs automatically on PRs and pushes to `main` across fresh `ubuntu-24.04` VMs. On PRs, `ci_changes.py` compares the tested merge tree with the base commit. Ordinary documentation and pure `tools/docs` site changes (covered by **Docs**) run only change detection and its tests. `docs/testing.md` and `CHANGELOG.md` also run the .NET checks. SDK test changes select the affected SDKs, and isolated .NET test changes (`ServiceBusLite.Tests`, `ServiceBusLite.Native.Tests`, `ServiceBusLite.Management.Tests`, `ServiceBusLite.Explorer.Host.Tests`, `ServiceBusLite.Aspire.Hosting.Tests`, `ServiceBusLite.Aspire.Hosting.Azure.Tests`, `ServiceBusLite.Aspire.Hosting.InProcess.Tests`, `ServiceBusLite.Conformance`, `identity` and `architecture`) select the Release build, solution tests and isolated Docker identity probe. Shared or unknown paths and every push to `main` run all checks.
 
-The SDK jobs install the same broker package from a one-day workflow artefact. Java, Python, JavaScript and Go use ports `5672`/`5300`; Rust uses `5671`/`15302`. Same-repository runs cache Maven and Cargo dependencies and Rust build outputs. Release publishing builds its own reviewed assets separately.
+`pack` emits the package version once alongside a one-day workflow artefact so the selected SDK jobs install the same broker package without repeating MSBuild property queries. Java, Python, JavaScript and Go use ports `5672`/`5300`; Rust uses `5671`/`15302`. Same-repository runs cache Maven and Cargo dependencies and Rust build outputs. Release publishing builds its own reviewed assets separately.
 
 ### .NET checks
 
@@ -16,7 +16,7 @@ The job summary shows test totals, failures and the 20 slowest tests. Only the s
 | --- | --- | --- |
 | `browser` | `dotnet run --file tests/integration.cs -c Release -- browser` | [Playwright Explorer suite](../../tests/ServiceBusLite.UI.Tests/README.md) with test discovery required. |
 | `oci` | `dotnet run --file tests/integration.cs -c Release -- oci` | Docker persistence, packaging, version coherence, and offline Explorer on/off checks. |
-| `aspire` | `dotnet run --file tests/integration.cs -c Release -- aspire` | Packed Aspire library, isolated AppHosts, readiness, tool, and SDK checks (no skips). |
+| `aspire` | `dotnet run --file tests/integration.cs -c Release -- aspire` | Packed Aspire library, isolated AppHosts, tool, Azure adapter and in-process suites (no skips), generated TypeScript exports and a live Node client. Requires Node.js 24 and npm. |
 | `masstransit` | `dotnet run --file tests/integration.cs -c Release -- masstransit` | `MassTransit.Azure.ServiceBus.Core` 8.5.13 probe on ports `15671`/`15301` with local overrides and restart checks. |
 | `rust` | `bash tests/rust/run.sh` | [Rust SDK probe](../../tests/rust/README.md) over AMQPS on ports `5671`/`15302` using a temporary certificate. |
 | `identity` | `bash tests/identity/run.sh docker` | [Synthetic managed identity](../../docs/managed-identity.md) with both .NET credentials on fixed loopback ports `15671`, `15301` and `15303` inside one network-isolated container. |
@@ -27,7 +27,7 @@ All lanes use synthetic fixtures, loopback ports and per-run storage, clean up c
 
 **Native AOT** is read-only and runs on relevant pull requests targeting `feature/native-aot` or `main`, on every push to `main`, and on manual dispatch. Pull requests cover `linux-x64` and `linux-arm64` only; `main` pushes and manual dispatch add the desktop RIDs `osx-arm64`, `win-x64` and `win-arm64`, so all five RIDs run there. Pull-request path filters include `src/**`, `tests/native/**`, `tests/native-baseline/**`, `tests/architecture/**`, `.github/scripts/**`, `Dockerfile` and `tools/release/**`.
 
-Each Linux job publishes and launches the strict executable natively on `ubuntu-24.04` (`linux-x64`) or `ubuntu-24.04-arm` (`linux-arm64`) with SDK `11.0.101`, `clang` and `zlib1g-dev`, and validates the ELF executable and `libe_sqlite3.so`. The desktop jobs on `macos-15`, `windows-2025` and `windows-11-arm` first run [`check-desktop-toolchain.ps1`](check-desktop-toolchain.ps1), a read-only check that the pinned SDK resolves, the host and process architectures are native, and the Xcode/macOS SDK or MSVC/Windows SDK toolset is native for the RID, before publishing, packaging and testing the archive on the native host.
+Each Linux job publishes and launches the strict executable natively on `ubuntu-24.04` (`linux-x64`) or `ubuntu-24.04-arm` (`linux-arm64`) with SDK `11.0.101`, `clang` and `zlib1g-dev`, and validates the ELF executable and `libe_sqlite3.so`. The desktop jobs on `macos-26`, `windows-2025` and `windows-11-arm` first run [`check-desktop-toolchain.ps1`](check-desktop-toolchain.ps1), a read-only check that the pinned SDK resolves, the host and process architectures are native, and the Xcode/macOS SDK or MSVC/Windows SDK toolset is native for the RID, before publishing, packaging and testing the archive on the native host.
 
 Review archives (`broker-<rid>`) upload only on manual dispatch. `main` pushes and manual runs also print an advisory Linux startup, RSS and payload summary.
 

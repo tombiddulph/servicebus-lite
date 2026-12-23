@@ -45,8 +45,17 @@ tool runs under your user account), and guard local registrations with
   `ServiceBusLite@0.1.0` from configured NuGet feeds after publication, or pass
   a trusted local folder path. Tool resources support `AddQueue`, `AddTopic`,
   `WithConfigFile`, `WithDataPath`, `WithDiagnostics`, `WithOperationLogs`, and
-  `WithManagementUi(enabled: true, explorerHostProjectOrExecutable: ...)` using
-  an isolated `SERVICEBUSLITE_LOCAL_MANAGEMENT_INSTANCE` channel per broker.
+  `WithManagementUi(enabled: true, explorerHostProjectOrExecutable: ...)`.
+- **Instance-scoped management and companion Explorer**: `WithManagementUi`
+  assigns a deterministic per-broker `SERVICEBUSLITE_LOCAL_MANAGEMENT_INSTANCE`
+  (`sbl-<hash>`) so multiple tool brokers and AppHosts can run concurrently
+  under one OS user without colliding on the default pipe. Passing a
+  `ServiceBusLite.Explorer.Host` `.csproj`, `.dll`, or executable path registers
+  a `<name>-explorer` child resource on a dynamic loopback port with matching
+  `SERVICEBUSLITE_LOCAL_MANAGEMENT_INSTANCE`, pinned
+  `SERVICEBUSLITE_EXPLORER_ORIGIN`, `/health` readiness, and **Explorer**
+  dashboard links; omitting the path enables the instance-scoped pipe on the
+  tool broker for an external Explorer started with that same instance ID.
 - **Temporary storage**: Each registration uses an isolated temporary working
   directory and SQLite database. Restarting within the same AppHost retains
   messages; stopping and disposing the AppHost deletes the directory.

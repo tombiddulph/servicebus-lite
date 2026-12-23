@@ -48,12 +48,20 @@ Explorer reads and sends through explicit bounded management contracts over
 local IPC rather than sharing broker objects. The broker must opt in with
 `SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED=true` (off by default).
 
-- **Same OS user and namespace only:** the transport is the .NET named pipe
-  `ServiceBusLite.Broker.Management.v1` with `PipeOptions.CurrentUserOnly`, and
-  discovery uses a per-user descriptor under the OS local application data
-  directory (falling back to a user-specific temporary directory). Only one
-  active local management channel is allowed per OS user; a second broker
-  attempting to enable it fails startup.
+- **Same OS user and namespace, with optional instance scoping:** by default, the
+  transport is the .NET named pipe `ServiceBusLite.Broker.Management.v1` with
+  `PipeOptions.CurrentUserOnly`, and discovery uses a per-user descriptor
+  `ServiceBusLite/local/management-v1.json` under the OS local application data
+  directory (falling back to a user-specific temporary directory). To run
+  multiple concurrent host-process brokers and Explorer instances under the same
+  OS user, set matching `SERVICEBUSLITE_LOCAL_MANAGEMENT_INSTANCE` (1 to 24 ASCII
+  letters, digits, or internal hyphens) on both processes (alongside distinct
+  `SERVICEBUSLITE_AMQP_PORT`, `SERVICEBUSLITE_ADMIN_PORT`, and
+  `SERVICEBUSLITE_EXPLORER_PORT` ports), which scopes the pipe to
+  `sbl.mgmt.v1.<instance>` and the descriptor to
+  `ServiceBusLite/local/management-v1.<instance>.json`. Each channel instance
+  (including the default) holds an exclusive descriptor lock so a second broker
+  using the same instance fails startup.
 - **No shared IPC across containers:** a broker container has its own user home,
   descriptor filesystem, and pipe namespace. Explorer on the host, in another
   container, or in a sidecar cannot connect to a containerised broker; published

@@ -8,8 +8,12 @@ SDKS = ("java", "python", "javascript", "go", "rust")
 ALL = ("dotnet", *SDKS)
 DOTNET_TESTS = {
     "ServiceBusLite.Tests",
+    "ServiceBusLite.Native.Tests",
     "ServiceBusLite.Management.Tests",
+    "ServiceBusLite.Explorer.Host.Tests",
     "ServiceBusLite.Aspire.Hosting.Tests",
+    "ServiceBusLite.Aspire.Hosting.Azure.Tests",
+    "ServiceBusLite.Aspire.Hosting.InProcess.Tests",
     "ServiceBusLite.Conformance",
     "identity",
     "architecture",
@@ -57,6 +61,9 @@ def classify(paths):
             # Testing package readme and release input; neither affects the broker.
             selected.add("dotnet")
         elif ordinary_doc(path):
+            continue
+        elif len(parts) >= 3 and parts[:2] == ["tools", "docs"]:
+            # Validated by the separate Docs workflow; unused by broker, packages or releases.
             continue
         elif len(parts) >= 3 and parts[0] == "tests" and parts[1] in SDKS:
             selected.add(parts[1])

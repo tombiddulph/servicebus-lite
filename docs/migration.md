@@ -218,11 +218,16 @@ stdout, set `SERVICEBUSLITE_OPERATION_LOGS=true` (see
 Explorer is a separate host at `http://127.0.0.1:5301/$explorer/` and does not
 exist on the broker administration port (`5300`). Start the broker with
 `SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED=true`, run both processes as the same
-OS user in the same OS namespace, and allow only one broker with local
-management enabled per OS user. A broker in Docker, another container, or a
-remote/WSL namespace cannot share the named-pipe channel with a host Explorer;
-run a host-process broker for local Explorer work. Remove `SERVICEBUSLITE_UI_ENABLED=true`
-from old container or broker setups, since the headless broker rejects it.
+OS user in the same OS namespace, and match
+`SERVICEBUSLITE_LOCAL_MANAGEMENT_INSTANCE` (either unset on both for the default
+channel, or set on both to the same 1–24 character ASCII letter/digit/internal-hyphen
+ID alongside distinct `SERVICEBUSLITE_AMQP_PORT`, `SERVICEBUSLITE_ADMIN_PORT`,
+and `SERVICEBUSLITE_EXPLORER_PORT` ports when running multiple broker/Explorer
+pairs concurrently). Each channel instance allows one active broker per OS user.
+A broker in Docker, another container, or a remote/WSL namespace cannot share
+the named-pipe channel with a host Explorer; run a host-process broker for local
+Explorer work. Remove `SERVICEBUSLITE_UI_ENABLED=true` from old container or
+broker setups, since the headless broker rejects it.
 
 ### Common runtime errors
 

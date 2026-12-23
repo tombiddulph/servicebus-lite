@@ -43,6 +43,8 @@ Each native archive contains `ServiceBusLite.Native` (`.exe` on Windows) and the
 
 The [Release workflow](../../.github/workflows/nuget.yml) uploads temporary native Actions artifacts in both `rehearse` and `publish` (one-day retention). Only `publish` stages the complete seven-day Actions artifact, promotes to NuGet.org, GitHub Packages, Docker Hub and GHCR, and creates the GitHub Release after approvals. The six new downloads go only to the GitHub Release. Its `SHA256SUMS` covers all 14 other assets (15 total). Release preflight (`promotion.py preflight`) and every registry `verify` step require a successful `main` push run of the [Native AOT workflow](../../.github/workflows/native-aot.yml) with all five RID jobs (`linux-x64`, `linux-arm64`, `osx-arm64`, `win-x64`, `win-arm64`) at the candidate SHA, in addition to the existing Test and manual Integration requirements.
 
+`recover` can finish an interrupted publication using only the original approved artifact at the same `main` SHA. It requires a fresh owner dispatch and separate approvals; see [interrupted registry publication](../../docs/maintainers/release-runbook.md#interrupted-registry-publication).
+
 ## Local staging layout
 
 - `artifacts/` — `ServiceBusLite.<version>.nupkg`, `ServiceBusLite.Aspire.Hosting.<version>.nupkg`, `ServiceBusLite.Testing.<version>.nupkg`, `servicebus-lite-<version>.oci.tar`
@@ -74,12 +76,12 @@ All four destinations require exact HTTPS URLs without credentials or whitespace
 
 ## Multi-platform image build and copy
 
-Build and verify a two-platform (`linux/amd64` + `linux/arm64`) OCI archive via Docker Buildx without pushing:
+Download both `candidate-linux-x64` and `candidate-linux-arm64` artifacts from the same clean commit into a `native` directory, retaining the per-artifact subdirectories and checksum sidecars. Build and verify the two-platform OCI archive via Docker Buildx without pushing:
 
 ```sh
 stage="$HOME/servicebus-lite-multi-$(git rev-parse HEAD)"
-python3 tools/release/multiarch.py build "$stage"
-python3 tools/release/multiarch.py verify "$stage"
+python3 tools/release/multiarch.py build "$stage" --candidates "$HOME/native"
+python3 tools/release/multiarch.py verify "$stage" --candidates "$HOME/native"
 ```
 
-`multiarch.py` builds and verifies native AOT images for `linux/amd64` and `linux/arm64`, omits Buildx attestations (exactly two manifests), requires each image to contain only `/app/ServiceBusLite.Native`, `/app/libe_sqlite3.so`, `/app/LICENSE` and `/app/THIRD-PARTY-NOTICES.md` with matching ELF architectures, and records digests in `multiarch.json`. The chiseled runtime stage may not contain a shell, `dotnet`, or managed or debug runtime files. `copy_image.sh` pushes a verified index to a live registry; test it offline with `test_copy_image.sh`.
+`multiarch.py` assembles the images from the native archives using the pinned Dockerfile runtime without running a compiler or emulating ARM64. It verifies that both broker and SQLite binaries match the tested archives byte for byte, checks the licences and runtime layout, and records digests in `multiarch.json`. The index contains exactly two manifests without Buildx attestations. The chiseled runtime stage may not contain a shell, `dotnet`, or managed or debug runtime files. `copy_image.sh` pushes a verified index to a live registry; test it offline with `test_copy_image.sh`.

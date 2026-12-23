@@ -25,8 +25,8 @@ Use synthetic data only (see [SECURITY.md](../SECURITY.md)).
 | Component | Default | Explicit control |
 | --- | --- | --- |
 | Headless broker (Docker image, .NET tool, `src/ServiceBusLite.Native`, Testing, Aspire) | Always headless | Serves AMQP, `/health`, Atom administration, and optional `/metrics`; `/$explorer` is always `404`; `SERVICEBUSLITE_UI_ENABLED=true` fails startup |
-| Broker local management channel | Off | `SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED=true` opts into the private per-user channel for a separately managed Explorer |
-| Separate Explorer host (`src/ServiceBusLite.Explorer.Host`) | Not running unless started | Serves Explorer and its JSON API on `127.0.0.1:5301` (`SERVICEBUSLITE_EXPLORER_PORT` changes the port); fails startup if the broker channel is unavailable; stop the process to remove the UI and API |
+| Broker local management channel | Off | `SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED=true` opts into the private per-user channel for a separately managed Explorer (`SERVICEBUSLITE_LOCAL_MANAGEMENT_INSTANCE` optionally isolates concurrent same-user instances) |
+| Separate Explorer host (`src/ServiceBusLite.Explorer.Host`) | Not running unless started | Serves Explorer and its JSON API on `127.0.0.1:5301` (`SERVICEBUSLITE_EXPLORER_PORT` changes the port; `SERVICEBUSLITE_LOCAL_MANAGEMENT_INSTANCE` selects a scoped broker instance); fails startup if the broker channel is unavailable; stop the process to remove the UI and API |
 | Prometheus `/metrics` scrape (broker) | Off | `SERVICEBUSLITE_PROMETHEUS_ENABLED=true` enables only `/metrics` (same broker authority/origin checks apply) |
 
 Stopping the Explorer host removes the shell, deep links, static assets, JSON
@@ -81,16 +81,20 @@ queue named `metrics` keeps its normal Atom route.
   `X-Content-Type-Options: nosniff`, and render message content as inert text or
   bounded base64 without echoing bodies or lock tokens into URLs, logs, traces,
   or browser storage.
-- **Private local channel:** The broker channel is fixed to the .NET named pipe
-  `ServiceBusLite.Broker.Management.v1` with `PipeOptions.CurrentUserOnly`. A
-  per-process capability is published only in the current user's local
-  descriptor file; protocol version 1 is negotiated with bounded capabilities
-  and time-limited requests. It is not a browser endpoint, does not trust
-  loopback headers, and is not exposed under `/$explorer`. The capability and
-  pipe restrict access to the same OS user and namespace; they are not an
-  authentication boundary between processes running as that user. Only one
-  channel is active per user, and pipes cannot cross container boundaries (see
-  [management-ui.md](management-ui.md) and [aspire.md](aspire.md)).
+- **Private local channel:** By default, the broker channel uses the .NET named
+  pipe `ServiceBusLite.Broker.Management.v1` (`management-v1.json`) with
+  `PipeOptions.CurrentUserOnly`, or `sbl.mgmt.v1.<instance>`
+  (`management-v1.<instance>.json`) when `SERVICEBUSLITE_LOCAL_MANAGEMENT_INSTANCE`
+  (1 to 24 ASCII letters, digits, or internal hyphens) is set on both broker and
+  Explorer. A per-process capability is published only in the current user's
+  local descriptor file; protocol version 1 is negotiated with bounded
+  capabilities and time-limited requests. It is not a browser endpoint, does not
+  trust loopback headers, and is not exposed under `/$explorer`. The capability
+  and pipe restrict access to the same OS user and namespace; they are not an
+  authentication boundary between processes running as that user. One broker is
+  active per channel instance per user, and pipes cannot cross container
+  boundaries (see [management-ui.md](management-ui.md) and
+  [aspire.md](aspire.md)).
 
 ## Mapped endpoints and container limits
 
@@ -107,7 +111,11 @@ queue named `metrics` keeps its normal Atom route.
   broker (or `false` when disabled). It adds no Explorer URL or dashboard link
   and does not start Explorer; `WithExplorerLink()` is a source-compatibility
   no-op. The named pipe cannot reach a host Explorer across the container
-  boundary. See [Aspire hosting](aspire.md).
+  boundary. On host-process [`AddServiceBusLiteTool`](aspire-tool.md) resources,
+  `.WithManagementUi(true, explorerPath)` scopes an isolated
+  `SERVICEBUSLITE_LOCAL_MANAGEMENT_INSTANCE` channel and pins
+  `SERVICEBUSLITE_EXPLORER_ORIGIN` on the companion Explorer host. See
+  [Aspire hosting](aspire.md).
 - **Standalone Explorer host:** `SERVICEBUSLITE_EXPLORER_ORIGIN` accepts
   `http://localhost:<port>` or `http://127.0.0.1:<port>` (or the matching
   `https://` scheme when [HTTPS is enabled](https.md) for Explorer). The

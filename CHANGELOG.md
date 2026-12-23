@@ -13,13 +13,18 @@ Unreleased entries describe work merged on `main`; published releases follow
   live queue, subscription and topic counts, including in list responses.
 - Instance-scoped local management pipes (`SERVICEBUSLITE_LOCAL_MANAGEMENT_INSTANCE`)
   allow multiple host-process brokers and Explorer instances per OS user.
-- `ServiceBusLite.Aspire.Hosting` defaults `AddServiceBusLite` to
-  `ghcr.io/tombiddulph/servicebus-lite:0.1.0` (with `.WithLocalImage()` for
-  local builds), supports optional NuGet resolution and companion Explorer
-  launching on `AddServiceBusLiteTool`, adds full fluent topology properties,
-  `WaitFor(entity)`, live Atom entity counts, and Pause/Resume dashboard
-  commands, alongside source modules `ServiceBusLite.Aspire.Hosting.Azure`
-  (`.RunAsServiceBusLite()`) and `ServiceBusLite.Aspire.Hosting.InProcess`.
+- `ServiceBusLite.Aspire.Hosting` adds `.WithLocalImage(tag)` for local Docker
+  builds, `WithDataBindMount`, `WithOperationLogs`, full fluent topology
+  properties, TypeScript-exported `withSimpleCorrelationRule`,
+  `WaitFor(entity)`, live Atom entity counts, and **Pause Receives** /
+  **Resume** dashboard commands, and expands `AddServiceBusLiteTool` with
+  optional NuGet resolution, fluent topology, `WithConfigFile`, `WithDataPath`,
+  `WithDiagnostics`, `WithOperationLogs`, and companion Explorer launching.
+- Source-only repository modules (`<ProjectReference>`, not published to NuGet):
+  `ServiceBusLite.Aspire.Hosting.Azure` (`.RunAsServiceBusLite()` run-mode
+  adapter for `AddAzureServiceBus`) and `ServiceBusLite.Aspire.Hosting.InProcess`
+  (`AddInProcessServiceBusLite` with companion Explorer,
+  `AdvanceServiceBusTime`, and `ResetServiceBusAsync`).
 - Planned GitHub downloads include standalone brokers for Windows and Linux
   (x64 and Arm64), macOS (Arm64), and a separate Explorer archive.
   See the [draft release notes](docs/release-notes/0.1.0.md).
@@ -30,6 +35,10 @@ Unreleased entries describe work merged on `main`; published releases follow
   tool and embedded host share its Microsoft.Azure.Amqp implementation.
 - Explorer and its JSON API run in a separate managed process on port 5301.
   The broker still serves health and Atom administration on port 5300.
+- `AddServiceBusLite` now defaults to `ghcr.io/tombiddulph/servicebus-lite:0.1.0`
+  (`ImagePullPolicy.Missing`) instead of `servicebus-lite:local`
+  (`ImagePullPolicy.Never`), and container `.WithManagementUi()` /
+  `.WithExplorerLink()` no longer expose Explorer dashboard links.
 
 ### Fixed
 
@@ -39,9 +48,15 @@ Unreleased entries describe work merged on `main`; published releases follow
 ### Upgrade notes
 
 - Remove `SERVICEBUSLITE_UI_ENABLED=true`. To use Explorer, start the broker
-  with `SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED=true` and launch the
+  with `SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED=true` (and optional matching
+  `SERVICEBUSLITE_LOCAL_MANAGEMENT_INSTANCE`) and launch the
   [Explorer host](docs/management-ui.md) as the same local user. A host
   Explorer cannot connect across a Docker container boundary.
+- In Aspire AppHosts running locally built Docker images, add `.WithLocalImage()`
+  or replace `.WithImageTag(tag)` with `.WithLocalImage(tag)` so Aspire clears
+  the GHCR registry and uses `ImagePullPolicy.Never`; use
+  `AddServiceBusLiteTool` with `.WithManagementUi(true, explorerPath)` for a
+  host-process broker with companion Explorer.
 - Stop the previous broker and back up SQLite data before upgrading. The
   broker needs permission to create a `.lock` file beside the database.
 

@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -36,7 +37,7 @@ def check_ci(commit):
         for run in runs["workflow_runs"]:
             if run["head_repository"]["id"] != 1507281708 or run["head_sha"] != commit:
                 continue
-            for job in api(f"actions/runs/{run['id']}/jobs?filter=latest")["jobs"]:
+            for job in api(f"actions/runs/{run['id']}/jobs?filter=latest&per_page=100")["jobs"]:
                 results.setdefault(job["name"], run["conclusion"] == job["conclusion"] == "success")
             # Push matrices must qualify in one run. Integration is dispatched
             # separately for each architecture and may span multiple runs.
@@ -56,11 +57,39 @@ def check_dispatch(env, inputs, version, commit, operation):
         raise release.CheckError("Expected a fresh owner dispatch from main")
     if not release.PUBLIC_VERSION_RE.fullmatch(version):
         raise release.CheckError("Expected 0.MINOR.PATCH or 0.MINOR.PATCH-preview.N")
+    recovery = inputs.get("mode") == "recover"
+    if recovery:
+        if (operation == "bundle" or not re.fullmatch("[1-9][0-9]{0,18}", inputs.get("original_run", ""))
+                or not re.fullmatch("[0-9a-f]{64}", inputs.get("checksum", ""))):
+            raise release.CheckError("Recovery requires the original publish run and SHA256SUMS digest")
+    elif inputs.get("original_run") or inputs.get("checksum"):
+        raise release.CheckError("Recovery inputs are only valid for recover")
     if inputs.get("mode") == "rehearse" and operation in ("preflight", "bundle"):
         return
-    if (inputs.get("mode") != "publish" or inputs.get("confirmed") != "true"
+    if (inputs.get("mode") not in ("publish", "recover") or inputs.get("confirmed") != "true"
             or inputs.get("version") != version):
         raise release.CheckError("Publication requires exact version and explicit confirmation")
+
+
+def recovery_artifact(run_id, version, commit):
+    """Only reuse an approved, completed build from a failed original publication."""
+    path = f"actions/runs/{run_id}"
+    run = api(path)
+    if (run["head_sha"] != commit or run["head_branch"] != "main" or run["run_attempt"] != 1
+            or run["head_repository"]["id"] != 1507281708 or run["actor"]["id"] != 16706554
+            or run["event"] != "workflow_dispatch" or run["path"] != ".github/workflows/nuget.yml"
+            or run["display_title"] != f"publish / {version}" or run["status"] != "completed"
+            or run["conclusion"] not in ("failure", "cancelled", "timed_out")):
+        raise release.CheckError("Invalid original publish run")
+    jobs = api(f"{path}/jobs?per_page=100")["jobs"]
+    for name in ("preflight", "Approve public candidate and registry pipeline", "build"):
+        if [j["conclusion"] for j in jobs if j["name"] == name] != ["success"]:
+            raise release.CheckError("Original candidate approval or build missing")
+    artifacts = api(f"{path}/artifacts?per_page=100")["artifacts"]
+    matches = [a for a in artifacts if a["name"] == f"release-{commit}"]
+    if len(matches) != 1 or matches[0]["expired"] or not isinstance(matches[0]["id"], int):
+        raise release.CheckError("Original artifact missing, ambiguous or expired")
+    return str(matches[0]["id"])
 
 
 def packages(version):
@@ -85,7 +114,11 @@ def verify(directory, version, commit, expected):
     sums = directory / "SHA256SUMS"
     if release.sha256_file(sums) != expected or sums.read_bytes() != checksums(directory, version).encode():
         raise release.CheckError("Release checksums do not match the build job")
-    report = multiarch.verify(directory / f"servicebus-lite-{version}.multi.oci.tar", commit, version)
+    for rid in downloads.RIDS:
+        downloads.check_native(directory / downloads.native_name(version, rid), version, rid)
+    downloads.check_explorer(directory / f"servicebus-lite-{version}-explorer.zip", version)
+    report = multiarch.verify(directory / f"servicebus-lite-{version}.multi.oci.tar", commit, version,
+                              candidates=directory)
     if report != json.loads((directory / "multiarch.json").read_text()):
         raise release.CheckError("Multi-platform index mismatch")
     for key, name in zip(release.PACKAGE_KEYS, packages(version), strict=True):
@@ -143,12 +176,21 @@ def main():
         with open(os.environ["GITHUB_OUTPUT"], "a") as output:
             print(f"checksum={digest}", file=output)
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
-            print(f"## {version} at `{commit}`\n\n```\n{(temp / 'assets/SHA256SUMS').read_text()}```", file=summary)
+            print(f"## {version} at `{commit}`\n\nSHA256SUMS digest: `{digest}`\n\n"
+                  f"```\n{(temp / 'assets/SHA256SUMS').read_text()}```", file=summary)
         return
     check_ci(commit)
     tag = f"v{version}"
     if any(ref["ref"] == f"refs/tags/{tag}" for ref in api(f"git/matching-refs/tags/{tag}")):
         raise release.CheckError("Release tag already exists")
+    if inputs["mode"] == "recover":
+        artifact = recovery_artifact(inputs["original_run"], version, commit)
+        if operation == "preflight":
+            with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+                print(f"artifact={artifact}", file=output)
+        elif (artifact != os.environ["ORIGINAL_ARTIFACT"]
+              or inputs["checksum"] != os.environ["EXPECTED_CHECKSUM"]):
+            raise release.CheckError("Recovery artifact or checksum changed")
     if operation == "verify":
         index = verify(temp / "assets", version, commit, os.environ["EXPECTED_CHECKSUM"])
         with open(os.environ["GITHUB_OUTPUT"], "a") as output:

@@ -67,8 +67,9 @@ jobs:
         run: |
           # Restore the RID packs separately so the solution build keeps its own assets.
           dotnet restore src/ServiceBusLite.Native -r linux-x64 --artifacts-path "$RUNNER_TEMP/notices"
-          python3 tools/release/generate_notices.py --check \
+          python3 tools/release/generate_notices.py --check --rid linux-x64 \
             --assets "$RUNNER_TEMP/notices/obj/ServiceBusLite.Native/project.assets.json" \
+            --explorer-assets src/ServiceBusLite.Explorer.Host/obj/project.assets.json \
             --packages "${NUGET_PACKAGES:-$HOME/.nuget/packages}"
       - run: dotnet build --no-restore -c Release -warnaserror
       - run: bash .github/scripts/test-architecture-guard.sh
@@ -94,16 +95,23 @@ jobs:
     timeout-minutes: 10
     outputs:
       artifact: ${{ steps.upload.outputs.artifact-id }}
+      version: ${{ steps.pack.outputs.version }}
     steps:
       - *checkout
       - *dotnet
       - run: bash .github/scripts/restore-dotnet.sh src/ServiceBusLite.Tool/ServiceBusLite.Tool.csproj
-      - run: dotnet pack src/ServiceBusLite.Tool/ServiceBusLite.Tool.csproj --no-restore -c Release -warnaserror -o "$RUNNER_TEMP/feed"
+      - id: pack
+        run: |
+          version=$(dotnet msbuild src/ServiceBusLite.Tool/ServiceBusLite.Tool.csproj -getProperty:PackageVersion)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]
+          dotnet pack src/ServiceBusLite.Tool/ServiceBusLite.Tool.csproj --no-restore -c Release -warnaserror -o "$RUNNER_TEMP/feed"
+          test -f "$RUNNER_TEMP/feed/ServiceBusLite.$version.nupkg"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         id: upload
         with:
           name: broker-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/feed/ServiceBusLite.*.nupkg
+          path: ${{ runner.temp }}/feed/ServiceBusLite.${{ steps.pack.outputs.version }}.nupkg
           if-no-files-found: error
           retention-days: 1
           compression-level: 0
@@ -120,7 +128,8 @@ jobs:
         name: Require successful packaging
         env:
           ARTIFACT: ${{ needs.pack.result == 'success' && needs.pack.outputs.artifact || '' }}
-        run: test -n "$ARTIFACT"
+          VERSION: ${{ needs.pack.result == 'success' && needs.pack.outputs.version || '' }}
+        run: test -n "$ARTIFACT" && test -n "$VERSION"
       - *dotnet
       - &download
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -130,9 +139,10 @@ jobs:
           path: ${{ runner.temp }}/servicebus-lite-feed
       - &install
         name: Install local package
+        env:
+          VERSION: ${{ needs.pack.outputs.version }}
         run: |
-          version=$(dotnet msbuild src/ServiceBusLite.Tool/ServiceBusLite.Tool.csproj -getProperty:PackageVersion)
-          NUGET_PACKAGES="$RUNNER_TEMP/tool-packages" dotnet tool install ServiceBusLite --version "$version" \
+          NUGET_PACKAGES="$RUNNER_TEMP/tool-packages" dotnet tool install ServiceBusLite --version "$VERSION" \
             --source "$RUNNER_TEMP/servicebus-lite-feed" --tool-path "$RUNNER_TEMP/servicebus-lite-tool"
           echo "SERVICEBUSLITE_BROKER=$RUNNER_TEMP/servicebus-lite-tool/servicebus-lite" >> "$GITHUB_ENV"
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0

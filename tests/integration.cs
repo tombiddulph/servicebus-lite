@@ -65,7 +65,12 @@ try
         Run("Docker daemon", "docker", "info");
     }
 
-    if (lane != "aspire")
+    if (lane == "aspire")
+    {
+        Run("Node.js", "node", "--version");
+        Run("npm", "npm", "--version");
+    }
+    else
     {
         stage = "Chromium installation";
         if (Microsoft.Playwright.Program.Main(ci ? ["install", "--with-deps", "--only-shell", "chromium"]
@@ -157,6 +162,15 @@ try
             SetEnvironmentVariable("SERVICEBUSLITE_TEST_TOOL_FEED", Path.Combine(work, "tools"));
             Test($"{hosting}.Tests", $"-p:HostingPackageVersion={version}",
                 $"-p:RestoreConfigFile={work}/NuGet.Config", $"-p:RestorePackagesPath={work}/packages");
+            Test($"{hosting}.Azure.Tests");
+            Test($"{hosting}.InProcess.Tests");
+            var exports = Run("Aspire exports smoke", "bash", "tests/aspire-exports/smoke.sh", feed, version);
+            if (!exports.EndsWith("Aspire exports and Node connection properties: OK", StringComparison.Ordinal))
+            {
+                throw new InvalidDataException("Unexpected Aspire exports smoke output.");
+            }
+
+            Report("Aspire exports and Node connection properties: OK");
             Report("Aspire smoke: OK");
         }
     }
@@ -194,14 +208,20 @@ void Pack(string id, string output, string artifacts) =>
 
 void Test(string project, params string[] options)
 {
-    var trx = Path.Combine(results, "checks.trx");
+    var log = $"{Path.GetFileName(project)}.trx";
+    var trx = Path.Combine(results, log);
+    if (File.Exists(trx))
+    {
+        File.Delete(trx);
+    }
+
     XElement[] tests = [];
     stage = $"test {project}";
     try
     {
         Run(stage, "dotnet", ["test", $"tests/{project}", "-c", "Release", "-warnaserror",
             "--disable-build-servers", "--artifacts-path", Path.Combine(work, "test"), "--results-directory", results,
-            "--logger", "trx;LogFileName=checks.trx", "--blame-hang-timeout", lane == "browser" ? "60s" : "180s",
+            "--logger", $"trx;LogFileName={log}", "--blame-hang-timeout", lane == "browser" ? "60s" : "180s",
             "--blame-hang-dump-type", "none", .. options, "--", "RunConfiguration.TreatNoTestsAsError=true"]);
     }
     finally
@@ -234,21 +254,38 @@ void Test(string project, params string[] options)
 
     if (tests.Any(t => (string?)t.Attribute("outcome") != "Passed"))
     {
-        throw new InvalidDataException("Expected the packed Aspire suite to run without skips.");
+        throw new InvalidDataException($"Expected {project} to run without skips.");
     }
 
-    foreach (var required in new[]
+    string[] required = project switch
     {
-        "WaitFor_reports_failed_startup_and_releases_healthy_sdk_consumers",
-        "AppHosts_isolate_ports_and_storage_and_restart_the_packed_tool",
-        "Missing_sdk_reports_the_required_version_and_blocks_the_consumer",
-        "Occupied_port_fails_readiness",
-        "Concurrent_apphosts_isolate_brokers_and_route_project_and_container_clients"
-    })
+        $"{hosting}.Tests" =>
+        [
+            "WaitFor_reports_failed_startup_and_releases_healthy_sdk_consumers",
+            "AppHosts_isolate_ports_and_storage_and_restart_the_packed_tool",
+            "Missing_sdk_reports_the_required_version_and_blocks_the_consumer",
+            "Occupied_port_fails_readiness",
+            "Concurrent_apphosts_isolate_brokers_and_route_project_and_container_clients"
+        ],
+        $"{hosting}.Azure.Tests" =>
+        [
+            "End_to_end_send_receive_and_admin_work_with_local_image"
+        ],
+        $"{hosting}.InProcess.Tests" =>
+        [
+            "End_to_end_messaging_topic_routing_and_waitfor_readiness_without_docker",
+            "Virtual_clock_advances_scheduled_delivery_deterministically",
+            "Dashboard_commands_snapshots_logs_and_fast_reset_work_end_to_end",
+            "WithConfigFile_seeds_topology_and_concurrent_apphosts_isolate_state",
+            "WithManagementUi_starts_ExplorerHostServer_and_exposes_clickable_links"
+        ],
+        _ => throw new InvalidOperationException($"Unexpected Aspire test project: {project}")
+    };
+    foreach (var name in required)
     {
-        if (!tests.Any(t => ((string?)t.Attribute("testName"))?.EndsWith("." + required, StringComparison.Ordinal) == true))
+        if (!tests.Any(t => ((string?)t.Attribute("testName"))?.EndsWith("." + name, StringComparison.Ordinal) == true))
         {
-            throw new InvalidDataException($"Missing test: {required}");
+            throw new InvalidDataException($"Missing test: {name}");
         }
     }
 }
@@ -504,7 +541,7 @@ string Run(string name, string command, params string[] arguments)
         }
         else
         {
-            foreach (var code in Regex.Matches(log, @"\b(?:NU|CS|MSB|NETSDK)\d{4}\b").Select(m => m.Value).Distinct())
+            foreach (var code in Regex.Matches(log, @"\b(?:NU|CS|MSB|NETSDK|TS)\d{4,5}\b").Select(m => m.Value).Distinct())
             {
                 Console.Error.WriteLine(code);
             }

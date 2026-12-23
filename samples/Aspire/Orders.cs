@@ -8,6 +8,8 @@ internal sealed record Order(int Id, int Quantity)
     public const string Queue = "orders";
 }
 
+internal sealed record OrderRepair(int Quantity);
+
 internal static class OrdersMessaging
 {
     public static void AddOrdersClient(this IHostApplicationBuilder builder)

@@ -2,21 +2,29 @@
 """Verify and render bundled third-party notices for Service Bus Lite.
 
 This script is intentionally local and deterministic. It checks the
-ServiceBusLite.Native Native AOT restore graph and local NuGet package cache
-against a pinned manifest, extracts the licence/notice files shipped by those
-packages, and renders THIRD-PARTY-NOTICES.md. It does not contact the network
-or publish anything.
+ServiceBusLite.Native Native AOT restore graph (across linux-x64, linux-arm64,
+osx-arm64, win-x64 and win-arm64), the portable ServiceBusLite.Explorer.Host
+restore/publish graph, the offline Explorer JavaScript editor bundle and the
+local NuGet package cache against a pinned manifest, extracts the licence and
+notice files shipped by those packages, and renders THIRD-PARTY-NOTICES.md. It
+does not contact the network or publish anything.
 
 Usage:
   python3 tools/release/generate_notices.py --assets <project.assets.json> --check
-  python3 tools/release/generate_notices.py --assets <project.assets.json> --write
+  python3 tools/release/generate_notices.py --assets <project.assets.json> --rid <rid> --check
+  python3 tools/release/generate_notices.py --explorer-assets <explorer/project.assets.json> --check
+  python3 tools/release/generate_notices.py --assets <native/project.assets.json> \\
+    --explorer-assets <explorer/project.assets.json> --write
 """
 
 from __future__ import annotations
 
 import argparse
+import gzip
 import hashlib
 from itertools import islice
+import json
+import os
 import re
 import sys
 import xml.etree.ElementTree as ET
@@ -25,11 +33,45 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 NOTICES_PATH = ROOT / "THIRD-PARTY-NOTICES.md"
 EDITOR_BUNDLE = ROOT / "src" / "ServiceBusLite.Explorer" / "wwwroot" / "json-editor.js"
+EDITOR_BUNDLE_SHA256 = "142699d2c5f6243060c91a03edb2c0ffbcc8d1678d21bd71c9302ac51b375adc"
+EDITOR_LOCKFILE = ROOT / "tools" / "json-editor" / "package-lock.json"
+EXPLORER_WWWROOT = ROOT / "src" / "ServiceBusLite.Explorer" / "wwwroot"
+EXPLORER_CSPROJ = ROOT / "src" / "ServiceBusLite.Explorer.Host" / "ServiceBusLite.Explorer.Host.csproj"
+
+NATIVE_PROJECT_NAME = "ServiceBusLite.Native"
+NATIVE_PROJECT_LIBRARIES = frozenset({"ServiceBusLite.Broker", "ServiceBusLite.Management"})
+EXPLORER_PROJECT_NAME = "ServiceBusLite.Explorer.Host"
+EXPLORER_PROJECT_LIBRARIES = frozenset({"ServiceBusLite.Explorer", "ServiceBusLite.Management"})
+EXPLORER_RUNTIME_PROJECTS = frozenset({EXPLORER_PROJECT_NAME, *EXPLORER_PROJECT_LIBRARIES})
+EXPLORER_REQUIRED_TOP_FILES = (
+    "ServiceBusLite.Explorer.Host.dll",
+    "ServiceBusLite.Explorer.Host.runtimeconfig.json",
+    "ServiceBusLite.Explorer.Host.deps.json",
+    "ServiceBusLite.Explorer.dll",
+    "ServiceBusLite.Management.dll",
+)
+EXPLORER_OPTIONAL_TOP_FILES = ("ServiceBusLite.Explorer.Host.staticwebassets.endpoints.json",)
+EXPLORER_REQUIRED_WWWROOT_FILES = (
+    "wwwroot/_framework/blazor.web.js",
+    "wwwroot/_framework/blazor.server.js",
+    "wwwroot/_content/ServiceBusLite.Explorer/json-editor.js",
+)
+NOT_BUNDLED_HEADING = "## Not bundled in the broker, tool or OCI application layer"
 
 # Supported Native AOT target platforms. The restore graph contains exactly one
 # target RID pack set for the platform being built; the rendered notices use a
-# <rid> placeholder so linux-x64 and linux-arm64 check the same checked-in file.
-SUPPORTED_RIDS = ("linux-x64", "linux-arm64")
+# <rid> placeholder so all five RIDs check the same checked-in file.
+DESKTOP_RIDS = ("osx-arm64", "win-x64", "win-arm64")
+SUPPORTED_RIDS = ("linux-x64", "linux-arm64") + DESKTOP_RIDS
+UNIX_RIDS = ("linux-x64", "linux-arm64", "osx-arm64")
+WINDOWS_RIDS = ("win-x64", "win-arm64")
+SQLITE_NATIVE_ASSET_BY_RID = {
+    "linux-x64": "libe_sqlite3.so",
+    "linux-arm64": "libe_sqlite3.so",
+    "osx-arm64": "libe_sqlite3.dylib",
+    "win-x64": "e_sqlite3.dll",
+    "win-arm64": "e_sqlite3.dll",
+}
 
 # Upstream licence/notice files used where the NuGet package itself does not ship
 # a licence file. These were retrieved from the exact tags/commits below and
@@ -53,6 +95,32 @@ UPSTREAM_DOTNET_LICENSE = {
     "sha256": "ae48df11a335dc1a615f4f938b69cba73bcf4485c4f97af49b38efb0f216353b",
 }
 DOTNET_COMMIT = "d203efbcc95e6e682202de9bfe890a1bfd20a3f9"
+OTEL_COMMIT = "2563321301c8ddaed308a00add77ecfaaa341bf5"
+SPL_CORE_COMMIT = "ed046114d5a30534e13294d94d78eb73de896ad4"
+SPL_CONFIG_COMMIT = "96043b8cff323f21919df86a431c136655d81b4a"
+
+# Raw and LF-normalised SHA-256 digests of the .NET 11.0.1 package licence and
+# third-party notice files. Unix RID packages ship LF files; Windows RID packages
+# and version-independent compiler/static-asset packages ship CRLF files with the
+# exact same normalised text.
+RUNTIME_MIT_LF_SHA256 = "cfc21f5e8bd655ae997eec916138b707b1d290b83272c02a95c9f821b8c87310"
+RUNTIME_MIT_CRLF_SHA256 = "d7a68596ab69b06f51ca278a6545148e4269a9381c26d597c13df5d88e08cf5b"
+DOTNET_RUNTIME_NOTICE_LF_SHA256 = "63602f4e12a4521c80c921faf58bd2abaabb376a5895dfe87857d4547c1c1179"
+DOTNET_RUNTIME_NOTICE_CRLF_SHA256 = "51fe2cc0347f36b3a22952fc7490e7ced90a557d5ce71344c1692f027285e66d"
+ASPNET_RUNTIME_NOTICE_LF_SHA256 = "fe970484b338399def0b81b24d8a6005122d5c9f559a257c2ad22cbb83644cab"
+ASPNET_RUNTIME_NOTICE_CRLF_SHA256 = "c7448ed684305802981ef06c3eb142eeac58a48ffc98e8789a010b75fa07f123"
+ASPNET_RUNTIME_NOTICE_NORMALIZED_SHA256 = "529b1f40e11ff8be278e197e45fe75a7b71d22fb0b4cfaac978f96c4d5c1b5e9"
+
+DOTNET_REPOSITORY = {
+    "type": "git",
+    "url": "https://github.com/dotnet/dotnet",
+    "commit": DOTNET_COMMIT,
+}
+OTEL_REPOSITORY = {
+    "type": "git",
+    "url": "https://github.com/open-telemetry/opentelemetry-dotnet",
+    "commit": OTEL_COMMIT,
+}
 
 # Verified verbatim from UPSTREAM_DOTNET_LICENSE["url"].
 MIT_TEXT = """The MIT License (MIT)
@@ -159,12 +227,13 @@ License for MS Open Tech
 # this manifest, the upstream source provenance and the checked-in notices
 # whenever a dependency changes, and review any new licence and attribution
 # requirements.
-PACKAGES = {
+PACKAGES: dict[str, dict[str, object]] = {
     "Microsoft.Azure.Amqp": {
         "version": "2.7.5",
         "license": "MIT",
         "authors": "Microsoft",
         "copyright": "© Microsoft Corporation. All rights reserved.",
+        "repository": {},
         "role": "Runtime AMQP 1.0 protocol implementation (`Microsoft.Azure.Amqp.dll`); AOT-compiled into the native broker and managed in the tool package.",
         "source": "Upstream repository tag `v2.7.5` `LICENSE.txt` (no package licence file).",
     },
@@ -173,6 +242,7 @@ PACKAGES = {
         "license": "MIT",
         "authors": "Microsoft",
         "copyright": "© Microsoft Corporation. All rights reserved.",
+        "repository": DOTNET_REPOSITORY,
         "role": "Runtime meta-package (`lib/net10.0/_._`); brings `Microsoft.Data.Sqlite.Core` and the SQLitePCLRaw bundle.",
         "source": f"MIT text from `dotnet/dotnet` at `{DOTNET_COMMIT}` `LICENSE.TXT` (no package licence file).",
     },
@@ -181,6 +251,7 @@ PACKAGES = {
         "license": "MIT",
         "authors": "Microsoft",
         "copyright": "© Microsoft Corporation. All rights reserved.",
+        "repository": DOTNET_REPOSITORY,
         "role": "Runtime SQLite ADO.NET provider (`Microsoft.Data.Sqlite.dll`); AOT-compiled into the native broker and managed in the tool package.",
         "source": f"MIT text from `dotnet/dotnet` at `{DOTNET_COMMIT}` `LICENSE.TXT` (no package licence file).",
     },
@@ -189,10 +260,11 @@ PACKAGES = {
         "license": "MIT",
         "authors": "Microsoft",
         "copyright": "© Microsoft Corporation. All rights reserved.",
-        "role": "Build-time Native AOT compiler/ILC package; generates the self-contained native executable and is not copied into the tool package or `/app`.",
+        "repository": DOTNET_REPOSITORY,
+        "role": "Build-time Native AOT compiler/ILC package; generates the self-contained native executable and is not copied into the native archive, tool package or `/app`.",
         "source": "Package `THIRD-PARTY-NOTICES.TXT` (no package licence file).",
         "local_files": {
-            "THIRD-PARTY-NOTICES.TXT": "51fe2cc0347f36b3a22952fc7490e7ced90a557d5ce71344c1692f027285e66d"
+            "THIRD-PARTY-NOTICES.TXT": DOTNET_RUNTIME_NOTICE_CRLF_SHA256,
         },
     },
     "Microsoft.NET.ILLink.Tasks": {
@@ -200,10 +272,11 @@ PACKAGES = {
         "license": "MIT",
         "authors": "Microsoft",
         "copyright": "© Microsoft Corporation. All rights reserved.",
-        "role": "Build-time trimming/ILLink task package; not copied into the tool package or `/app`.",
+        "repository": DOTNET_REPOSITORY,
+        "role": "Build-time trimming/ILLink task package; not copied into the native archive, tool package or `/app`.",
         "source": "Package `THIRD-PARTY-NOTICES.TXT` (no package licence file).",
         "local_files": {
-            "THIRD-PARTY-NOTICES.TXT": "51fe2cc0347f36b3a22952fc7490e7ced90a557d5ce71344c1692f027285e66d"
+            "THIRD-PARTY-NOTICES.TXT": DOTNET_RUNTIME_NOTICE_CRLF_SHA256,
         },
     },
     "OpenTelemetry": {
@@ -211,6 +284,7 @@ PACKAGES = {
         "license": "Apache-2.0",
         "authors": "OpenTelemetry Authors",
         "copyright": "Copyright The OpenTelemetry Authors",
+        "repository": OTEL_REPOSITORY,
         "role": "Runtime `OpenTelemetry.dll`; AOT-compiled into the native broker and managed in the tool package.",
         "source": "Package `LICENSE.TXT` and `THIRD-PARTY-NOTICES.TXT`.",
         "local_files": {
@@ -223,6 +297,7 @@ PACKAGES = {
         "license": "Apache-2.0",
         "authors": "OpenTelemetry Authors",
         "copyright": "Copyright The OpenTelemetry Authors",
+        "repository": OTEL_REPOSITORY,
         "role": "Runtime `OpenTelemetry.Api.dll`; AOT-compiled into the native broker and managed in the tool package.",
         "source": "Package `LICENSE.TXT` and `THIRD-PARTY-NOTICES.TXT` (identical to the other OpenTelemetry packages).",
         "local_files": {
@@ -235,6 +310,7 @@ PACKAGES = {
         "license": "Apache-2.0",
         "authors": "OpenTelemetry Authors",
         "copyright": "Copyright The OpenTelemetry Authors",
+        "repository": OTEL_REPOSITORY,
         "role": "Runtime `OpenTelemetry.Api.ProviderBuilderExtensions.dll`; AOT-compiled into the native broker and managed in the tool package.",
         "source": "Package `LICENSE.TXT` and `THIRD-PARTY-NOTICES.TXT` (identical to the other OpenTelemetry packages).",
         "local_files": {
@@ -247,6 +323,7 @@ PACKAGES = {
         "license": "Apache-2.0",
         "authors": "OpenTelemetry Authors",
         "copyright": "Copyright The OpenTelemetry Authors",
+        "repository": OTEL_REPOSITORY,
         "role": "Runtime `OpenTelemetry.Exporter.OpenTelemetryProtocol.dll`; AOT-compiled into the native broker and managed in the tool package.",
         "source": "Package `LICENSE.TXT` and `THIRD-PARTY-NOTICES.TXT` (identical to the other OpenTelemetry packages).",
         "local_files": {
@@ -259,10 +336,11 @@ PACKAGES = {
         "license": "Public Domain (`LICENSE.txt` file)",
         "authors": "Eric Sink",
         "copyright": "Copyright 2014-2026 SourceGear, LLC",
-        "role": "Native SQLite (`e_sqlite3`) runtime assets; the target RID's `libe_sqlite3.so` is copied to the native publish and `/app`, and `runtimes/` assets ship in the managed tool package.",
+        "repository": {},
+        "role": "Native SQLite (`e_sqlite3`) runtime assets; the target RID's `libe_sqlite3.so`, `libe_sqlite3.dylib` or `e_sqlite3.dll` is copied to the native publish and archive (`libe_sqlite3.so` in `/app`), and `runtimes/` assets ship in the managed tool package.",
         "source": "Package `LICENSE.txt` (`SQLite is Public Domain`); package nuspec declares the file licence and SourceGear copyright.",
         "local_files": {
-            "LICENSE.txt": "99464c3a88df7b708ce59e462cdcb85f72dfc9b1335b4fcc68be56131b634b95"
+            "LICENSE.txt": "99464c3a88df7b708ce59e462cdcb85f72dfc9b1335b4fcc68be56131b634b95",
         },
     },
     "SQLitePCLRaw.bundle_e_sqlite3": {
@@ -270,6 +348,10 @@ PACKAGES = {
         "license": "Apache-2.0",
         "authors": "Eric Sink",
         "copyright": "Copyright 2014-2026 SourceGear, LLC",
+        "repository": {
+            "type": "git",
+            "url": "https://github.com/ericsink/SQLitePCL.raw",
+        },
         "role": "Runtime meta-package (no runtime assets in this target); brings `SQLite` and `SQLitePCLRaw.config.e_sqlite3`.",
         "source": "Upstream repository `v3.0.5` `LICENSE.TXT` and `NOTICE.TXT` (no package licence file).",
     },
@@ -278,79 +360,243 @@ PACKAGES = {
         "license": "Apache-2.0",
         "authors": "Eric Sink",
         "copyright": "Copyright 2014-2026 SourceGear, LLC",
+        "repository": {
+            "type": "git",
+            "url": "https://github.com/ericsink/SQLitePCL.raw",
+            "commit": SPL_CONFIG_COMMIT,
+        },
         "role": "Runtime `SQLitePCLRaw.batteries_v2.dll`; brings `SQLitePCLRaw.provider.e_sqlite3`.",
-        "source": "Upstream commit `96043b8cff323f21919df86a431c136655d81b4a` `LICENSE.TXT` and `NOTICE.TXT` (no package licence file).",
+        "source": f"Upstream commit `{SPL_CONFIG_COMMIT}` `LICENSE.TXT` and `NOTICE.TXT` (no package licence file).",
     },
     "SQLitePCLRaw.core": {
         "version": "3.0.5",
         "license": "Apache-2.0",
         "authors": "Eric Sink",
         "copyright": "Copyright 2014-2025 SourceGear, LLC",
+        "repository": {
+            "type": "git",
+            "url": "https://github.com/ericsink/SQLitePCL.raw",
+            "commit": SPL_CORE_COMMIT,
+        },
         "role": "Runtime `SQLitePCLRaw.core.dll`; AOT-compiled into the native broker and managed in the tool package.",
-        "source": "Upstream `v3.0.5` commit `ed046114d5a30534e13294d94d78eb73de896ad4` `LICENSE.TXT` and `NOTICE.TXT` (no package licence file).",
+        "source": f"Upstream `v3.0.5` commit `{SPL_CORE_COMMIT}` `LICENSE.TXT` and `NOTICE.TXT` (no package licence file).",
     },
     "SQLitePCLRaw.provider.e_sqlite3": {
         "version": "3.0.5",
         "license": "Apache-2.0",
         "authors": "Eric Sink",
         "copyright": "Copyright 2014-2025 SourceGear, LLC",
+        "repository": {
+            "type": "git",
+            "url": "https://github.com/ericsink/SQLitePCL.raw",
+            "commit": SPL_CORE_COMMIT,
+        },
         "role": "Runtime `SQLitePCLRaw.provider.e_sqlite3.dll`; AOT-compiled into the native broker and managed in the tool package.",
-        "source": "Upstream `v3.0.5` commit `ed046114d5a30534e13294d94d78eb73de896ad4` `LICENSE.TXT` and `NOTICE.TXT` (no package licence file).",
+        "source": f"Upstream `v3.0.5` commit `{SPL_CORE_COMMIT}` `LICENSE.TXT` and `NOTICE.TXT` (no package licence file).",
     },
 }
 
+
+def _rid_file_map(unix_files: dict[str, str], windows_files: dict[str, str]) -> dict[str, dict[str, str]]:
+    mapping = {rid: dict(unix_files) for rid in UNIX_RIDS}
+    mapping.update({rid: dict(windows_files) for rid in WINDOWS_RIDS})
+    return mapping
+
+
 # Target-RID packages restored by the Native AOT publish graph. Names use a
 # {rid} placeholder so the verified manifest and rendered notices are identical
-# on linux-x64 and linux-arm64.
-RID_PACKAGES = {
+# across linux-x64, linux-arm64, osx-arm64, win-x64 and win-arm64, while each
+# RID verifies its own exact LF (Unix) or CRLF (Windows) package files.
+RID_PACKAGES: dict[str, dict[str, object]] = {
     "Microsoft.AspNetCore.App.Runtime.{rid}": {
         "version": "11.0.1",
         "license": "MIT",
         "authors": "Microsoft",
         "copyright": "© Microsoft Corporation. All rights reserved.",
-        "role": "Target-RID ASP.NET Core runtime pack restored for the framework reference (`<rid>` is `linux-x64` or `linux-arm64`); a runtime/build input, not copied into the native `/app` layer or tool package.",
+        "repository": DOTNET_REPOSITORY,
+        "role": "Target-RID ASP.NET Core runtime pack restored for the framework reference (`<rid>` is `linux-x64`, `linux-arm64`, `osx-arm64`, `win-x64` or `win-arm64`); a runtime/build input, not copied into the native archive, `/app` layer or tool package.",
         "source": "Package `LICENSE.txt` and `THIRD-PARTY-NOTICES.TXT`.",
-        "local_files": {
-            "LICENSE.txt": "cfc21f5e8bd655ae997eec916138b707b1d290b83272c02a95c9f821b8c87310",
-            "THIRD-PARTY-NOTICES.TXT": "fe970484b338399def0b81b24d8a6005122d5c9f559a257c2ad22cbb83644cab",
-        },
+        "local_files_by_rid": _rid_file_map(
+            {
+                "LICENSE.txt": RUNTIME_MIT_LF_SHA256,
+                "THIRD-PARTY-NOTICES.TXT": ASPNET_RUNTIME_NOTICE_LF_SHA256,
+            },
+            {
+                "LICENSE.txt": RUNTIME_MIT_CRLF_SHA256,
+                "THIRD-PARTY-NOTICES.TXT": ASPNET_RUNTIME_NOTICE_CRLF_SHA256,
+            },
+        ),
     },
     "Microsoft.NETCore.App.Runtime.{rid}": {
         "version": "11.0.1",
         "license": "MIT",
         "authors": "Microsoft",
         "copyright": "© Microsoft Corporation. All rights reserved.",
-        "role": "Target-RID .NET runtime pack restored for the framework reference; a runtime/build input, not copied into the native `/app` layer or tool package.",
+        "repository": DOTNET_REPOSITORY,
+        "role": "Target-RID .NET runtime pack restored for the framework reference; a runtime/build input, not copied into the native archive, `/app` layer or tool package.",
         "source": "Package `LICENSE.TXT` and `THIRD-PARTY-NOTICES.TXT`.",
-        "local_files": {
-            "LICENSE.TXT": "cfc21f5e8bd655ae997eec916138b707b1d290b83272c02a95c9f821b8c87310",
-            "THIRD-PARTY-NOTICES.TXT": "63602f4e12a4521c80c921faf58bd2abaabb376a5895dfe87857d4547c1c1179",
-        },
+        "local_files_by_rid": _rid_file_map(
+            {
+                "LICENSE.TXT": RUNTIME_MIT_LF_SHA256,
+                "THIRD-PARTY-NOTICES.TXT": DOTNET_RUNTIME_NOTICE_LF_SHA256,
+            },
+            {
+                "LICENSE.TXT": RUNTIME_MIT_CRLF_SHA256,
+                "THIRD-PARTY-NOTICES.TXT": DOTNET_RUNTIME_NOTICE_CRLF_SHA256,
+            },
+        ),
     },
     "Microsoft.NETCore.App.Runtime.NativeAOT.{rid}": {
         "version": "11.0.1",
         "license": "MIT",
         "authors": "Microsoft",
         "copyright": "© Microsoft Corporation. All rights reserved.",
-        "role": "Target-RID Native AOT runtime pack (`libRuntime.WorkstationGC`, bootstrapper and native runtime objects); linked into the self-contained native executable and not copied as a package into `/app` or the tool package.",
+        "repository": DOTNET_REPOSITORY,
+        "role": "Target-RID Native AOT runtime pack (bootstrapper, GC and native runtime objects); linked into the self-contained native executable and not copied as a package into the native archive, `/app` or the tool package.",
         "source": "Package `LICENSE.TXT` and `THIRD-PARTY-NOTICES.TXT`.",
-        "local_files": {
-            "LICENSE.TXT": "cfc21f5e8bd655ae997eec916138b707b1d290b83272c02a95c9f821b8c87310",
-            "THIRD-PARTY-NOTICES.TXT": "63602f4e12a4521c80c921faf58bd2abaabb376a5895dfe87857d4547c1c1179",
-        },
+        "local_files_by_rid": _rid_file_map(
+            {
+                "LICENSE.TXT": RUNTIME_MIT_LF_SHA256,
+                "THIRD-PARTY-NOTICES.TXT": DOTNET_RUNTIME_NOTICE_LF_SHA256,
+            },
+            {
+                "LICENSE.TXT": RUNTIME_MIT_CRLF_SHA256,
+                "THIRD-PARTY-NOTICES.TXT": DOTNET_RUNTIME_NOTICE_CRLF_SHA256,
+            },
+        ),
     },
     "runtime.{rid}.Microsoft.DotNet.ILCompiler": {
         "version": "11.0.1",
         "license": "MIT",
         "authors": "Microsoft",
         "copyright": "© Microsoft Corporation. All rights reserved.",
-        "role": "Target-RID Native AOT compiler pack (`tools/ilc` and runtime libraries); used only to publish the self-contained native executable and not copied into `/app` or the tool package.",
+        "repository": DOTNET_REPOSITORY,
+        "role": "Target-RID Native AOT compiler pack (`tools/ilc` and runtime libraries); used only to publish the self-contained native executable and not copied into the native archive, `/app` or the tool package.",
         "source": "Package `THIRD-PARTY-NOTICES.TXT` (no package licence file).",
+        "local_files_by_rid": _rid_file_map(
+            {"THIRD-PARTY-NOTICES.TXT": DOTNET_RUNTIME_NOTICE_LF_SHA256},
+            {"THIRD-PARTY-NOTICES.TXT": DOTNET_RUNTIME_NOTICE_CRLF_SHA256},
+        ),
+    },
+}
+
+# Exact NuGet dependency graph restored by ServiceBusLite.Explorer.Host for the
+# separate portable Explorer distribution (servicebus-lite-<version>-explorer.zip).
+EXPLORER_PACKAGES: dict[str, dict[str, object]] = {
+    "Microsoft.AspNetCore.App.Internal.Assets": {
+        "version": "11.0.1",
+        "license": "MIT",
+        "authors": "Microsoft",
+        "copyright": "© Microsoft Corporation. All rights reserved.",
+        "repository": DOTNET_REPOSITORY,
+        "role": "Blazor static web assets (`wwwroot/_framework/blazor.web.js`, `blazor.server.js`, source maps and precompressed `.br`/`.gz` companions) packaged into `servicebus-lite-<version>-explorer.zip`.",
+        "source": f"Upstream `dotnet/dotnet` `LICENSE.TXT` at `{DOTNET_COMMIT}` (no package licence file) and package `THIRD-PARTY-NOTICES.TXT`.",
         "local_files": {
-            "THIRD-PARTY-NOTICES.TXT": "63602f4e12a4521c80c921faf58bd2abaabb376a5895dfe87857d4547c1c1179"
+            "THIRD-PARTY-NOTICES.TXT": ASPNET_RUNTIME_NOTICE_CRLF_SHA256,
+        },
+        "normalized_files": {
+            "THIRD-PARTY-NOTICES.TXT": ASPNET_RUNTIME_NOTICE_NORMALIZED_SHA256,
         },
     },
 }
+
+# Exact offline CodeMirror/Lezer npm modules bundled into json-editor.js and
+# locked in tools/json-editor/package-lock.json (build-only esbuild packages are
+# verified to be MIT and excluded from the runtime bundle).
+EDITOR_BUILD_ONLY_PACKAGES = frozenset({"esbuild"})
+EDITOR_MODULES: dict[str, dict[str, str]] = {
+    "@codemirror/commands": {
+        "version": "6.11.2",
+        "license": "MIT",
+        "copyright": "Copyright (C) 2018-2021 by Marijn Haverbeke <marijn@haverbeke.berlin> and others",
+    },
+    "@codemirror/lang-json": {
+        "version": "6.0.2",
+        "license": "MIT",
+        "copyright": "Copyright (C) 2018-2021 by Marijn Haverbeke <marijn@haverbeke.berlin> and others",
+    },
+    "@codemirror/language": {
+        "version": "6.13.1",
+        "license": "MIT",
+        "copyright": "Copyright (C) 2018-2021 by Marijn Haverbeke <marijn@haverbeke.berlin> and others",
+    },
+    "@codemirror/lint": {
+        "version": "6.9.8",
+        "license": "MIT",
+        "copyright": "Copyright (C) 2018-2021 by Marijn Haverbeke <marijn@haverbeke.berlin> and others",
+    },
+    "@codemirror/search": {
+        "version": "6.7.3",
+        "license": "MIT",
+        "copyright": "Copyright (C) 2018-2021 by Marijn Haverbeke <marijn@haverbeke.berlin> and others",
+    },
+    "@codemirror/state": {
+        "version": "6.7.6",
+        "license": "MIT",
+        "copyright": "Copyright (C) 2018-2021 by Marijn Haverbeke <marijn@haverbeke.berlin> and others",
+    },
+    "@codemirror/streamparser": {
+        "version": "6.0.0",
+        "license": "MIT",
+        "copyright": "Copyright (C) 2018-2021 by Marijn Haverbeke <marijn@haverbeke.berlin> and others",
+    },
+    "@codemirror/view": {
+        "version": "6.44.3",
+        "license": "MIT",
+        "copyright": "Copyright (C) 2018-2021 by Marijn Haverbeke <marijn@haverbeke.berlin> and others",
+    },
+    "@lezer/common": {
+        "version": "1.5.7",
+        "license": "MIT",
+        "copyright": "Copyright (C) 2018 by Marijn Haverbeke <marijn@haverbeke.berlin> and others",
+    },
+    "@lezer/highlight": {
+        "version": "1.2.5",
+        "license": "MIT",
+        "copyright": "Copyright (C) 2018 by Marijn Haverbeke <marijn@haverbeke.berlin> and others",
+    },
+    "@lezer/json": {
+        "version": "1.0.3",
+        "license": "MIT",
+        "copyright": "Copyright (C) 2020 by Marijn Haverbeke <marijn@haverbeke.berlin>, Arun Srinivasan <rulfzid@gmail.com>, and others",
+    },
+    "@lezer/lr": {
+        "version": "1.4.14",
+        "license": "MIT",
+        "copyright": "Copyright (C) 2018 by Marijn Haverbeke <marijn@haverbeke.berlin> and others",
+    },
+    "@marijn/find-cluster-break": {
+        "version": "1.0.4",
+        "license": "MIT",
+        "copyright": "Copyright (C) 2024 by Marijn Haverbeke <marijn@haverbeke.berlin>",
+    },
+    "crelt": {
+        "version": "1.0.7",
+        "license": "MIT",
+        "copyright": "Copyright (C) 2020 by Marijn Haverbeke <marijn@haverbeke.berlin>",
+    },
+    "style-mod": {
+        "version": "4.1.5",
+        "license": "MIT",
+        "copyright": "Copyright (C) 2018 by Marijn Haverbeke <marijn@haverbeke.berlin> and others",
+    },
+    "w3c-keyname": {
+        "version": "2.2.8",
+        "license": "MIT",
+        "copyright": "Copyright (C) 2016 by Marijn Haverbeke <marijn@haverbeke.berlin> and others",
+    },
+}
+
+
+class NoticeError(Exception):
+    """Raised when restored dependencies, package metadata or notices fail checks."""
+
+
+def default_packages_path() -> Path:
+    configured = os.environ.get("NUGET_PACKAGES", "").strip()
+    if configured:
+        return Path(configured)
+    return Path.home() / ".nuget" / "packages"
 
 
 def sha256_bytes(data: bytes) -> str:
@@ -367,19 +613,31 @@ def normalize(text: str) -> str:
 
 def fence(text: str) -> str:
     if "```" in text or "~~~" in text:
-        raise SystemExit("notice text contains an unsafe Markdown fence marker")
+        raise NoticeError("notice text contains an unsafe Markdown fence marker")
     return "```text\n" + normalize(text) + "```\n"
 
 
-def read_nuspec(package_dir: Path) -> dict[str, str]:
+def read_csproj_version(csproj_path: Path) -> str:
+    root = ET.parse(csproj_path).getroot()
+    versions = [
+        (node.text or "").strip()
+        for node in root.iter()
+        if node.tag.rsplit("}", 1)[-1] == "Version" and (node.text or "").strip()
+    ]
+    if len(versions) != 1:
+        raise NoticeError(f"Expected one Version in {csproj_path}, found {len(versions)}")
+    return versions[0]
+
+
+def read_nuspec(package_dir: Path) -> dict[str, object]:
     nuspecs = sorted(package_dir.glob("*.nuspec"))
     if len(nuspecs) != 1:
-        raise SystemExit(f"Expected one nuspec in {package_dir}, found {len(nuspecs)}")
+        raise NoticeError(f"Expected one nuspec in {package_dir}, found {len(nuspecs)}")
     root = ET.parse(nuspecs[0]).getroot()
     ns = root.tag.split("}")[0] + "}" if root.tag.startswith("{") else ""
     metadata = root.find(f"{ns}metadata")
     if metadata is None:
-        raise SystemExit(f"Nuspec has no metadata: {nuspecs[0]}")
+        raise NoticeError(f"Nuspec has no metadata: {nuspecs[0]}")
 
     def child(name: str) -> str:
         element = metadata.find(f"{ns}{name}")
@@ -391,6 +649,16 @@ def read_nuspec(package_dir: Path) -> dict[str, str]:
     if license_element is not None:
         license_type = license_element.attrib.get("type", "")
         license_value = (license_element.text or "").strip()
+    repo_element = metadata.find(f"{ns}repository")
+    repository = (
+        {
+            key: repo_element.attrib[key]
+            for key in ("type", "url", "commit")
+            if key in repo_element.attrib
+        }
+        if repo_element is not None
+        else {}
+    )
     return {
         "id": child("id"),
         "version": child("version"),
@@ -398,6 +666,7 @@ def read_nuspec(package_dir: Path) -> dict[str, str]:
         "copyright": child("copyright"),
         "licenseType": license_type,
         "license": license_value,
+        "repository": repository,
     }
 
 
@@ -417,51 +686,104 @@ def package_rid(package_id: str) -> str | None:
 
 def dependency_version(value: object, package_id: str) -> str:
     if not isinstance(value, str):
-        raise SystemExit(f"Invalid download dependency version for {package_id}: {value!r}")
+        raise NoticeError(f"Invalid download dependency version for {package_id}: {value!r}")
     match = re.search(r"[0-9]+(?:\.[0-9A-Za-z-]+)+(?:-[0-9A-Za-z.-]+)?", value)
     if not match:
-        raise SystemExit(f"Invalid download dependency version for {package_id}: {value!r}")
+        raise NoticeError(f"Invalid download dependency version for {package_id}: {value!r}")
     return match.group(0)
 
 
-def resolve_restore_graph(assets_path: Path) -> tuple[dict[str, str], set[str]]:
-    import json
+def _read_restore_assets(
+    assets_path: Path,
+    *,
+    expected_project_name: str | None = None,
+    expected_project_libraries: frozenset[str] | None = None,
+) -> tuple[dict, dict[str, str]]:
+    try:
+        data = json.loads(assets_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as error:
+        raise NoticeError(f"Cannot read restore assets {assets_path}: {error}") from error
+    if not isinstance(data, dict):
+        raise NoticeError(f"Invalid restore assets structure in {assets_path}")
 
-    data = json.loads(assets_path.read_text(encoding="utf-8"))
+    restore_info = data.get("project", {}).get("restore", {})
+    if not isinstance(restore_info, dict) or not restore_info.get("packagesPath"):
+        raise NoticeError(f"Restore assets {assets_path} has no project.restore.packagesPath")
+    if expected_project_name is not None:
+        actual_project_name = restore_info.get("projectName")
+        if actual_project_name != expected_project_name:
+            raise NoticeError(
+                f"Restore assets {assets_path} is for project {actual_project_name!r}, "
+                f"expected {expected_project_name!r}"
+            )
+
     restored: dict[str, str] = {}
-    for name, library in data.get("libraries", {}).items():
-        if library.get("type") != "package":
-            continue
-        if "/" not in name:
-            raise SystemExit(f"Invalid library name in restore graph: {name}")
-        package_id, version = name.split("/", 1)
-        restored[package_id] = version
+    projects: set[str] = set()
+    libraries = data.get("libraries")
+    if not isinstance(libraries, dict):
+        raise NoticeError(f"Restore assets {assets_path} has invalid libraries section")
+    for name, library in libraries.items():
+        if not isinstance(library, dict) or "/" not in name:
+            raise NoticeError(f"Invalid library entry in restore graph: {name!r}")
+        lib_id, version = name.split("/", 1)
+        lib_type = library.get("type")
+        if lib_type == "package":
+            restored[lib_id] = version
+        elif lib_type == "project":
+            projects.add(lib_id)
+        else:
+            raise NoticeError(f"Unsupported library type {lib_type!r} for {name} in {assets_path}")
+
+    if expected_project_libraries is not None and projects != set(expected_project_libraries):
+        raise NoticeError(
+            f"Project reference graph mismatch in {assets_path}: "
+            f"found {sorted(projects)}, expected {sorted(expected_project_libraries)}"
+        )
 
     for framework in data.get("project", {}).get("frameworks", {}).values():
         if not isinstance(framework, dict):
             continue
         for dependency in framework.get("downloadDependencies", []):
             if not isinstance(dependency, dict) or not dependency.get("name"):
-                continue
+                raise NoticeError(f"Malformed downloadDependency {dependency!r} in {assets_path}")
             package_id = dependency["name"]
             version = dependency_version(dependency.get("version"), package_id)
             if package_id in restored and restored[package_id] != version:
-                raise SystemExit(
+                raise NoticeError(
                     f"Restore graph version mismatch for {package_id}: "
                     f"{restored[package_id]} != {version}"
                 )
             restored[package_id] = version
 
+    return data, restored
+
+
+def resolve_restore_graph(
+    assets_path: Path, *, expected_rid: str | None = None
+) -> tuple[dict[str, str], set[str]]:
+    _data, restored = _read_restore_assets(
+        assets_path,
+        expected_project_name=NATIVE_PROJECT_NAME,
+        expected_project_libraries=NATIVE_PROJECT_LIBRARIES,
+    )
     rids = {rid for package_id in restored if (rid := package_rid(package_id)) is not None}
     if not rids:
-        raise SystemExit(
+        raise NoticeError(
             "Restore graph has no Native AOT target RID packages; restore and pass "
             "src/ServiceBusLite.Native/obj/project.assets.json"
         )
     unsupported = sorted(rids - set(SUPPORTED_RIDS))
     if unsupported:
-        raise SystemExit(
+        raise NoticeError(
             f"Unsupported Native AOT restore RID(s) {unsupported}; supported RIDs are {list(SUPPORTED_RIDS)}"
+        )
+    if len(rids) != 1:
+        raise NoticeError(
+            f"Expected exactly one Native AOT target RID in restore graph, found {sorted(rids)}"
+        )
+    if expected_rid is not None and rids != {expected_rid}:
+        raise NoticeError(
+            f"Restore graph target RID {sorted(rids)[0]!r} does not match --rid {expected_rid!r}"
         )
     return restored, rids
 
@@ -472,16 +794,24 @@ def expected_packages(rids: set[str]) -> dict[str, dict[str, object]]:
     }
     for template, info in RID_PACKAGES.items():
         for rid in sorted(rids):
-            expected[template.format(rid=rid)] = dict(info)
+            entry = dict(info)
+            by_rid = entry.pop("local_files_by_rid", None)
+            if isinstance(by_rid, dict):
+                if rid not in by_rid:
+                    raise NoticeError(f"Missing pinned local file hashes for {template} on {rid}")
+                entry["local_files"] = dict(by_rid[rid])
+            expected[template.format(rid=rid)] = entry
     return expected
 
 
-def verify_assets(assets_path: Path, packages: Path) -> tuple[dict[str, dict[str, object]], set[str]]:
-    import json
-
-    data = json.loads(assets_path.read_text(encoding="utf-8"))
-    restored, rids = resolve_restore_graph(assets_path)
-    expected_versions = {name: info["version"] for name, info in expected_packages(rids).items()}
+def _verify_restore_inventory(
+    data: dict,
+    restored: dict[str, str],
+    expected: dict[str, dict[str, object]],
+    packages: Path,
+    label: str,
+) -> None:
+    expected_versions = {name: str(info["version"]) for name, info in expected.items()}
     if restored != expected_versions:
         missing = sorted(set(expected_versions) - set(restored))
         extra = sorted(set(restored) - set(expected_versions))
@@ -490,79 +820,446 @@ def verify_assets(assets_path: Path, packages: Path) -> tuple[dict[str, dict[str
             for name in set(expected_versions) & set(restored)
             if expected_versions[name] != restored[name]
         )
-        raise SystemExit(
-            "Restore graph does not match the pinned notice manifest: "
+        raise NoticeError(
+            f"{label} restore graph does not match the pinned notice manifest: "
             f"missing={missing} extra={extra} version_mismatch={wrong}"
         )
+    if packages.is_symlink() or not packages.is_dir():
+        raise NoticeError(f"NuGet packages path is not a regular directory: {packages}")
     restore_packages = Path(data["project"]["restore"]["packagesPath"]).resolve()
     if restore_packages != packages.resolve():
-        raise SystemExit(
+        raise NoticeError(
             f"Assets packages path {restore_packages} does not match --packages {packages.resolve()}"
         )
-    return expected_packages(rids), rids
 
 
-def verify_packages(packages: Path, expected: dict[str, dict[str, object]]) -> dict[str, dict[str, str]]:
+def verify_assets(
+    assets_path: Path, packages: Path, *, expected_rid: str | None = None
+) -> tuple[dict[str, dict[str, object]], set[str]]:
+    data, _ = _read_restore_assets(
+        assets_path,
+        expected_project_name=NATIVE_PROJECT_NAME,
+        expected_project_libraries=NATIVE_PROJECT_LIBRARIES,
+    )
+    restored, rids = resolve_restore_graph(assets_path, expected_rid=expected_rid)
+    expected = expected_packages(rids)
+    _verify_restore_inventory(data, restored, expected, packages, "Native AOT")
+    return expected, rids
+
+
+def verify_packages(
+    packages: Path,
+    expected: dict[str, dict[str, object]],
+    *,
+    rids: set[str] | None = None,
+) -> dict[str, dict[str, str]]:
     texts: dict[str, dict[str, str]] = {}
     for name, info in expected.items():
         package_dir = packages / name.lower() / str(info["version"])
-        if not package_dir.is_dir():
-            raise SystemExit(f"Missing local package directory: {package_dir}")
+        if package_dir.is_symlink() or not package_dir.is_dir():
+            raise NoticeError(f"Missing local package directory: {package_dir}")
         metadata = read_nuspec(package_dir)
         if metadata["id"] != name or metadata["version"] != info["version"]:
-            raise SystemExit(f"Nuspec identity mismatch in {package_dir}: {metadata}")
+            raise NoticeError(f"Nuspec identity mismatch in {package_dir}: {metadata}")
         if name == "SQLite":
             if metadata["licenseType"] != "file" or metadata["license"] != "LICENSE.txt":
-                raise SystemExit(
-                    f"Licence change for {name} {info['version']}: {metadata}"
-                )
+                raise NoticeError(f"Licence change for {name} {info['version']}: {metadata}")
         elif metadata["licenseType"] != "expression" or metadata["license"] != info["license"]:
-            raise SystemExit(
+            raise NoticeError(
                 f"Licence change for {name} {info['version']}: "
                 f"{metadata['licenseType']}/{metadata['license']!r}"
             )
         for field in ("authors", "copyright"):
             if metadata[field] != info[field]:
-                raise SystemExit(
+                raise NoticeError(
                     f"{field} change for {name} {info['version']}: "
                     f"{metadata[field]!r} != {info[field]!r}"
                 )
-        for filename, expected_hash in info.get("local_files", {}).items():
+        if "repository" in info and metadata["repository"] != info["repository"]:
+            raise NoticeError(
+                f"repository metadata change for {name} {info['version']}: "
+                f"{metadata['repository']!r} != {info['repository']!r}"
+            )
+        actual_names = {entry.name for entry in package_dir.iterdir()}
+        local_files = info.get("local_files", {})
+        assert isinstance(local_files, dict)
+        normalized_files = info.get("normalized_files", {})
+        assert isinstance(normalized_files, dict)
+        for filename, expected_hash in local_files.items():
             path = package_dir / filename
-            if not path.is_file():
-                raise SystemExit(f"Missing expected package file: {path}")
+            if filename not in actual_names or path.is_symlink() or not path.is_file():
+                raise NoticeError(f"Missing expected package file: {path}")
             digest = sha256_file(path)
             if digest != expected_hash:
-                raise SystemExit(f"Hash mismatch for {path}: {digest} != {expected_hash}")
-            texts.setdefault(name, {})[filename] = normalize(
-                path.read_text(encoding="utf-8", errors="strict")
-            )
+                raise NoticeError(f"Hash mismatch for {path}: {digest} != {expected_hash}")
+            try:
+                normalized = normalize(path.read_text(encoding="utf-8", errors="strict"))
+            except UnicodeDecodeError as error:
+                raise NoticeError(f"Invalid UTF-8 in {path}: {error}") from error
+            expected_norm = normalized_files.get(filename)
+            if expected_norm is not None:
+                norm_digest = sha256_bytes(normalized.encode("utf-8"))
+                if norm_digest != expected_norm:
+                    raise NoticeError(
+                        f"Normalized hash mismatch for {path}: {norm_digest} != {expected_norm}"
+                    )
+            texts.setdefault(name, {})[filename] = normalized
+
+    if rids and "SQLite" in expected:
+        sqlite_dir = packages / "sqlite" / str(expected["SQLite"]["version"])
+        for rid in sorted(rids):
+            sqlite_binary = SQLITE_NATIVE_ASSET_BY_RID[rid]
+            native_asset = sqlite_dir / "runtimes" / rid / "native" / sqlite_binary
+            if (
+                native_asset.is_symlink()
+                or not native_asset.is_file()
+                or native_asset.stat().st_size <= 0
+            ):
+                raise NoticeError(
+                    f"Missing target-RID native SQLite runtime asset for {rid}: {native_asset}"
+                )
     return texts
 
 
+def verify_editor_bundle(
+    bundle_path: Path = EDITOR_BUNDLE,
+    lockfile_path: Path = EDITOR_LOCKFILE,
+) -> list[str]:
+    if bundle_path.is_symlink() or not bundle_path.is_file():
+        raise NoticeError(f"Missing offline editor bundle: {bundle_path}")
+    raw = bundle_path.read_bytes()
+    digest = sha256_bytes(raw)
+    if digest != EDITOR_BUNDLE_SHA256:
+        raise NoticeError(
+            f"Offline editor bundle hash mismatch for {bundle_path}: "
+            f"{digest} != {EDITOR_BUNDLE_SHA256}"
+        )
+    try:
+        source = raw.decode("utf-8", errors="strict")
+    except UnicodeDecodeError as error:
+        raise NoticeError(f"Invalid UTF-8 in {bundle_path}: {error}") from error
+
+    prefix = "/*! Generated by tools/json-editor. Third-party notices:\n"
+    if not source.startswith(prefix) or "*/\n" not in source:
+        raise NoticeError(f"Offline editor bundle {bundle_path} is missing its notice header")
+    header, code = source.split("*/\n", 1)
+    if not code.strip():
+        raise NoticeError(f"Offline editor bundle {bundle_path} has no executable payload")
+    header_body = header[len(prefix) :]
+    pattern = re.compile(r"(?m)^(@?[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)?) (\d+\.\d+\.\d+)\n")
+    matches = list(pattern.finditer(header_body))
+    if not matches or matches[0].start() != 0:
+        raise NoticeError(f"Malformed embedded JS package notices in {bundle_path}")
+
+    parsed: list[tuple[str, str, str]] = []
+    for index, match in enumerate(matches):
+        name, version = match.group(1), match.group(2)
+        start = match.end()
+        end = matches[index + 1].start() if index + 1 < len(matches) else len(header_body)
+        parsed.append((name, version, header_body[start:end].strip()))
+
+    expected_order = sorted(EDITOR_MODULES)
+    actual_order = [name for name, _version, _body in parsed]
+    if actual_order != expected_order:
+        raise NoticeError(
+            f"Embedded JS notice module list mismatch in {bundle_path}: "
+            f"found {actual_order}, expected {expected_order}"
+        )
+    for name, version, body in parsed:
+        spec = EDITOR_MODULES[name]
+        if version != spec["version"]:
+            raise NoticeError(
+                f"Embedded JS notice version mismatch for {name}: {version} != {spec['version']}"
+            )
+        if spec["copyright"] not in body:
+            raise NoticeError(f"Embedded JS notice for {name} is missing its copyright line")
+        for clause in (
+            "Permission is hereby granted, free of charge",
+            "The above copyright notice and this permission notice shall be included",
+            "THE SOFTWARE IS PROVIDED",
+        ):
+            if clause not in body:
+                raise NoticeError(
+                    f"Embedded JS notice for {name} is missing required MIT clause {clause!r}"
+                )
+
+    if lockfile_path.is_symlink() or not lockfile_path.is_file():
+        raise NoticeError(f"Missing editor lockfile: {lockfile_path}")
+    try:
+        lock_data = json.loads(lockfile_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as error:
+        raise NoticeError(f"Cannot read editor lockfile {lockfile_path}: {error}") from error
+    lock_packages = lock_data.get("packages")
+    if not isinstance(lock_packages, dict):
+        raise NoticeError(f"Editor lockfile {lockfile_path} has no packages map")
+    locked_runtime: dict[str, str] = {}
+    for key, meta in lock_packages.items():
+        if key == "":
+            continue
+        if not isinstance(key, str) or not key.startswith("node_modules/") or not isinstance(meta, dict):
+            raise NoticeError(f"Unexpected lockfile entry {key!r} in {lockfile_path}")
+        pkg_name = key[len("node_modules/") :]
+        pkg_license = meta.get("license")
+        if pkg_license != "MIT":
+            raise NoticeError(
+                f"Unreviewed non-MIT editor lockfile package {pkg_name} ({pkg_license!r})"
+            )
+        if pkg_name in EDITOR_BUILD_ONLY_PACKAGES or pkg_name.startswith("@esbuild/"):
+            continue
+        pkg_version = meta.get("version")
+        if not isinstance(pkg_version, str):
+            raise NoticeError(f"Missing version for {pkg_name} in {lockfile_path}")
+        locked_runtime[pkg_name] = pkg_version
+
+    expected_versions = {name: info["version"] for name, info in EDITOR_MODULES.items()}
+    if locked_runtime != expected_versions:
+        raise NoticeError(
+            f"Editor lockfile runtime packages do not match embedded bundle notices: "
+            f"lockfile={locked_runtime} expected={expected_versions}"
+        )
+
+    return [f"{name} {EDITOR_MODULES[name]['version']}" for name in expected_order]
+
+
 def editor_packages() -> list[str]:
-    source = EDITOR_BUNDLE.read_text(encoding="utf-8")
-    header = source.split("*/", 1)[0]
-    names = []
-    for line in header.splitlines():
-        match = re.fullmatch(r"(@?[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)?) (\d+\.\d+\.\d+)", line.strip())
-        if match:
-            names.append(f"{match.group(1)} {match.group(2)}")
-    if not names:
-        raise SystemExit(f"No embedded JS package notices found in {EDITOR_BUNDLE}")
-    return names
+    return verify_editor_bundle()
 
 
-def render(packages: Path, rids: set[str]) -> str:
+def verify_explorer_assets(
+    assets_path: Path, packages: Path
+) -> tuple[dict[str, dict[str, object]], dict[str, dict[str, str]]]:
+    data, restored = _read_restore_assets(
+        assets_path,
+        expected_project_name=EXPLORER_PROJECT_NAME,
+        expected_project_libraries=EXPLORER_PROJECT_LIBRARIES,
+    )
+    rid_packages = [pkg for pkg in restored if package_rid(pkg) is not None]
+    if rid_packages:
+        raise NoticeError(
+            f"Portable Explorer restore graph must remain RID-independent, found {sorted(rid_packages)}"
+        )
+    expected = {name: dict(info) for name, info in EXPLORER_PACKAGES.items()}
+    _verify_restore_inventory(data, restored, expected, packages, "Portable Explorer")
+    texts = verify_packages(packages, expected)
+    return expected, texts
+
+
+def verify_explorer_deps_data(deps: object, expected_version: str) -> None:
+    if not isinstance(deps, dict):
+        raise NoticeError("Explorer deps.json must contain a JSON object")
+    libraries = deps.get("libraries")
+    if not isinstance(libraries, dict):
+        raise NoticeError("Explorer deps.json has no libraries object")
+    expected_host_key = f"{EXPLORER_PROJECT_NAME}/{expected_version}"
+    if expected_host_key not in libraries:
+        raise NoticeError(
+            f"Explorer version mismatch: expected {expected_host_key} in deps.json libraries"
+        )
+    seen_projects: set[str] = set()
+    for key, meta in libraries.items():
+        if not isinstance(key, str) or "/" not in key or not isinstance(meta, dict):
+            raise NoticeError(f"Invalid Explorer deps.json library entry: {key!r}")
+        lib_id, _lib_version = key.split("/", 1)
+        lib_type = meta.get("type")
+        if lib_type != "project" or lib_id not in EXPLORER_RUNTIME_PROJECTS:
+            raise NoticeError(
+                f"Unreviewed runtime dependency in Explorer deps.json: {key} (type={lib_type!r})"
+            )
+        if lib_id in seen_projects:
+            raise NoticeError(f"Duplicate project entry in Explorer deps.json: {lib_id}")
+        seen_projects.add(lib_id)
+    if seen_projects != set(EXPLORER_RUNTIME_PROJECTS):
+        raise NoticeError(
+            f"Explorer deps.json project set mismatch: found {sorted(seen_projects)}, "
+            f"expected {sorted(EXPLORER_RUNTIME_PROJECTS)}"
+        )
+    targets = deps.get("targets", {})
+    if not isinstance(targets, dict):
+        raise NoticeError("Explorer deps.json targets must be an object")
+    for target_name, target_libs in targets.items():
+        if not isinstance(target_libs, dict):
+            raise NoticeError(f"Explorer deps.json target {target_name!r} is invalid")
+        unexpected = sorted(set(target_libs) - set(libraries))
+        if unexpected:
+            raise NoticeError(
+                f"Explorer deps.json target {target_name!r} lists undeclared libraries: {unexpected}"
+            )
+
+
+def verify_explorer_publish(
+    publish_dir: Path,
+    packages: Path,
+    expected_version: str,
+    *,
+    repo: Path = ROOT,
+) -> None:
+    if publish_dir.is_symlink() or not publish_dir.is_dir():
+        raise NoticeError(f"Explorer publish directory is missing or a symlink: {publish_dir}")
+
+    by_rel: dict[str, Path] = {}
+    for entry in sorted(publish_dir.rglob("*")):
+        rel = entry.relative_to(publish_dir).as_posix()
+        if entry.is_symlink():
+            raise NoticeError(f"Explorer publish output contains symlink: {rel}")
+        if entry.is_dir():
+            continue
+        if not entry.is_file() or entry.stat().st_size <= 0:
+            raise NoticeError(f"Explorer publish output contains invalid or empty file: {rel}")
+        by_rel[rel] = entry
+
+    for required in (*EXPLORER_REQUIRED_TOP_FILES, *EXPLORER_REQUIRED_WWWROOT_FILES):
+        if required not in by_rel:
+            raise NoticeError(f"Explorer publish output missing required file: {required}")
+
+    deps_path = by_rel["ServiceBusLite.Explorer.Host.deps.json"]
+    try:
+        deps = json.loads(deps_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as error:
+        raise NoticeError(f"Cannot read {deps_path}: {error}") from error
+    verify_explorer_deps_data(deps, expected_version)
+
+    internal_assets_version = str(EXPLORER_PACKAGES["Microsoft.AspNetCore.App.Internal.Assets"]["version"])
+    framework_source_dir = (
+        packages
+        / "microsoft.aspnetcore.app.internal.assets"
+        / internal_assets_version
+        / "staticwebassets"
+        / "_framework"
+    )
+    if framework_source_dir.is_symlink() or not framework_source_dir.is_dir():
+        raise NoticeError(
+            f"Missing staticwebassets/_framework in restored Internal.Assets package: {framework_source_dir}"
+        )
+    explorer_wwwroot = repo / "src" / "ServiceBusLite.Explorer" / "wwwroot"
+    if explorer_wwwroot.is_symlink() or not explorer_wwwroot.is_dir():
+        raise NoticeError(f"Missing repository Explorer wwwroot: {explorer_wwwroot}")
+
+    allowed_top = set(EXPLORER_REQUIRED_TOP_FILES) | set(EXPLORER_OPTIONAL_TOP_FILES)
+    for rel, path in by_rel.items():
+        if rel in allowed_top:
+            continue
+        if rel.endswith((".br", ".gz")):
+            base_rel = rel.rsplit(".", 1)[0]
+            if base_rel not in by_rel or not (
+                base_rel.startswith("wwwroot/_framework/")
+                or base_rel.startswith("wwwroot/_content/ServiceBusLite.Explorer/")
+            ):
+                raise NoticeError(f"Unexpected precompressed Explorer asset without verified source: {rel}")
+            if rel.endswith(".gz"):
+                try:
+                    decompressed = gzip.decompress(path.read_bytes())
+                except OSError as error:
+                    raise NoticeError(f"Corrupt gzip Explorer asset {rel}: {error}") from error
+                if decompressed != by_rel[base_rel].read_bytes():
+                    raise NoticeError(f"Precompressed Explorer asset {rel} does not match {base_rel}")
+            continue
+        if rel.startswith("wwwroot/_framework/"):
+            asset_name = rel[len("wwwroot/_framework/") :]
+            if "/" in asset_name:
+                raise NoticeError(f"Unexpected nested framework asset in Explorer output: {rel}")
+            expected_source = framework_source_dir / asset_name
+            if (
+                expected_source.is_symlink()
+                or not expected_source.is_file()
+                or path.read_bytes() != expected_source.read_bytes()
+            ):
+                raise NoticeError(
+                    f"Explorer framework asset {rel} does not match restored "
+                    f"Microsoft.AspNetCore.App.Internal.Assets ({expected_source})"
+                )
+            continue
+        if rel.startswith("wwwroot/_content/ServiceBusLite.Explorer/"):
+            asset_name = rel[len("wwwroot/_content/ServiceBusLite.Explorer/") :]
+            expected_source = explorer_wwwroot / asset_name
+            if (
+                expected_source.is_symlink()
+                or not expected_source.is_file()
+                or path.read_bytes() != expected_source.read_bytes()
+            ):
+                raise NoticeError(
+                    f"Explorer static web asset {rel} does not match repository source {expected_source}"
+                )
+            continue
+        raise NoticeError(f"Unexpected unreviewed file in Explorer publish output: {rel}")
+
+
+def verify_explorer_notices_document(
+    notices_text: str, aspnet_notice_normalized: str
+) -> None:
+    if NOT_BUNDLED_HEADING not in notices_text:
+        raise NoticeError(f"THIRD-PARTY-NOTICES.md is missing {NOT_BUNDLED_HEADING!r}")
+    bundled_section, explorer_and_other = notices_text.split(NOT_BUNDLED_HEADING, 1)
+    for explorer_only in ("Microsoft.AspNetCore.App.Internal.Assets", "json-editor.js"):
+        if explorer_only.lower() in bundled_section.lower():
+            raise NoticeError(
+                f"Explorer-only dependency {explorer_only} must not appear in the native broker section"
+            )
+    required_explorer_markers = (
+        "`Microsoft.AspNetCore.App.Internal.Assets`",
+        str(EXPLORER_PACKAGES["Microsoft.AspNetCore.App.Internal.Assets"]["version"]),
+        ASPNET_RUNTIME_NOTICE_CRLF_SHA256,
+        EDITOR_BUNDLE_SHA256,
+        "servicebus-lite-<version>-explorer.zip",
+    )
+    for marker in required_explorer_markers:
+        if marker not in explorer_and_other:
+            raise NoticeError(
+                f"THIRD-PARTY-NOTICES.md portable Explorer section is missing {marker}"
+            )
+    for module_name, spec in sorted(EDITOR_MODULES.items()):
+        module_entry = f"`{module_name} {spec['version']}`"
+        if module_entry not in explorer_and_other:
+            raise NoticeError(
+                f"THIRD-PARTY-NOTICES.md portable Explorer section omits JS module {module_entry}"
+            )
+    if fence(MIT_TEXT) not in notices_text:
+        raise NoticeError("THIRD-PARTY-NOTICES.md is missing the verbatim MIT licence text")
+    if fence(aspnet_notice_normalized) not in notices_text:
+        raise NoticeError(
+            "THIRD-PARTY-NOTICES.md is missing the verbatim ASP.NET Core third-party notices text"
+        )
+
+
+def verify_explorer_distribution(
+    explorer_assets: Path,
+    packages: Path,
+    publish_dir: Path | None = None,
+    expected_version: str | None = None,
+    *,
+    repo: Path = ROOT,
+    notices_path: Path | None = None,
+) -> None:
+    _expected, texts = verify_explorer_assets(explorer_assets, packages)
+    verify_editor_bundle(
+        bundle_path=repo / "src" / "ServiceBusLite.Explorer" / "wwwroot" / "json-editor.js",
+        lockfile_path=repo / "tools" / "json-editor" / "package-lock.json",
+    )
+    if publish_dir is not None:
+        version = expected_version or read_csproj_version(
+            repo / "src" / "ServiceBusLite.Explorer.Host" / "ServiceBusLite.Explorer.Host.csproj"
+        )
+        verify_explorer_publish(publish_dir, packages, version, repo=repo)
+    target_notices = notices_path if notices_path is not None else (repo / "THIRD-PARTY-NOTICES.md")
+    if target_notices.is_symlink() or not target_notices.is_file():
+        raise NoticeError(f"Missing THIRD-PARTY-NOTICES.md at {target_notices}")
+    aspnet_notice = texts["Microsoft.AspNetCore.App.Internal.Assets"]["THIRD-PARTY-NOTICES.TXT"]
+    verify_explorer_notices_document(target_notices.read_text(encoding="utf-8"), aspnet_notice)
+
+
+def render(
+    packages: Path,
+    rids: set[str],
+    *,
+    explorer_texts: dict[str, dict[str, str]] | None = None,
+) -> str:
     if sha256_bytes(MIT_TEXT.encode("utf-8")) != UPSTREAM_DOTNET_LICENSE["sha256"]:
-        raise SystemExit("Embedded MIT text no longer matches its verified upstream hash")
+        raise NoticeError("Embedded MIT text no longer matches its verified upstream hash")
     if sha256_bytes(AZURE_AMQP_LICENSE_TEXT.encode("utf-8")) != UPSTREAM_AZURE_AMQP_LICENSE["sha256"]:
-        raise SystemExit("Embedded Microsoft.Azure.Amqp licence text no longer matches its verified upstream hash")
+        raise NoticeError("Embedded Microsoft.Azure.Amqp licence text no longer matches its verified upstream hash")
     if sha256_bytes(SQLITEPCLRAW_NOTICE.encode("utf-8")) != UPSTREAM_SPL_NOTICE["sha256"]:
-        raise SystemExit("Embedded SQLitePCLRaw notice no longer matches its verified upstream hash")
+        raise NoticeError("Embedded SQLitePCLRaw notice no longer matches its verified upstream hash")
 
     rid = sorted(rids)[0]
-    # Read shared texts from the local OpenTelemetry package and verify hashes.
     otel_license = packages / "opentelemetry" / "1.22.0" / "LICENSE.TXT"
     otel_notices = packages / "opentelemetry" / "1.22.0" / "THIRD-PARTY-NOTICES.TXT"
     apache_text = normalize(otel_license.read_text(encoding="utf-8"))
@@ -587,6 +1284,22 @@ def render(packages: Path, rids: set[str]) -> str:
             / "THIRD-PARTY-NOTICES.TXT"
         ).read_text(encoding="utf-8")
     )
+    if (
+        sha256_bytes(aspnet_runtime_notice.encode("utf-8"))
+        != ASPNET_RUNTIME_NOTICE_NORMALIZED_SHA256
+    ):
+        raise NoticeError(
+            f"Unexpected ASP.NET Core runtime notice normalized hash for {rid}"
+        )
+    if explorer_texts is not None:
+        internal_assets_notice = explorer_texts["Microsoft.AspNetCore.App.Internal.Assets"][
+            "THIRD-PARTY-NOTICES.TXT"
+        ]
+        if internal_assets_notice != aspnet_runtime_notice:
+            raise NoticeError(
+                "Microsoft.AspNetCore.App.Internal.Assets THIRD-PARTY-NOTICES.TXT differs "
+                "from Microsoft.AspNetCore.App.Runtime.<rid> after CRLF/LF normalisation"
+            )
     for name in (
         "microsoft.dotnet.ilcompiler",
         "microsoft.net.illink.tasks",
@@ -598,9 +1311,19 @@ def render(packages: Path, rids: set[str]) -> str:
             (packages / name / "11.0.1" / "THIRD-PARTY-NOTICES.TXT").read_text(encoding="utf-8")
         )
         if other_notice != dotnet_runtime_notice:
-            raise SystemExit(f"Unexpected .NET runtime third-party notice mismatch in {name}")
+            raise NoticeError(f"Unexpected .NET runtime third-party notice mismatch in {name}")
+    for runtime_pkg, license_name in (
+        (f"microsoft.aspnetcore.app.runtime.{rid.lower()}", "LICENSE.txt"),
+        (f"microsoft.netcore.app.runtime.{rid.lower()}", "LICENSE.TXT"),
+        (f"microsoft.netcore.app.runtime.nativeaot.{rid.lower()}", "LICENSE.TXT"),
+    ):
+        runtime_mit = normalize(
+            (packages / runtime_pkg / "11.0.1" / license_name).read_text(encoding="utf-8")
+        )
+        if runtime_mit != normalize(MIT_TEXT):
+            raise NoticeError(f"Unexpected MIT licence text mismatch in {runtime_pkg}")
 
-    js_packages = editor_packages()
+    js_packages = verify_editor_bundle()
 
     render_packages: dict[str, dict[str, object]] = {
         name: info for name, info in PACKAGES.items()
@@ -621,31 +1344,42 @@ def render(packages: Path, rids: set[str]) -> str:
         "| --- | --- | --- | --- |",
         f"| `Microsoft.Azure.Amqp` 2.7.5 | `MIT`; `© Microsoft Corporation. All rights reserved.` | Upstream tag `v2.7.5` [`LICENSE.txt`]({UPSTREAM_AZURE_AMQP_LICENSE['url']}) (no package licence file) | `{UPSTREAM_AZURE_AMQP_LICENSE['sha256']}` |",
         f"| `Microsoft.Data.Sqlite` / `Microsoft.Data.Sqlite.Core` 11.0.1 | `MIT`; `© Microsoft Corporation. All rights reserved.` | Upstream `dotnet/dotnet` [`LICENSE.TXT`]({UPSTREAM_DOTNET_LICENSE['url']}) at `{DOTNET_COMMIT}` (no package licence file) | `{UPSTREAM_DOTNET_LICENSE['sha256']}` |",
-        f"| `Microsoft.DotNet.ILCompiler` / `Microsoft.NET.ILLink.Tasks` 11.0.1 | `MIT`; `© Microsoft Corporation. All rights reserved.` | Package `THIRD-PARTY-NOTICES.TXT` (identical CRLF source; same normalized text as the runtime packs) at repository commit `{DOTNET_COMMIT}` | `51fe2cc0347f36b3a22952fc7490e7ced90a557d5ce71344c1692f027285e66d` |",
-        "| `Microsoft.AspNetCore.App.Runtime.<rid>` 11.0.1 | `MIT`; `© Microsoft Corporation. All rights reserved.` | Package `LICENSE.txt` and `THIRD-PARTY-NOTICES.TXT` | License `cfc21f5e8bd655ae997eec916138b707b1d290b83272c02a95c9f821b8c87310`; notices `fe970484b338399def0b81b24d8a6005122d5c9f559a257c2ad22cbb83644cab` |",
-        "| `Microsoft.NETCore.App.Runtime.<rid>` / `Microsoft.NETCore.App.Runtime.NativeAOT.<rid>` 11.0.1 | `MIT`; `© Microsoft Corporation. All rights reserved.` | Package `LICENSE.TXT` and `THIRD-PARTY-NOTICES.TXT` | License `cfc21f5e8bd655ae997eec916138b707b1d290b83272c02a95c9f821b8c87310`; notices `63602f4e12a4521c80c921faf58bd2abaabb376a5895dfe87857d4547c1c1179` |",
-        "| `runtime.<rid>.Microsoft.DotNet.ILCompiler` 11.0.1 | `MIT`; `© Microsoft Corporation. All rights reserved.` | Package `THIRD-PARTY-NOTICES.TXT` (no package licence file) | `63602f4e12a4521c80c921faf58bd2abaabb376a5895dfe87857d4547c1c1179` |",
+        f"| `Microsoft.DotNet.ILCompiler` / `Microsoft.NET.ILLink.Tasks` 11.0.1 | `MIT`; `© Microsoft Corporation. All rights reserved.` | Package `THIRD-PARTY-NOTICES.TXT` (identical CRLF source; same normalized text as the runtime packs) at repository commit `{DOTNET_COMMIT}` | `{DOTNET_RUNTIME_NOTICE_CRLF_SHA256}` |",
+        f"| `Microsoft.AspNetCore.App.Runtime.<rid>` 11.0.1 | `MIT`; `© Microsoft Corporation. All rights reserved.` | Package `LICENSE.txt` and `THIRD-PARTY-NOTICES.TXT` (LF on `linux-x64`, `linux-arm64`, `osx-arm64`; CRLF on `win-x64`, `win-arm64`; identical normalized text) | Unix license `{RUNTIME_MIT_LF_SHA256}`, notices `{ASPNET_RUNTIME_NOTICE_LF_SHA256}`; Windows license `{RUNTIME_MIT_CRLF_SHA256}`, notices `{ASPNET_RUNTIME_NOTICE_CRLF_SHA256}` |",
+        f"| `Microsoft.NETCore.App.Runtime.<rid>` / `Microsoft.NETCore.App.Runtime.NativeAOT.<rid>` 11.0.1 | `MIT`; `© Microsoft Corporation. All rights reserved.` | Package `LICENSE.TXT` and `THIRD-PARTY-NOTICES.TXT` (LF on `linux-x64`, `linux-arm64`, `osx-arm64`; CRLF on `win-x64`, `win-arm64`; identical normalized text) | Unix license `{RUNTIME_MIT_LF_SHA256}`, notices `{DOTNET_RUNTIME_NOTICE_LF_SHA256}`; Windows license `{RUNTIME_MIT_CRLF_SHA256}`, notices `{DOTNET_RUNTIME_NOTICE_CRLF_SHA256}` |",
+        f"| `runtime.<rid>.Microsoft.DotNet.ILCompiler` 11.0.1 | `MIT`; `© Microsoft Corporation. All rights reserved.` | Package `THIRD-PARTY-NOTICES.TXT` (no package licence file; LF on `linux-x64`, `linux-arm64`, `osx-arm64`; CRLF on `win-x64`, `win-arm64`; identical normalized text) | Unix `{DOTNET_RUNTIME_NOTICE_LF_SHA256}`; Windows `{DOTNET_RUNTIME_NOTICE_CRLF_SHA256}` |",
         "| `OpenTelemetry` / `OpenTelemetry.Api` / `OpenTelemetry.Api.ProviderBuilderExtensions` / `OpenTelemetry.Exporter.OpenTelemetryProtocol` 1.22.0 | `Apache-2.0`; `Copyright The OpenTelemetry Authors` | Package `LICENSE.TXT` and `THIRD-PARTY-NOTICES.TXT` (identical in all four packages) | License `1eb85fc97224598dad1852b5d6483bbcf0aa8608790dcc657a5a2a761ae9c8c6`; notices `3e8336cb4ab3ad8ecd2433c871648df7da03a2a7d62311896b25a0226a309fd3` |",
         "| `SQLite` 3.53.4 | File licence `LICENSE.txt` (`SQLite is Public Domain`); `Copyright 2014-2026 SourceGear, LLC` | Package `LICENSE.txt` | `99464c3a88df7b708ce59e462cdcb85f72dfc9b1335b4fcc68be56131b634b95` |",
-        f"| `SQLitePCLRaw.bundle_e_sqlite3` / `SQLitePCLRaw.config.e_sqlite3` / `SQLitePCLRaw.core` / `SQLitePCLRaw.provider.e_sqlite3` 3.0.5 | `Apache-2.0`; `Copyright 2014-2026 SourceGear, LLC` (bundle/config) or `Copyright 2014-2025 SourceGear, LLC` (core/provider) | Upstream `SQLitePCL.raw` [`LICENSE.TXT`]({UPSTREAM_SPL_LICENSE['url']}) and [`NOTICE.TXT`]({UPSTREAM_SPL_NOTICE['url']}); commit `ed046114d5a30534e13294d94d78eb73de896ad4` (`v3.0.5`) and commit `96043b8cff323f21919df86a431c136655d81b4a` (config) | License `{UPSTREAM_SPL_LICENSE['sha256']}`; notice `{UPSTREAM_SPL_NOTICE['sha256']}` |",
+        f"| `SQLitePCLRaw.bundle_e_sqlite3` / `SQLitePCLRaw.config.e_sqlite3` / `SQLitePCLRaw.core` / `SQLitePCLRaw.provider.e_sqlite3` 3.0.5 | `Apache-2.0`; `Copyright 2014-2026 SourceGear, LLC` (bundle/config) or `Copyright 2014-2025 SourceGear, LLC` (core/provider) | Upstream `SQLitePCL.raw` [`LICENSE.TXT`]({UPSTREAM_SPL_LICENSE['url']}) and [`NOTICE.TXT`]({UPSTREAM_SPL_NOTICE['url']}); commit `{SPL_CORE_COMMIT}` (`v3.0.5`) and commit `{SPL_CONFIG_COMMIT}` (config) | License `{UPSTREAM_SPL_LICENSE['sha256']}`; notice `{UPSTREAM_SPL_NOTICE['sha256']}` |",
     ]
     source_table = "\n".join(source_rows)
 
-    js_list = "\n".join(f"  - `{item}`" for item in js_packages)
+    js_list = "\n".join(
+        f"    - `{name} {EDITOR_MODULES[name]['version']}` (`{EDITOR_MODULES[name]['license']}`; `{EDITOR_MODULES[name]['copyright']}`)"
+        for name in sorted(EDITOR_MODULES)
+    )
+    explorer_pkg = EXPLORER_PACKAGES["Microsoft.AspNetCore.App.Internal.Assets"]
 
-    return f"""# Third-party notices
+    rendered = f"""# Third-party notices
 
 Service Bus Lite itself is licensed under the [Apache License, Version 2.0](LICENSE).
 Third-party components retain their original copyright and licence terms.
 
 This file contains the bundled redistribution notices for the Native AOT
-headless broker (`ServiceBusLite.Native`), the same broker implementation
-packaged as the managed `ServiceBusLite` .NET tool, and the self-contained
-native payload (`ServiceBusLite.Native` and `libe_sqlite3.so`) copied into
-`/app` for the OCI image. Explorer is a separate managed application under the
-[native AOT ADR](docs/design/adr-native-aot.md); Razor, Blazor, SignalR and
-Explorer assets are not bundled in the broker, tool package or OCI image. This
-file is generated and checked by
+headless broker (`ServiceBusLite.Native` on Linux and macOS, or
+`ServiceBusLite.Native.exe` on Windows, distributed in
+`servicebus-lite-<version>-<rid>.tar.gz` for `linux-x64`, `linux-arm64` and
+`osx-arm64` and `servicebus-lite-<version>-<rid>.zip` for `win-x64` and
+`win-arm64` alongside `libe_sqlite3.so`, `libe_sqlite3.dylib` or
+`e_sqlite3.dll`), the same broker implementation packaged as the managed
+`ServiceBusLite` .NET tool, and the self-contained Linux native payload
+(`ServiceBusLite.Native` and `libe_sqlite3.so`) copied into `/app` for the OCI
+image. Explorer (`ServiceBusLite.Explorer.Host`) is a separate portable managed
+application under the [native AOT ADR](docs/design/adr-native-aot.md); Razor,
+Blazor, SignalR and Explorer assets are never bundled in the native broker
+archives, tool package or OCI image, and the separate portable Explorer archive
+(`servicebus-lite-<version>-explorer.zip`) is inventoried in the dedicated
+section below. This file is generated and checked by
 [`tools/release/generate_notices.py`](tools/release/generate_notices.py) from the
 local NuGet package cache and verified upstream licence files. It does not replace
 the release-owner review or the [distribution review](docs/maintainers/release-runbook.md).
@@ -654,17 +1388,23 @@ the release-owner review or the [distribution review](docs/maintainers/release-r
 
 The `ServiceBusLite.Native` project restores exactly these packages for
 `net11.0`: 14 version-independent packages plus four target-RID packages for
-the restored `linux-x64` or `linux-arm64` Native AOT publish (18 packages in
-total). The AOT publish compiles the broker, `Microsoft.Azure.Amqp`, SQLitePCLRaw,
-OpenTelemetry and project code into the self-contained native executable and
-copies only `ServiceBusLite.Native` and `libe_sqlite3.so` into `/app`; it does not
-ship managed `.dll`, `.deps.json` or `.runtimeconfig.json` files or web assets.
-The `ServiceBusLite` tool package wraps the same broker implementation as
-framework-dependent managed assemblies and carries the runtime package set; the
-Native AOT compiler, linker and target-RID runtime packs are publish inputs and
-are not copied as packages into the tool nupkg or `/app`. `<rid>` below means
-the selected `linux-x64` or `linux-arm64` target. Direct project assemblies
-(`ServiceBusLite*`) are project code under the repository's Apache-2.0 licence.
+the restored `linux-x64`, `linux-arm64`, `osx-arm64`, `win-x64` or `win-arm64`
+Native AOT publish (18 packages in total). The AOT publish compiles the broker,
+`Microsoft.Azure.Amqp`, SQLitePCLRaw, OpenTelemetry and project code into the
+self-contained native executable (`ServiceBusLite.Native` or
+`ServiceBusLite.Native.exe`), pairs it with the target RID's native SQLite
+library (`libe_sqlite3.so`, `libe_sqlite3.dylib` or `e_sqlite3.dll`) in each
+standalone platform archive, and copies only `ServiceBusLite.Native` and
+`libe_sqlite3.so` (with `LICENSE` and `THIRD-PARTY-NOTICES.md`) into `/app` for
+the Linux OCI image; it does not ship managed `.dll`, `.deps.json` or
+`.runtimeconfig.json` files or web assets. The `ServiceBusLite` tool package
+wraps the same broker implementation as framework-dependent managed assemblies
+and carries the runtime package set; the Native AOT compiler, linker and
+target-RID runtime packs are publish inputs and are not copied as packages into
+the native archives, tool nupkg or `/app`. `<rid>` below means the selected
+`linux-x64`, `linux-arm64`, `osx-arm64`, `win-x64` or `win-arm64` target. Direct
+project assemblies (`ServiceBusLite*`) are project code under the repository's
+Apache-2.0 licence.
 
 | Package | Version | Declared licence | Role in the native broker, tool or OCI application layer |
 | --- | --- | --- | --- |
@@ -727,10 +1467,10 @@ Applies to `Microsoft.Data.Sqlite`, `Microsoft.Data.Sqlite.Core`,
 declares `MIT` and prints `© Microsoft Corporation. All rights reserved.`. The
 full MIT permission text below is from the verified `dotnet/dotnet` repository
 `LICENSE.TXT` at commit `{DOTNET_COMMIT}`
-(`ae48df11a335dc1a615f4f938b69cba73bcf4485c4f97af49b38efb0f216353b`). The runtime
-packs ship the same MIT text with a trailing newline
-(`cfc21f5e8bd655ae997eec916138b707b1d290b83272c02a95c9f821b8c87310`); the
-ILCompiler, ILLink and `Microsoft.Azure.Amqp` packages ship no licence file.
+(`{UPSTREAM_DOTNET_LICENSE['sha256']}`). The Unix runtime packs ship the same MIT
+text with LF line endings (`{RUNTIME_MIT_LF_SHA256}`) and the Windows runtime
+packs ship the same MIT text with CRLF line endings (`{RUNTIME_MIT_CRLF_SHA256}`);
+the ILCompiler, ILLink and `Microsoft.Azure.Amqp` packages ship no licence file.
 
 {fence(MIT_TEXT)}
 ### .NET runtime and Native AOT third-party notices
@@ -739,19 +1479,21 @@ ILCompiler, ILLink and `Microsoft.Azure.Amqp` packages ship no licence file.
 `runtime.<rid>.Microsoft.DotNet.ILCompiler`, `Microsoft.NETCore.App.Runtime.<rid>`
 and `Microsoft.NETCore.App.Runtime.NativeAOT.<rid>` ship the same
 `THIRD-PARTY-NOTICES.TXT` after CRLF/LF normalisation. The raw source hashes are
-`51fe2cc0347f36b3a22952fc7490e7ced90a557d5ce71344c1692f027285e66d` for the two
-version-independent packages and
-`63602f4e12a4521c80c921faf58bd2abaabb376a5895dfe87857d4547c1c1179` for the
-runtime packages. The notices cover the .NET runtime and Native AOT components
-linked into the native executable and are reproduced in full.
+`{DOTNET_RUNTIME_NOTICE_CRLF_SHA256}` for the two version-independent packages and
+the `win-x64` / `win-arm64` runtime and compiler packs (CRLF), and
+`{DOTNET_RUNTIME_NOTICE_LF_SHA256}` for the `linux-x64`, `linux-arm64` and
+`osx-arm64` runtime and compiler packs (LF). The notices cover the .NET runtime
+and Native AOT components linked into the native executable and are reproduced in
+full.
 
 {fence(dotnet_runtime_notice)}
 ### ASP.NET Core runtime pack third-party notices
 
 `Microsoft.AspNetCore.App.Runtime.<rid>` 11.0.1 ships this separate
 `THIRD-PARTY-NOTICES.TXT` (verified SHA-256
-`fe970484b338399def0b81b24d8a6005122d5c9f559a257c2ad22cbb83644cab`). It is
-reproduced in full.
+`{ASPNET_RUNTIME_NOTICE_LF_SHA256}` with LF on `linux-x64`, `linux-arm64` and
+`osx-arm64`, and `{ASPNET_RUNTIME_NOTICE_CRLF_SHA256}` with CRLF on `win-x64` and
+`win-arm64`; identical normalized text). It is reproduced in full.
 
 {fence(aspnet_runtime_notice)}
 ### SQLite public-domain notice
@@ -761,27 +1503,50 @@ reproduced in full.
 metadata records `Copyright 2014-2026 SourceGear, LLC` for the native builds.
 
 {fence(sqlite_license)}
-## Not bundled in the broker, tool or OCI application layer
+{NOT_BUNDLED_HEADING}
 
-- **Explorer host and offline JavaScript editor bundle:** Per the
-  [native AOT ADR](docs/design/adr-native-aot.md), `ServiceBusLite.Explorer.Host`
-  is a separate managed Blazor application that talks to the headless broker
-  over the private local management channel. It restores
-  `Microsoft.AspNetCore.App.Internal.Assets` 11.0.1 and serves
-  `src/ServiceBusLite.Explorer/wwwroot/json-editor.js` separately; neither is in
-  the native broker executable, the `ServiceBusLite` tool package or `/app`.
-  The checked-in editor bundle embeds the package name, version, copyright line
-  and full MIT licence text for each of these {len(js_packages)} modules:
+- **Separate portable Explorer distribution (`servicebus-lite-<version>-explorer.zip`):**
+  Per the [native AOT ADR](docs/design/adr-native-aot.md),
+  `ServiceBusLite.Explorer.Host` is a separate portable framework-dependent
+  Blazor application that talks to the headless broker over the private local
+  management channel. None of its packages or web assets are bundled in the five
+  Native AOT broker archives, the `ServiceBusLite` .NET tool package,
+  `ServiceBusLite.Testing`, `ServiceBusLite.Aspire.Hosting` or `/app` in the OCI
+  image, and `servicebus-lite-<version>-explorer.zip` contains no broker, AMQP,
+  SQLite or OpenTelemetry assemblies. When distributed as
+  `servicebus-lite-<version>-explorer.zip`, the archive ships `LICENSE`,
+  `THIRD-PARTY-NOTICES.md`, `README.txt`, the first-party managed assemblies
+  (`ServiceBusLite.Explorer.Host.dll`, `ServiceBusLite.Explorer.dll` and
+  `ServiceBusLite.Management.dll` under Apache-2.0; zero third-party packages in
+  `ServiceBusLite.Explorer.Host.deps.json`), first-party Explorer static assets
+  under `wwwroot/_content/ServiceBusLite.Explorer/`, and exactly these verified
+  third-party static web inputs:
+  - **Restored NuGet dependency (`src/ServiceBusLite.Explorer.Host/ServiceBusLite.Explorer.Host.csproj`):**
+    restores exactly one NuGet package for `net11.0` —
+    `Microsoft.AspNetCore.App.Internal.Assets` {explorer_pkg['version']} (`{explorer_pkg['license']}`;
+    `{explorer_pkg['copyright']}`; repository `https://github.com/dotnet/dotnet`
+    at `{DOTNET_COMMIT}`). {explorer_pkg['role']} The package ships
+    `THIRD-PARTY-NOTICES.TXT` (CRLF SHA-256 `{ASPNET_RUNTIME_NOTICE_CRLF_SHA256}`,
+    identical after CRLF/LF normalisation to the
+    [ASP.NET Core runtime pack third-party notices](#aspnet-core-runtime-pack-third-party-notices)
+    reproduced in full above) and is covered by the verified `dotnet/dotnet`
+    [MIT License](#mit-license) text (`{UPSTREAM_DOTNET_LICENSE['sha256']}`)
+    reproduced above.
+  - **Offline JavaScript editor bundle (`src/ServiceBusLite.Explorer/wwwroot/json-editor.js`):**
+    copied to `wwwroot/_content/ServiceBusLite.Explorer/json-editor.js` (with
+    `.br` and `.gz` precompressed companions; verified bundle SHA-256
+    `{EDITOR_BUNDLE_SHA256}`). The checked-in bundle embeds the package name,
+    version, copyright line and full MIT licence text for each of these
+    {len(js_packages)} modules locked in
+    [tools/json-editor/package-lock.json](tools/json-editor/package-lock.json):
 
 {js_list}
 
-  Preserve that opening comment in source copies and in any separate Explorer
-  distribution. The bundle is produced by
-  [tools/json-editor/build.mjs](tools/json-editor/build.mjs), which fails the
-  build if a contributing package is not MIT; the locked build inputs and
-  rebuild steps are in [tools/json-editor/README.md](tools/json-editor/README.md).
-  The MIT texts are kept inside the bundle itself and are not repeated here;
-  include the Explorer dependency review when Explorer is distributed.
+    Preserve that opening comment in source copies and in
+    `servicebus-lite-<version>-explorer.zip`. The bundle is produced by
+    [tools/json-editor/build.mjs](tools/json-editor/build.mjs), which fails the
+    build if a contributing package is not MIT; the locked build inputs and
+    rebuild steps are in [tools/json-editor/README.md](tools/json-editor/README.md).
 - **Embedded testing library:** `ServiceBusLite.Testing` contains the test host
   and the project's native broker, broker and management host assemblies; it
   does not bundle Explorer. The consuming project restores
@@ -796,9 +1561,11 @@ metadata records `Copyright 2014-2026 SourceGear, LLC` for the native builds.
   consumer application. The private rehearsal inventories the Aspire dependency
   graph separately.
 - **.NET shared frameworks and OCI base image:** the managed `ServiceBusLite`
-  tool relies on the .NET 11 and ASP.NET Core 11 shared frameworks supplied by
-  the host/SDK. The Native AOT broker is self-contained and does not require a
-  shared .NET runtime, but the OCI runtime stage starts from the pinned
+  tool and the portable `ServiceBusLite.Explorer.Host` archive rely on the .NET
+  11 and ASP.NET Core 11 shared frameworks supplied by the host/SDK. The five
+  Native AOT broker archives are self-contained and do not require a shared .NET
+  runtime (relying only on host OS system libraries), while the Linux OCI runtime
+  stage starts from the pinned
   `mcr.microsoft.com/dotnet/runtime-deps:11.0.1-resolute-chiseled@sha256:35afbb04b2c3bef1648e794eec329de7124c1bc492fcfd3e600dbd704e5e8f90`
   image. That base layer contains OS libraries (glibc, OpenSSL, zlib,
   CA certificates), Microsoft notices and OS packages that are
@@ -806,13 +1573,13 @@ metadata records `Copyright 2014-2026 SourceGear, LLC` for the native builds.
   include the base image's notices and package licences for each architecture
   before publishing the OCI artifact.
 - **Test, sample, tooling and CI dependencies:** these are not part of the
-  published tool, Aspire package or OCI image, but are resolved by tests, samples
-  or CI. Record them separately when reviewing a test image, test tool or source
-  distribution:
+  published tool, Aspire package, Testing package, native archives, portable
+  Explorer archive or OCI image, but are resolved by tests, samples or CI. Record
+  them separately when reviewing a test image, test tool or source distribution:
   - Additional .NET projects and single-file `#:package` probes under `tests/`,
     `samples/` and [tools/TraceReference.cs](tools/TraceReference.cs) restore
-    NuGet packages beyond the broker, tool and Aspire graphs; projects pin direct
-    references only, so record the restored transitive graph.
+    NuGet packages beyond the broker, tool, Explorer and Aspire graphs; projects
+    pin direct references only, so record the restored transitive graph.
   - JavaScript smoke tests use the locked
     [tests/javascript/package-lock.json](tests/javascript/package-lock.json)
     (`@azure/service-bus` and transitive packages: mostly MIT, with
@@ -842,18 +1609,25 @@ metadata records `Copyright 2014-2026 SourceGear, LLC` for the native builds.
 ## Gaps and review notes
 
 - **OCI base image and host runtimes are not covered by the NuGet inventory.**
-  This file records the 18 NuGet package dependencies restored for the Native
-  AOT broker and the managed tool runtime, plus the Explorer/tool separation.
-  Base image OS packages, .NET runtime shared frameworks for the managed tool
-  and architecture-specific notices must be reviewed from the pinned image
-  digests before release; no complete base-image notice set is stored in this
-  repository.
+  This file records the 18 NuGet package dependencies restored for each of the
+  five Native AOT broker RIDs (`linux-x64`, `linux-arm64`, `osx-arm64`,
+  `win-x64`, `win-arm64`) and the managed tool runtime, plus the verified
+  `Microsoft.AspNetCore.App.Internal.Assets` 11.0.1 and 16-module offline
+  `json-editor.js` inventory for the separate portable Explorer archive
+  (`servicebus-lite-<version>-explorer.zip`). Base image OS packages, host OS
+  libraries for the desktop/Linux native binaries, .NET and ASP.NET Core 11
+  shared frameworks for the managed tool and portable Explorer host, and
+  architecture-specific image notices must be reviewed before release; no
+  complete base-image notice set is stored in this repository.
 - **Packages without a shipped licence file:** `Microsoft.Azure.Amqp`,
-  `Microsoft.Data.Sqlite(.Core)`, `Microsoft.DotNet.ILCompiler` and
-  `Microsoft.NET.ILLink.Tasks` rely on verified upstream repository licence
-  files. `runtime.<rid>.Microsoft.DotNet.ILCompiler` has package third-party
-  notices but no licence file. The runtime packs ship `LICENSE.TXT`/`LICENSE.txt`
-  and `THIRD-PARTY-NOTICES.TXT`. `dotnet/dotnet` has a repository-wide
+  `Microsoft.Data.Sqlite(.Core)`, `Microsoft.DotNet.ILCompiler`,
+  `Microsoft.NET.ILLink.Tasks` and `Microsoft.AspNetCore.App.Internal.Assets`
+  rely on verified upstream repository licence files.
+  `runtime.<rid>.Microsoft.DotNet.ILCompiler` and
+  `Microsoft.AspNetCore.App.Internal.Assets` ship package third-party notices
+  but no licence file. The runtime packs ship `LICENSE.TXT`/`LICENSE.txt` and
+  `THIRD-PARTY-NOTICES.TXT` (LF on `linux-x64`, `linux-arm64` and `osx-arm64`;
+  CRLF on `win-x64` and `win-arm64`). `dotnet/dotnet` has a repository-wide
   `THIRD-PARTY-NOTICES.txt` for the whole VMR, including build and test
   components; it is not shipped by these NuGet packages and is not reproduced
   here. The package-specific notices that are shipped are reproduced above.
@@ -863,11 +1637,11 @@ metadata records `Copyright 2014-2026 SourceGear, LLC` for the native builds.
   also present in the `SQLitePCLRaw` `NOTICE.TXT` above. No additional copyright
   ownership beyond the recorded package metadata and verified upstream files is
   asserted here.
-- **Separate Explorer distribution:** Explorer assets, Blazor static web assets
-  (`Microsoft.AspNetCore.App.Internal.Assets`) and the offline JSON editor
-  bundle are excluded from the native broker/tool/OCI inventory above. If
-  Explorer is published independently, create and record a separate dependency
-  and notice review for that managed host and its assets.
+- **Broker and Explorer distribution boundary:** Explorer assets, Blazor static
+  web assets (`Microsoft.AspNetCore.App.Internal.Assets`) and the offline JSON
+  editor bundle (`json-editor.js`) are excluded from every native broker archive,
+  NuGet package and OCI image, and are verified separately when packaging
+  `servicebus-lite-<version>-explorer.zip`.
 - **Release gate:** this file documents sources and required texts but does not
   itself grant rights or constitute release-owner approval. Complete the
   [distribution review](docs/maintainers/release-runbook.md), including the base image/runtime terms,
@@ -877,77 +1651,161 @@ metadata records `Copyright 2014-2026 SourceGear, LLC` for the native builds.
 ## Verification and regeneration
 
 The generator is local/offline and fails closed if the restore graph, package
-metadata or source-file hashes differ from the pinned manifest in the script.
-First restore the native project to obtain the Native AOT `project.assets.json`,
-then check or rewrite this file:
+metadata, embedded JS bundle notices or source-file hashes differ from the
+pinned manifest in the script. Restore the native project (for any of
+`linux-x64`, `linux-arm64`, `osx-arm64`, `win-x64` or `win-arm64`) and/or the
+portable Explorer host, then check or rewrite this file:
 
 ```sh
-dotnet restore src/ServiceBusLite.Native/ServiceBusLite.Native.csproj
+dotnet restore src/ServiceBusLite.Native/ServiceBusLite.Native.csproj -r linux-x64
+dotnet restore src/ServiceBusLite.Explorer.Host/ServiceBusLite.Explorer.Host.csproj
 python3 tools/release/generate_notices.py \\
   --assets src/ServiceBusLite.Native/obj/project.assets.json \\
+  --explorer-assets src/ServiceBusLite.Explorer.Host/obj/project.assets.json \\
   --packages "${{NUGET_PACKAGES:-$HOME/.nuget/packages}}" --check
 # Add --write instead of --check to regenerate THIRD-PARTY-NOTICES.md.
 ```
 
-On `linux-arm64`, pass the same project path; the generator accepts the
-`linux-arm64` RID runtime packs and verifies the same checked-in notice file.
-For each new dependency version or bundle rebuild, update the pinned package
+On `linux-arm64`, `osx-arm64`, `win-x64` or `win-arm64`, pass `--rid <rid>` and
+the target RID's `project.assets.json`; the generator verifies that platform's
+exact RID runtime/compiler packs and native SQLite asset against the same
+checked-in notice file. Pass `--explorer-assets` (and optionally
+`--explorer-publish <dir>`) to verify the portable Explorer dependency graph,
+`deps.json` and static web assets independently or alongside `--assets`. For
+each new dependency version or bundle rebuild, update the pinned package
 manifest, verify the license/notice source files and hashes, update the embedded
 upstream text only when its verified source changes, then run the generator and
 review the diff. Dependency advisory status and resolved versions can change
 without this file changing, so recheck them for each candidate.
 """
+    verify_explorer_notices_document(rendered, aspnet_runtime_notice)
+    return rendered
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--assets",
         type=Path,
-        required=True,
+        default=None,
         help="Path to src/ServiceBusLite.Native restore project.assets.json",
+    )
+    parser.add_argument(
+        "--rid",
+        choices=SUPPORTED_RIDS,
+        default=None,
+        help="Require --assets to resolve this exact Native AOT target RID",
+    )
+    parser.add_argument(
+        "--explorer-assets",
+        type=Path,
+        default=None,
+        help="Path to src/ServiceBusLite.Explorer.Host restore project.assets.json",
+    )
+    parser.add_argument(
+        "--explorer-publish",
+        type=Path,
+        default=None,
+        help="Path to portable Explorer publish output directory to verify against restored assets",
+    )
+    parser.add_argument(
+        "--explorer-version",
+        default=None,
+        help="Expected ServiceBusLite.Explorer.Host version when --explorer-publish is set",
     )
     parser.add_argument(
         "--packages",
         type=Path,
-        default=Path.home() / ".nuget" / "packages",
-        help="NuGet global packages folder (default: ~/.nuget/packages)",
+        default=None,
+        help="NuGet global packages folder (default: $NUGET_PACKAGES or ~/.nuget/packages)",
     )
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument("--check", action="store_true", help="Fail if the checked-in file differs")
     action.add_argument("--write", action="store_true", help="Rewrite THIRD-PARTY-NOTICES.md")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
-    assets = args.assets.resolve()
-    packages = args.packages.resolve()
-    if not assets.is_file():
-        raise SystemExit(f"Missing restore assets file: {assets}")
-    expected, rids = verify_assets(assets, packages)
-    verify_packages(packages, expected)
-    rendered = render(packages, rids)
-    if args.write:
-        NOTICES_PATH.write_text(rendered, encoding="utf-8", newline="\n")
-        print(f"Wrote {NOTICES_PATH.relative_to(ROOT)}")
-        return 0
-    current = NOTICES_PATH.read_text(encoding="utf-8")
-    if current != rendered:
-        import difflib
+    try:
+        if args.assets is None and args.explorer_assets is None:
+            raise NoticeError("Pass --assets and/or --explorer-assets")
+        if args.write and args.assets is None:
+            raise NoticeError("--write requires --assets")
+        if args.rid is not None and args.assets is None:
+            raise NoticeError("--rid requires --assets")
+        if args.explorer_publish is not None and args.explorer_assets is None:
+            raise NoticeError("--explorer-publish requires --explorer-assets")
 
-        diff = difflib.unified_diff(
-            current.splitlines(),
-            rendered.splitlines(),
-            fromfile=str(NOTICES_PATH.name),
-            tofile=f"{NOTICES_PATH.name} (rendered)",
-            lineterm="",
+        packages = (args.packages if args.packages is not None else default_packages_path()).resolve()
+
+        explorer_expected: dict[str, dict[str, object]] = {}
+        explorer_texts: dict[str, dict[str, str]] | None = None
+        if args.explorer_assets is not None:
+            explorer_assets = args.explorer_assets.resolve()
+            if not explorer_assets.is_file():
+                raise NoticeError(f"Missing Explorer restore assets file: {explorer_assets}")
+            explorer_expected, explorer_texts = verify_explorer_assets(explorer_assets, packages)
+            verify_editor_bundle()
+            if args.explorer_publish is not None:
+                explorer_publish = args.explorer_publish.resolve()
+                version = args.explorer_version or read_csproj_version(EXPLORER_CSPROJ)
+                verify_explorer_publish(explorer_publish, packages, version)
+
+        if args.assets is None:
+            assert explorer_texts is not None
+            if not NOTICES_PATH.is_file():
+                raise NoticeError(f"Missing notices file: {NOTICES_PATH}")
+            aspnet_notice = explorer_texts["Microsoft.AspNetCore.App.Internal.Assets"][
+                "THIRD-PARTY-NOTICES.TXT"
+            ]
+            verify_explorer_notices_document(
+                NOTICES_PATH.read_text(encoding="utf-8"), aspnet_notice
+            )
+            print(
+                f"Verified {len(explorer_expected)} portable Explorer NuGet dependency, "
+                f"{len(EDITOR_MODULES)} embedded JS modules and THIRD-PARTY-NOTICES.md."
+            )
+            return 0
+
+        assets = args.assets.resolve()
+        if not assets.is_file():
+            raise NoticeError(f"Missing restore assets file: {assets}")
+        expected, rids = verify_assets(assets, packages, expected_rid=args.rid)
+        verify_packages(packages, expected, rids=rids)
+        rendered = render(packages, rids, explorer_texts=explorer_texts)
+        if args.write:
+            NOTICES_PATH.write_text(rendered, encoding="utf-8", newline="\n")
+            print(f"Wrote {NOTICES_PATH.relative_to(ROOT)}")
+            return 0
+        current = NOTICES_PATH.read_text(encoding="utf-8")
+        if current != rendered:
+            import difflib
+
+            diff = difflib.unified_diff(
+                current.splitlines(),
+                rendered.splitlines(),
+                fromfile=str(NOTICES_PATH.name),
+                tofile=f"{NOTICES_PATH.name} (rendered)",
+                lineterm="",
+            )
+            print("\n".join(islice(diff, 200)))
+            print("THIRD-PARTY-NOTICES.md is out of date; rerun with --write.", file=sys.stderr)
+            return 1
+        explorer_summary = (
+            f" and {len(explorer_expected)} portable Explorer NuGet dependency"
+            if explorer_expected
+            else ""
         )
-        print("\n".join(islice(diff, 200)))
-        print("THIRD-PARTY-NOTICES.md is out of date; rerun with --write.", file=sys.stderr)
-        return 1
-    print(
-        f"Verified {len(expected)} restored NuGet dependencies, source hashes and "
-        "THIRD-PARTY-NOTICES.md."
-    )
-    return 0
+        print(
+            f"Verified {len(expected)} restored NuGet dependencies ({sorted(rids)[0]})"
+            f"{explorer_summary}, {len(EDITOR_MODULES)} embedded JS modules, source hashes and "
+            "THIRD-PARTY-NOTICES.md."
+        )
+        return 0
+    except NoticeError as error:
+        raise SystemExit(str(error)) from error
 
 
 if __name__ == "__main__":

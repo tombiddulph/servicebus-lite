@@ -6,12 +6,14 @@ await builder.addExecutable('probe', 'node', '.', ['probe.mjs']).withReference(b
 
 // Type-check the optional integrations without needing a tool package, volume or config file.
 async function checkOptions() {
-    await builder.addServiceBusLiteTool('tool')
+    const tool = await builder.addServiceBusLiteTool('tool')
         .withToolDiagnostics()
         .withToolOperationLogs({ enabled: true })
         .withToolDataPath('tool.db')
-        .withToolManagementUi({ enabled: true, explorerHostProjectOrExecutable: 'Explorer.csproj' })
-        .addToolQueue('tool-orders', { requiresSession: true, resourceName: 'tool-orders' });
+        .withToolManagementUi({ enabled: true, explorerHostProjectOrExecutable: 'Explorer.csproj' });
+    await tool.addToolQueue('tool-orders', { requiresSession: true, resourceName: 'tool-orders' });
+    await tool.addToolTopic('tool-events', { status: 'SendDisabled', resourceName: 'tool-events' })
+        .addSubscription('tool-shipping', { status: 'ReceiveDisabled' });
     await builder.addServiceBusLiteTool('toolFromFeed', { packageSource: './feed' })
         .withToolConfigFile('Config.json');
     await builder.addServiceBusLite('configured').withConfigFile('Config.json');

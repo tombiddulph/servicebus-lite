@@ -295,9 +295,19 @@ def read_dockerfile(repo: Path) -> tuple[str, str]:
 
 def read_versions(repo: Path) -> tuple[str, ...]:
     versions = [parse_csproj_version(repo / PROJECTS[key]) for key in PACKAGE_KEYS]
-    for project in (NATIVE_PROJECT, EXPLORER_HOST_PROJECT):
+    for project in (NATIVE_PROJECT, EXPLORER_HOST_PROJECT,
+                    "src/ServiceBusLite.Aspire.Hosting.Azure/ServiceBusLite.Aspire.Hosting.Azure.csproj",
+                    "src/ServiceBusLite.Aspire.Hosting.InProcess/ServiceBusLite.Aspire.Hosting.InProcess.csproj"):
         if [node.text for node in ET.parse(repo / project).iter("Version")] != [versions[0]]:
             raise CheckError(f"{project} must declare the same Version as the tool")
+    for source, constant in (
+        ("ServiceBusLite.Aspire.Hosting/ServiceBusLiteResourceBuilderExtensions.cs", "DefaultImageTag"),
+        ("ServiceBusLite.Aspire.Hosting/ServiceBusLiteToolResourceBuilderExtensions.cs", "Version"),
+        ("ServiceBusLite.Aspire.Hosting.Azure/AzureServiceBusLiteExtensions.cs", "DefaultTag"),
+    ):
+        text = (repo / "src" / source).read_text(encoding="utf-8")
+        if re.findall(rf'(?m)^\s*private const string {constant} = "([^"]+)";', text) != [versions[0]]:
+            raise CheckError(f"{source}: {constant} must match the tool version")
     return (*versions, read_dockerfile(repo)[0])
 
 
@@ -317,6 +327,9 @@ def source_inputs(repo: Path) -> dict[str, str]:
         "src/ServiceBusLite.Aspire.Hosting/README.md",
         "src/ServiceBusLite.Native/Program.cs",
         "src/ServiceBusLite.Explorer.Host/Program.cs",
+        "src/ServiceBusLite.Explorer/ServiceBusLite.Explorer.csproj",
+        "src/ServiceBusLite.Explorer/wwwroot/json-editor.js",
+        "tools/json-editor/package-lock.json",
         "tools/release/generate_notices.py",
         ".dockerignore",
         "Dockerfile",
@@ -1496,11 +1509,6 @@ def prepare(staging: Path, repo: Path, expected_commit: str | None = None) -> No
     restore(NATIVE_PROJECT, build_notices)
     notice_assets = build_notices / "obj" / Path(NATIVE_PROJECT).stem / "project.assets.json"
     run(
-        [sys.executable, "tools/release/generate_notices.py", "--check", "--assets", str(notice_assets),
-         "--packages", json.loads(notice_assets.read_text(encoding="utf-8"))["project"]["restore"]["packagesPath"]],
-        repo, env,
-    )
-    run(
         [
             dotnet,
             "pack",
@@ -1559,6 +1567,14 @@ def prepare(staging: Path, repo: Path, expected_commit: str | None = None) -> No
     explorer_inventory, explorer_diagnostics = inspect_explorer_host_publish(explorer_publish, repo)
     if explorer_diagnostics:
         raise CheckError("; ".join(explorer_diagnostics))
+    explorer_assets = build_explorer / "obj" / Path(EXPLORER_HOST_PROJECT).stem / "project.assets.json"
+    run(
+        [sys.executable, "tools/release/generate_notices.py", "--check", "--assets", str(notice_assets),
+         "--explorer-assets", str(explorer_assets), "--explorer-publish", str(explorer_publish),
+         "--explorer-version", version,
+         "--packages", json.loads(notice_assets.read_text(encoding="utf-8"))["project"]["restore"]["packagesPath"]],
+        repo, env,
+    )
 
     # Build the real candidate OCI image from the repository root Dockerfile,
     # without pulling base images, then save it under a unique local tag.
@@ -1920,7 +1936,7 @@ def verify_staging(staging: Path, repo: Path, expected_commit: str | None = None
 # Review action updates and other changes before refreshing these UTF-8 hashes.
 PROTECTED_WORKFLOW_SHA256 = {
     "docs.yml": "78d99d4fbceb2002aac411031c471025d3fa5a39879a5e4986d767592bd36966",
-    "nuget.yml": "72df210bae219d3554d834c9a3cf87b6397ad0b73b76ef70af27631d60079fd3",
+    "nuget.yml": "1356e7307a324413712b8c8ff2102a368abffe7ca971c25cec12d4497b2da90a",
     "registries.yml": "fc3c94ca63d920c5010aaa6a7fddca5f36e024ca8505e4ece55be19c36035e28",
 }
 

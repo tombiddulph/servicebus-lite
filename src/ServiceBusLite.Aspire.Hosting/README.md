@@ -36,8 +36,10 @@ builder.Build().Run();
   `builder.ExecutionContext.IsRunMode` in deployable AppHosts.
 - By default `AddServiceBusLite` pulls `ghcr.io/tombiddulph/servicebus-lite:0.1.0`
   with `ImagePullPolicy.Missing`. Chain `.WithLocalImage()` (or `.WithLocalImage(tag)`)
-  to run a locally built `servicebus-lite:local` image with `ImagePullPolicy.Never`
-  instead; see [Docker](https://github.com/tombiddulph/servicebus-lite/blob/main/docs/docker.md#build-from-source).
+  to run a locally built `servicebus-lite:local` (`servicebus-lite:<tag>`) image with
+  `ImagePullPolicy.Never` instead (replace earlier `.WithImageTag(tag)` calls so
+  Aspire clears the GHCR registry rather than attempting a remote pull); see
+  [Docker](https://github.com/tombiddulph/servicebus-lite/blob/main/docs/docker.md#build-from-source).
   For local NuGet feed and Aspire CLI setup, see
   [CLI discovery and TypeScript exports](https://github.com/tombiddulph/servicebus-lite/blob/main/docs/aspire-exports.md).
 - The broker admin listener serves `/health` and SDK Atom administration only.
@@ -78,12 +80,12 @@ Give each broker a distinct resource name for separate configuration keys.
 
 - [Aspire hosting guide](https://github.com/tombiddulph/servicebus-lite/blob/main/docs/aspire.md) — headless native broker, private management channel limits, topology, persistence and telemetry
 - [Orders walkthrough sample](https://github.com/tombiddulph/servicebus-lite/blob/main/samples/Aspire/README.md) — end-to-end .NET 11 API and worker tutorial
-- [Topology and persistence](https://github.com/tombiddulph/servicebus-lite/blob/main/docs/aspire-topology.md) — `AddQueue`, `AddTopic`, `AddSubscription`, SQL/correlation rules, `WithConfigFile` and SQLite `WithDataVolume()`
-- [Dashboard and telemetry](https://github.com/tombiddulph/servicebus-lite/blob/main/docs/aspire-dashboard.md) — `WithDiagnostics()` and operation logs
-- [Docker-free tool](https://github.com/tombiddulph/servicebus-lite/blob/main/docs/aspire-tool.md) — `AddServiceBusLiteTool` for host processes without Docker
+- [Topology and persistence](https://github.com/tombiddulph/servicebus-lite/blob/main/docs/aspire-topology.md) — `AddQueue`, `AddTopic`, `AddSubscription`, SQL/correlation rules, `WithConfigFile` and SQLite `WithDataVolume()` / `WithDataBindMount()`
+- [Dashboard and telemetry](https://github.com/tombiddulph/servicebus-lite/blob/main/docs/aspire-dashboard.md) — `WithDiagnostics()` and `WithOperationLogs()`
+- [Docker-free tool](https://github.com/tombiddulph/servicebus-lite/blob/main/docs/aspire-tool.md) — `AddServiceBusLiteTool` for host processes without Docker, including companion Explorer launching
 - [CLI discovery and TypeScript exports](https://github.com/tombiddulph/servicebus-lite/blob/main/docs/aspire-exports.md) — local feed setup, `aspire add` and TypeScript AppHosts
 - [Migration guide](https://github.com/tombiddulph/servicebus-lite/blob/main/docs/migration.md) — migrating from Microsoft's emulator
-- [Azure Service Bus adapter (`RunAsServiceBusLite`)](https://github.com/tombiddulph/servicebus-lite/blob/main/src/ServiceBusLite.Aspire.Hosting.Azure/README.md) and [in-process AppHost hosting](https://github.com/tombiddulph/servicebus-lite/blob/main/src/ServiceBusLite.Aspire.Hosting.InProcess/README.md) — source modules in this repository for `AddAzureServiceBus` run-mode substitution and in-process `AdvanceTime` testing.
+- [Azure Service Bus adapter (`RunAsServiceBusLite`)](https://github.com/tombiddulph/servicebus-lite/blob/main/src/ServiceBusLite.Aspire.Hosting.Azure/README.md) and [in-process AppHost hosting](https://github.com/tombiddulph/servicebus-lite/blob/main/src/ServiceBusLite.Aspire.Hosting.InProcess/README.md) — **source-only** projects in this repository (`<ProjectReference>`, not published to NuGet.org) for `AddAzureServiceBus` run-mode substitution and in-process `AdvanceServiceBusTime` / `ResetServiceBusAsync` testing.
 
 ## Package contents and licence
 

@@ -2,9 +2,11 @@
 
 Declare queues, topics, subscriptions, rules and SQLite persistence from a .NET
 11 Aspire 17.0.2 AppHost (see the
-[Aspire hosting hub](../src/ServiceBusLite.Aspire.Hosting/README.md)). Chain
-`.WithImage("ghcr.io/tombiddulph/servicebus-lite", "0.1.0").WithImagePullPolicy(ImagePullPolicy.Missing)`
-to pull the published image after publication, or build `servicebus-lite:local` first.
+[Aspire hosting hub](../src/ServiceBusLite.Aspire.Hosting/README.md)).
+`AddServiceBusLite` defaults to `ghcr.io/tombiddulph/servicebus-lite:0.1.0` with
+`ImagePullPolicy.Missing`; chain `.WithLocalImage()` (or `.WithLocalImage(tag)`)
+to run a locally built `servicebus-lite:local` (`servicebus-lite:<tag>`) image
+with `ImagePullPolicy.Never` instead of `.WithImageTag(tag)`.
 
 ```csharp
 using Aspire.Hosting;
@@ -56,7 +58,8 @@ builder.Build().Run();
   subscriptions on a topic, and rules on a subscription.
 - Omit rules for a match-all subscription, or chain `WithSqlRule` /
   `WithCorrelationRule` calls. Correlation filters match supplied system fields
-  and scalar application properties.
+  and scalar application properties (a system-properties overload is also
+  exported to TypeScript as `withSimpleCorrelationRule`).
 - Aspire generates `Config.json` under `/app`; the broker validates all
   declarations (including SQL rules) before `/health` reports healthy.
 
@@ -77,10 +80,12 @@ var bus = builder.AddServiceBusLite("messaging").WithConfigFile("Config.json");
 ## Persistence
 
 Brokers default to independent in-memory storage. Add `.WithDataVolume()` for
-SQLite persistence under `/data` in an Aspire-named volume, or
-`.WithDataVolume("orders-data")` for a fixed name. Restart with the same volume
-and configuration to recover messages (stored queue settings override new seed
-values). Use one volume per broker; duplicate volume names are rejected.
+SQLite persistence under `/data` in an Aspire-named volume,
+`.WithDataVolume("orders-data")` for a fixed volume name, or
+`.WithDataBindMount("./data")` for a host directory writable by UID `1654`.
+Restart with the same volume or directory and configuration to recover messages
+(stored queue settings override new seed values). Use one data mount per broker;
+duplicate volume names or multiple `/data` mounts are rejected.
 
 The native image has no `flock` or `dotnet`, so Aspire does not override its
 entrypoint or arguments: the broker itself takes an exclusive file lock on the

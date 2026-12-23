@@ -52,14 +52,15 @@ it watches the broker's private per-user named-pipe management channel. Start th
 broker with `SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED=true` to opt in.
 
 The channel uses a per-user named pipe and descriptor in the current OS user's
-local application data (or a user-specific temporary fallback). Both processes
-must run as the **same OS user in the same OS namespace**. A broker container
-has its own filesystem, pipe namespace, and user home, so an Explorer host on
-the host machine, in another container, or in a sidecar cannot connect across
-that boundary; publishing loopback ports does not bridge the private channel.
-Enabling the flag inside a container is useful only with a custom image that
-also runs Explorer as the same user in that container. For local Explorer work,
-run a host-process broker (the [.NET tool](dotnet-tool.md) or
+local application data (or a user-specific temporary fallback), optionally
+isolated per broker pair via `SERVICEBUSLITE_LOCAL_MANAGEMENT_INSTANCE`. Both
+processes must run as the **same OS user in the same OS namespace**. A broker
+container has its own filesystem, pipe namespace, and user home, so an Explorer
+host on the host machine, in another container, or in a sidecar cannot connect
+across that boundary; publishing loopback ports does not bridge the private
+channel. Enabling the flag inside a container is useful only with a custom image
+that also runs Explorer as the same user in that container. For local Explorer
+work, run a host-process broker (the [.NET tool](dotnet-tool.md) or
 `dotnet run --project src/ServiceBusLite.Native`) and the
 [Explorer host](management-ui.md) on the same machine. See the
 [Aspire guide](aspire.md#explorer-and-the-private-management-channel) for the
@@ -110,8 +111,9 @@ platform (`TARGETARCH` `amd64` or `arm64`) and copies only the native executable
 stage. The image has no shell or shared .NET runtime. It uses invariant
 globalization and UTC, without ICU or the IANA time-zone database. Use
 explicit UTC timestamps; setting `TZ` to a regional zone is unsupported.
-This local tag is the
-default image used by `AddServiceBusLite` in [Aspire](aspire.md).
+In [Aspire](aspire.md), `AddServiceBusLite` defaults to
+`ghcr.io/tombiddulph/servicebus-lite:0.1.0`; chain `.WithLocalImage()` to use
+this `servicebus-lite:local` build instead.
 
 ## Telemetry
 
