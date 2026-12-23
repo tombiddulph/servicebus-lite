@@ -4,7 +4,8 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Azure.Messaging.ServiceBus;
-using ServiceBusLite.Administration;
+using ServiceBusLite.Native.Administration;
+using ServiceBusLite.Native.Diagnostics;
 using Xunit;
 
 namespace ServiceBusLite.Conformance;
@@ -68,7 +69,10 @@ public sealed class OperationLogTests
 
         var missingPath = "/orders-missing-" + Marker;
         var badPath = "/bad-queue-" + Marker;
-        await using (var server = await QueueAdministrationServer.StartAsync())
+        await using (var server = await QueueAdministrationServer.StartAsync(hooks: new NativeAdministrationHooks
+        {
+            StartOperation = NativeTelemetry.StartHttpOperation
+        }))
         using (var client = new HttpClient { BaseAddress = server.Endpoint })
         {
             client.DefaultRequestHeaders.Add("Cookie", "session=" + Marker);
@@ -83,11 +87,10 @@ public sealed class OperationLogTests
         }
 
         // An oversized client-controlled target is replaced, never echoed.
-        using (var untraced = new Amqp.Message())
         using (var operation = Telemetry.StartOperation("publish", deferTrace: true,
             targetKind: "queue", targetIdentity: new string('z', 600)))
         {
-            operation!.StartTrace(untraced);
+            operation!.StartTrace();
         }
 
         var raw = capture.Raw;
@@ -174,7 +177,10 @@ public sealed class OperationLogTests
             using var environment = new LogEnvironment(setting, otelEnabled: "false", sdkDisabled: "true");
             using var capture = new LogCapture();
             Assert.Null(Telemetry.StartOperation("publish", targetKind: "queue", targetIdentity: "orders"));
-            await using var server = await QueueAdministrationServer.StartAsync();
+            await using var server = await QueueAdministrationServer.StartAsync(hooks: new NativeAdministrationHooks
+            {
+                StartOperation = NativeTelemetry.StartHttpOperation
+            });
             using var client = new HttpClient { BaseAddress = server.Endpoint };
             using var response = await client.PutAsync("orders", new StringContent("bad"));
             Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);

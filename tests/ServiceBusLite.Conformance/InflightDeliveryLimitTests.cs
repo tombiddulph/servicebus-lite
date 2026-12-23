@@ -5,6 +5,7 @@ using System.Text;
 using Amqp;
 using Amqp.Framing;
 using Azure.Messaging.ServiceBus;
+using ServiceBusLite.Native.Codec;
 using Xunit;
 using AzureAmqp = Microsoft.Azure.Amqp;
 
@@ -20,36 +21,38 @@ public sealed class InflightDeliveryLimitTests
     [InlineData(256u, uint.MaxValue)]
     [InlineData(1u, 0u)]
     [InlineData(1u, 2048u)]
-    public void Only_the_unbounded_flow_window_is_reduced(uint nextIncoming, uint window)
+    public async Task Native_listener_accepts_bounded_and_unbounded_flow_windows(uint nextIncoming, uint window)
     {
-        using var encoded = AzureAmqp.Framing.Frame.EncodeCommand(AzureAmqp.Framing.FrameType.Amqp, 2,
-            new AzureAmqp.Framing.Flow
-            {
-                NextIncomingId = nextIncoming, IncomingWindow = window, NextOutgoingId = 1,
-                OutgoingWindow = 2048, Handle = 0, DeliveryCount = nextIncoming, LinkCredit = 1
-            }, 0);
-        var bytes = encoded.Buffer.AsSpan(encoded.Offset, encoded.Length).ToArray();
-        AnonymousListenerProfile.LimitIncomingWindow(bytes);
-        var frame = new AzureAmqp.Framing.Frame();
-        using var buffer = new AzureAmqp.ByteBuffer(new ArraySegment<byte>(bytes));
-        frame.Decode(buffer);
-        var flow = Assert.IsType<AzureAmqp.Framing.Flow>(frame.Command);
-        Assert.Equal(nextIncoming, flow.NextIncomingId);
-        Assert.Equal(window == uint.MaxValue ? (uint)int.MaxValue : window, flow.IncomingWindow);
-        Assert.Equal(1u, flow.LinkCredit);
-        Assert.Equal(nextIncoming, flow.DeliveryCount);
+        var port = GetFreeLoopbackPort();
+        using var host = new AmqpHost(port);
+        host.Start();
+        using var timeout = new CancellationTokenSource(CallTimeout);
+        using var peer = await RawAmqpPeer.ConnectAsync(
+            port, "flow-window-" + Guid.NewGuid().ToString("N"), timeout.Token, receiver: true);
+        await peer.DrainAsync(nextIncoming, window);
     }
 
     [Fact]
-    public void Transfer_payload_with_flow_bytes_is_untouched()
+    public async Task Transfer_payload_with_flow_bytes_is_untouched()
     {
-        using var encoded = AzureAmqp.Framing.Frame.EncodeCommand(AzureAmqp.Framing.FrameType.Amqp, 0,
-            new AzureAmqp.Framing.Transfer { Handle = 0, DeliveryId = 1 }, 12);
+        var port = GetFreeLoopbackPort();
+        using var host = new AmqpHost(port);
+        host.Start();
+        using var timeout = new CancellationTokenSource(CallTimeout);
+        var ct = timeout.Token;
         byte[] payload = [0, 0x53, 0x13, 0xc0, 7, 4, 0x43, 0x70, 255, 255, 255, 255];
-        var bytes = encoded.Buffer.AsSpan(encoded.Offset, encoded.Length).ToArray().Concat(payload).ToArray();
-        var original = bytes.ToArray();
-        AnonymousListenerProfile.LimitIncomingWindow(bytes);
-        Assert.Equal(original, bytes);
+        using var outbound = new Message { BodySection = new Data { Binary = payload } };
+        var encoded = outbound.Encode();
+        var wire = encoded.Buffer.AsSpan(encoded.Offset, encoded.Length).ToArray();
+        using var peer = await RawAmqpPeer.ConnectAsync(port, "flow-payload", ct);
+        await peer.SendTransferAsync(0, 0, [1, 2, 3, 4], more: false, wire, ct, settled: true);
+
+        await using var client = CreateClient(port);
+        await using var receiver = client.CreateReceiver("orders");
+        var received = await receiver.ReceiveMessageAsync(CallTimeout, ct);
+        Assert.NotNull(received);
+        Assert.Equal(payload, received.Body.ToMemory().ToArray());
+        await receiver.CompleteMessageAsync(received, ct);
     }
 
     [Fact]
@@ -137,7 +140,7 @@ public sealed class InflightDeliveryLimitTests
         }
 
         var (close, receivedBytes) = await peer.ReadCloseAsync(ct);
-        Assert.Equal(AmqpHost.SizeExceeded, close.Error!.Condition.ToString());
+        Assert.Equal(AmqpMessageCodec.SizeExceededCondition, close.Error!.Condition.ToString());
         Assert.DoesNotContain(marker, close.Error.Description ?? string.Empty, StringComparison.Ordinal);
         Assert.DoesNotContain(marker, Encoding.ASCII.GetString(receivedBytes), StringComparison.Ordinal);
 
@@ -172,12 +175,16 @@ public sealed class InflightDeliveryLimitTests
     [Fact]
     public void Buffer_manager_caps_single_buffer_requests()
     {
-        var manager = new BoundedBufferManager();
-        var segment = manager.TakeBuffer(BoundedBufferManager.MaxBufferSize);
-        Assert.True(segment.Count >= BoundedBufferManager.MaxBufferSize);
-        manager.ReturnBuffer(segment);
-        var error = Assert.Throws<AmqpException>(() => manager.TakeBuffer(BoundedBufferManager.MaxBufferSize + 1));
-        Assert.Equal(ErrorCode.MessageSizeExceeded, error.Error.Condition.ToString());
+        int bodyLength = AmqpMessageCodec.MaxMessageSize - 8;
+        byte[] boundary = AmqpMessageCodec.Encode(new AmqpMessageContent
+        {
+            Body = AmqpBody.FromData([new byte[bodyLength]]),
+        });
+        Assert.Equal(AmqpMessageCodec.MaxMessageSize, boundary.Length);
+        var segment = AmqpMessageCodec.DecodeSingle(boundary);
+        Assert.True(segment.Payload.Length <= AmqpMessageCodec.MaxMessageSize);
+        var error = Assert.Throws<InvalidDataException>(() =>
+            AmqpMessageCodec.DecodeSingle(new byte[AmqpMessageCodec.MaxMessageSize + 1]));
         Assert.DoesNotContain("payload", error.Message, StringComparison.OrdinalIgnoreCase);
     }
 
@@ -263,12 +270,13 @@ public sealed class InflightDeliveryLimitTests
             _peer.Dispose();
         }
 
-        public async Task DrainAsync()
+        public async Task DrainAsync(uint nextIncoming = 0, uint incomingWindow = 1000)
         {
             await WriteFrameAsync(AzureAmqp.Framing.FrameType.Amqp, 0, new AzureAmqp.Framing.Flow
             {
-                Handle = 0, DeliveryCount = 0, LinkCredit = 0, Drain = true,
-                IncomingWindow = 1000, NextOutgoingId = 0, OutgoingWindow = 1000
+                Handle = 0, NextIncomingId = nextIncoming, IncomingWindow = incomingWindow,
+                DeliveryCount = 0, LinkCredit = 0, Drain = true,
+                NextOutgoingId = 0, OutgoingWindow = 1000
             }, default, _ct);
             var response = await ReadUntilAsync<AzureAmqp.Framing.Flow>(_ct);
             Assert.Equal(0u, response.LinkCredit);
@@ -290,9 +298,6 @@ public sealed class InflightDeliveryLimitTests
             byte[] amqpHeader = [(byte)'A', (byte)'M', (byte)'Q', (byte)'P', 0, 1, 0, 0];
             await _stream.WriteAsync(amqpHeader, _ct);
             await ReadHeaderAsync(amqpHeader);
-            var serverOpen = DecodeFrame(await ReadFrameAsync(_ct));
-            Assert.Equal(Microsoft.Azure.Amqp.Framing.FrameType.Amqp, serverOpen.Type);
-
             await WriteFrameAsync(Microsoft.Azure.Amqp.Framing.FrameType.Amqp, 0,
                 new Microsoft.Azure.Amqp.Framing.Open
                 {
@@ -302,6 +307,9 @@ public sealed class InflightDeliveryLimitTests
                     ChannelMax = 255,
                     IdleTimeOut = 0
                 }, default, _ct);
+            var serverOpen = await ReadUntilAsync<Microsoft.Azure.Amqp.Framing.Open>(_ct);
+            Assert.NotNull(serverOpen);
+
             await WriteFrameAsync(Microsoft.Azure.Amqp.Framing.FrameType.Amqp, 0,
                 new Microsoft.Azure.Amqp.Framing.Begin
                 {

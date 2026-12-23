@@ -6,6 +6,7 @@ using Amqp.Handler;
 using Amqp.Sasl;
 using Azure.Messaging.ServiceBus;
 using ServiceBusLite.Diagnostics;
+using ServiceBusLite.Native.Diagnostics;
 using Xunit;
 
 namespace ServiceBusLite.Conformance;
@@ -95,7 +96,7 @@ public sealed class AmqpClientTrackingTests
         try
         {
             var session = new Session(connection);
-            for (int i = 0; i < AmqpClientTracker.CapacityPerKind; i++)
+            for (int i = 0; i < NativeDiagnosticsLimits.MaxLinks; i++)
             {
                 _ = new SenderLink(session, $"sender-{i}", "orders");
             }
@@ -106,7 +107,7 @@ public sealed class AmqpClientTrackingTests
             await extra.SendAsync(message, Wait).WaitAsync(ct);
             var snapshot = host.GetAmqpSnapshot();
             Assert.True(snapshot.IsTruncated);
-            Assert.Equal(AmqpClientTracker.CapacityPerKind, snapshot.Links.Count);
+            Assert.Equal(NativeDiagnosticsLimits.MaxLinks, snapshot.Links.Count);
             await extraSession.CloseAsync(Wait);
             await Until(host, s => !s.IsTruncated && s.Sessions.Count == 1, ct);
             await session.CloseAsync(Wait);
