@@ -41,6 +41,29 @@ Measured sequentially in isolated Release processes (`.NET 11.0.1`, Chromium hea
 
 In both stores, managed memory returned within ~2.5 MiB of cold after the 3-minute default Blazor disconnected circuit timeout. Bounded body search returned a continuation before cancellation took effect; [`MessageSearchTests.cs`](../../tests/ServiceBusLite.Management.Tests/MessageSearchTests.cs) separately verifies cancellation during detail fetches.
 
+## Issue #38 secondary-index regression check
+
+One before/after in-memory run of the 100,000-message backlog on the same host (`.NET 11.0.1`, Chromium headless shell, `DOTNET_TieredCompilation=0`). Single-run throughput on a shared host is noisy; browsing latencies show worst p50/p95 across browsing and capture phases.
+
+### Concurrent AMQP throughput — completed send/complete pairs/s (pair p95 ms)
+
+| Store | UI disabled | Idle | Browsing | Browsing + capture | Disconnected | Offline, circuit retained |
+|---|---:|---:|---:|---:|---:|---:|
+| Before | 7,017 (0.2) | 5,476 (0.2) | 5,187 (0.4) | 5,192 (0.4) | 6,008 (0.2) | 6,462 (0.3) |
+| After | 7,310 (0.2) | 6,437 (0.2) | 5,121 (0.4) | 4,821 (0.4) | 7,372 (0.2) | 6,512 (0.2) |
+
+### UI latency (ms)
+
+| Metric | Before p50 / p95 | After p50 / p95 |
+|---|---:|---:|
+| First interactive | 636 / — | 650 / — |
+| Entity + 100 | 113 / — | 118 / — |
+| Warm 100 rows | 37.1 / 45.4 | 37.8 / 55.3 |
+| 256 B detail | 37.3 / 43.0 | 41.1 / 45.4 |
+| 250 KiB detail | 35.2 / 41.1 | 37.7 / 41.1 |
+
+Warm closed managed heap increased from 122.9 to 131.9 MiB on the seeded backlog (ordered/active/session/lock indexes and deadline heap); reconnect growth stayed within the 4 MiB cap (maximum 0.74 MiB after the change).
+
 ## Workload summary
 
 - Real loopback AMQP host, Azure SDK producer/consumer pair (PeekLock + Complete), Kestrel administration server, Blazor Explorer, and headless Chromium against in-memory and WAL SQLite (`synchronous=FULL`) stores.
