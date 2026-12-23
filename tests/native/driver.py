@@ -239,22 +239,24 @@ class FoundationProcess:
     # -- lifecycle ---------------------------------------------------------
 
     def __enter__(self) -> "FoundationProcess":
+        if self.process is not None:
+            raise DriverError("create a fresh process context for each launch")
         ports = PortAllocator()
         self.admin_port = ports.acquire()
         self.amqp_port = ports.acquire()
         self._tmpdir = tempfile.mkdtemp(prefix="servicebus-lite-native-")
         self.metadata_path = os.path.join(self._tmpdir, "broker.db")
-        env = build_child_env(self.admin_port, self.amqp_port, self.metadata_path,
-                              self.extra_env)
         self.started_at = time.monotonic()
         try:
+            env = build_child_env(self.admin_port, self.amqp_port, self.metadata_path,
+                                  self.extra_env)
             popen = subprocess.Popen(
                 [self.executable, *self.args], env=env,
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                 stdin=subprocess.DEVNULL, cwd=self._tmpdir,
                 start_new_session=True,
             )
-        except OSError as ex:
+        except (OSError, ValueError, DriverError) as ex:
             self._cleanup_dir()
             raise DriverError(f"failed to launch {self.executable}: {ex}") from ex
         self.process = popen
@@ -262,11 +264,11 @@ class FoundationProcess:
         self._stderr = CapturedStream(popen.stderr)
         try:
             self.wait_ready()
+            if self.on_ready is not None:
+                self.on_ready(self)
         except BaseException:
             self._terminate()
             raise
-        if self.on_ready is not None:
-            self.on_ready(self)
         return self
 
     def __exit__(self, exc_type, exc, tb) -> bool:
@@ -431,10 +433,10 @@ def run_invalid_port_probe(executable: str, args: Sequence[str],
     amqp_port = ports.acquire()
     tmpdir = tempfile.mkdtemp(prefix="servicebus-lite-invalid-")
     metadata_path = os.path.join(tmpdir, "broker.db")
-    env = build_child_env(0, amqp_port, metadata_path, extra_env)
-    env["SERVICEBUSLITE_ADMIN_PORT"] = invalid_value
     started = time.monotonic()
     try:
+        env = build_child_env(0, amqp_port, metadata_path, extra_env)
+        env["SERVICEBUSLITE_ADMIN_PORT"] = invalid_value
         try:
             popen = subprocess.Popen(
                 [executable, *args], env=env,
@@ -459,6 +461,8 @@ def run_invalid_port_probe(executable: str, args: Sequence[str],
             stdout.join()
             stderr.join()
             stdout_tail, stderr_tail = stdout.get(), stderr.get()
+        if exit_code < 0:
+            raise DriverError(f"invalid configuration crashed the process (signal {-exit_code})")
         if exit_code == 0:
             raise DriverError(
                 f"process exited 0 despite invalid admin port {invalid_value!r}\n"

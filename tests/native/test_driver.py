@@ -67,6 +67,21 @@ class UnitTests(unittest.TestCase):
 
 
 class ContextTests(unittest.TestCase):
+    def test_failed_client_probe_cleans_up_process_and_database(self):
+        def fail_probe(broker):
+            self.assertTrue(broker.alive())
+            raise RuntimeError("client probe failed")
+
+        context = make_context(on_ready=fail_probe)
+        with self.assertRaisesRegex(RuntimeError, "client probe failed"):
+            with context:
+                self.fail("probe should have failed")
+        self.assertFalse(context.alive())
+        self.assertFalse(os.path.exists(os.path.dirname(context.metadata_path)))
+        with self.assertRaisesRegex(driver.DriverError, "fresh process"):
+            with context:
+                self.fail("context cannot be reused")
+
     def test_readiness_shutdown_and_teardown(self):
         context = make_context(ready_timeout=10, shutdown_timeout=5)
         with context:
