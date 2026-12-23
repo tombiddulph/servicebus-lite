@@ -6,6 +6,7 @@ using Microsoft.Azure.Amqp.Transaction;
 using Microsoft.Data.Sqlite;
 using ServiceBusLite.Broker;
 using ServiceBusLite.Native.Codec;
+using ServiceBusLite.Native.Sessions;
 using ServiceBusLite.Native.Transport;
 using BrokerMessage = ServiceBusLite.Broker.Message;
 
@@ -26,7 +27,18 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
     private const string DeadLetterDescriptionName = "DeadLetterErrorDescription";
 
     private readonly ConcurrentDictionary<long, DeliveryLink> _links = new();
+    private readonly NativeSessions? _sessions;
     private int _disposed;
+
+    internal QueueDeliveryHook()
+    {
+    }
+
+    internal QueueDeliveryHook(NativeSessions sessions)
+    {
+        ArgumentNullException.ThrowIfNull(sessions);
+        _sessions = sessions;
+    }
 
     internal int ActiveLinkCount => _links.Count;
 
@@ -159,6 +171,8 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
 
         DeliveryState requested = delivery.State ?? AmqpConstants.ReleasedOutcome;
         Error? error = null;
+        DeliveryState? sessionAcknowledgement = null;
+        bool closeLockLost = false;
         lock (state.Gate)
         {
             string key = TagKey(delivery.DeliveryTag);
@@ -176,7 +190,16 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
             else
             {
                 bool retain = false;
-                if (requested is TransactionalState)
+                if (state.IsSession)
+                {
+                    NativeSessionSettlementResult result = _sessions!.Settle(
+                        state.Link, outstanding.LockToken, requested);
+                    error = result.Error;
+                    sessionAcknowledgement = result.Acknowledgement;
+                    closeLockLost = result.LockLost;
+                    retain = error is not null && !result.LockLost;
+                }
+                else if (requested is TransactionalState)
                 {
                     error = new Error
                     {
@@ -241,7 +264,7 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
                 }
             }
 
-            DeliveryState acknowledgement = SettlementAcknowledgement(requested, error);
+            DeliveryState acknowledgement = sessionAcknowledgement ?? SettlementAcknowledgement(requested, error);
             try
             {
                 link.SettleOutbound(delivery, acknowledgement, settled: error is null);
@@ -251,11 +274,28 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
                 // The peer detached or the connection closed while acknowledging.
             }
         }
+
+        if (closeLockLost)
+        {
+            try
+            {
+                link.Close(NativeSessions.SessionLockLost());
+            }
+            catch (Exception exception) when (exception is AmqpException or InvalidOperationException or ObjectDisposedException)
+            {
+                // The link already detached while reporting the lost session lock.
+            }
+        }
     }
 
     public override void OnLinkClosed(NativeLinkHandle link, Exception? error)
     {
         ArgumentNullException.ThrowIfNull(link);
+        if (link.Kind == NativeLinkKind.Session)
+        {
+            _sessions?.Release(link);
+        }
+
         if (_links.TryRemove(link.Id, out DeliveryLink? state))
         {
             CloseState(state);
@@ -273,6 +313,11 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
         {
             if (_links.TryRemove(id, out DeliveryLink? state))
             {
+                if (state.IsSession)
+                {
+                    _sessions?.Release(state.Link);
+                }
+
                 CloseState(state);
             }
         }
@@ -329,10 +374,16 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
 
     private DeliveryLink? GetOrCreateLink(NativeLinkHandle link)
     {
-        if (link.Entity is not { } entity || entity.RequiresSession || link.Kind == NativeLinkKind.Session)
+        if (link.Entity is not { } entity)
         {
-            // Session-owned links acquire a session lease before delivery; that
-            // coordination belongs to the session attach hook.
+            return null;
+        }
+
+        bool sessionLink = link.Kind == NativeLinkKind.Session && entity.RequiresSession;
+        if ((link.Kind == NativeLinkKind.Session || entity.RequiresSession) &&
+            (!sessionLink || _sessions is null))
+        {
+            // Session-owned links require the session attach hook and its leases.
             return null;
         }
 
@@ -349,7 +400,8 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
         var state = new DeliveryLink(
             link,
             entity.Queue,
-            link.SettleType == SettleMode.SettleOnSend ? ReceiveMode.ReceiveAndDelete : ReceiveMode.PeekLock);
+            link.SettleType == SettleMode.SettleOnSend ? ReceiveMode.ReceiveAndDelete : ReceiveMode.PeekLock,
+            sessionLink);
         if (!_links.TryAdd(link.Id, state))
         {
             return _links.TryGetValue(link.Id, out existing) ? existing : null;
@@ -374,6 +426,7 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
 
         long version = 0;
         bool needWait = false;
+        bool sessionLockLost = false;
         lock (state.Gate)
         {
             if (state.Closed || !state.Link.CanDeliver)
@@ -384,13 +437,44 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
             NativeLinkHandle link = state.Link;
             while (link.CanDeliver && link.LinkCredit > 0 && link.HasOutboundCapacity())
             {
-                ReceivedMessage? received;
+                ReceivedMessage? received = null;
+                bool empty = false;
                 try
                 {
-                    using (MessageQueue.AcquireLock(state.Queue))
+                    if (state.IsSession)
                     {
-                        version = state.Queue.ChangeVersion;
-                        received = state.Queue.ReceiveForDelivery(state.Mode);
+                        NativeSessionReceiveResult result = _sessions!.TryReceive(link, state.Mode);
+                        version = result.Version;
+                        if (result.Outcome == NativeSessionReceiveOutcome.Inactive)
+                        {
+                            return;
+                        }
+
+                        if (result.Outcome == NativeSessionReceiveOutcome.LockLost)
+                        {
+                            sessionLockLost = true;
+                            break;
+                        }
+
+                        if (result.Outcome == NativeSessionReceiveOutcome.Received &&
+                            result.Message is not null && result.Lease is not null)
+                        {
+                            received = result.Message;
+                        }
+                        else
+                        {
+                            empty = true;
+                        }
+                    }
+                    else
+                    {
+                        using (MessageQueue.AcquireLock(state.Queue))
+                        {
+                            version = state.Queue.ChangeVersion;
+                            received = state.Queue.ReceiveForDelivery(state.Mode);
+                        }
+
+                        empty = received is null;
                     }
                 }
                 catch (ObjectDisposedException)
@@ -398,22 +482,47 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
                     return;
                 }
 
-                if (received is null)
+                if (empty)
                 {
                     needWait = allowWait && link.CanDeliver && link.LinkCredit > 0 && link.HasOutboundCapacity();
                     break;
                 }
 
-                if (!SendDelivery(state, received))
+                if (!SendDelivery(state, received!))
                 {
                     break;
                 }
             }
         }
 
+        if (sessionLockLost)
+        {
+            CloseSessionLockLost(state);
+            return;
+        }
+
         if (needWait)
         {
             EnsureWait(state, version);
+        }
+    }
+
+    private void CloseSessionLockLost(DeliveryLink state)
+    {
+        if (_links.TryGetValue(state.Link.Id, out DeliveryLink? current) && ReferenceEquals(current, state))
+        {
+            _links.TryRemove(state.Link.Id, out _);
+        }
+
+        _sessions?.Release(state.Link);
+        CloseState(state);
+        try
+        {
+            state.Link.Close(NativeSessions.SessionLockLost());
+        }
+        catch (Exception exception) when (exception is AmqpException or InvalidOperationException or ObjectDisposedException)
+        {
+            // The link already detached while reporting the lost session lock.
         }
     }
 
@@ -705,16 +814,18 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
 
     private sealed class DeliveryLink
     {
-        public DeliveryLink(NativeLinkHandle link, MessageQueue queue, ReceiveMode mode)
+        public DeliveryLink(NativeLinkHandle link, MessageQueue queue, ReceiveMode mode, bool isSession)
         {
             Link = link;
             Queue = queue;
             Mode = mode;
+            IsSession = isSession;
         }
 
         public NativeLinkHandle Link { get; }
         public MessageQueue Queue { get; }
         public ReceiveMode Mode { get; }
+        public bool IsSession { get; }
         public Lock Gate { get; } = new();
         public Lock WaitGate { get; } = new();
         public Dictionary<string, Outstanding> Outstanding { get; } = [with(StringComparer.Ordinal)];

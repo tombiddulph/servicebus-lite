@@ -169,28 +169,6 @@ internal static class SessionTestSupport
     }
 }
 
-internal sealed class FixedTimeProvider(DateTimeOffset now) : TimeProvider
-{
-    private readonly Lock _gate = new();
-    private DateTimeOffset _now = now;
-
-    internal void Advance(TimeSpan by)
-    {
-        lock (_gate)
-        {
-            _now = _now.Add(by);
-        }
-    }
-
-    public override DateTimeOffset GetUtcNow()
-    {
-        lock (_gate)
-        {
-            return _now;
-        }
-    }
-}
-
 internal sealed class SessionDeliveryTestHook(NativeSessions sessions) : NativeDeliveryHook
 {
     private readonly System.Collections.Concurrent.ConcurrentDictionary<long, NativeLinkHandle> _links = [];
