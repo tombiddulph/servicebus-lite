@@ -131,7 +131,7 @@ try
         }
     }
 
-    VerifyPublishDirectory(publish, sqlite, expectNoDebugSymbols: build);
+    VerifyPublishDirectory(publish, rid, expectNoDebugSymbols: build);
 
     var version = XDocument.Load("src/ServiceBusLite.Native/ServiceBusLite.Native.csproj")
         .Descendants("Version").Single().Value;
@@ -248,8 +248,9 @@ static string SqliteLibraryName(string rid) => rid switch
 static string ProbeAssembly(string probesDirectory, string name) =>
     Path.Combine(probesDirectory, name, $"{name}.dll");
 
-static void VerifyPublishDirectory(string publishDirectory, string sqliteFileName, bool expectNoDebugSymbols)
+static void VerifyPublishDirectory(string publishDirectory, string rid, bool expectNoDebugSymbols)
 {
+    var sqliteFileName = SqliteLibraryName(rid);
     var directory = new DirectoryInfo(publishDirectory);
     if (!directory.Exists || directory.LinkTarget is not null)
     {
@@ -264,6 +265,14 @@ static void VerifyPublishDirectory(string publishDirectory, string sqliteFileNam
         }
 
         var name = entry.Name;
+        // The Windows ASP.NET Core runtime pack also publishes a native IIS
+        // module. Validate it here; only the broker and SQLite are staged.
+        if (rid is "win-x64" or "win-arm64" && name == "aspnetcorev2_inprocess.dll" &&
+            entry is FileInfo file && file.DirectoryName == directory.FullName)
+        {
+            VerifyBinary(file.FullName, rid, isLibrary: true);
+            continue;
+        }
         if (name.EndsWith(".runtimeconfig.json", StringComparison.OrdinalIgnoreCase) ||
             name.EndsWith(".deps.json", StringComparison.OrdinalIgnoreCase) ||
             (name.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) &&
@@ -505,19 +514,29 @@ static void SelfTest()
         var publishDir = Directory.CreateDirectory(Path.Combine(root.FullName, "publish"));
         File.Copy(peX64Exe, Path.Combine(publishDir.FullName, "ServiceBusLite.Native.exe"));
         File.Copy(peX64Dll, Path.Combine(publishDir.FullName, "e_sqlite3.dll"));
-        VerifyPublishDirectory(publishDir.FullName, "e_sqlite3.dll", expectNoDebugSymbols: true);
+        var iis = Path.Combine(publishDir.FullName, "aspnetcorev2_inprocess.dll");
+        File.Copy(peX64Dll, iis);
+        VerifyPublishDirectory(publishDir.FullName, "win-x64", expectNoDebugSymbols: true);
+        ExpectInvalidData("wrong IIS module architecture", () =>
+            VerifyPublishDirectory(publishDir.FullName, "win-arm64", expectNoDebugSymbols: true));
+        File.Copy(peArm64Dll, iis, overwrite: true);
+        VerifyPublishDirectory(publishDir.FullName, "win-arm64", expectNoDebugSymbols: true);
+        File.Copy(peManaged, iis, overwrite: true);
+        ExpectInvalidData("managed file named as IIS module", () =>
+            VerifyPublishDirectory(publishDir.FullName, "win-x64", expectNoDebugSymbols: true));
+        File.Delete(iis);
 
         var pdbPath = Path.Combine(publishDir.FullName, "ServiceBusLite.Native.pdb");
         File.WriteAllBytes(pdbPath, [1]);
-        VerifyPublishDirectory(publishDir.FullName, "e_sqlite3.dll", expectNoDebugSymbols: false);
+        VerifyPublishDirectory(publishDir.FullName, "win-x64", expectNoDebugSymbols: false);
         ExpectInvalidData("debug symbol in release build", () =>
-            VerifyPublishDirectory(publishDir.FullName, "e_sqlite3.dll", expectNoDebugSymbols: true));
+            VerifyPublishDirectory(publishDir.FullName, "win-x64", expectNoDebugSymbols: true));
         File.Delete(pdbPath);
 
         var managedDll = Path.Combine(publishDir.FullName, "ServiceBusLite.Broker.dll");
         File.WriteAllBytes(managedDll, [1]);
         ExpectInvalidData("unexpected managed dll", () =>
-            VerifyPublishDirectory(publishDir.FullName, "e_sqlite3.dll", expectNoDebugSymbols: false));
+            VerifyPublishDirectory(publishDir.FullName, "win-x64", expectNoDebugSymbols: false));
 
         Console.WriteLine("PASS archive architecture self-test (ELF, PE, Mach-O)");
     }
