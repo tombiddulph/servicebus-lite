@@ -1,12 +1,15 @@
 using System.Net;
+using System.Net.Sockets;
 using System.Net.WebSockets;
 using System.Text.Json;
 using Azure.Messaging.ServiceBus.Administration;
 using ServiceBusLite.Administration;
+using ServiceBusLite.Explorer.Host;
 using Xunit;
 
 namespace ServiceBusLite.Conformance.Administration;
 
+[Collection("explorer-host")]
 public sealed class ExplorerHostingTests
 {
     private const string Root = "/$explorer/";
@@ -31,10 +34,16 @@ public sealed class ExplorerHostingTests
     [Fact]
     public async Task Pinned_browser_port_cannot_be_swapped_with_a_sibling_resource()
     {
-        using var broker = new AmqpHost(5672);
-        await using var server = await QueueAdministrationServer.StartAsync(
-            reader: broker.CreateManagementReader(), listenOnAllInterfaces: true,
-            adminAlias: "messaging", uiOrigin: "http://localhost:15401", isReady: () => true);
+        using var broker = new AmqpHost(FreePort());
+        broker.Start();
+        await using var server = await ExplorerHostFixture.StartAsync(
+            broker.CreateManagementReader(), hostOptions: new ExplorerHostOptions
+            {
+                Port = 0,
+                MappedPorts = true,
+                AdminAlias = "messaging",
+                UiOrigin = "http://localhost:15401"
+            });
         using var http = new HttpClient { BaseAddress = new($"http://127.0.0.1:{server.Port}") };
         foreach (var host in new[] { "localhost:15401", "localhost:15402", "127.0.0.1:15401", $"messaging:{server.Port}" })
         {
@@ -56,12 +65,23 @@ public sealed class ExplorerHostingTests
     [InlineData(false)]
     public async Task Explorer_is_optional_and_never_shadows_Atom(bool enabled)
     {
-        using var broker = new AmqpHost(5672);
-        await using var server = await QueueAdministrationServer.StartAsync(
-            isReady: () => true, reader: enabled ? broker.CreateManagementReader() : null);
-        using var http = new HttpClient { BaseAddress = server.Endpoint };
+        using var broker = new AmqpHost(FreePort());
+        broker.Start();
+        await using var admin = await QueueAdministrationServer.StartAsync(broker.Store, isReady: () => true);
+        if (enabled)
+        {
+            await using var explorer = await ExplorerHostFixture.StartAsync(broker.CreateManagementReader(), broker.Store);
+            await AssertExplorerSurfaceAsync(explorer.Endpoint, enabled: true);
+        }
+        else
+        {
+            await using var disabled = await ExplorerHostFixture.StartDisabledAsync();
+            await AssertExplorerSurfaceAsync(disabled.Endpoint, enabled: false);
+        }
+
+        using var http = new HttpClient { BaseAddress = admin.Endpoint };
         var sdk = new ServiceBusAdministrationClient(
-            $"Endpoint=sb://127.0.0.1:{server.Port};SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;",
+            $"Endpoint=sb://127.0.0.1:{admin.Port};SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;",
             new ServiceBusAdministrationClientOptions { Retry = { MaxRetries = 0 } });
         await sdk.CreateQueueAsync("explorer");
         Assert.Equal(HttpStatusCode.OK, (await http.GetAsync("/health")).StatusCode);
@@ -69,29 +89,6 @@ public sealed class ExplorerHostingTests
         Assert.Equal(HttpStatusCode.MethodNotAllowed, (await http.PostAsync("/_blazor/negotiate", null)).StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, (await http.GetAsync("/_framework/blazor.web.js")).StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, (await http.GetAsync(Root + "api/v1/missing")).StatusCode);
-        foreach (var path in new[] { Root, Root + "connection", Styles, Script, Hub + "/initializers" })
-        {
-            using var response = await http.GetAsync(path);
-            Assert.Equal(enabled ? HttpStatusCode.OK : HttpStatusCode.NotFound, response.StatusCode);
-            if (!enabled)
-            {
-                continue;
-            }
-
-            Assert.True(response.Headers.CacheControl?.NoStore);
-            Assert.Equal("DENY", response.Headers.GetValues("X-Frame-Options").Single());
-            Assert.Contains("frame-ancestors 'none'", response.Headers.GetValues("Content-Security-Policy").Single());
-            if (path == Root)
-            {
-                var html = await response.Content.ReadAsStringAsync();
-                Assert.Contains("<base href=\"/$explorer/\"", html);
-                Assert.Contains("in-memory", html);
-            }
-        }
-        if (!enabled)
-        {
-            Assert.Equal(HttpStatusCode.NotFound, (await http.PostAsync(Negotiate, null)).StatusCode);
-        }
 
         foreach (var header in new[] { "Origin", "Sec-Fetch-Site" })
         {
@@ -100,17 +97,45 @@ public sealed class ExplorerHostingTests
             Assert.Equal(HttpStatusCode.Forbidden, (await http.SendAsync(delete)).StatusCode);
         }
         using var rebound = new HttpRequestMessage(HttpMethod.Get, "/$Resources/queues");
-        rebound.Headers.Host = $"localhost.example.invalid:{server.Port}";
+        rebound.Headers.Host = $"localhost.example.invalid:{admin.Port}";
         Assert.Equal(HttpStatusCode.BadRequest, (await http.SendAsync(rebound)).StatusCode);
         Assert.Equal("explorer", (await sdk.GetQueueAsync("explorer")).Value.Name);
         await sdk.DeleteQueueAsync("explorer");
+
+        static async Task AssertExplorerSurfaceAsync(Uri endpoint, bool enabled)
+        {
+            using var http = new HttpClient { BaseAddress = endpoint };
+            foreach (var path in new[] { Root, Root + "connection", Styles, Script, Hub + "/initializers" })
+            {
+                using var response = await http.GetAsync(path);
+                Assert.Equal(enabled ? HttpStatusCode.OK : HttpStatusCode.NotFound, response.StatusCode);
+                if (!enabled)
+                {
+                    continue;
+                }
+
+                Assert.True(response.Headers.CacheControl?.NoStore);
+                Assert.Equal("DENY", response.Headers.GetValues("X-Frame-Options").Single());
+                Assert.Contains("frame-ancestors 'none'", response.Headers.GetValues("Content-Security-Policy").Single());
+                if (path == Root)
+                {
+                    var html = await response.Content.ReadAsStringAsync();
+                    Assert.Contains("<base href=\"/$explorer/\"", html);
+                    Assert.Contains("in-memory", html);
+                }
+            }
+            if (!enabled)
+            {
+                Assert.Equal(HttpStatusCode.NotFound, (await http.PostAsync(Negotiate, null)).StatusCode);
+            }
+        }
     }
 
     [Fact]
     public async Task Authority_and_origin_are_checked_before_routing_or_upgrading()
     {
-        using var broker = new AmqpHost(5672);
-        await using var server = await QueueAdministrationServer.StartAsync(reader: broker.CreateManagementReader());
+        using var broker = new AmqpHost(FreePort());
+        await using var server = await ExplorerHostFixture.StartAsync(broker.CreateManagementReader());
         using var http = new HttpClient { BaseAddress = server.Endpoint };
         var origin = server.Endpoint.GetLeftPart(UriPartial.Authority);
         foreach (var authority in new[] { "localhost:1", $"localhost.:{server.Port}", $"127.1:{server.Port}", $"bad.invalid:{server.Port}" })
@@ -163,5 +188,12 @@ public sealed class ExplorerHostingTests
         await socket.ConnectAsync(uri, timeout.Token);
         await socket.CloseAsync(WebSocketCloseStatus.NormalClosure, null, timeout.Token);
         Assert.Equal(WebSocketState.Closed, socket.State);
+    }
+
+    private static int FreePort()
+    {
+        using var socket = new TcpListener(IPAddress.Loopback, 0);
+        socket.Start();
+        return ((IPEndPoint)socket.LocalEndpoint).Port;
     }
 }

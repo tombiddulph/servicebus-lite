@@ -4,13 +4,19 @@ using System.Net.Sockets;
 using System.Text.Json;
 using Microsoft.AspNetCore.Http;
 using ServiceBusLite.Administration;
+using ServiceBusLite.Conformance.Administration;
+using ServiceBusLite.Explorer.Host;
 using ServiceBusLite.Management;
 using Xunit;
 
 namespace ServiceBusLite.Conformance;
 
+[Collection("explorer-host")]
 public sealed class ExplorerOwnershipContractTests
 {
+    private static readonly EntityId QueueEntity =
+        new(EntityKind.Queue, "orders", Guid.Parse("10000000-0000-0000-0000-000000000001"));
+
     private sealed class LeaseClock : TimeProvider
     {
         public long Ticks { get; set; }
@@ -19,33 +25,41 @@ public sealed class ExplorerOwnershipContractTests
     }
 
     [Fact]
-    public void Owner_sweep_expires_only_the_idle_interaction_at_ten_minutes()
+    public async Task Owner_sweep_expires_only_the_idle_interaction_at_ten_minutes()
     {
+        var fake = new FakeManagement();
+        await using var fixture = await ExplorerHostFixture.StartAsync(fake);
         var clock = new LeaseClock();
-        using var sessions = new ReceiveSessions(new FakeManagement(), clock);
+        using var sessions = new ReceiveSessions(fixture.ClientOptions, fixture.Channel.Capabilities, clock);
         var request = new DefaultHttpContext();
         request.Request.Headers["RequestVerificationToken"] = "idle";
-        var idle = Assert.IsType<FakeReceiveSession>(sessions.For(request).Receiver);
+        var idle = sessions.For(request).Receiver;
+        await idle.ReceiveAsync(new ReceiveRequest(QueueEntity), default);
+        var idleSession = Assert.Single(fake.Sessions);
         request.Request.Headers["RequestVerificationToken"] = "active";
         var active = sessions.For(request);
+        await active.Receiver.ReceiveAsync(new ReceiveRequest(QueueEntity), default);
+        var activeSession = Assert.Single(fake.Sessions, session => !ReferenceEquals(session, idleSession));
         clock.Ticks = TimeSpan.FromMinutes(10).Ticks - 1;
         Assert.Same(active, sessions.For(request));
-        Assert.Equal(0, idle.Disposals);
+        Assert.Equal(0, idleSession.Disposals);
         clock.Ticks++;
         Assert.Same(active, sessions.For(request));
-        Assert.Equal(1, idle.Disposals);
+        await WaitUntil(() => idleSession.Disposals == 1);
+        Assert.Equal(1, idleSession.Disposals);
+        Assert.Equal(0, activeSession.Disposals);
         request.Request.Headers["RequestVerificationToken"] = "idle";
         Assert.NotSame(idle, sessions.For(request).Receiver);
-        Assert.Equal(1, idle.Disposals);
+        Assert.Equal(1, idleSession.Disposals);
     }
 
     [Fact]
     public async Task Client_abort_cancels_only_the_in_flight_receive_and_preserves_owner_lease()
     {
         var fake = new FakeManagement();
-        await using var server = await QueueAdministrationServer.StartAsync(reader: fake);
-        using var owner = await SessionAsync(server);
-        using var other = await SessionAsync(server);
+        await using var server = await ExplorerHostFixture.StartAsync(fake);
+        using var owner = await SessionAsync(server.Endpoint);
+        using var other = await SessionAsync(server.Endpoint);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         using var cancel = new CancellationTokenSource();
 
@@ -77,12 +91,12 @@ public sealed class ExplorerOwnershipContractTests
     public async Task Server_disposal_releases_every_owner_session_once()
     {
         var fake = new FakeManagement();
-        var server = await QueueAdministrationServer.StartAsync(reader: fake);
+        var server = await ExplorerHostFixture.StartAsync(fake);
         var disposed = false;
         try
         {
-            using var owner = await SessionAsync(server);
-            using var other = await SessionAsync(server);
+            using var owner = await SessionAsync(server.Endpoint);
+            using var other = await SessionAsync(server.Endpoint);
             foreach (var client in new[] { owner, other })
             {
                 using var response = await client.PostAsJsonAsync("receive", new { entity = Entity() });
@@ -110,21 +124,22 @@ public sealed class ExplorerOwnershipContractTests
     public async Task Owner_interactions_are_capped_at_64_without_evicting_existing_leases()
     {
         var fake = new FakeManagement();
-        var server = await QueueAdministrationServer.StartAsync(reader: fake);
+        await using var server = await ExplorerHostFixture.StartAsync(fake);
         var clients = new List<HttpClient>();
         var disposed = false;
         try
         {
             for (var i = 0; i < 64; i++)
             {
-                var client = await SessionAsync(server);
+                var client = await SessionAsync(server.Endpoint);
                 clients.Add(client);
                 using var response = await client.PostAsJsonAsync("receive", new { entity = Entity() });
-                response.EnsureSuccessStatusCode();
+                Assert.True(response.IsSuccessStatusCode,
+                    $"Owner {i} failed with {(int)response.StatusCode}: {await response.Content.ReadAsStringAsync()}");
             }
 
             Assert.Equal(64, fake.Sessions.Count);
-            var rejectedClient = await SessionAsync(server);
+            var rejectedClient = await SessionAsync(server.Endpoint);
             clients.Add(rejectedClient);
             using var rejected = await rejectedClient.PostAsJsonAsync("receive", new { entity = Entity() });
             Assert.Equal(HttpStatusCode.ServiceUnavailable, rejected.StatusCode);
@@ -164,8 +179,8 @@ public sealed class ExplorerOwnershipContractTests
         var reader = host.CreateManagementReader();
         var queue = Assert.Single((await reader.ListEntitiesAsync(new(EntityKind.Queue), default)).Items).Id;
         await ((IMessageSender)reader).SendAsync(new(queue, "hello"u8.ToArray()), default);
-        await using var server = await QueueAdministrationServer.StartAsync(reader: reader);
-        using var owner = await SessionAsync(server);
+        await using var server = await ExplorerHostFixture.StartAsync(reader);
+        using var owner = await SessionAsync(server.Endpoint);
         var entity = (await owner.GetFromJsonAsync<JsonElement>("entities?kind=Queue"))
             .GetProperty("items")[0].GetProperty("id");
 
@@ -210,8 +225,8 @@ public sealed class ExplorerOwnershipContractTests
         var queue = Assert.Single((await reader.ListEntitiesAsync(new(EntityKind.Queue), default)).Items).Id;
         var sent = await ((IMessageSender)reader).SendAsync(new(queue, "delete"u8.ToArray()), default);
         var sequence = Assert.IsType<long>(sent.SequenceNumber);
-        await using var server = await QueueAdministrationServer.StartAsync(reader: reader);
-        using var owner = await SessionAsync(server);
+        await using var server = await ExplorerHostFixture.StartAsync(reader);
+        using var owner = await SessionAsync(server.Endpoint);
         var entity = (await owner.GetFromJsonAsync<JsonElement>("entities?kind=Queue"))
             .GetProperty("items")[0].GetProperty("id");
         var selection = new { entity, subqueue = "Main", sequenceNumbers = new[] { sequence } };
@@ -257,9 +272,9 @@ public sealed class ExplorerOwnershipContractTests
             await sender.SendAsync(new(queue, "x"u8.ToArray()), default);
         }
 
-        await using var server = await QueueAdministrationServer.StartAsync(reader: reader);
-        using var owner = await SessionAsync(server);
-        using var other = await SessionAsync(server);
+        await using var server = await ExplorerHostFixture.StartAsync(reader);
+        using var owner = await SessionAsync(server.Endpoint);
+        using var other = await SessionAsync(server.Endpoint);
         var entity = (await owner.GetFromJsonAsync<JsonElement>("entities?kind=Queue"))
             .GetProperty("items")[0].GetProperty("id");
         var handles = new List<Guid>();
@@ -301,10 +316,10 @@ public sealed class ExplorerOwnershipContractTests
         return results[0].Clone();
     }
 
-    private static async Task<HttpClient> SessionAsync(QueueAdministrationServer server)
+    private static async Task<HttpClient> SessionAsync(Uri endpoint)
     {
-        var http = new HttpClient { BaseAddress = new(server.Endpoint, "/$explorer/api/v1/") };
-        http.DefaultRequestHeaders.Add("Origin", server.Endpoint.GetLeftPart(UriPartial.Authority));
+        var http = new HttpClient { BaseAddress = new(endpoint, "/$explorer/api/v1/") };
+        http.DefaultRequestHeaders.Add("Origin", endpoint.GetLeftPart(UriPartial.Authority));
         var bootstrap = await http.GetFromJsonAsync<JsonElement>("antiforgery");
         http.DefaultRequestHeaders.Add("RequestVerificationToken", bootstrap.GetProperty("requestToken").GetString());
         return http;
@@ -318,6 +333,15 @@ public sealed class ExplorerOwnershipContractTests
         using var socket = new TcpListener(IPAddress.Loopback, 0);
         socket.Start();
         return ((IPEndPoint)socket.LocalEndpoint).Port;
+    }
+
+    private static async Task WaitUntil(Func<bool> condition)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        while (!condition())
+        {
+            await Task.Delay(25, timeout.Token);
+        }
     }
 
     private sealed class FakeManagement : IManagementReader, IManagementReceiver, IMessageSender

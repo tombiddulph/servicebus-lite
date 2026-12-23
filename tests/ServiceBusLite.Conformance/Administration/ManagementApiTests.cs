@@ -6,6 +6,7 @@ using Xunit;
 
 namespace ServiceBusLite.Conformance.Administration;
 
+[Collection("explorer-host")]
 public sealed class ManagementApiTests
 {
     private const string Api = "/$explorer/api/v1/";
@@ -18,7 +19,7 @@ public sealed class ManagementApiTests
     public async Task Reads_preserve_query_identity_and_sequence_precision()
     {
         var reader = new Reader();
-        await using var server = await QueueAdministrationServer.StartAsync(reader: reader);
+        await using var server = await ExplorerHostFixture.StartAsync(reader);
         using var http = new HttpClient { BaseAddress = server.Endpoint };
         var broker = await http.GetFromJsonAsync<JsonElement>("/$ExPlOrEr/API/v1/namespace");
         Assert.True(broker.GetProperty("ready").GetBoolean());
@@ -53,7 +54,7 @@ public sealed class ManagementApiTests
     public async Task Download_uses_exact_key_and_fixed_attachment_metadata_and_bounds_both_encodings()
     {
         var reader = new Reader { Body = new byte[256 * 1024] };
-        await using var server = await QueueAdministrationServer.StartAsync(reader: reader);
+        await using var server = await ExplorerHostFixture.StartAsync(reader);
         using var http = new HttpClient { BaseAddress = server.Endpoint };
         const string query = $"?kind=Subscription&name=west&topic=events&instanceId={Id}&subqueue=DeadLetter&sequenceNumber=1";
         using var response = await http.GetAsync(Api + "body" + query);
@@ -78,7 +79,7 @@ public sealed class ManagementApiTests
     public async Task Rejects_ambiguous_or_unsupported_queries_before_dispatch()
     {
         var reader = new Reader();
-        await using var server = await QueueAdministrationServer.StartAsync(reader: reader);
+        await using var server = await ExplorerHostFixture.StartAsync(reader);
         using var http = new HttpClient { BaseAddress = server.Endpoint };
         foreach (var path in new[]
         {
@@ -102,8 +103,8 @@ public sealed class ManagementApiTests
     [Fact]
     public async Task Boundary_guards_bootstrap_and_reads_and_disables_both_with_Explorer()
     {
-        await using var disabled = await QueueAdministrationServer.StartAsync();
-        await using var server = await QueueAdministrationServer.StartAsync(reader: new Reader());
+        await using var disabled = await ExplorerHostFixture.StartDisabledAsync();
+        await using var server = await ExplorerHostFixture.StartAsync(new Reader());
         using var http = new HttpClient { BaseAddress = server.Endpoint };
         foreach (var path in new[] { "namespace", "antiforgery" })
         {
@@ -129,7 +130,7 @@ public sealed class ManagementApiTests
     public async Task Reader_failures_have_stable_codes_without_exception_details()
     {
         var reader = new Reader();
-        await using var server = await QueueAdministrationServer.StartAsync(reader: reader);
+        await using var server = await ExplorerHostFixture.StartAsync(reader);
         using var http = new HttpClient { BaseAddress = server.Endpoint };
         foreach (var error in new[] { ManagementError.StaleTarget, ManagementError.Busy, ManagementError.Unavailable })
         {
@@ -158,7 +159,7 @@ public sealed class ManagementApiTests
     public async Task Disconnect_cancels_the_reader()
     {
         var reader = new Reader { Pending = new(TaskCreationOptions.RunContinuationsAsynchronously) };
-        await using var server = await QueueAdministrationServer.StartAsync(reader: reader);
+        await using var server = await ExplorerHostFixture.StartAsync(reader);
         using var http = new HttpClient { BaseAddress = server.Endpoint };
         using var client = new CancellationTokenSource();
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));

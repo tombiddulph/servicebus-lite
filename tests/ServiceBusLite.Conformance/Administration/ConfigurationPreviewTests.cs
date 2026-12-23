@@ -9,6 +9,7 @@ using Sdk = Azure.Messaging.ServiceBus.Administration;
 
 namespace ServiceBusLite.Conformance.Administration;
 
+[Collection("explorer-host")]
 public sealed class ConfigurationPreviewTests
 {
     private static string Sample => File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Config.json"));
@@ -49,9 +50,10 @@ public sealed class ConfigurationPreviewTests
     {
         using var store = new QueueMetadataStore();
         using var host = new AmqpHost(5672, store);
-        await using var server = await QueueAdministrationServer.StartAsync(store, reader: host.CreateManagementReader());
+        await using var adminServer = await QueueAdministrationServer.StartAsync(store);
+        await using var server = await ExplorerHostFixture.StartAsync(host.CreateManagementReader(), store);
         var admin = new Sdk.ServiceBusAdministrationClient(
-            $"Endpoint=sb://127.0.0.1:{server.Port};SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;",
+            $"Endpoint=sb://127.0.0.1:{adminServer.Port};SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;",
             new Sdk.ServiceBusAdministrationClientOptions { Retry = { MaxRetries = 0 } });
         await admin.CreateQueueAsync(new Sdk.CreateQueueOptions("orders")
         {
