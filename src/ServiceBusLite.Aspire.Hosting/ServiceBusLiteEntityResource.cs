@@ -8,8 +8,13 @@ namespace Aspire.Hosting.ApplicationModel;
 public abstract partial class ServiceBusLiteEntityResource<TParent> : Resource, IResourceWithParent<TParent>, IResourceWithConnectionString
     where TParent : IResource
 {
-    internal ServiceBusLiteEntityResource(TParent parent, ServiceBusLiteResource broker, string name, string path)
-        : base(ResourceName(broker.Name, path))
+    internal ServiceBusLiteEntityResource(
+        TParent parent,
+        IServiceBusLiteBrokerResource broker,
+        string name,
+        string path,
+        string? resourceName = null)
+        : base(ValidateResourceName(resourceName) ?? ResourceName(broker.Name, path))
     {
         Parent = parent;
         Broker = broker;
@@ -21,7 +26,7 @@ public abstract partial class ServiceBusLiteEntityResource<TParent> : Resource, 
     public TParent Parent { get; }
 
     /// <summary>The broker to wait for before starting a consumer.</summary>
-    public ServiceBusLiteResource Broker { get; }
+    public IServiceBusLiteBrokerResource Broker { get; }
 
     /// <summary>The original, unqualified entity name used by the SDK.</summary>
     public string EntityName { get; }
@@ -40,6 +45,17 @@ public abstract partial class ServiceBusLiteEntityResource<TParent> : Resource, 
         new("ENTITY_PATH", ReferenceExpression.Create($"{EntityPath}"))
     ];
 
+    private static string? ValidateResourceName(string? resourceName)
+    {
+        if (resourceName is null)
+        {
+            return null;
+        }
+
+        ArgumentException.ThrowIfNullOrWhiteSpace(resourceName);
+        return resourceName;
+    }
+
     private static string ResourceName(string broker, string path)
     {
         // Keep a readable prefix; punctuation, truncation and component boundaries must not alias.
@@ -54,15 +70,17 @@ public abstract partial class ServiceBusLiteEntityResource<TParent> : Resource, 
 }
 
 /// <summary>A queue declared at broker startup.</summary>
-public sealed class ServiceBusLiteQueueResource : ServiceBusLiteEntityResource<ServiceBusLiteResource>
+public sealed class ServiceBusLiteQueueResource : ServiceBusLiteEntityResource<IServiceBusLiteBrokerResource>
 {
-    internal ServiceBusLiteQueueResource(ServiceBusLiteResource broker, string name) : base(broker, broker, name, name) { }
+    internal ServiceBusLiteQueueResource(IServiceBusLiteBrokerResource broker, string name, string? resourceName = null)
+        : base(broker, broker, name, name, resourceName) { }
 }
 
 /// <summary>A configured topic and its subscriptions.</summary>
-public sealed class ServiceBusLiteTopicResource : ServiceBusLiteEntityResource<ServiceBusLiteResource>
+public sealed class ServiceBusLiteTopicResource : ServiceBusLiteEntityResource<IServiceBusLiteBrokerResource>
 {
-    internal ServiceBusLiteTopicResource(ServiceBusLiteResource broker, string name) : base(broker, broker, name, name) { }
+    internal ServiceBusLiteTopicResource(IServiceBusLiteBrokerResource broker, string name, string? resourceName = null)
+        : base(broker, broker, name, name, resourceName) { }
 
     // IDE0028 suggests [with(...)], which requires C# 15 and cannot compile for net10.0.
 #pragma warning disable IDE0028
@@ -73,8 +91,8 @@ public sealed class ServiceBusLiteTopicResource : ServiceBusLiteEntityResource<S
 /// <summary>A configured subscription and its routing rules.</summary>
 public sealed class ServiceBusLiteSubscriptionResource : ServiceBusLiteEntityResource<ServiceBusLiteTopicResource>
 {
-    internal ServiceBusLiteSubscriptionResource(ServiceBusLiteTopicResource topic, string name)
-        : base(topic, topic.Broker, name, $"{topic.EntityName}/Subscriptions/{name}") { }
+    internal ServiceBusLiteSubscriptionResource(ServiceBusLiteTopicResource topic, string name, string? resourceName = null)
+        : base(topic, topic.Broker, name, $"{topic.EntityName}/Subscriptions/{name}", resourceName) { }
 
 #pragma warning disable IDE0028
     internal Dictionary<string, object> Rules { get; } = new(StringComparer.OrdinalIgnoreCase);

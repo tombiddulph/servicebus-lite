@@ -5,8 +5,12 @@ namespace Aspire.Hosting;
 /// <summary>Registers a ServiceBus Lite container and its readiness check in an Aspire AppHost.</summary>
 public static class ServiceBusLiteResourceBuilderExtensions
 {
+    private const string DefaultImage = "tombiddulph/servicebus-lite";
+    private const string DefaultImageTag = "0.1.0";
+    private const string DefaultRegistry = "ghcr.io";
+
     /// <summary>
-    /// Adds a run-only headless native broker using the locally built servicebus-lite:local image.
+    /// Adds a run-only headless native broker using the published GHCR container image.
     /// Aspire allocates both host ports and polls /health.
     /// </summary>
     /// <param name="builder">The AppHost builder.</param>
@@ -24,13 +28,31 @@ public static class ServiceBusLiteResourceBuilderExtensions
         }
 
         var resource = new ServiceBusLiteResource(name);
-        return builder.AddResource(resource)
-            .WithImage("servicebus-lite", "local")
-            .WithImagePullPolicy(ImagePullPolicy.Never)
+        var broker = builder.AddResource(resource)
+            .WithImage(DefaultImage, DefaultImageTag)
+            .WithImageRegistry(DefaultRegistry)
+            .WithImagePullPolicy(ImagePullPolicy.Missing)
             .WithEnvironment("SERVICEBUSLITE_CONTAINER_BIND", "true")
             .WithEndpoint(targetPort: 5672, name: resource.AmqpEndpoint.EndpointName)
             .WithHttpEndpoint(targetPort: 5300, name: resource.HttpEndpoint.EndpointName)
             .WithEnvironment("SERVICEBUSLITE_ADMIN_ALIAS", $"{resource.HttpEndpoint.Property(EndpointProperty.Host)}")
             .WithHttpHealthCheck("/health", endpointName: resource.HttpEndpoint.EndpointName);
+        ServiceBusLiteDashboardExtensions.EnsureDashboard(broker);
+        return broker;
+    }
+
+    /// <summary>Configures the broker to use a locally built Docker image without pulling from a registry.</summary>
+    /// <param name="builder">The broker resource builder.</param>
+    /// <param name="tag">Local Docker image tag. Defaults to <c>local</c>.</param>
+    /// <returns>The broker resource builder.</returns>
+    [AspireExport]
+    public static IResourceBuilder<ServiceBusLiteResource> WithLocalImage(
+        this IResourceBuilder<ServiceBusLiteResource> builder, string tag = "local")
+    {
+        ArgumentNullException.ThrowIfNull(builder);
+        ArgumentException.ThrowIfNullOrWhiteSpace(tag);
+        return builder.WithImage("servicebus-lite", tag)
+            .WithImageRegistry(null)
+            .WithImagePullPolicy(ImagePullPolicy.Never);
     }
 }

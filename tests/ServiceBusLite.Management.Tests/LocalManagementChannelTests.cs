@@ -442,6 +442,160 @@ public sealed class LocalManagementChannelTests
         }
     }
 
+    [Theory]
+    [InlineData("a")]
+    [InlineData("bus-1")]
+    [InlineData("0123456789abcdefABCDEF01")]
+    public void ValidateInstance_accepts_valid_tokens_and_bounds_pipe_length(string instance)
+    {
+        Assert.Equal(instance, LocalManagementChannel.ValidateInstance(instance));
+        var pipeName = LocalManagementChannel.GetPipeName(instance);
+        Assert.StartsWith("sbl.mgmt.v1.", pipeName, StringComparison.Ordinal);
+        Assert.True(pipeName.Length <= 36);
+        var descriptorPath = LocalManagementChannel.GetDescriptorPath(instance);
+        Assert.EndsWith($"management-v1.{instance}.json", descriptorPath, StringComparison.Ordinal);
+        Assert.Equal(
+            Path.GetDirectoryName(LocalManagementChannel.DescriptorPath),
+            Path.GetDirectoryName(descriptorPath));
+    }
+
+    [Fact]
+    public void ValidateInstance_null_returns_default_pipe_and_descriptor()
+    {
+        Assert.Null(LocalManagementChannel.ValidateInstance(null));
+        Assert.Equal(LocalManagementChannel.PipeName, LocalManagementChannel.GetPipeName(null));
+        Assert.Equal(LocalManagementChannel.DescriptorPath, LocalManagementChannel.GetDescriptorPath(null));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData(" ")]
+    [InlineData("-a")]
+    [InlineData("a-")]
+    [InlineData("../x")]
+    [InlineData("a.b")]
+    [InlineData("a/b")]
+    [InlineData("0123456789abcdefABCDEF012")]
+    public void ValidateInstance_rejects_invalid_tokens(string instance)
+    {
+        var ex = Assert.Throws<ArgumentException>(() => LocalManagementChannel.ValidateInstance(instance));
+        Assert.Equal("instance", ex.ParamName);
+    }
+
+    [Fact]
+    public async Task Scoped_instances_run_concurrently_alongside_default_without_crosstalk()
+    {
+        var alphaServices = new InstanceReader("alpha");
+        var betaServices = new InstanceReader("beta");
+        var defaultServices = new InstanceReader("default");
+
+        var alphaDescriptor = LocalManagementChannel.GetDescriptorPath("alpha");
+        var betaDescriptor = LocalManagementChannel.GetDescriptorPath("beta");
+        var defaultDescriptor = LocalManagementChannel.DescriptorPath;
+
+        var alpha = await LocalManagementServer.StartAsync(new LocalManagementServerOptions
+        {
+            Enabled = true,
+            Instance = "alpha",
+            Reader = alphaServices
+        });
+        var beta = await LocalManagementServer.StartAsync(new LocalManagementServerOptions
+        {
+            Enabled = true,
+            Instance = "beta",
+            Reader = betaServices
+        });
+        var defaultServer = await LocalManagementServer.StartAsync(new LocalManagementServerOptions
+        {
+            Enabled = true,
+            Instance = null,
+            Reader = defaultServices
+        });
+
+        try
+        {
+            Assert.True(File.Exists(alphaDescriptor));
+            Assert.True(File.Exists(betaDescriptor));
+            Assert.True(File.Exists(defaultDescriptor));
+
+            var duplicate = await Assert.ThrowsAsync<InvalidOperationException>(() => LocalManagementServer.StartAsync(
+                new LocalManagementServerOptions
+                {
+                    Enabled = true,
+                    Instance = "alpha",
+                    Reader = alphaServices
+                }));
+            Assert.Contains("already running", duplicate.Message, StringComparison.OrdinalIgnoreCase);
+
+            var wrongCapability = await Assert.ThrowsAsync<LocalChannelException>(() =>
+                LocalManagementClient.ConnectAsync(new LocalManagementClientOptions
+                {
+                    Instance = "alpha",
+                    Capability = beta.Capability
+                }));
+            Assert.Equal(LocalChannelError.Unauthorized, wrongCapability.Error);
+
+            await using var alphaClient = await LocalManagementClient.ConnectAsync(
+                new LocalManagementClientOptions { Instance = "alpha" });
+            await using var betaClient = await LocalManagementClient.ConnectAsync(
+                new LocalManagementClientOptions { Instance = "beta" });
+            await using var defaultClient = await LocalManagementClient.ConnectAsync();
+
+            Assert.Equal("alpha", (await alphaClient.GetBrokerAsync(default)).Version);
+            Assert.Equal("beta", (await betaClient.GetBrokerAsync(default)).Version);
+            Assert.Equal("default", (await defaultClient.GetBrokerAsync(default)).Version);
+
+            Assert.Equal("queue-alpha",
+                Assert.Single((await alphaClient.ListEntitiesAsync(new EntityQuery(EntityKind.Queue), default)).Items).Id.Name);
+            Assert.Equal("queue-beta",
+                Assert.Single((await betaClient.ListEntitiesAsync(new EntityQuery(EntityKind.Queue), default)).Items).Id.Name);
+            Assert.Equal("queue-default",
+                Assert.Single((await defaultClient.ListEntitiesAsync(new EntityQuery(EntityKind.Queue), default)).Items).Id.Name);
+
+            await alpha.DisposeAsync();
+            Assert.False(File.Exists(alphaDescriptor));
+            Assert.True(File.Exists(betaDescriptor));
+            Assert.True(File.Exists(defaultDescriptor));
+
+            Assert.Equal("beta", (await betaClient.GetBrokerAsync(default)).Version);
+            Assert.Equal("default", (await defaultClient.GetBrokerAsync(default)).Version);
+        }
+        finally
+        {
+            await alpha.DisposeAsync();
+            await beta.DisposeAsync();
+            await defaultServer.DisposeAsync();
+        }
+
+        Assert.False(File.Exists(alphaDescriptor));
+        Assert.False(File.Exists(betaDescriptor));
+        Assert.False(File.Exists(defaultDescriptor));
+    }
+
+    private sealed class InstanceReader(string tag) : IManagementReader
+    {
+        private readonly EntityId _queue = new(EntityKind.Queue, $"queue-{tag}", Guid.NewGuid());
+
+        public Task<BrokerSummary> GetBrokerAsync(CancellationToken cancellationToken) =>
+            Task.FromResult(new BrokerSummary(true, tag, "in-memory", ManagementExamples.Now));
+
+        public Task<EntityPage> ListEntitiesAsync(EntityQuery query, CancellationToken cancellationToken) =>
+            Task.FromResult(new EntityPage(
+                query.Kind == EntityKind.Queue
+                    ? [new EntitySummary(_queue, ConfigurationOwned: false, CanEdit: true, CanSend: true, CanReceive: true)]
+                    : [],
+                null));
+
+        public Task<MessageCounts> GetCountsAsync(EntityId entity, CancellationToken cancellationToken) =>
+            Task.FromResult(new MessageCounts(0, 0, 0, 0, 0, ManagementExamples.Now));
+
+        public Task<MessagePage> ListMessagesAsync(MessageQuery query, CancellationToken cancellationToken) =>
+            Task.FromResult(new MessagePage([], null));
+
+        public Task<MessageDetail> GetMessageAsync(MessageKey key, CancellationToken cancellationToken) =>
+            throw new ManagementException(ManagementError.NotFound, "Not found.");
+    }
+
     private static async Task WaitUntilAsync(Func<bool> condition)
     {
         var deadline = DateTime.UtcNow.AddSeconds(5);

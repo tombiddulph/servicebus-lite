@@ -9,9 +9,9 @@ Node/TypeScript versions.
 ## Install from NuGet.org or a local feed
 
 After package and image publication, use Aspire CLI 17.0.2 to run
-`aspire add ServiceBusLite.Aspire.Hosting --version 0.1.0 --non-interactive`
-and chain `.WithImage("ghcr.io/tombiddulph/servicebus-lite", "0.1.0").WithImagePullPolicy(ImagePullPolicy.Missing)`
-on `AddServiceBusLite`.
+`aspire add ServiceBusLite.Aspire.Hosting --version 0.1.0 --non-interactive`;
+`AddServiceBusLite` defaults to `ghcr.io/tombiddulph/servicebus-lite:0.1.0` with
+`ImagePullPolicy.Missing` (use `.WithLocalImage()` for locally built images).
 
 To test an unpublished local build instead, pack the hosting package and build
 `servicebus-lite:local` first (see [Docker](docker.md) and the

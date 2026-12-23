@@ -48,6 +48,7 @@ public sealed class ExplorerHostServer : IAsyncDisposable
         CancellationToken cancellationToken = default)
     {
         options ??= new ExplorerHostOptions();
+        LocalManagementChannel.ValidateInstance(options.LocalManagement?.Instance);
         if (options.Port is < 0 or > 65535)
         {
             throw new ArgumentOutOfRangeException(nameof(options), "Port must be between 0 and 65535.");

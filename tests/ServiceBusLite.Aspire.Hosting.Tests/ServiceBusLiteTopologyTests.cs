@@ -1,8 +1,11 @@
 using System.Diagnostics;
+using System.Text.Json.Nodes;
 using Aspire.Hosting;
 using Aspire.Hosting.ApplicationModel;
+using Aspire.Hosting.Eventing;
 using Azure.Messaging.ServiceBus;
 using Azure.Messaging.ServiceBus.Administration;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 
@@ -56,16 +59,140 @@ public class ServiceBusLiteTopologyTests
         Assert.Throws<ArgumentException>(() => bus.AddQueue("bad/name"));
         Assert.Throws<ArgumentException>(() => bus.AddTopic("health"));
         Assert.Throws<ArgumentOutOfRangeException>(() => bus.AddQueue("orders", maxDeliveryCount: 0));
+        Assert.Throws<ArgumentOutOfRangeException>(() => bus.AddQueue("orders", duplicateDetectionHistoryTimeWindow: TimeSpan.Zero));
+        Assert.Throws<ArgumentException>(() => bus.AddQueue("orders", forwardTo: " "));
+        Assert.Throws<ArgumentException>(() => bus.AddQueue("orders", forwardDeadLetteredMessagesTo: " "));
+        Assert.Throws<ArgumentException>(() => bus.AddQueue("orders", status: "Unknown"));
+        Assert.Throws<ArgumentException>(() => bus.AddQueue("orders", resourceName: " "));
         Assert.Throws<ArgumentOutOfRangeException>(() => bus.AddTopic("events", TimeSpan.Zero));
+        Assert.Throws<ArgumentOutOfRangeException>(() => bus.AddTopic("events", duplicateDetectionHistoryTimeWindow: TimeSpan.Zero));
+        Assert.Throws<ArgumentException>(() => bus.AddTopic("events", status: "ReceiveDisabled"));
+        Assert.Throws<ArgumentException>(() => bus.AddTopic("events", resourceName: " "));
         var topic = bus.AddTopic("events");
         Assert.Throws<ArgumentException>(() => bus.AddQueue("EVENTS"));
         Assert.Throws<ArgumentOutOfRangeException>(() => topic.AddSubscription("west", lockDuration: TimeSpan.FromSeconds(-1)));
+        Assert.Throws<ArgumentException>(() => topic.AddSubscription("west", status: "SendDisabled"));
+        Assert.Throws<ArgumentException>(() => topic.AddSubscription("west", forwardTo: " "));
+        Assert.Throws<ArgumentException>(() => topic.AddSubscription("west", forwardDeadLetteredMessagesTo: " "));
+        Assert.Throws<ArgumentException>(() => topic.AddSubscription("west", resourceName: " "));
         var west = topic.AddSubscription("west").WithSqlRule("western", "region = 'west'");
         Assert.Throws<ArgumentException>(() => topic.AddSubscription("WEST"));
         Assert.Throws<ArgumentException>(() => west.WithSqlRule("x", " "));
         Assert.Throws<ArgumentException>(() => west.WithCorrelationRule("WESTERN", new(CorrelationId: "123")));
         Assert.Throws<ArgumentException>(() => west.WithCorrelationRule("x", new(Properties:
             new Dictionary<string, object> { ["nested"] = NestedPropertyValue })));
+    }
+
+    [Fact]
+    public async Task Topology_parity_properties_resourceName_simple_correlation_and_WaitFor_are_configured()
+    {
+        var builder = CreateBuilder();
+        var bus = builder.AddServiceBusLite("bus");
+        var dlq = bus.AddQueue("dlq", resourceName: "dead-letter-queue");
+        var orders = bus.AddQueue("orders",
+            maxDeliveryCount: 5,
+            lockDuration: TimeSpan.FromSeconds(45),
+            defaultMessageTimeToLive: TimeSpan.FromHours(2),
+            deadLetteringOnMessageExpiration: true,
+            requiresSession: true,
+            requiresDuplicateDetection: true,
+            duplicateDetectionHistoryTimeWindow: TimeSpan.FromMinutes(15),
+            forwardTo: "events",
+            forwardDeadLetteredMessagesTo: "dlq",
+            status: "senddisabled",
+            resourceName: "orders-queue");
+        var topic = bus.AddTopic("events",
+            defaultMessageTimeToLive: TimeSpan.FromHours(4),
+            requiresDuplicateDetection: true,
+            duplicateDetectionHistoryTimeWindow: TimeSpan.FromMinutes(5),
+            status: "Active",
+            resourceName: "events-topic");
+        var sub = topic.AddSubscription("west",
+            maxDeliveryCount: 3,
+            lockDuration: TimeSpan.FromSeconds(30),
+            defaultMessageTimeToLive: TimeSpan.FromMinutes(30),
+            deadLetteringOnMessageExpiration: false,
+            requiresSession: true,
+            forwardTo: "dlq",
+            forwardDeadLetteredMessagesTo: "dlq",
+            status: "ReceiveDisabled",
+            resourceName: "west-sub")
+            .WithCorrelationRule("simple", correlationId: "corr-1", contentType: "application/json", label: "priority");
+
+        Assert.Equal("dead-letter-queue", dlq.Resource.Name);
+        Assert.Equal("orders-queue", orders.Resource.Name);
+        Assert.Equal("events-topic", topic.Resource.Name);
+        Assert.Equal("west-sub", sub.Resource.Name);
+
+        var brokerHealthCheck = Assert.Single(bus.Resource.Annotations.OfType<HealthCheckAnnotation>());
+        Assert.Equal(brokerHealthCheck.Key, Assert.Single(orders.Resource.Annotations.OfType<HealthCheckAnnotation>()).Key);
+        Assert.Equal(brokerHealthCheck.Key, Assert.Single(topic.Resource.Annotations.OfType<HealthCheckAnnotation>()).Key);
+        Assert.Equal(brokerHealthCheck.Key, Assert.Single(sub.Resource.Annotations.OfType<HealthCheckAnnotation>()).Key);
+
+        var consumer = builder.AddExecutable("consumer", "dotnet", ".", "--version").WaitFor(orders);
+        Assert.Contains(consumer.Resource.Annotations.OfType<WaitAnnotation>(),
+            w => ReferenceEquals(w.Resource, orders.Resource) && w.WaitType == WaitType.WaitUntilHealthy);
+        Assert.Contains(consumer.Resource.Annotations.OfType<WaitAnnotation>(),
+            w => ReferenceEquals(w.Resource, bus.Resource) && w.WaitType == WaitType.WaitUntilHealthy);
+
+        var callback = Assert.Single(bus.Resource.Annotations.OfType<ContainerFileSystemCallbackAnnotation>());
+        var items = await callback.Callback(new ContainerFileSystemCallbackContext
+        {
+            Model = bus.Resource,
+            Services = null!
+        }, CancellationToken.None);
+        var file = Assert.IsType<ContainerFile>(Assert.Single(items));
+        var json = JsonNode.Parse(file.Contents!)!;
+        var ns = json["UserConfig"]!["Namespaces"]![0]!;
+        var ordersJson = ns["Queues"]![1]!;
+        Assert.Equal("orders", ordersJson["Name"]!.GetValue<string>());
+        Assert.True(ordersJson["Properties"]!["RequiresSession"]!.GetValue<bool>());
+        Assert.True(ordersJson["Properties"]!["RequiresDuplicateDetection"]!.GetValue<bool>());
+        Assert.Equal("PT15M", ordersJson["Properties"]!["DuplicateDetectionHistoryTimeWindow"]!.GetValue<string>());
+        Assert.Equal("events", ordersJson["Properties"]!["ForwardTo"]!.GetValue<string>());
+        Assert.Equal("dlq", ordersJson["Properties"]!["ForwardDeadLetteredMessagesTo"]!.GetValue<string>());
+        Assert.Equal("SendDisabled", ordersJson["Properties"]!["Status"]!.GetValue<string>());
+
+        var topicJson = ns["Topics"]![0]!;
+        Assert.True(topicJson["Properties"]!["RequiresDuplicateDetection"]!.GetValue<bool>());
+        Assert.Equal("PT5M", topicJson["Properties"]!["DuplicateDetectionHistoryTimeWindow"]!.GetValue<string>());
+        Assert.Equal("Active", topicJson["Properties"]!["Status"]!.GetValue<string>());
+
+        var subJson = topicJson["Subscriptions"]![0]!;
+        Assert.True(subJson["Properties"]!["RequiresSession"]!.GetValue<bool>());
+        Assert.Equal("dlq", subJson["Properties"]!["ForwardTo"]!.GetValue<string>());
+        Assert.Equal("ReceiveDisabled", subJson["Properties"]!["Status"]!.GetValue<string>());
+        var ruleJson = subJson["Rules"]![0]!;
+        Assert.Equal("Correlation", ruleJson["Properties"]!["FilterType"]!.GetValue<string>());
+        Assert.Equal("corr-1", ruleJson["Properties"]!["CorrelationFilter"]!["CorrelationId"]!.GetValue<string>());
+        Assert.Equal("application/json", ruleJson["Properties"]!["CorrelationFilter"]!["ContentType"]!.GetValue<string>());
+        Assert.Equal("priority", ruleJson["Properties"]!["CorrelationFilter"]!["Label"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public void Tool_broker_supports_fluent_queues_topics_subscriptions_and_WaitFor()
+    {
+        var builder = CreateBuilder();
+        var tool = builder.AddServiceBusLiteTool("tool");
+        var queue = tool.AddQueue("orders", requiresSession: true, resourceName: "tool-orders");
+        var topic = tool.AddTopic("events", status: "SendDisabled");
+        var sub = topic.AddSubscription("west", status: "ReceiveDisabled");
+
+        Assert.Same(tool.Resource, queue.Resource.Broker);
+        Assert.Same(tool.Resource, topic.Resource.Broker);
+        Assert.Same(tool.Resource, sub.Resource.Broker);
+        Assert.Equal("Config.json", ResolveEnvironment(tool.Resource, "SERVICEBUSLITE_CONFIG_PATH"));
+        Assert.Equal(
+            Assert.Single(tool.Resource.Annotations.OfType<HealthCheckAnnotation>()).Key,
+            Assert.Single(queue.Resource.Annotations.OfType<HealthCheckAnnotation>()).Key);
+
+        var consumer = builder.AddExecutable("consumer", "dotnet", ".", "--version").WithReference(queue).WaitFor(queue);
+        Assert.Contains(consumer.Resource.Annotations.OfType<WaitAnnotation>(), w => ReferenceEquals(w.Resource, queue.Resource));
+
+        Assert.True(ServiceBusLiteTopologyExtensions.TrySerializeConfiguration(tool.Resource, out var configJson));
+        var json = JsonNode.Parse(configJson)!;
+        Assert.Equal("orders", json["UserConfig"]!["Namespaces"]![0]!["Queues"]![0]!["Name"]!.GetValue<string>());
+        Assert.Equal("events", json["UserConfig"]!["Namespaces"]![0]!["Topics"]![0]!["Name"]!.GetValue<string>());
     }
 
     [Fact]
@@ -89,13 +216,15 @@ public class ServiceBusLiteTopologyTests
     }
 
     [Fact]
-    public void Data_volumes_are_opt_in_scoped_and_exclusive()
+    public void Data_volumes_and_bind_mounts_are_opt_in_scoped_and_exclusive()
     {
         var builder = CreateBuilder();
         var first = builder.AddServiceBusLite("first");
         var second = builder.AddServiceBusLite("second");
+        var third = builder.AddServiceBusLite("third");
         Assert.Empty(first.Resource.Annotations.OfType<ContainerMountAnnotation>());
         Assert.Throws<ArgumentException>(() => first.WithDataVolume("../data"));
+        Assert.Throws<ArgumentException>(() => first.WithDataBindMount(" "));
         first.WithDataVolume();
         var mount = Assert.Single(first.Resource.Annotations.OfType<ContainerMountAnnotation>());
         Assert.Equal("/data", mount.Target);
@@ -105,9 +234,20 @@ public class ServiceBusLiteTopologyTests
         Assert.DoesNotContain(first.Resource.Annotations.OfType<CommandLineArgsCallbackAnnotation>(), _ => true);
         Assert.Equal("/data/broker.db", ResolveEnvironment(first.Resource, "SERVICEBUSLITE_METADATA_PATH"));
         Assert.Throws<InvalidOperationException>(() => first.WithDataVolume("another"));
+        Assert.Throws<InvalidOperationException>(() => first.WithDataBindMount("data"));
         Assert.Throws<InvalidOperationException>(() => second.WithDataVolume(mount.Source));
         second.WithDataVolume();
         Assert.NotEqual(mount.Source, Assert.Single(second.Resource.Annotations.OfType<ContainerMountAnnotation>()).Source);
+
+        third.WithDataBindMount("data/third");
+        var bindMount = Assert.Single(third.Resource.Annotations.OfType<ContainerMountAnnotation>());
+        Assert.Equal(Path.GetFullPath("data/third", builder.AppHostDirectory), bindMount.Source);
+        Assert.Equal("/data", bindMount.Target);
+        Assert.Equal(ContainerMountType.BindMount, bindMount.Type);
+        Assert.False(bindMount.IsReadOnly);
+        Assert.Equal("/data/broker.db", ResolveEnvironment(third.Resource, "SERVICEBUSLITE_METADATA_PATH"));
+        Assert.Throws<InvalidOperationException>(() => third.WithDataBindMount("data/other"));
+        Assert.Throws<InvalidOperationException>(() => third.WithDataVolume());
     }
 
     [LocalImageFact]
@@ -125,7 +265,7 @@ public class ServiceBusLiteTopologyTests
                 File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.GroupRead | UnixFileMode.OtherRead);
             }
             var builder = CreateBuilder();
-            var bus = builder.AddServiceBusLite("generated").WithImageTag(Tag);
+            var bus = builder.AddServiceBusLite("generated").WithLocalImage(Tag);
             bus.AddQueue("orders", 3, TimeSpan.FromMinutes(1), TimeSpan.FromHours(1), true);
             var events = bus.AddTopic("events", TimeSpan.FromHours(1));
             events.AddSubscription("all");
@@ -133,8 +273,8 @@ public class ServiceBusLiteTopologyTests
                 .WithSqlRule("western", "region = 'west'", "SET routed = 'yes'");
             events.AddSubscription("priority").WithCorrelationRule("match", new(CorrelationId: "tracking",
                 Properties: new Dictionary<string, object> { ["priority"] = true }));
-            var file = builder.AddServiceBusLite("fromfile").WithImageTag(Tag).WithConfigFile(path);
-            var broken = builder.AddServiceBusLite("badfilter").WithImageTag(Tag);
+            var file = builder.AddServiceBusLite("fromfile").WithLocalImage(Tag).WithConfigFile(path);
+            var broken = builder.AddServiceBusLite("badfilter").WithLocalImage(Tag);
             broken.AddTopic("events").AddSubscription("west").WithSqlRule("broken", "region =");
             builder.AddExecutable("blockedreader", "dotnet", ".", "--version")
                 .WaitFor(broken, WaitBehavior.StopOnResourceUnavailable);
@@ -187,7 +327,7 @@ public class ServiceBusLiteTopologyTests
         try
         {
             var builder = CreateBuilder();
-            var first = builder.AddServiceBusLite("writer").WithImageTag(Tag).WithDataVolume(volume);
+            var first = builder.AddServiceBusLite("writer").WithLocalImage(Tag).WithDataVolume(volume);
             first.AddQueue("orders", maxDeliveryCount: 3);
             await using (var app = builder.Build())
             {
@@ -198,7 +338,7 @@ public class ServiceBusLiteTopologyTests
                 await sender.SendMessageAsync(new ServiceBusMessage("persisted"), ct);
 
                 var concurrent = CreateBuilder();
-                var contender = concurrent.AddServiceBusLite("contender").WithImageTag(Tag).WithDataVolume(volume);
+                var contender = concurrent.AddServiceBusLite("contender").WithLocalImage(Tag).WithDataVolume(volume);
                 concurrent.AddExecutable("blockedwriter", "dotnet", ".", "--version")
                     .WaitFor(contender, WaitBehavior.StopOnResourceUnavailable);
                 await using var other = concurrent.Build();
@@ -207,7 +347,7 @@ public class ServiceBusLiteTopologyTests
             }
 
             var replacement = CreateBuilder();
-            var next = replacement.AddServiceBusLite("replacement").WithImageTag(Tag).WithDataVolume(volume);
+            var next = replacement.AddServiceBusLite("replacement").WithLocalImage(Tag).WithDataVolume(volume);
             next.AddQueue("orders", maxDeliveryCount: 9);
             await using var restarted = replacement.Build();
             await restarted.StartAsync(ct);
@@ -243,7 +383,7 @@ public class ServiceBusLiteTopologyTests
         return builder;
     }
 
-    private static string? ResolveEnvironment(ServiceBusLiteResource resource, string name)
+    private static string? ResolveEnvironment(IResource resource, string name)
     {
         var context = new EnvironmentCallbackContext(
             new DistributedApplicationExecutionContext(DistributedApplicationOperation.Run),

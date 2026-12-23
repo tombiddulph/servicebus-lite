@@ -149,6 +149,20 @@ public static class Program
                 return Fail("Run Explorer separately from the headless broker.", 1);
             }
             var localManagement = ReadFlag("SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED");
+            var managementInstance = Environment.GetEnvironmentVariable(LocalManagementChannel.InstanceEnvironmentVariable);
+            if (managementInstance is not null)
+            {
+                try
+                {
+                    LocalManagementChannel.ValidateInstance(managementInstance);
+                }
+                catch (ArgumentException ex)
+                {
+                    throw new InvalidOperationException(
+                        $"Set {LocalManagementChannel.InstanceEnvironmentVariable} to 1-24 ASCII letters, digits, or internal hyphens, or unset it.",
+                        ex);
+                }
+            }
             using var security = LocalSecurityLoader.Load(Environment.GetEnvironmentVariable);
             if (security?.Identity?.Port == amqp || security?.Identity?.Port == admin)
             {
@@ -203,7 +217,7 @@ public static class Program
             host.LocalAdministration = container ? null : server.Endpoint;
             host.Start();
             await using var channel = localManagement
-                ? await OpenChannelAsync(host, config is not null).ConfigureAwait(false)
+                ? await OpenChannelAsync(host, config is not null, managementInstance).ConfigureAwait(false)
                 : null;
             Console.WriteLine($"AMQP ready on {(container ? "0.0.0.0" : "127.0.0.1")}:{amqp}. Administration port: {admin}.");
             Console.Error.WriteLine(host.IsSasValidationEnabled || identity is not null
@@ -240,12 +254,13 @@ public static class Program
         }
     }
 
-    private static Task<LocalManagementServer> OpenChannelAsync(AmqpHost host, bool configured)
+    private static Task<LocalManagementServer> OpenChannelAsync(AmqpHost host, bool configured, string? instance)
     {
         var reader = (NativeReader)host.CreateManagementReader(configured);
         return LocalManagementServer.StartAsync(new LocalManagementServerOptions
         {
             Enabled = true,
+            Instance = instance,
             Reader = reader,
             Sender = reader,
             Redrive = reader,

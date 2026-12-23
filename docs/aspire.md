@@ -19,12 +19,12 @@ builder.AddDotnetProject("worker", "../Worker/Worker.csproj")
 builder.Build().Run();
 ```
 
-`AddServiceBusLite` is run-mode only and rejects publish. By default it uses the
-locally built `servicebus-lite:local` image with `ImagePullPolicy.Never`; chain
-`.WithImage(...)` and `.WithImagePullPolicy(ImagePullPolicy.Missing)` to pull a
-native image after publication, or build locally via [Docker](docker.md). The image is
-headless: it contains the native broker, not the managed Explorer, Razor, SignalR,
-a shell or `dotnet`.
+`AddServiceBusLite` is run-mode only and rejects publish. By default it pulls
+`ghcr.io/tombiddulph/servicebus-lite:0.1.0` with `ImagePullPolicy.Missing`; chain
+`.WithLocalImage()` (or `.WithLocalImage(tag)`) to use a locally built
+`servicebus-lite:local` image with `ImagePullPolicy.Never` instead (see
+[Docker](docker.md)). The image is headless: it contains the native broker, not
+the managed Explorer, Razor, SignalR, a shell or `dotnet`.
 
 ## Broker endpoints and connections
 
@@ -121,14 +121,21 @@ lines in console logs without OTLP export. Dashboard links never include
 credentials or the collector API key. See [telemetry](telemetry.md) and
 [diagnostic workflows](diagnostic-workflows.md).
 
-## Docker-free tool host
+## Docker-free tool and in-process hosts
 
-`AddServiceBusLiteTool("messaging", "../local feed")` runs the packed .NET tool
-in an isolated temporary directory with dynamic direct loopback ports and
-rejects container consumers. The feed must be trusted and contain the pinned
-`ServiceBusLite` package. See [aspire-tool](aspire-tool.md) for setup and
-limits. Container-only extensions (`WithDataVolume`, `WithManagementUi`,
-`WithConfigFile`) do not apply to the tool resource.
+`AddServiceBusLiteTool("messaging")` runs the `.NET` tool on dynamic direct
+loopback ports (resolving from configured NuGet sources by default, or from an
+explicit local `packageSource` folder) and rejects container consumers. Tool
+resources support fluent topology (`AddQueue`, `AddTopic`), `WithConfigFile`,
+`WithDataPath`, `WithDiagnostics`, `WithOperationLogs`, and `WithManagementUi`
+with an instance-scoped pipe (`SERVICEBUSLITE_LOCAL_MANAGEMENT_INSTANCE`) and
+optional companion `ServiceBusLite.Explorer.Host` launcher. See
+[aspire-tool](aspire-tool.md) for setup and limits.
+
+For `.NET 11` source/project integrations, this repository also includes:
+
+- [`ServiceBusLite.Aspire.Hosting.Azure`](../src/ServiceBusLite.Aspire.Hosting.Azure/README.md) — `.RunAsServiceBusLite()` drop-in run-mode adapter for `AddAzureServiceBus`.
+- [`ServiceBusLite.Aspire.Hosting.InProcess`](../src/ServiceBusLite.Aspire.Hosting.InProcess/README.md) — in-process AppHost broker with companion `ExplorerHostServer`, `AdvanceServiceBusTime`, and sub-10ms `ResetServiceBusAsync`.
 
 ## CLI discovery and exports
 

@@ -17,8 +17,8 @@ public class DistributedApplicationTests
         var tag = Environment.GetEnvironmentVariable("SERVICEBUSLITE_TEST_IMAGE_TAG")!;
         await using var first = DistributedApplicationTestingBuilder.Create([]);
         await using var second = DistributedApplicationTestingBuilder.Create([]);
-        var left = first.AddServiceBusLite("messaging").WithImageTag(tag);
-        var right = second.AddServiceBusLite("messaging").WithImageTag(tag);
+        var left = first.AddServiceBusLite("messaging").WithLocalImage(tag);
+        var right = second.AddServiceBusLite("messaging").WithLocalImage(tag);
 
         var probe = Path.Combine(AppContext.BaseDirectory, "Probe");
         var project = first.AddDotnetProject("project", Path.Combine(probe, "Probe.csproj"))

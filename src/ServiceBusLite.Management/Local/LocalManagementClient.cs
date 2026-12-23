@@ -56,8 +56,8 @@ public sealed partial class LocalManagementClient : IManagementReader, IAsyncDis
         options ??= new LocalManagementClientOptions();
         ValidateOptions(options);
         cancellationToken.ThrowIfCancellationRequested();
-        var capability = options.Capability ?? LocalEndpointStore.Read().Capability;
-        var pipe = new NamedPipeClientStream(".", LocalManagementChannel.PipeName, PipeDirection.InOut,
+        var capability = options.Capability ?? LocalEndpointStore.Read(options.Instance).Capability;
+        var pipe = new NamedPipeClientStream(".", LocalManagementChannel.GetPipeName(options.Instance), PipeDirection.InOut,
             PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
         try
         {
@@ -134,6 +134,7 @@ public sealed partial class LocalManagementClient : IManagementReader, IAsyncDis
 
     private static void ValidateOptions(LocalManagementClientOptions options)
     {
+        LocalManagementChannel.ValidateInstance(options.Instance);
         if (options.ProtocolVersion <= 0)
         {
             throw new ArgumentOutOfRangeException(nameof(options), "ProtocolVersion must be positive.");

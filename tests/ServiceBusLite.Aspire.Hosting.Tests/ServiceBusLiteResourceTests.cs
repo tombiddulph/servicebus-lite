@@ -19,14 +19,15 @@ public class ServiceBusLiteResourceTests
     }
 
     [Fact]
-    public async Task Run_uses_a_local_image_and_dynamic_proxied_ports()
+    public async Task Run_uses_default_published_image_and_dynamic_proxied_ports()
     {
         var builder = DistributedApplication.CreateBuilder();
         var bus = builder.AddServiceBusLite("messaging").Resource;
         Assert.True(bus.TryGetContainerImageName(out var image));
-        Assert.Equal("servicebus-lite:local", image);
+        Assert.Equal("ghcr.io/tombiddulph/servicebus-lite:0.1.0", image);
         var policy = Assert.Single(bus.Annotations.OfType<ContainerImagePullPolicyAnnotation>());
-        Assert.Equal(ImagePullPolicy.Never, policy.ImagePullPolicy);
+        Assert.Equal(ImagePullPolicy.Missing, policy.ImagePullPolicy);
+        Assert.Single(bus.Annotations.OfType<ResourceIconAnnotation>());
         Allocate(bus.HttpEndpoint, 32102);
         var environment = await EnvironmentFor(bus);
         Assert.Equal("true", environment["SERVICEBUSLITE_CONTAINER_BIND"]);
@@ -41,6 +42,34 @@ public class ServiceBusLiteResourceTests
             Assert.True(endpoint.IsProxied);
             Assert.False(endpoint.IsExternal);
         }
+    }
+
+    [Fact]
+    public void WithLocalImage_configures_local_image_without_registry_and_pull_never()
+    {
+        var builder = DistributedApplication.CreateBuilder();
+        var bus = builder.AddServiceBusLite("messaging").WithLocalImage();
+        Assert.True(bus.Resource.TryGetContainerImageName(out var localImage));
+        Assert.Equal("servicebus-lite:local", localImage);
+        var policy = Assert.Single(bus.Resource.Annotations.OfType<ContainerImagePullPolicyAnnotation>());
+        Assert.Equal(ImagePullPolicy.Never, policy.ImagePullPolicy);
+
+        bus.WithLocalImage("custom");
+        Assert.True(bus.Resource.TryGetContainerImageName(out var customImage));
+        Assert.Equal("servicebus-lite:custom", customImage);
+
+        Assert.Throws<ArgumentException>(() => bus.WithLocalImage(" "));
+    }
+
+    [Fact]
+    public async Task WithOperationLogs_sets_environment_variable()
+    {
+        var builder = DistributedApplication.CreateBuilder();
+        var bus = builder.AddServiceBusLite("messaging").WithOperationLogs();
+        Allocate(bus.Resource.HttpEndpoint, 32102);
+        Assert.Equal("true", (await EnvironmentFor(bus.Resource))["SERVICEBUSLITE_OPERATION_LOGS"]);
+        bus.WithOperationLogs(false);
+        Assert.Equal("false", (await EnvironmentFor(bus.Resource))["SERVICEBUSLITE_OPERATION_LOGS"]);
     }
 
     [Fact]
@@ -74,8 +103,8 @@ public class ServiceBusLiteResourceTests
         var ct = deadline.Token;
         var builder = DistributedApplication.CreateBuilder(new DistributedApplicationOptions { DisableDashboard = true });
         var tag = Environment.GetEnvironmentVariable("SERVICEBUSLITE_TEST_IMAGE_TAG")!;
-        var bus = builder.AddServiceBusLite("messaging").WithImageTag(tag).WithManagementUi();
-        var broken = builder.AddServiceBusLite("broken").WithImageTag(tag)
+        var bus = builder.AddServiceBusLite("messaging").WithLocalImage(tag).WithManagementUi();
+        var broken = builder.AddServiceBusLite("broken").WithLocalImage(tag)
             .WithEnvironment("SERVICEBUSLITE_CONFIG_PATH", "/missing.json");
         var consumer = builder.AddExecutable("consumer", "dotnet", ".", "--version")
             .WithReference(bus).WaitFor(bus, WaitBehavior.StopOnResourceUnavailable);

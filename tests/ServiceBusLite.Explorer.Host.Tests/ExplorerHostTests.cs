@@ -486,6 +486,125 @@ public sealed class ExplorerHostTests
         Assert.Single((await pending).Removed);
     }
 
+    [Fact]
+    public async Task Concurrent_scoped_explorer_hosts_report_respective_brokers()
+    {
+        var servicesA = new ScopedTestServices("exp-a");
+        var servicesB = new ScopedTestServices("exp-b");
+
+        await using var serverA = await LocalManagementServer.StartAsync(new LocalManagementServerOptions
+        {
+            Enabled = true,
+            Instance = "exp-a",
+            Reader = servicesA
+        });
+        await using var serverB = await LocalManagementServer.StartAsync(new LocalManagementServerOptions
+        {
+            Enabled = true,
+            Instance = "exp-b",
+            Reader = servicesB
+        });
+
+        await using var hostA = await ExplorerHostServer.StartAsync(new ExplorerHostOptions
+        {
+            Port = 0,
+            LocalManagement = new LocalManagementClientOptions
+            {
+                Instance = "exp-a",
+                ConnectTimeout = TimeSpan.FromSeconds(2),
+                RequestTimeout = TimeSpan.FromSeconds(10)
+            }
+        });
+        await using var hostB = await ExplorerHostServer.StartAsync(new ExplorerHostOptions
+        {
+            Port = 0,
+            LocalManagement = new LocalManagementClientOptions
+            {
+                Instance = "exp-b",
+                ConnectTimeout = TimeSpan.FromSeconds(2),
+                RequestTimeout = TimeSpan.FromSeconds(10)
+            }
+        });
+
+        Assert.NotEqual(hostA.Port, hostB.Port);
+
+        using var httpA = Client(hostA);
+        using var httpB = Client(hostB);
+
+        using var nsA = await httpA.GetFromJsonAsync<JsonDocument>(Api + "namespace");
+        using var nsB = await httpB.GetFromJsonAsync<JsonDocument>(Api + "namespace");
+        Assert.Equal("exp-a", nsA!.RootElement.GetProperty("version").GetString());
+        Assert.Equal("exp-b", nsB!.RootElement.GetProperty("version").GetString());
+
+        var entitiesA = await httpA.GetFromJsonAsync<JsonElement>(Api + "entities?kind=Queue");
+        var entitiesB = await httpB.GetFromJsonAsync<JsonElement>(Api + "entities?kind=Queue");
+        Assert.Equal("orders-exp-a", entitiesA.GetProperty("items")[0].GetProperty("id").GetProperty("name").GetString());
+        Assert.Equal("orders-exp-b", entitiesB.GetProperty("items")[0].GetProperty("id").GetProperty("name").GetString());
+
+        var sessionA = await SessionAsync(hostA);
+        using var clientA = sessionA.Client;
+        var sessionB = await SessionAsync(hostB);
+        using var clientB = sessionB.Client;
+        using var sendA = await clientA.PostAsJsonAsync(Api + "send",
+            new { destination = new { kind = "Queue", name = "orders-exp-a", instanceId = servicesA.Queue.InstanceId }, body = "ZnJvbS1h" });
+        using var sendB = await clientB.PostAsJsonAsync(Api + "send",
+            new { destination = new { kind = "Queue", name = "orders-exp-b", instanceId = servicesB.Queue.InstanceId }, body = "ZnJvbS1i" });
+        sendA.EnsureSuccessStatusCode();
+        sendB.EnsureSuccessStatusCode();
+
+        Assert.Equal("from-a"u8.ToArray(), Assert.Single(servicesA.Inner.Sends).Body.ToArray());
+        Assert.Equal("from-b"u8.ToArray(), Assert.Single(servicesB.Inner.Sends).Body.ToArray());
+
+        using var receiveA = await clientA.PostAsJsonAsync(Api + "receive",
+            new { entity = new { kind = "Queue", name = "orders-exp-a", instanceId = servicesA.Queue.InstanceId }, maxMessages = 1 });
+        using var receiveB = await clientB.PostAsJsonAsync(Api + "receive",
+            new { entity = new { kind = "Queue", name = "orders-exp-b", instanceId = servicesB.Queue.InstanceId }, maxMessages = 1 });
+        receiveA.EnsureSuccessStatusCode();
+        receiveB.EnsureSuccessStatusCode();
+        Assert.Single(servicesA.Inner.Sessions);
+        Assert.Single(servicesB.Inner.Sessions);
+    }
+
+    private sealed class ScopedTestServices : IManagementReader, IMessageSender, IManagementReceiver
+    {
+        public LocalTestServices Inner { get; } = new();
+        public EntityId Queue { get; }
+        private readonly string _tag;
+
+        public ScopedTestServices(string tag)
+        {
+            _tag = tag;
+            Queue = new EntityId(EntityKind.Queue, $"orders-{tag}", Guid.NewGuid());
+        }
+
+        public Task<BrokerSummary> GetBrokerAsync(CancellationToken cancellationToken) =>
+            Task.FromResult(new BrokerSummary(true, _tag, "in-memory", ManagementExamples.Now));
+
+        public Task<EntityPage> ListEntitiesAsync(EntityQuery query, CancellationToken cancellationToken) =>
+            Task.FromResult(new EntityPage(
+                query.Kind == EntityKind.Queue
+                    ? [new EntitySummary(Queue, ConfigurationOwned: false, CanEdit: true, CanSend: true, CanReceive: true)]
+                    : [],
+                null));
+
+        public Task<MessageCounts> GetCountsAsync(EntityId entity, CancellationToken cancellationToken) =>
+            Inner.GetCountsAsync(entity, cancellationToken);
+
+        public Task<MessagePage> ListMessagesAsync(MessageQuery query, CancellationToken cancellationToken) =>
+            Inner.ListMessagesAsync(query, cancellationToken);
+
+        public Task<MessageDetail> GetMessageAsync(MessageKey key, CancellationToken cancellationToken) =>
+            Inner.GetMessageAsync(key, cancellationToken);
+
+        public Task<SendResult> SendAsync(SendRequest request, CancellationToken cancellationToken) =>
+            Inner.SendAsync(request, cancellationToken);
+
+        public Task CancelAsync(MessageKey key, CancellationToken cancellationToken) =>
+            Inner.CancelAsync(key, cancellationToken);
+
+        public IReceiveSession CreateSession() => Inner.CreateSession();
+    }
+
     private sealed class BlockingRemoval(ManualResetEventSlim release) : IMessageRemoval, IRemovalSession
     {
         private readonly LocalTestRemovalSession _inner = new();

@@ -1,5 +1,11 @@
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
+using System.Xml.Linq;
 using Aspire.Hosting;
 using Aspire.Hosting.ApplicationModel;
+using Aspire.Hosting.Eventing;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 
@@ -7,6 +13,29 @@ namespace ServiceBusLite.Aspire.Hosting.Tests;
 
 public class ServiceBusLiteDashboardTests
 {
+    private static readonly XNamespace AtomNs = "http://www.w3.org/2005/Atom";
+    private static readonly XNamespace ServiceBusNs = "http://schemas.microsoft.com/netservices/2010/10/servicebus/connect";
+
+    [Fact]
+    public async Task Always_on_dashboard_metadata_and_health_link_present_without_WithManagementUi()
+    {
+        var builder = Host().AddServiceBusLite("messaging");
+        var bus = builder.Resource;
+        Assert.Single(bus.Annotations.OfType<ResourceIconAnnotation>(), icon => icon.IconName == "MailMultiple");
+        Assert.Single(bus.Annotations, a => a.GetType().Name == "ResourceTypeDisplayNameAnnotation");
+
+        var busWithoutUi = Host().AddServiceBusLite("without-ui");
+        var envWithoutUi = await Resolve(busWithoutUi, 32158);
+        Assert.Equal("http://localhost:32158/health", Link(busWithoutUi.Resource, "Health"));
+        Assert.Equal("false", envWithoutUi["SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED"]);
+
+        builder.WithManagementUi().WithDiagnostics();
+        Assert.Single(bus.Annotations.OfType<ResourceIconAnnotation>());
+        Assert.Single(bus.Annotations, a => a.GetType().Name == "ResourceTypeDisplayNameAnnotation");
+        await Resolve(builder, 32159);
+        Assert.Equal("http://localhost:32159/health", Link(bus, "Health"));
+    }
+
     [Fact]
     public async Task Management_channel_and_health_use_the_browser_port_of_each_AppHost()
     {
@@ -91,6 +120,168 @@ public class ServiceBusLiteDashboardTests
         Assert.Equal("orders#1", queue.Resource.EntityName);
         Assert.Equal("events&more", topic.Resource.EntityName);
         Assert.Equal("west+east", west.Resource.EntityName);
+    }
+
+    [Fact]
+    public async Task Dashboard_commands_and_ResourceReadyEvent_update_atom_status_and_live_counts()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var ct = cts.Token;
+
+        var port = GetFreeTcpPort();
+        using var listener = new HttpListener();
+        listener.Prefixes.Add($"http://localhost:{port}/");
+        listener.Start();
+
+        var statuses = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["/orders"] = "Active",
+            ["/events/Subscriptions/west"] = "Active"
+        };
+        var sawIfMatch = new List<string>();
+        var serverTask = Task.Run(async () =>
+        {
+            while (!ct.IsCancellationRequested && listener.IsListening)
+            {
+                HttpListenerContext context;
+                try
+                {
+                    context = await listener.GetContextAsync().WaitAsync(ct);
+                }
+                catch
+                {
+                    break;
+                }
+
+                var path = context.Request.Url!.AbsolutePath;
+                if (context.Request.HttpMethod == "GET" && statuses.TryGetValue(path, out var current))
+                {
+                    var isQueue = path.Equals("/orders", StringComparison.OrdinalIgnoreCase);
+                    var xml = AtomEntryXml(isQueue ? "QueueDescription" : "SubscriptionDescription",
+                        isQueue ? "orders" : "west", current, active: 5, deadLetter: 2, scheduled: 1);
+                    await WriteResponseAsync(context.Response, 200, xml);
+                }
+                else if (context.Request.HttpMethod == "PUT" && statuses.ContainsKey(path))
+                {
+                    var ifMatch = context.Request.Headers["If-Match"];
+                    if (!string.IsNullOrEmpty(ifMatch))
+                    {
+                        sawIfMatch.Add(ifMatch);
+                    }
+
+                    using var reader = new StreamReader(context.Request.InputStream, Encoding.UTF8);
+                    var body = await reader.ReadToEndAsync(ct);
+                    var doc = XDocument.Parse(body);
+                    var description = doc.Root!.Element(AtomNs + "content")!.Elements().Single();
+                    var updatedStatus = description.Element(ServiceBusNs + "Status")!.Value;
+                    statuses[path] = updatedStatus;
+                    var isQueue = path.Equals("/orders", StringComparison.OrdinalIgnoreCase);
+                    var xml = AtomEntryXml(isQueue ? "QueueDescription" : "SubscriptionDescription",
+                        isQueue ? "orders" : "west", updatedStatus, active: 5, deadLetter: 2, scheduled: 1);
+                    await WriteResponseAsync(context.Response, 200, xml);
+                }
+                else
+                {
+                    context.Response.StatusCode = 404;
+                    context.Response.Close();
+                }
+            }
+        }, ct);
+
+        try
+        {
+            var builder = Host();
+            var bus = builder.AddServiceBusLite("messaging");
+            var queue = bus.AddQueue("orders").WithDashboardCommands();
+            var topic = bus.AddTopic("events");
+            var sub = topic.AddSubscription("west").WithDashboardCommands();
+
+            Assert.Equal(["sbl-pause-receives", "sbl-resume"],
+                [.. queue.Resource.Annotations.OfType<ResourceCommandAnnotation>().Select(c => c.Name)]);
+            Assert.Equal(["sbl-pause-receives", "sbl-resume"],
+                [.. sub.Resource.Annotations.OfType<ResourceCommandAnnotation>().Select(c => c.Name)]);
+
+            var http = bus.Resource.HttpEndpoint.EndpointAnnotation;
+            http.AllocatedEndpoint = new(http, "localhost", port);
+
+            await using var app = builder.Build();
+            var notifications = app.Services.GetRequiredService<ResourceNotificationService>();
+            var eventing = app.Services.GetRequiredService<IDistributedApplicationEventing>();
+
+            // Seed initial snapshots so ResourceNotificationService tracks the entities before PublishUpdateAsync.
+            foreach (IResource r in new IResource[] { queue.Resource, topic.Resource, sub.Resource })
+            {
+                await notifications.PublishUpdateAsync(r, s => s with { State = KnownResourceStates.Waiting });
+            }
+
+            await eventing.PublishAsync(new ResourceReadyEvent(bus.Resource, app.Services), ct);
+
+            await notifications.WaitForResourceAsync(queue.Resource.Name, e =>
+                e.Snapshot.State?.Text == KnownResourceStates.Running &&
+                e.Snapshot.Properties.Any(p => p.Name == "ActiveMessages" && Equals(p.Value, 5L)) &&
+                e.Snapshot.Properties.Any(p => p.Name == "DeadLetterMessages" && Equals(p.Value, 2L)) &&
+                e.Snapshot.Properties.Any(p => p.Name == "ScheduledMessages" && Equals(p.Value, 1L)) &&
+                e.Snapshot.Properties.Any(p => p.Name == "Status" && Equals(p.Value, "Active")), ct);
+
+            await notifications.WaitForResourceAsync(sub.Resource.Name, e =>
+                e.Snapshot.State?.Text == KnownResourceStates.Running &&
+                e.Snapshot.Properties.Any(p => p.Name == "ActiveMessages" && Equals(p.Value, 5L)) &&
+                e.Snapshot.Properties.Any(p => p.Name == "Status" && Equals(p.Value, "Active")), ct);
+
+            var pauseResult = await app.ResourceCommands.ExecuteCommandAsync(queue.Resource.Name, "sbl-pause-receives", ct);
+            Assert.True(pauseResult.Success, pauseResult.Message);
+            Assert.Equal("ReceiveDisabled", statuses["/orders"]);
+            Assert.True(notifications.TryGetCurrentState(queue.Resource.Name, out var pausedEvent));
+            Assert.Equal("ReceiveDisabled", pausedEvent.Snapshot.Properties.Single(p => p.Name == "Status").Value);
+
+            var resumeResult = await app.ResourceCommands.ExecuteCommandAsync(queue.Resource.Name, "sbl-resume", ct);
+            Assert.True(resumeResult.Success, resumeResult.Message);
+            Assert.Equal("Active", statuses["/orders"]);
+
+            var subResult = await app.ResourceCommands.ExecuteCommandAsync(sub.Resource.Name, "sbl-pause-receives", ct);
+            Assert.True(subResult.Success, subResult.Message);
+            Assert.Equal("ReceiveDisabled", statuses["/events/Subscriptions/west"]);
+            Assert.Equal(3, sawIfMatch.Count);
+            Assert.All(sawIfMatch, header => Assert.Equal("*", header));
+        }
+        finally
+        {
+            await cts.CancelAsync();
+            listener.Stop();
+            await serverTask;
+        }
+    }
+
+    private static string AtomEntryXml(string elementName, string title, string status, long active, long deadLetter, long scheduled)
+    {
+        var entry = new XElement(AtomNs + "entry",
+            new XElement(AtomNs + "title", title),
+            new XElement(AtomNs + "content", new XAttribute("type", "application/xml"),
+                new XElement(ServiceBusNs + elementName,
+                    new XElement(ServiceBusNs + "Status", status),
+                    new XElement(ServiceBusNs + "MessageCount", active + deadLetter),
+                    new XElement(ServiceBusNs + "CountDetails",
+                        new XElement(ServiceBusNs + "ActiveMessageCount", active),
+                        new XElement(ServiceBusNs + "DeadLetterMessageCount", deadLetter),
+                        new XElement(ServiceBusNs + "ScheduledMessageCount", scheduled)))));
+        return entry.ToString(SaveOptions.DisableFormatting);
+    }
+
+    private static async Task WriteResponseAsync(HttpListenerResponse response, int statusCode, string body)
+    {
+        var bytes = Encoding.UTF8.GetBytes(body);
+        response.StatusCode = statusCode;
+        response.ContentType = "application/atom+xml;type=entry;charset=utf-8";
+        response.ContentLength64 = bytes.Length;
+        await response.OutputStream.WriteAsync(bytes);
+        response.Close();
+    }
+
+    private static int GetFreeTcpPort()
+    {
+        using var socket = new TcpListener(IPAddress.Loopback, 0);
+        socket.Start();
+        return ((IPEndPoint)socket.LocalEndpoint).Port;
     }
 
     private static bool IsExplorerLink(ResourceUrlAnnotation link) =>

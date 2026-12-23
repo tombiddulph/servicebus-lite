@@ -4,6 +4,8 @@
     <Project Path="src/ServiceBusLite.Explorer.Host/ServiceBusLite.Explorer.Host.csproj" />
     <Project Path="src/ServiceBusLite.Testing/ServiceBusLite.Testing.csproj" />
     <Project Path="src/ServiceBusLite.Aspire.Hosting/ServiceBusLite.Aspire.Hosting.csproj" />
+    <Project Path="src/ServiceBusLite.Aspire.Hosting.Azure/ServiceBusLite.Aspire.Hosting.Azure.csproj" />
+    <Project Path="src/ServiceBusLite.Aspire.Hosting.InProcess/ServiceBusLite.Aspire.Hosting.InProcess.csproj" />
     <Project Path="src/ServiceBusLite.Broker/ServiceBusLite.Broker.csproj" />
     <Project Path="src/ServiceBusLite.Explorer/ServiceBusLite.Explorer.csproj" />
     <Project Path="src/ServiceBusLite.Management/ServiceBusLite.Management.csproj" />
@@ -17,5 +19,7 @@
     <Project Path="tests/ServiceBusLite.Native.Tests/ServiceBusLite.Native.Tests.csproj" />
     <Project Path="tests/ServiceBusLite.Tests/ServiceBusLite.Tests.csproj" />
     <Project Path="tests/ServiceBusLite.Aspire.Hosting.Tests/ServiceBusLite.Aspire.Hosting.Tests.csproj" />
+    <Project Path="tests/ServiceBusLite.Aspire.Hosting.Azure.Tests/ServiceBusLite.Aspire.Hosting.Azure.Tests.csproj" />
+    <Project Path="tests/ServiceBusLite.Aspire.Hosting.InProcess.Tests/ServiceBusLite.Aspire.Hosting.InProcess.Tests.csproj" />
   </Folder>
 </Solution>
