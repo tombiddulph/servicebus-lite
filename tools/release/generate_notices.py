@@ -799,9 +799,9 @@ metadata records `Copyright 2014-2026 SourceGear, LLC` for the native builds.
   tool relies on the .NET 11 and ASP.NET Core 11 shared frameworks supplied by
   the host/SDK. The Native AOT broker is self-contained and does not require a
   shared .NET runtime, but the OCI runtime stage starts from the pinned
-  `mcr.microsoft.com/dotnet/runtime-deps:11.0.1-resolute-chiseled-extra@sha256:5545562e7279a31b2545bbdd2024dcdd213ad0cd9325c797b84f4e8293f10bda`
-  image. That base layer contains OS libraries (glibc, OpenSSL, zlib, ICU,
-  time-zone data, CA certificates), Microsoft notices and OS packages that are
+  `mcr.microsoft.com/dotnet/runtime-deps:11.0.1-resolute-chiseled@sha256:35afbb04b2c3bef1648e794eec329de7124c1bc492fcfd3e600dbd704e5e8f90`
+  image. That base layer contains OS libraries (glibc, OpenSSL, zlib,
+  CA certificates), Microsoft notices and OS packages that are
   not NuGet dependencies and are not enumerated by this file. Inspect and
   include the base image's notices and package licences for each architecture
   before publishing the OCI artifact.

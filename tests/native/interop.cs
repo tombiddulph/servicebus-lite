@@ -15,13 +15,15 @@ await using var client = new ServiceBusClient(
     new ServiceBusClientOptions { RetryOptions = { MaxRetries = 0, TryTimeout = TimeSpan.FromSeconds(5) } });
 await using var receiver = client.CreateReceiver("native-smoke");
 await using var sender = client.CreateSender("native-smoke");
-await sender.SendMessageAsync(new ServiceBusMessage("single")
+const string unicode = "İstanbul · 東京 · café · e\u0301 · 🚀";
+await sender.SendMessageAsync(new ServiceBusMessage(unicode)
 {
     MessageId = "single-1",
-    ApplicationProperties = { ["count"] = 42 }
+    ApplicationProperties = { ["count"] = 42, ["label"] = unicode }
 }, token);
 var message = await receiver.ReceiveMessageAsync(TimeSpan.FromSeconds(5), token);
-if (message is null || message.MessageId != "single-1" || message.Body.ToString() != "single" ||
+if (message is null || message.MessageId != "single-1" || message.Body.ToString() != unicode ||
+    message.ApplicationProperties["label"] as string != unicode ||
     message.ApplicationProperties["count"] is not (42 or 42L))
 {
     throw new InvalidOperationException("Expected single message with an integer count.");

@@ -284,8 +284,8 @@ static async Task<ImageResult> InspectAndVerifyImageAsync(string image, string r
     var ports = GetObjectKeys(config, "ExposedPorts");
     Require(ports.SetEquals(["5300/tcp", "5672/tcp"]), $"Image exposed ports are [{string.Join(", ", ports)}].");
     var env = GetStringArray(config, "Env");
-    Require(!env.Any(item => item.Equals("DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=true", StringComparison.OrdinalIgnoreCase)),
-        "Image must keep globalization enabled with ICU data.");
+    Require(env.Any(item => item.Equals("DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=true", StringComparison.OrdinalIgnoreCase)),
+        "The chiseled image requires invariant globalization.");
     var labels = GetStringMap(config, "Labels");
     foreach (var pair in ExpectedLabels(root))
     {
@@ -410,12 +410,8 @@ static async Task<Inventory> ExportAndInspectAsync(string image, string root, st
         "Runtime app user 1654 is missing from /etc/passwd.");
 
     var files = entries.Values.Where(IsRegular).ToArray();
-    Require(files.Any(file => file.Path.StartsWith("usr/lib/", StringComparison.Ordinal) &&
-        Path.GetFileName(file.Path).StartsWith("libicuuc.so.", StringComparison.Ordinal) && file.Length > 1_000_000),
-        "ICU runtime library is missing.");
-    Require(files.Any(file => file.Path.StartsWith("usr/lib/", StringComparison.Ordinal) &&
-        Path.GetFileName(file.Path).StartsWith("libicudata.so.", StringComparison.Ordinal) && file.Length > 10_000_000),
-        "ICU data library is missing.");
+    Require(!files.Any(file => Path.GetFileName(file.Path).StartsWith("libicu", StringComparison.Ordinal)),
+        "Unexpected ICU libraries in the invariant image.");
     Require(files.Any(file => file.Path.StartsWith("usr/lib/", StringComparison.Ordinal) &&
         Path.GetFileName(file.Path) == "libssl.so.3" && file.Length > 100_000),
         "OpenSSL libssl.so.3 is missing.");
@@ -426,9 +422,7 @@ static async Task<Inventory> ExportAndInspectAsync(string image, string root, st
         Path.GetFileName(file.Path) == "libz.so.1.3.1"), "zlib runtime library is missing.");
     Require(files.Any(file => file.Path.EndsWith("/libc.so.6", StringComparison.Ordinal) && file.Length > 1_000_000),
         "glibc runtime is missing.");
-    Require(entries.Keys.Any(path => path is "usr/share/zoneinfo/UTC" or "usr/share/zoneinfo/Etc/UTC") &&
-        files.Any(file => file.Path == "usr/share/zoneinfo/Europe/London" && file.Length > 0),
-        "IANA time-zone data is missing.");
+    Require(!entries.ContainsKey("usr/share/zoneinfo/Europe/London"), "Unexpected time-zone database.");
     foreach (var shell in new[] { "bin/sh", "usr/bin/sh", "bin/bash", "usr/bin/bash", "usr/bin/apt", "usr/bin/apt-get", "usr/bin/dpkg" })
     {
         Require(!entries.ContainsKey(shell), $"Minimal runtime must not contain {shell}.");
@@ -687,9 +681,9 @@ static List<string> ValidateDockerfileText(string text, string version)
     Require(build.Platform is "" or "$TARGETPLATFORM",
         "Native AOT build stage must run on the target platform so its toolchain matches the target ELF.");
     var runtime = RuntimeStage(instructions);
-    Require(runtime.ImageName.StartsWith("mcr.microsoft.com/dotnet/runtime-deps:11.0.1", StringComparison.Ordinal) &&
-        runtime.ImageName.Contains("chiseled-extra", StringComparison.Ordinal),
-        $"Runtime stage must use the minimal chiseled-extra runtime-deps image, found {runtime.ImageName}.");
+    Require(runtime.ImageName == "mcr.microsoft.com/dotnet/runtime-deps:11.0.1-resolute-chiseled" &&
+        text.Contains("-p:InvariantGlobalization=true", StringComparison.Ordinal),
+        $"Runtime stage requires chiseled runtime-deps and invariant globalization, found {runtime.ImageName}.");
     Require(runtime.User is "1654" or "$APP_UID", $"Runtime stage must run as the non-root app user, found {runtime.User}.");
     Require(runtime.Ports.SetEquals(["5672", "5300"]), $"Runtime stage must expose 5672 and 5300, found [{string.Join(", ", runtime.Ports)}].");
     var runtimeStart = instructions.FindLastIndex(IsFrom);

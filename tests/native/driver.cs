@@ -41,10 +41,10 @@ if (args is ["--self-test"])
     return 0;
 }
 
-if (args.Length < 2 || args[0] is not ("--foundation" or "--listener" or "--managed-baseline") ||
+if (args.Length < 2 || args[0] is not ("--foundation" or "--listener" or "--managed-baseline" or "--broker") ||
     (args.Length > 2 && (args[2] != "--" || args.Length < 4)))
 {
-    Console.Error.WriteLine("Usage: driver.cs --self-test | (--foundation|--listener|--managed-baseline) EXE [-- COMMAND ... {port}]");
+    Console.Error.WriteLine("Usage: driver.cs --self-test | (--foundation|--listener|--broker|--managed-baseline) EXE [-- COMMAND ... {port}]");
     return 2;
 }
 
@@ -68,7 +68,7 @@ static async Task RunAsync(string executable, string mode, string[] probe, strin
             RedirectStandardError = true, RedirectStandardOutput = true
         };
         start.Environment.Clear();
-        foreach (var key in new[] { "PATH", "DOTNET_ROOT", "LANG", "LD_LIBRARY_PATH" })
+        foreach (var key in new[] { "PATH", "DOTNET_ROOT", "LANG", "LD_LIBRARY_PATH", "SystemRoot" })
         {
             if (Environment.GetEnvironmentVariable(key) is { } value)
             {
@@ -76,6 +76,7 @@ static async Task RunAsync(string executable, string mode, string[] probe, strin
             }
         }
         start.Environment["HOME"] = start.Environment["TMPDIR"] = sandbox.FullName;
+        start.Environment["TEMP"] = start.Environment["TMP"] = sandbox.FullName;
         start.Environment["SERVICEBUSLITE_ADMIN_PORT"] = adminPort.ToString(CultureInfo.InvariantCulture);
         start.Environment["SERVICEBUSLITE_AMQP_PORT"] = amqpPort.ToString(CultureInfo.InvariantCulture);
         start.Environment["SERVICEBUSLITE_METADATA_PATH"] = Path.Combine(sandbox.FullName, "broker.db");
@@ -88,7 +89,7 @@ static async Task RunAsync(string executable, string mode, string[] probe, strin
             start.ArgumentList.Add("--fixture");
             start.ArgumentList.Add(fixture);
         }
-        else if (mode != "--managed-baseline")
+        else if (mode is not ("--managed-baseline" or "--broker"))
         {
             start.ArgumentList.Add(mode + "-smoke");
         }
@@ -109,7 +110,7 @@ static async Task RunAsync(string executable, string mode, string[] probe, strin
                 {
                     throw new InvalidOperationException("client failed");
                 }
-                if (mode == "--managed-baseline" && probe.Length > 0)
+                if (mode is "--managed-baseline" or "--broker" && probe.Length > 0)
                 {
                     using var content = new StringContent("""
                         <entry xmlns="http://www.w3.org/2005/Atom"><content><QueueDescription xmlns="http://schemas.microsoft.com/netservices/2010/10/servicebus/connect"/></content></entry>
@@ -141,7 +142,7 @@ static async Task RunAsync(string executable, string mode, string[] probe, strin
                 }
                 try
                 {
-                    if (!broker.HasExited)
+                    if (!OperatingSystem.IsWindows() && !broker.HasExited)
                     {
                         using var signal = Process.Start("kill", ["-TERM", broker.Id.ToString(CultureInfo.InvariantCulture)])!;
                         await signal.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(3));
@@ -151,7 +152,8 @@ static async Task RunAsync(string executable, string mode, string[] probe, strin
                 catch (TimeoutException ex) { throw new InvalidOperationException("shutdown timeout", ex); }
             }
             finally { await ReapAsync(broker); }
-            if (broker.ExitCode != 0)
+            // Windows has no SIGTERM. ReapAsync terminates the console process after the probe.
+            if (!OperatingSystem.IsWindows() && broker.ExitCode != 0)
             {
                 throw new InvalidOperationException($"Broker exited {broker.ExitCode}.");
             }
@@ -167,7 +169,8 @@ static async Task RunAsync(string executable, string mode, string[] probe, strin
             }
         }
         finally { await ReapAsync(invalid); }
-        Console.WriteLine("PASS readiness, graceful shutdown and invalid port rejection");
+        Console.WriteLine(OperatingSystem.IsWindows() ? "PASS readiness, process cleanup and invalid port rejection"
+            : "PASS readiness, graceful shutdown and invalid port rejection");
     }
     finally { sandbox.Delete(recursive: true); }
 }
@@ -200,7 +203,7 @@ static async Task ReadyAsync(HttpClient http, Process broker, string mode, int s
             if (response.StatusCode == HttpStatusCode.OK)
             {
                 using var body = JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync());
-                if (mode == "--managed-baseline" ? body.RootElement.GetProperty("ready").GetBoolean()
+                if (mode is "--managed-baseline" or "--broker" ? body.RootElement.GetProperty("ready").GetBoolean()
                     : body.RootElement.GetProperty("status").GetString() == mode[2..])
                 {
                     return;

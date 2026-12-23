@@ -1638,7 +1638,7 @@ def prepare(staging: Path, repo: Path, expected_commit: str | None = None) -> No
             "offlineNuGetSourcePath": "<local package cache>",
             "inputs": dict(sorted(inputs.items())),
             "ociSource": "repository root Dockerfile via docker build --pull=false on cached base images; fails closed if unavailable",
-            "ociLayout": "native AOT /app/ServiceBusLite.Native and libe_sqlite3.so with LICENSE and THIRD-PARTY-NOTICES.md in chiseled-extra runtime-deps",
+            "ociLayout": "native AOT /app/ServiceBusLite.Native and libe_sqlite3.so with LICENSE and THIRD-PARTY-NOTICES.md in chiseled runtime-deps",
             "explorerHost": {
                 "project": EXPLORER_HOST_PROJECT,
                 "publishEntries": len(explorer_inventory["entries"]),

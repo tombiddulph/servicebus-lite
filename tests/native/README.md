@@ -1,5 +1,41 @@
 # Local broker process tests
 
+## Build and test a standalone archive
+
+Use a native terminal and the **11.0.101** .NET SDK matching the machine.
+The first build needs NuGet access. No Docker or running broker is required.
+
+- Apple Silicon (`osx-arm64`): install Xcode Command Line Tools with
+  `xcode-select --install`. Check `uname -m` reports `arm64` and use the
+  Arm64 SDK outside Rosetta.
+- Windows (`win-x64` or `win-arm64`): install Visual Studio 2022 or newer
+  with **Desktop development with C++**, MSVC tools for the target CPU and
+  the Windows SDK. Use a short checkout path, e.g. `C:\sbl`.
+- Linux (`linux-x64` or `linux-arm64`): install clang and zlib development
+  headers on a glibc system.
+
+From the source root in Terminal or PowerShell:
+
+```sh
+dotnet run --file tests/native/archive.cs -c Release
+```
+
+This publishes for the current machine, packages the executable and native
+SQLite library with notices, extracts the archive, verifies file hashes,
+and tests the extracted broker with the .NET SDK. The normal broker uses
+temporary SQLite storage; a separate listener fixture tests management
+operations including disabled entities. Windows uses forced process cleanup;
+Unix also checks graceful SIGTERM shutdown.
+
+Look for `PASS <rid>:` and the archive path under `bin/native/`. Keep the
+`.sha256` file alongside the `.zip` (Windows) or `.tar.gz` (Unix). To report
+results, share the platform, sizes and PASS lines or the first error. These
+are review builds without release signing or macOS notarization. Standalone
+archives have no registry destination. The manual Native AOT workflow keeps
+review archives as temporary CI artifacts.
+
+## Linux process probes
+
 Run these .NET 11 file-based apps from the repository root on Linux.
 The driver launches the broker on two fresh loopback ports, uses disposable
 storage and checks HTTP readiness, SIGTERM exit and invalid configuration.

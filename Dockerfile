@@ -22,6 +22,7 @@ RUN case "$TARGETARCH" in \
         --output /app/publish \
         --artifacts-path /tmp/native-artifacts \
         -p:PublishAot=true \
+        -p:InvariantGlobalization=true \
         -p:PublishTrimmed=true \
         -p:TreatWarningsAsErrors=true \
         -p:IlcTreatWarningsAsErrors=true \
@@ -37,10 +38,9 @@ RUN case "$TARGETARCH" in \
     test -f /app/publish/libe_sqlite3.so && \
     test "$(find /app/publish -mindepth 1 -maxdepth 1 | wc -l)" -eq 2
 
-# Chiseled-extra adds CA certificates, OpenSSL, zlib, ICU and time-zone data to
-# the minimal non-root .NET runtime-deps image. It contains no shell or package
-# manager, and already defaults to UID 1654.
-FROM mcr.microsoft.com/dotnet/runtime-deps:11.0.1-resolute-chiseled-extra@sha256:5545562e7279a31b2545bbdd2024dcdd213ad0cd9325c797b84f4e8293f10bda AS runtime
+# Keep CA certificates, OpenSSL and zlib. The broker uses UTC and invariant
+# globalization; this base omits ICU and the IANA time-zone database.
+FROM mcr.microsoft.com/dotnet/runtime-deps:11.0.1-resolute-chiseled@sha256:35afbb04b2c3bef1648e794eec329de7124c1bc492fcfd3e600dbd704e5e8f90 AS runtime
 LABEL org.opencontainers.image.title="Service Bus Lite" \
       org.opencontainers.image.description="Local Azure Service Bus emulator for development and testing with synthetic data" \
       org.opencontainers.image.licenses="Apache-2.0" \

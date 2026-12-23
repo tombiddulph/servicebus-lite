@@ -107,7 +107,10 @@ docker run --rm --pull=never --name servicebus-lite \
 The Dockerfile compiles the broker with strict Native AOT for the target
 platform (`TARGETARCH` `amd64` or `arm64`) and copies only the native executable,
 `libe_sqlite3.so`, licence, and notices into the chiseled runtime-dependencies
-stage. The resulting image has no shell or .NET runtime. This local tag is the
+stage. The image has no shell or shared .NET runtime. It uses invariant
+globalization and UTC, without ICU or the IANA time-zone database. Use
+explicit UTC timestamps; setting `TZ` to a regional zone is unsupported.
+This local tag is the
 default image used by `AddServiceBusLite` in [Aspire](aspire.md).
 
 ## Telemetry

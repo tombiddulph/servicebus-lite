@@ -42,10 +42,48 @@ not measure standalone native throughput.
 
 The executable (23,335,648 bytes) and SQLite (1,470,824 bytes) together
 use 23.66 MiB without symbols. Docker reported 122,008,774 bytes for the
-rehearsed chiseled-extra image including base layers, before compression.
-Payload, image and idle RSS exceed the ADR investigation targets. Retain
-globalization, timezone data, TLS and diagnostics when evaluating reductions.
+original chiseled-extra image including base layers. Docker's `.Size` is
+engine-dependent and can include compressed content and unpacked layers.
 Native ARM64 execution and manual accessibility review remain release gates.
+
+### Size experiment (Linux x64)
+
+Four strict Release publishes used the same source, SDK container and
+`OptimizationPreference=Size`. Pass `-p:IlcGenerateMapFile=true` and
+`-p:IlcGenerateMstatFile=true` to `dotnet publish` and retain intermediate
+files outside the package. Override the project defaults with
+`-p:InvariantGlobalization=false` and `-p:IlcFoldIdenticalMethodBodies=generic`
+for the baseline (the SDK defaults to generic folding when unset).
+
+| Variant | Executable bytes |
+| --- | ---: |
+| Default folding, full globalization | 23,315,168 |
+| Invariant only | 23,137,808 |
+| Fold identical method bodies only | 22,713,056 |
+| Both | 22,539,792 |
+
+The combined publish is 22.90 MiB with SQLite. Folding can make method
+names ambiguous in stack traces. The compiler map attributed about 10.3 MB
+to method code, 4.5 MB to constructed type records and 1.25 MB to metadata.
+Map categories describe intermediate objects; use the executable for totals.
+
+The chiseled image retains TLS, trusted roots and zlib. It uses UTC and
+invariant globalization without ICU or regional time-zone data. Summing
+regular files from `docker export` gave 41,288,817 bytes, down from
+83,067,575. Docker `.Size` fell from 122,009,314 to 60,346,226 bytes.
+The payload and Docker-reported size still exceed the investigation targets.
+
+Repeating the five-launch benchmark with both settings yielded:
+
+| Case | Median health | Median first AMQP | Slowest first AMQP | Idle RSS |
+| --- | ---: | ---: | ---: | ---: |
+| Memory, one queue | 34.8 ms | 55.2 ms | 203.0 ms | 40.56 MiB |
+| SQLite reopen, one queue | 35.2 ms | 55.7 ms | 58.5 ms | 40.81 MiB |
+| Memory, 100 queues | 34.0 ms | 54.9 ms | 65.9 ms | 43.62 MiB |
+| SQLite reopen, 100 queues | 43.3 ms | 63.3 ms | 64.3 ms | 44.32 MiB |
+
+Use the [archive check](../../tests/native/README.md) on each native host.
+Windows and Apple Silicon archives are experimental pending on-device checks.
 
 ## Reproduce the foundation gate
 
