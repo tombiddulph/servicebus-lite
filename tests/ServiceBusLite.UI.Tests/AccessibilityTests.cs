@@ -246,7 +246,10 @@ public sealed class AccessibilityTests(ITestOutputHelper output)
         await Expect(target).ToBeEnabledAsync();
         var focused = target.And(target.Page.Locator(":focus"));
         for (var i = 0; i < 40 && await focused.CountAsync() == 0; i++)
+        {
             await target.Page.Keyboard.PressAsync(backwards ? "Shift+Tab" : "Tab");
+        }
+
         await Expect(target).ToBeFocusedAsync();
     }
 }

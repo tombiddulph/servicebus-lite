@@ -1,3 +1,4 @@
+using System.Globalization;
 using Azure.Messaging.ServiceBus;
 using Microsoft.Playwright;
 using ServiceBusLite.Administration;
@@ -105,7 +106,10 @@ public sealed class OverviewTests(ITestOutputHelper output)
         public async Task<BrokerSummary> GetBrokerAsync(CancellationToken cancellationToken)
         {
             if (Fail)
+            {
                 throw new ManagementException(ManagementError.Busy, "private-path");
+            }
+
             if (Pause)
             {
                 using var registration = cancellationToken.Register(() => Cancelled.TrySetResult());
@@ -117,12 +121,12 @@ public sealed class OverviewTests(ITestOutputHelper output)
 
         public Task<EntityPage> ListEntitiesAsync(EntityQuery query, CancellationToken cancellationToken)
         {
-            int offset = int.Parse(query.Continuation ?? "0");
+            int offset = int.Parse(query.Continuation ?? "0", CultureInfo.InvariantCulture);
             int total = query.Kind == EntityKind.Queue ? QueueCount : 0;
             var items = Enumerable.Range(1, total).Skip(offset).Take(query.Limit)
                 .Select(i => new EntitySummary(new(EntityKind.Queue, $"queue-{i}", Guid.Empty), false, true, true, true)).ToArray();
             int next = offset + items.Length;
-            return Task.FromResult(new EntityPage(items, next < total ? next.ToString() : null));
+            return Task.FromResult(new EntityPage(items, next < total ? next.ToString(CultureInfo.InvariantCulture) : null));
         }
 
         public Task<MessageCounts> GetCountsAsync(EntityId entity, CancellationToken cancellationToken) =>

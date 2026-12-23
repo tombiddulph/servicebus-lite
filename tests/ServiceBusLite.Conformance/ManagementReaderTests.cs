@@ -50,7 +50,10 @@ public sealed class ManagementReaderTests
                 ApplicationProperties = { ["region"] = "west", ["number"] = 9_007_199_254_740_993L }
             };
             await using (var sender = client.CreateSender("orders"))
+            {
                 await sender.SendMessageAsync(message, ct);
+            }
+
             var row = Assert.Single((await reader.ListMessagesAsync(new(queue), ct)).Items);
             Assert.Equal(message.MessageId, row.MessageId);
             Assert.Equal(message.CorrelationId, row.CorrelationId);
@@ -110,7 +113,10 @@ public sealed class ManagementReaderTests
             Assert.True(store.TryAdd(metadata));
             await racing;
             await using (var sender = client.CreateSender("orders"))
+            {
                 await sender.SendMessageAsync(new ServiceBusMessage("replacement"), ct);
+            }
+
             var replacement = Assert.Single((await reader.ListEntitiesAsync(new(EntityKind.Queue), ct)).Items);
             Assert.NotEqual(queue.InstanceId, replacement.Id.InstanceId);
             Assert.Equal(key.SequenceNumber, Assert.Single((await reader.ListMessagesAsync(new(replacement.Id), ct)).Items).Key.SequenceNumber);

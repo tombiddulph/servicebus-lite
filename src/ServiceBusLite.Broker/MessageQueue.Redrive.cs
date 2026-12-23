@@ -13,17 +13,23 @@ public sealed partial class MessageQueue
             // EnqueueBatch can fall back to individual sends for independent in-memory queues.
             if (batch.Any(item => item.Queue._sync != _sync || item.Queue._store != _store ||
                 item.ScheduledFor.HasValue || item.Queue.IsDeadLetterQueue))
+            {
                 return (RedriveStatus.Unsupported, []);
+            }
 
             // A topic publication marker records diagnostics but creates no delivery.
             if (batch.All(item => item.Message.PublishTopic is not null))
+            {
                 return (RedriveStatus.NoMatch, []);
+            }
 
             if (_disposed || _parent?._disposed == true || !_messages.TryGetValue(sequenceNumber, out var entry) ||
                 entry.State != MessageState.Active || entry.ExpiresAt <= _time.GetUtcNow() ||
                 reviewed is { } item && (item.Sequence != sequenceNumber || item.DeliveryCount != entry.DeliveryCount ||
                     !item.Identity.TryGetTarget(out var original) || original != entry.Message))
+            {
                 return (RedriveStatus.Conflict, []);
+            }
 
             return (RedriveStatus.Committed, EnqueueBatch(batch, this, entry));
         }

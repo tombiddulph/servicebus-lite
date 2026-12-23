@@ -154,7 +154,7 @@ public class MessageQueueTests
         Assert.Empty(q.RetrieveDeferred([first, long.MaxValue], ReceiveMode.PeekLock));
         var received = q.RetrieveDeferred([second, first], ReceiveMode.PeekLock);
 
-        Assert.Equal(new[] { second, first }, received.Select(message => message.SequenceNumber));
+        Assert.Equal([second, first], received.Select(message => message.SequenceNumber));
     }
 
     [Fact]
@@ -456,7 +456,9 @@ public class MessageQueueTests
         var q = NewQueue(clock);
         const int total = 200;
         for (var i = 0; i < total; i++)
+        {
             q.Enqueue(MessageHelpers.New());
+        }
 
         var seen = new ConcurrentDictionary<long, byte>();
         var workers = Enumerable.Range(0, 8).Select(_ => Task.Run(() =>
@@ -465,7 +467,10 @@ public class MessageQueueTests
             {
                 var msg = q.Receive(ReceiveMode.PeekLock);
                 if (msg is null)
+                {
                     return;
+                }
+
                 Assert.Equal(SettlementResult.Success, q.Complete(msg.LockToken!));
                 Assert.True(seen.TryAdd(msg.SequenceNumber, 0));
             }

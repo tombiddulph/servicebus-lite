@@ -1,5 +1,4 @@
 using System.Net;
-using System.Net.Http.Json;
 using System.Text.Json;
 using ServiceBusLite.Administration;
 using ServiceBusLite.Management;
@@ -179,7 +178,10 @@ public sealed class ManagementApiTests
         public async Task<BrokerSummary> GetBrokerAsync(CancellationToken ct)
         {
             if (Failure != null)
+            {
                 throw Failure;
+            }
+
             if (Pending != null)
             {
                 Pending.SetResult(ct);
@@ -210,8 +212,11 @@ public sealed class ManagementApiTests
         public Task<MessageDetail> GetMessageAsync(MessageKey key, CancellationToken ct)
         {
             Key = key;
-            if (key.SequenceNumber != Sequence && key.SequenceNumber != 1)
+            if (key.SequenceNumber is not Sequence and not 1)
+            {
                 throw new ManagementException(ManagementError.NotFound, "gone");
+            }
+
             var properties = new Dictionary<string, PropertyValue>();
             return Task.FromResult(new MessageDetail(Summary(key), Body, properties, properties, properties));
         }

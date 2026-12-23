@@ -1,5 +1,5 @@
-using Microsoft.Data.Sqlite;
 using System.Reflection;
+using Microsoft.Data.Sqlite;
 using ServiceBusLite.Broker;
 using ServiceBusLite.Management;
 
@@ -27,9 +27,11 @@ public sealed partial class AmqpHost
         {
             if (query.Limit is < 1 or > 100 || !Enum.IsDefined(query.Kind) ||
                 (query.Kind == EntityKind.Subscription ? query.Parent?.Kind != EntityKind.Topic : query.Parent != null))
+            {
                 throw Invalid();
+            }
 
-            var page = WithBroker(cancellationToken, () =>
+            var page = WithBroker(() =>
             {
                 IEnumerable<EntitySummary> entities;
                 if (query.Parent is { } parent)
@@ -58,7 +60,7 @@ public sealed partial class AmqpHost
                         && StringComparer.OrdinalIgnoreCase.Compare(e.Id.Name, query.Continuation) > 0)
                     .OrderBy(e => e.Id.Name, StringComparer.OrdinalIgnoreCase)
                     .Take(query.Limit + 1).ToArray();
-            });
+            }, cancellationToken);
             return Task.FromResult(page.Length <= query.Limit
                 ? new EntityPage(page)
                 : new EntityPage(page[..^1], page[^2].Id.Name));
@@ -74,31 +76,37 @@ public sealed partial class AmqpHost
         }
 
         public Task<MessageCounts> GetCountsAsync(EntityId entity, CancellationToken cancellationToken) =>
-            Task.FromResult(WithBroker(cancellationToken, () =>
+            Task.FromResult(WithBroker(() =>
             {
                 var queue = Resolve(entity);
                 var counts = queue.Inspect(maxMessages: 0).Counts;
                 int dead = entity.Kind == EntityKind.Topic ? 0 : queue.DeadLetterQueue.Inspect(maxMessages: 0).Counts.Total;
                 return new MessageCounts(counts.Active, counts.Locked, counts.Deferred, counts.Scheduled, dead, DateTimeOffset.UtcNow);
-            }));
+            }, cancellationToken));
 
         public Task<MessagePage> ListMessagesAsync(MessageQuery query, CancellationToken cancellationToken)
         {
             if (query.Limit is < 1 or > 100 || query.FromSequence < 0 ||
                 (query.State.HasValue && !Enum.IsDefined(query.State.Value)))
+            {
                 throw Invalid();
-            var snapshot = WithBroker(cancellationToken, () => Resolve(query.Entity, query.Subqueue)
-                .Inspect((MessageState?)query.State, query.FromSequence, query.Limit, includePayload: false));
+            }
+
+            var snapshot = WithBroker(() => Resolve(query.Entity, query.Subqueue)
+                .Inspect((MessageState?)query.State, query.FromSequence, query.Limit, includePayload: false), cancellationToken);
             var rows = snapshot.Messages.Select(row => Summary(new(query.Entity, query.Subqueue, row.SequenceNumber), row));
-            return Task.FromResult(new MessagePage(rows.ToArray(), snapshot.NextSequenceNumber));
+            return Task.FromResult(new MessagePage([.. rows], snapshot.NextSequenceNumber));
         }
 
         public Task<MessageDetail> GetMessageAsync(MessageKey key, CancellationToken cancellationToken)
         {
             if (key.SequenceNumber <= 0)
+            {
                 throw Invalid();
-            var row = WithBroker(cancellationToken, () => Resolve(key.Entity, key.Subqueue)
-                .Inspect(fromSequenceNumber: key.SequenceNumber, maxMessages: 1, exact: true).Messages.SingleOrDefault())
+            }
+
+            var row = WithBroker(() => Resolve(key.Entity, key.Subqueue)
+                .Inspect(fromSequenceNumber: key.SequenceNumber, maxMessages: 1, exact: true).Messages.SingleOrDefault(), cancellationToken)
                 ?? throw new ManagementException(ManagementError.NotFound, "Message no longer available.");
             cancellationToken.ThrowIfCancellationRequested();
             return Task.FromResult(ManagementEnvelope.Decode(Summary(key, row), row));
@@ -113,25 +121,31 @@ public sealed partial class AmqpHost
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (request is null)
+            {
                 throw Invalid();
+            }
+
             var target = request.Destination;
             using var operation = Telemetry.StartOperation("publish", deferTrace: true,
                 targetKind: target?.Kind == EntityKind.Topic ? "topic" : "queue", targetIdentity: target?.Name);
             using var message = ManagementSend.Create(request);
             operation?.StartTrace(message);
-            var result = WithBroker(cancellationToken, () =>
+            var result = WithBroker(() =>
             {
                 var destination = request.Destination;
                 var pending = Prepare(destination, message, request.ScheduledFor is not null);
 
                 cancellationToken.ThrowIfCancellationRequested();
                 if (request.ScheduledFor is not null && ScheduledEnqueueTime(message) <= DateTimeOffset.UtcNow)
+                {
                     throw new ManagementException(ManagementError.InvalidRequest, "Schedule must be in the future.");
+                }
+
                 var sequences = Commit(() => MessageQueue.EnqueueBatch(pending));
                 var sequence = sequences.Length > 0 && sequences[0] > 0 ? sequences[0] : (long?)null;
                 return new SendResult(message.Properties.MessageId,
                     destination.Kind == EntityKind.Queue || request.ScheduledFor is not null ? sequence : null);
-            });
+            }, cancellationToken);
             operation?.Succeed();
             return Task.FromResult(result);
         }
@@ -141,7 +155,10 @@ public sealed partial class AmqpHost
         {
             var queue = Resolve(destination);
             if (destination.Kind == EntityKind.Subscription || !queue.CanSend)
+            {
                 throw new ManagementException(ManagementError.InvalidRequest, "Sending is disabled for this entity.");
+            }
+
             if (destination.Kind == EntityKind.Queue && scheduled &&
                 !string.IsNullOrEmpty(queue.Options.ForwardTo))
             {
@@ -149,15 +166,23 @@ public sealed partial class AmqpHost
                     "Scheduling messages on a forwarding queue is not supported.");
             }
             if (destination.Kind == EntityKind.Queue && queue.RequiresSession)
+            {
                 throw new ManagementException(ManagementError.InvalidRequest,
                     "Session-enabled entities require a SessionId; use the messaging SDK to send session messages.");
+            }
+
             var pending = new List<(MessageQueue, Message, DateTimeOffset?)>();
             try
             {
                 if (destination.Kind == EntityKind.Topic)
+                {
                     host._topics[destination.Name].Publisher.PrepareSend(message, pending);
+                }
                 else
+                {
                     PrepareQueueSend(message, queue, pending);
+                }
+
                 return MessageQueue.ExpandForwarding(pending);
             }
             catch (Amqp.AmqpException ex) when (ex.Error.Condition == SizeExceeded)
@@ -178,28 +203,42 @@ public sealed partial class AmqpHost
         public Task CancelAsync(MessageKey key, CancellationToken cancellationToken)
         {
             if (key is not { Entity.Kind: EntityKind.Queue or EntityKind.Topic, Subqueue: Subqueue.Main, SequenceNumber: > 0 })
+            {
                 throw Invalid();
-            var cancelled = WithBroker(cancellationToken, () =>
+            }
+
+            var cancelled = WithBroker(() =>
             {
                 var queue = Resolve(key.Entity);
                 if (!queue.CanSend)
+                {
                     throw new ManagementException(ManagementError.InvalidRequest, "Scheduling is disabled for this entity.");
+                }
+
                 if (key.Entity.Kind == EntityKind.Queue)
+                {
                     return Commit(() => queue.CancelScheduled(key.SequenceNumber));
+                }
 
                 // CancelScheduled runs queue activation; only PublishDue may activate topic publications.
                 bool Pending() => queue.Inspect(MessageState.Scheduled, key.SequenceNumber, maxMessages: 1,
                     exact: true, includePayload: false).Messages.Count != 0;
                 if (!Pending())
+                {
                     return false;
+                }
+
                 return Commit(() =>
                 {
                     queue.CancelScheduledBatch([key.SequenceNumber]);
                     return !Pending();
                 });
-            });
+            }, cancellationToken);
             if (!cancelled)
+            {
                 throw new ManagementException(ManagementError.NotFound, "Message is no longer scheduled.");
+            }
+
             return Task.CompletedTask;
         }
 
@@ -222,42 +261,45 @@ public sealed partial class AmqpHost
         private static void RequireReceive(MessageQueue queue)
         {
             if (!queue.CanReceive)
+            {
                 throw new ManagementException(ManagementError.InvalidRequest, "Receiving is disabled for this entity.");
+            }
         }
 
         private MessageQueue Resolve(EntityId entity, Subqueue subqueue = Subqueue.Main)
         {
             if (entity is null || string.IsNullOrWhiteSpace(entity.Name) || !Enum.IsDefined(subqueue))
-                throw Invalid();
-            MessageQueue? queue;
-            switch (entity.Kind)
             {
-                case EntityKind.Queue when entity.Topic is null:
-                    queue = host._queues.GetValueOrDefault(entity.Name) is { AllowSend: true } endpoint ? endpoint.Queue : null;
-                    break;
-                case EntityKind.Topic when entity.Topic is null && subqueue == Subqueue.Main:
-                    queue = host._topics.GetValueOrDefault(entity.Name)?.Scheduled;
-                    break;
-                case EntityKind.Subscription when !string.IsNullOrWhiteSpace(entity.Topic):
-                    queue = host._topics.GetValueOrDefault(entity.Topic)?.Subscriptions.GetValueOrDefault(entity.Name);
-                    break;
-                default:
-                    throw Invalid();
+                throw Invalid();
             }
+
+            MessageQueue? queue = entity.Kind switch
+            {
+                EntityKind.Queue when entity.Topic is null => host._queues.GetValueOrDefault(entity.Name) is { AllowSend: true } endpoint ? endpoint.Queue : null,
+                EntityKind.Topic when entity.Topic is null && subqueue == Subqueue.Main => host._topics.GetValueOrDefault(entity.Name)?.Scheduled,
+                EntityKind.Subscription when !string.IsNullOrWhiteSpace(entity.Topic) => host._topics.GetValueOrDefault(entity.Topic)?.Subscriptions.GetValueOrDefault(entity.Name),
+                _ => throw Invalid(),
+            };
             if (queue is null || queue.InstanceId != entity.InstanceId)
+            {
                 throw new ManagementException(ManagementError.StaleTarget, "Entity changed. Refresh the entity list.");
+            }
+
             return subqueue == Subqueue.Main ? queue : queue.DeadLetterQueue;
         }
 
         // Resolve the entity and complete the operation under the same lock as registration.
-        private T WithBroker<T>(CancellationToken cancellationToken, Func<T> action)
+        private T WithBroker<T>(Func<T> action, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
             lock (host._queueSync)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 if (!host.IsReady)
+                {
                     throw new ManagementException(ManagementError.Unavailable, "Broker is not ready.");
+                }
+
                 try
                 {
                     return action();

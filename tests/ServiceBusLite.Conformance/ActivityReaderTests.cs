@@ -16,7 +16,9 @@ public sealed class ActivityReaderTests
         var history = host.History;
         var message = new DiagnosticMessage("order", "checkout");
         for (int i = 1; i <= 10_050; i++)
+        {
             history.Record(Published, message, "orders", i);
+        }
 
         var status = activity.GetActivityStatus();
         Assert.Equal(50, status.MissingThrough);
@@ -87,7 +89,9 @@ public sealed class ActivityReaderTests
         history.Record(Delivered, copy, path, 1, 2);
         history.Record(Completed, copy, path, long.MaxValue, 2);
         for (int i = 0; i < 300; i++)
+        {
             history.Record(Published, new("repeat", "checkout-1"), "events");
+        }
 
         var query = new ActivityQuery(history.BrokerInstanceId, activity.GetActivityStatus().Latest);
         var filtered = activity.ReadActivity(query with { Entity = "WEST", Id = "checkout", Result = "copied" });
@@ -96,7 +100,7 @@ public sealed class ActivityReaderTests
         var family = activity.ReadActivity(query with { Publication = row.ParentInstanceId });
         Assert.Equal(6, family.Events.Count);
         Assert.Equal(root.InstanceId, family.Events[^1].InstanceId);
-        Assert.Equal(new int?[] { 2, 2, 1, 1, null, null }, family.Events.Select(e => e.DeliveryAttempt));
+        Assert.Equal([2, 2, 1, 1, null, null], family.Events.Select(e => e.DeliveryAttempt));
         var json = JsonSerializer.SerializeToElement(family.Events[0], JsonSerializerOptions.Web);
         Assert.Equal("9223372036854775807", json.GetProperty("sequenceNumber").GetString());
     }

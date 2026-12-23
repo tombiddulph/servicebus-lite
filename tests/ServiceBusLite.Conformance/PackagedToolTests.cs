@@ -31,7 +31,7 @@ public sealed class PackagedToolTests
             await CheckFailure("SERVICEBUSLITE_UI_ENABLED", "secret", "true or false");
             await CheckFailure("SERVICEBUSLITE_PROMETHEUS_ENABLED", "secret", "true or false");
             await CheckFailure("SERVICEBUSLITE_AMQP_PORT", "secret", "1 to 65535");
-            await CheckFailure("SERVICEBUSLITE_AMQP_PORT", adminPort.ToString(), "different");
+            await CheckFailure("SERVICEBUSLITE_AMQP_PORT", adminPort.ToString(System.Globalization.CultureInfo.InvariantCulture), "different");
             await CheckFailure("SERVICEBUSLITE_CONFIG_PATH", "secret.json", "readable");
             await CheckFailure("SERVICEBUSLITE_METADATA_PATH", "secret/missing.db", "writable");
             await CheckFailure("SERVICEBUSLITE_SAS_POLICIES_PATH", "secret.json", "SERVICEBUSLITE_TLS_CERT_PATH");
@@ -165,7 +165,9 @@ public sealed class PackagedToolTests
                 "--disable-build-servers", "--artifacts-path", Path.Combine(directory.FullName, "artifacts"), $"-p:RestoreSources={feed}" }
         };
         using (var build = new Child(pack))
+        {
             await build.WaitForExitAsync(0, ct);
+        }
 
         var install = new ProcessStartInfo("dotnet")
         {
@@ -202,11 +204,17 @@ public sealed class PackagedToolTests
     {
         var start = new ProcessStartInfo(tool) { WorkingDirectory = directory };
         if (OperatingSystem.IsWindows())
+        {
             start.CreateNewProcessGroup = true;
+        }
+
         foreach (var key in start.Environment.Keys.Where(k => k.StartsWith("SERVICEBUSLITE_", StringComparison.OrdinalIgnoreCase)).ToArray())
+        {
             start.Environment.Remove(key);
-        start.Environment["SERVICEBUSLITE_AMQP_PORT"] = amqp.ToString();
-        start.Environment["SERVICEBUSLITE_ADMIN_PORT"] = admin.ToString();
+        }
+
+        start.Environment["SERVICEBUSLITE_AMQP_PORT"] = amqp.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        start.Environment["SERVICEBUSLITE_ADMIN_PORT"] = admin.ToString(System.Globalization.CultureInfo.InvariantCulture);
         return start;
     }
 

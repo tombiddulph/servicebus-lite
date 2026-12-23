@@ -1,4 +1,3 @@
-namespace ServiceBusLite.Security;
 
 using System.Globalization;
 using System.Net;
@@ -6,6 +5,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 
+namespace ServiceBusLite.Security;
 [Flags]
 internal enum SasRights
 {
@@ -58,13 +58,19 @@ internal sealed class SasPolicySet
             var root = Object(document.RootElement, "$");
             Only(root, "$", AllowedRootProperties);
             if (!root.TryGetProperty("Policies", out var policiesElement))
+            {
                 throw Error("$.Policies", "is required");
+            }
 
             if (policiesElement.ValueKind != JsonValueKind.Array)
+            {
                 throw Error("$.Policies", "must be a JSON array");
+            }
 
             if (policiesElement.GetArrayLength() == 0)
+            {
                 throw Error("$.Policies", "must contain at least one policy");
+            }
 
             var policies = new Dictionary<string, SasPolicy>(StringComparer.Ordinal);
             for (var index = 0; index < policiesElement.GetArrayLength(); index++)
@@ -76,15 +82,25 @@ internal sealed class SasPolicySet
                 var name = RequiredString(element, "Name", path);
                 var key = RequiredString(element, "Key", path);
                 if (name.Any(char.IsWhiteSpace) || name.Any(char.IsControl))
+                {
                     throw Error($"{path}.Name", "must not contain whitespace or control characters");
+                }
+
                 if (key.Any(char.IsWhiteSpace) || key.Any(char.IsControl))
+                {
                     throw Error($"{path}.Key", "must not contain whitespace or control characters");
+                }
 
                 if (!element.TryGetProperty("Rights", out var rightsElement))
+                {
                     throw Error($"{path}.Rights", "is required");
+                }
+
                 var rights = Rights(rightsElement, $"{path}.Rights");
                 if (!policies.TryAdd(name, new SasPolicy(name, key, rights)))
+                {
                     throw Error($"{path}.Name", "must be unique");
+                }
             }
 
             return new SasPolicySet(policies);
@@ -100,7 +116,10 @@ internal sealed class SasPolicySet
             {
                 var item = element[index];
                 if (item.ValueKind != JsonValueKind.String)
+                {
                     throw Error($"{path}[{index}]", "must be a string");
+                }
+
                 values.Add(item.GetString()!);
             }
         }
@@ -118,41 +137,65 @@ internal sealed class SasPolicySet
         {
             var value = raw.Trim();
             if (value.Equals("Send", StringComparison.OrdinalIgnoreCase))
+            {
                 rights |= SasRights.Send;
+            }
             else if (value.Equals("Listen", StringComparison.OrdinalIgnoreCase))
+            {
                 rights |= SasRights.Listen;
+            }
             else if (value.Equals("Manage", StringComparison.OrdinalIgnoreCase))
+            {
                 rights |= SasRights.Manage;
+            }
             else
+            {
                 throw Error(path, "contains an unsupported right; use Send, Listen or Manage");
+            }
         }
 
         if (rights == SasRights.None)
+        {
             throw Error(path, "must grant at least one of Send, Listen or Manage");
+        }
+
         return rights;
     }
 
     private static string RequiredString(JsonElement obj, string name, string path)
     {
         if (!obj.TryGetProperty(name, out var element) || element.ValueKind != JsonValueKind.String)
+        {
             throw Error($"{path}.{name}", "must be a non-empty string");
+        }
+
         var value = element.GetString()!;
         if (string.IsNullOrWhiteSpace(value))
+        {
             throw Error($"{path}.{name}", "must be a non-empty string");
+        }
+
         return value;
     }
 
     private static void Only(JsonElement obj, string path, string[] allowed)
     {
         foreach (var property in obj.EnumerateObject())
+        {
             if (!allowed.Contains(property.Name, StringComparer.Ordinal))
+            {
                 throw Error($"{path}.{property.Name}", "is not supported");
+            }
+        }
     }
 
     private static JsonElement Object(JsonElement element, string path)
     {
         if (element.ValueKind != JsonValueKind.Object)
+        {
             throw Error(path, "must be a JSON object");
+        }
+
         return element;
     }
 
@@ -165,11 +208,16 @@ internal sealed record SasGrant(string ScopePath, SasRights Rights, DateTimeOffs
     internal bool Covers(string address, SasRights required, DateTimeOffset now)
     {
         if (ExpiresOn <= now || (Rights & required) != required)
+        {
             return false;
+        }
 
         var target = SasTokenValidator.NormalizePath(address);
         if (ScopePath.Length == 0)
+        {
             return true;
+        }
+
         return target.Equals(ScopePath, StringComparison.OrdinalIgnoreCase) ||
             (target.Length > ScopePath.Length &&
              target.StartsWith(ScopePath, StringComparison.OrdinalIgnoreCase) &&
@@ -202,38 +250,56 @@ internal sealed class SasTokenValidator
     {
         if (!string.Equals(tokenType, SasTokenType, StringComparison.Ordinal) ||
             string.IsNullOrEmpty(audience) || string.IsNullOrEmpty(token))
+        {
             return SasTokenValidation.Invalid("malformed-request");
+        }
 
         if (!Uri.TryCreate(audience, UriKind.Absolute, out var audienceUri) ||
             !IsSupportedScheme(audienceUri.Scheme) || string.IsNullOrEmpty(audienceUri.Host) ||
             audienceUri.UserInfo.Length != 0 || audienceUri.Query.Length != 0 || audienceUri.Fragment.Length != 0)
+        {
             return SasTokenValidation.Invalid("invalid-audience");
+        }
 
         if (!token.StartsWith(TokenPrefix, StringComparison.Ordinal))
+        {
             return SasTokenValidation.Invalid("malformed-token");
+        }
 
         var values = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var part in token[TokenPrefix.Length..].Split('&'))
         {
             var separator = part.IndexOf('=');
             if (separator <= 0 || separator == part.Length - 1)
+            {
                 return SasTokenValidation.Invalid("malformed-token");
+            }
+
             var key = part[..separator];
             if (key is not ("sr" or "sig" or "se" or "skn"))
+            {
                 return SasTokenValidation.Invalid("malformed-token");
+            }
+
             if (!values.TryAdd(key, part[(separator + 1)..]))
+            {
                 return SasTokenValidation.Invalid("malformed-token");
+            }
         }
 
         if (!values.TryGetValue("sr", out var rawResource) ||
             !values.TryGetValue("sig", out var rawSignature) ||
             !values.TryGetValue("se", out var rawExpiry) ||
             !values.TryGetValue("skn", out var rawKeyName))
+        {
             return SasTokenValidation.Invalid("malformed-token");
+        }
 
         if (rawExpiry.Length == 0 || !rawExpiry.All(char.IsAsciiDigit) ||
             !long.TryParse(rawExpiry, NumberStyles.None, CultureInfo.InvariantCulture, out var expirySeconds))
+        {
             return SasTokenValidation.Invalid("malformed-token");
+        }
 
         DateTimeOffset expiresOn;
         try
@@ -264,29 +330,41 @@ internal sealed class SasTokenValidator
             !Uri.TryCreate(resource, UriKind.Absolute, out var resourceUri) ||
             !IsSupportedScheme(resourceUri.Scheme) || string.IsNullOrEmpty(resourceUri.Host) ||
             resourceUri.UserInfo.Length != 0 || resourceUri.Query.Length != 0 || resourceUri.Fragment.Length != 0)
+        {
             return SasTokenValidation.Invalid("malformed-token");
+        }
 
         if (!_policies.TryGetPolicy(keyName, out var policy))
+        {
             return SasTokenValidation.Invalid("unknown-policy");
+        }
 
         var expected = HMACSHA256.HashData(
             Encoding.UTF8.GetBytes(policy.Key),
             Encoding.UTF8.GetBytes($"{rawResource}\n{rawExpiry}"));
         if (!CryptographicOperations.FixedTimeEquals(expected, signature))
+        {
             return SasTokenValidation.Invalid("invalid-signature");
+        }
 
         if (expiresOn <= now)
+        {
             return SasTokenValidation.Invalid("expired");
+        }
 
         if (!SameAuthority(resourceUri, audienceUri) ||
             !resourceUri.Host.Equals(_expectedNamespaceHost, StringComparison.OrdinalIgnoreCase) ||
             !audienceUri.Host.Equals(_expectedNamespaceHost, StringComparison.OrdinalIgnoreCase))
+        {
             return SasTokenValidation.Invalid("invalid-audience");
+        }
 
         var scopePath = NormalizePath(resourceUri.AbsolutePath);
         var audiencePath = NormalizePath(audienceUri.AbsolutePath);
         if (!PathCovers(scopePath, audiencePath))
+        {
             return SasTokenValidation.Invalid("invalid-audience");
+        }
 
         return SasTokenValidation.Valid(new SasGrant(scopePath, policy.Rights, expiresOn));
     }
@@ -296,7 +374,10 @@ internal sealed class SasTokenValidator
     private static bool PathCovers(string scope, string target)
     {
         if (scope.Length == 0)
+        {
             return true;
+        }
+
         return target.Equals(scope, StringComparison.OrdinalIgnoreCase) ||
             (target.Length > scope.Length &&
              target.StartsWith(scope, StringComparison.OrdinalIgnoreCase) &&

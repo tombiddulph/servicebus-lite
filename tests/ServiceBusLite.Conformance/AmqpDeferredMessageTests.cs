@@ -94,7 +94,9 @@ public sealed class AmqpDeferredMessageTests
         var received = await receiver.ReceiveMessagesAsync(2, TimeSpan.FromSeconds(5));
         Assert.Equal(2, received.Count);
         foreach (var message in received)
+        {
             await receiver.DeferMessageAsync(message);
+        }
 
         var exception = await Assert.ThrowsAsync<ServiceBusException>(() =>
             receiver.ReceiveDeferredMessagesAsync([received[0].SequenceNumber, long.MaxValue]));
@@ -103,7 +105,7 @@ public sealed class AmqpDeferredMessageTests
         var deferred = await receiver.ReceiveDeferredMessagesAsync(
             [received[1].SequenceNumber, received[0].SequenceNumber]);
         Assert.Equal(2, deferred.Count);
-        Assert.Equal(new[] { "second", "first" }, deferred.Select(message => message.Body.ToString()));
+        Assert.Equal(["second", "first"], deferred.Select(message => message.Body.ToString()));
     }
 
     private static ServiceBusClient CreateClient(int port) =>

@@ -46,7 +46,9 @@ public static class DifferentialScenarios
 
         var untilExpiry = first.LockedUntil - DateTimeOffset.UtcNow + TimeSpan.FromMilliseconds(750);
         if (untilExpiry > TimeSpan.Zero)
+        {
             await Task.Delay(untilExpiry, cancellationToken);
+        }
 
         await OutcomeAssert.FailureAsync(
             () => receiver.CompleteMessageAsync(first, cancellationToken),
@@ -104,7 +106,9 @@ public static class DifferentialScenarios
         Assert.Equal($"{target.RunId}:second",
             deferred.Single(message => message.MessageId == secondId).Body.ToString());
         foreach (var message in deferred)
+        {
             await receiver.CompleteMessageAsync(message, cancellationToken);
+        }
 
         await OutcomeAssert.FailureAsync(
             () => receiver.ReceiveDeferredMessageAsync(long.MaxValue, cancellationToken),

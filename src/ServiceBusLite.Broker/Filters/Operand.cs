@@ -39,7 +39,9 @@ internal sealed class Operand
         IReadOnlyDictionary<string, object?> user)
     {
         if (Source is null)
+        {
             return new Resolved(true, Literal);
+        }
 
         IReadOnlyDictionary<string, object?> target = Source == "sys" ? system : user;
         return target.TryGetValue(Name!, out var value)

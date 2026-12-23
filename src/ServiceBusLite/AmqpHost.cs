@@ -1,16 +1,17 @@
-namespace ServiceBusLite;
 
+using System.Security.Authentication;
 using Amqp;
 using Amqp.Framing;
 using Amqp.Handler;
 using Amqp.Listener;
-using System.Security.Authentication;
 using Amqp.Transactions;
 using ServiceBusLite.Administration;
 using ServiceBusLite.Broker.Filters;
 using ServiceBusLite.Diagnostics;
 using ServiceBusLite.Security;
+using EventId = Amqp.Handler.EventId;
 
+namespace ServiceBusLite;
 public sealed partial class AmqpHost : IDisposable
 {
     private readonly ContainerHost _host;
@@ -23,8 +24,8 @@ public sealed partial class AmqpHost : IDisposable
     private readonly LocalAuthorizer? _authorizer;
     private readonly TimeProvider _timeProvider;
     private readonly object _queueSync;
-    private readonly Dictionary<string, QueueEndpoint> _queues = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, TopicRuntime> _topics = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, QueueEndpoint> _queues = [with(StringComparer.OrdinalIgnoreCase)];
+    private readonly Dictionary<string, TopicRuntime> _topics = [with(StringComparer.OrdinalIgnoreCase)];
     private ITimer? _topicScheduler;
     private volatile bool _started;
     private bool _disposed;
@@ -42,7 +43,9 @@ public sealed partial class AmqpHost : IDisposable
         ArgumentOutOfRangeException.ThrowIfGreaterThan(port, 65535);
         if (security?.Policies is not null &&
             (security.TlsCertificate is null || string.IsNullOrWhiteSpace(security.SasNamespaceHost)))
+        {
             throw new ArgumentException("SAS policy validation requires a TLS certificate and expected namespace hostname.", nameof(security));
+        }
 
         _security = security;
         _timeProvider = timeProvider ?? TimeProvider.System;
@@ -52,11 +55,17 @@ public sealed partial class AmqpHost : IDisposable
         if (security?.Identity is { } identity)
         {
             if (!IsTls || listenOnAllInterfaces || security.Policies is not null)
+            {
                 throw new ArgumentException("Synthetic identity requires exclusive loopback AMQPS.", nameof(security));
+            }
+
             validator = identity.Validate;
         }
         else if (security?.Policies is { } policies)
+        {
             validator = new SasTokenValidator(policies, security.SasNamespaceHost!).Validate;
+        }
+
         if (validator is not null)
         {
             authorizations = new ConnectionAuthorizations();
@@ -83,9 +92,14 @@ public sealed partial class AmqpHost : IDisposable
             try
             {
                 foreach (var queue in store.GetAll())
+                {
                     AddQueue(queue);
+                }
+
                 foreach (var topic in store.GetTopics())
+                {
                     AddTopic(topic);
+                }
             }
             catch
             {
@@ -130,13 +144,17 @@ public sealed partial class AmqpHost : IDisposable
     internal void AddTopic(Broker.Configuration.TopicConfiguration topic)
     {
         lock (_queueSync)
+        {
             RegisterTopic(topic);
+        }
     }
 
     private void AddTopic(TopicMetadata topic)
     {
         lock (_queueSync)
+        {
             RegisterTopic(topic.Configuration, topic.IsConfigurationOwned);
+        }
     }
 
     private void RegisterTopic(Broker.Configuration.TopicConfiguration topic, bool configurationOwned = true)
@@ -157,7 +175,10 @@ public sealed partial class AmqpHost : IDisposable
         try
         {
             foreach (var queue in subscriptions.Values)
+            {
                 RegisterQueue(queue, allowSend: false);
+            }
+
             _host.RegisterRequestProcessor(address + "/$MANAGEMENT",
                 AuthorizeManagement(new QueueManagement(scheduled, this, scheduleOnly: true), address + "/$MANAGEMENT"));
         }
@@ -167,7 +188,10 @@ public sealed partial class AmqpHost : IDisposable
             _host.UnregisterRequestProcessor(address + "/$MANAGEMENT");
             scheduled.Dispose();
             foreach (var queue in subscriptions.Values)
+            {
                 RemoveQueue(queue.Name);
+            }
+
             throw;
         }
     }
@@ -201,16 +225,27 @@ public sealed partial class AmqpHost : IDisposable
         catch
         {
             foreach (var queue in added)
+            {
                 DeleteSubscriptionQueue(queue.Name);
+            }
+
             throw;
         }
 
         existing.Scheduled.UpdateOptions(GetTopicScheduledOptions(topic.Configuration));
         foreach (var subscription in topic.Configuration.Subscriptions)
+        {
             if (existing.Subscriptions.TryGetValue(subscription.Name, out var queue))
+            {
                 _queues[queue.Name].UpdateOptions(GetSubscriptionQueueOptions(topic.Configuration, subscription));
+            }
+        }
+
         foreach (var removed in existing.Subscriptions.Where(pair => !subscriptions.ContainsKey(pair.Key)))
+        {
             DeleteSubscriptionQueue(removed.Value.Name);
+        }
+
         _topics[topic.Name] = existing with { Configuration = topic.Configuration, Subscriptions = subscriptions };
     }
 
@@ -227,7 +262,10 @@ public sealed partial class AmqpHost : IDisposable
     {
         var ttl = subscription.Properties.DefaultMessageTimeToLive;
         if (topic.Properties.DefaultMessageTimeToLive is { } topicTtl && (ttl is null || topicTtl < ttl.Value))
+        {
             ttl = topicTtl;
+        }
+
         return new Broker.QueueOptions
         {
             DefaultTimeToLive = ttl,
@@ -246,14 +284,18 @@ public sealed partial class AmqpHost : IDisposable
         lock (_queueSync)
         {
             if (!_topics.Remove(name, out var topic))
+            {
                 return;
+            }
 
             var address = "/" + name.ToUpperInvariant();
             topic.Publisher.MarkDeleted();
             topic.Scheduled.DeleteEntity(static () => true);
             _host.UnregisterRequestProcessor(address + "/$MANAGEMENT");
             foreach (var queue in topic.Subscriptions.Values)
+            {
                 DeleteSubscriptionQueue(queue.Name);
+            }
         }
     }
 
@@ -271,7 +313,9 @@ public sealed partial class AmqpHost : IDisposable
     private void AddQueue(QueueMetadata metadata)
     {
         lock (_queueSync)
+        {
             RegisterQueue(CreateQueue(metadata.Name, GetQueueOptions(metadata)), allowSend: true);
+        }
     }
 
     private Broker.MessageQueue CreateQueue(string name, Broker.QueueOptions? options, bool loadFromStore = true, string? topicName = null)
@@ -292,7 +336,9 @@ public sealed partial class AmqpHost : IDisposable
     private void UpdateQueue(QueueMetadata metadata)
     {
         if (_queues.TryGetValue(metadata.Name, out var endpoint))
+        {
             endpoint.UpdateOptions(GetQueueOptions(metadata));
+        }
     }
 
     private static Broker.QueueOptions GetQueueOptions(QueueMetadata metadata)
@@ -313,8 +359,11 @@ public sealed partial class AmqpHost : IDisposable
     {
         var name = queue.Name;
         var deadLetters = queue.DeadLetterQueue;
-        var endpoint = new QueueEndpoint(queue, this) { AllowSend = allowSend };
-        endpoint.DeadLetters = new QueueEndpoint(deadLetters, this);
+        var endpoint = new QueueEndpoint(queue, this)
+        {
+            AllowSend = allowSend,
+            DeadLetters = new QueueEndpoint(deadLetters, this)
+        };
         var management = new QueueManagement(queue, this);
         _queues.Add(name, endpoint);
         var address = "/" + name.ToUpperInvariant();
@@ -327,7 +376,10 @@ public sealed partial class AmqpHost : IDisposable
     private void RemoveQueue(string name)
     {
         if (!_queues.Remove(name, out var endpoint))
+        {
             return;
+        }
+
         endpoint.Deleted = true;
         endpoint.DeadLetters!.Deleted = true;
         var address = "/" + name.ToUpperInvariant();
@@ -422,9 +474,13 @@ public sealed partial class AmqpHost : IDisposable
             // the current delivery limit. Acknowledge even with zero credit.
             _queue.SetCredit(context.Link, context.Messages > 0);
             if (context.Link.IsDraining && context.Messages <= 0)
+            {
                 context.Link.CompleteDrain();
+            }
             else
+            {
                 base.OnFlow(context);
+            }
         }
     }
 
@@ -434,7 +490,9 @@ public sealed partial class AmqpHost : IDisposable
             ? (attach.Source as Source)?.Address
             : (attach.Target as Target)?.Address;
         if (string.IsNullOrWhiteSpace(address) || address == "$cbs")
+        {
             return null;
+        }
 
         if (Uri.TryCreate(address, UriKind.Absolute, out var uri) &&
             uri.Scheme is "amqp" or "amqps")
@@ -467,20 +525,31 @@ public sealed partial class AmqpHost : IDisposable
         lock (_queueSync)
         {
             foreach (var topic in _topics.Values)
+            {
                 topic.Publisher.PublishDue();
+            }
+
             foreach (var queue in _queues.Values)
+            {
                 queue.Queue.ProcessTimeChange();
+            }
         }
     }
 
     private void PublishScheduled(object? state)
     {
         if (!Monitor.TryEnter(_queueSync))
+        {
             return;
+        }
+
         try
         {
             if (!_started)
+            {
                 return;
+            }
+
             foreach (var topic in _topics.Values)
             {
                 try
@@ -528,9 +597,15 @@ public sealed partial class AmqpHost : IDisposable
             lock (_queueSync)
             {
                 foreach (var queue in _queues.Values)
+                {
                     queue.Dispose();
+                }
+
                 foreach (var topic in _topics.Values)
+                {
                     topic.Scheduled.Dispose();
+                }
+
                 _transactionsByConnection.Clear();
                 _messageStore?.Dispose();
                 _disposed = true;
@@ -572,13 +647,18 @@ public sealed partial class AmqpHost : IDisposable
             message.Properties.AbsoluteExpiryTime = expiry.UtcDateTime;
         }
         if (received.LockedUntil is { } deadline)
+        {
             message.MessageAnnotations[new Amqp.Types.Symbol("x-opt-locked-until")] = deadline.UtcDateTime;
+        }
+
         if (received.DeadLetterReason is { } reason)
         {
             message.ApplicationProperties ??= new ApplicationProperties();
             message.ApplicationProperties["DeadLetterReason"] = reason;
             if (received.DeadLetterDescription is { } description)
+            {
                 message.ApplicationProperties["DeadLetterErrorDescription"] = description;
+            }
         }
         return message;
     }
@@ -602,7 +682,7 @@ public sealed partial class AmqpHost : IDisposable
             CorrelationId = TopicEndpoint.StringIdentifier(message.Properties?.GetCorrelationId()),
             Subject = message.Properties?.Subject,
             ContentType = message.Properties?.ContentType?.ToString(),
-            DuplicateChecks = duplicateChecks ?? Array.Empty<Broker.DuplicateCheck>(),
+            DuplicateChecks = duplicateChecks ?? [],
             SessionId = message.Properties?.GroupId
         };
 
@@ -618,7 +698,10 @@ public sealed partial class AmqpHost : IDisposable
         }
         var bytes = message.Encode();
         if (bytes.Length > MaxMessageSize)
+        {
             throw new AmqpException(SizeExceeded, "Encoded message exceeds 256 KiB.");
+        }
+
         return bytes.Buffer.AsSpan(bytes.Offset, bytes.Length).ToArray();
     }
 
@@ -645,7 +728,7 @@ public sealed partial class AmqpHost : IDisposable
 
         public int Credit => 100;
 
-        private readonly Dictionary<ListenerLink, int> _receivers = new();
+        private readonly Dictionary<ListenerLink, int> _receivers = [];
         private readonly HashSet<ListenerLink> _paused = [];
 
         // A receive can already be waiting when the peer withdraws credit.
@@ -655,13 +738,20 @@ public sealed partial class AmqpHost : IDisposable
             lock (queue.SyncRoot)
             {
                 if (hasCredit)
+                {
                     _paused.Remove(link);
+                }
                 else if (!link.IsClosed)
                 {
                     if (_receivers.TryAdd(link, 0))
+                    {
                         link.AddClosedCallback(RemoveReceiver);
+                    }
+
                     if (!link.IsClosed)
+                    {
                         _paused.Add(link);
+                    }
                 }
             }
         }
@@ -671,7 +761,10 @@ public sealed partial class AmqpHost : IDisposable
             var previousForwardTo = queue.Options.ForwardTo;
             queue.UpdateOptions(options);
             if (!string.Equals(previousForwardTo, queue.Options.ForwardTo, StringComparison.OrdinalIgnoreCase))
+            {
                 DrainForwardingSafely(queue);
+            }
+
             if (!queue.CanReceive)
             {
                 DetachIdleReceivers();
@@ -684,7 +777,9 @@ public sealed partial class AmqpHost : IDisposable
         private void DetachIdleReceivers()
         {
             foreach (var link in _receivers.Where(pair => pair.Value == 0).Select(pair => pair.Key).ToArray())
+            {
                 link.Close(TimeSpan.Zero, DisabledError());
+            }
         }
 
         private void RemoveReceiver(IAmqpObject link, Error error)
@@ -718,7 +813,10 @@ public sealed partial class AmqpHost : IDisposable
                 if (messageContext.DeliveryState is TransactionalState transactional)
                 {
                     if (host is null)
+                    {
                         throw new AmqpException(ErrorCode.NotAllowed, "Transactions are not enabled.");
+                    }
+
                     host.StageQueueSend(messageContext.Link.Session.Connection, transactional.TxnId, this, queue, messages);
                     CompleteListenerMessage(messageContext, new TransactionalState
                     {
@@ -732,14 +830,20 @@ public sealed partial class AmqpHost : IDisposable
                 foreach (var message in messages)
                 {
                     if (queue.RequiresSession && string.IsNullOrWhiteSpace(message.Properties?.GroupId))
+                    {
                         throw new AmqpException(ErrorCode.InvalidField,
                             "SessionId is required when sending to a session-enabled entity.");
+                    }
+
                     PrepareQueueSend(message, queue, pending);
                 }
                 lock (queue.SyncRoot)
                 {
                     if (!queue.CanSend)
+                    {
                         throw new AmqpException(DisabledError());
+                    }
+
                     if (!string.IsNullOrEmpty(queue.Options.ForwardTo) &&
                         pending.Any(item => item.Item3.HasValue))
                     {
@@ -793,7 +897,9 @@ public sealed partial class AmqpHost : IDisposable
                 {
                     await Task.Delay(25).ConfigureAwait(false);
                     if (!link.IsClosed)
+                    {
                         received = TryReceive(link, mode);
+                    }
                 }
                 return received is null ? null! : Delivery(link, received, queue.Name);
             }
@@ -807,15 +913,29 @@ public sealed partial class AmqpHost : IDisposable
         {
             lock (queue.SyncRoot)
             {
-                if (Deleted || _paused.Contains(link)) return null;
+                if (Deleted || _paused.Contains(link))
+                {
+                    return null;
+                }
+
                 if (queue.CanReceive)
                 {
                     if (_receivers.TryAdd(link, 0))
+                    {
                         link.AddClosedCallback(RemoveReceiver);
-                    if (link.IsClosed) return null;
+                    }
+
+                    if (link.IsClosed)
+                    {
+                        return null;
+                    }
+
                     var received = queue.Receive(mode);
                     if (received?.LockToken is not null)
+                    {
                         _receivers[link]++;
+                    }
+
                     return received;
                 }
             }
@@ -841,7 +961,10 @@ public sealed partial class AmqpHost : IDisposable
                     if (deliveryState is TransactionalState transactional)
                     {
                         if (host is null)
+                        {
                             throw new AmqpException(ErrorCode.NotAllowed, "Transactions are not enabled.");
+                        }
+
                         host.StageSettlement(dispositionContext.Link.Session.Connection, transactional.TxnId, queue, token, transactional);
                     }
                     else
@@ -890,17 +1013,23 @@ public sealed partial class AmqpHost : IDisposable
                 {
                     _receivers[link] = pending - 1;
                     if (pending == 1 && !queue.CanReceive)
+                    {
                         link.Close(TimeSpan.Zero, DisabledError());
+                    }
                 }
             }
             if (error is null)
+            {
                 operation?.Succeed();
+            }
         }
 
         internal static DeliveryState SettlementAcknowledgement(DeliveryState outcome, Error? error)
         {
             if (error is not null)
+            {
                 return new Rejected { Error = error };
+            }
             // SDKs expect the disposition acknowledgement type to match the requested outcome
             // (for example Java's ReceiverUnsettledDeliveries compares the remote state type).
             return outcome switch
@@ -915,7 +1044,10 @@ public sealed partial class AmqpHost : IDisposable
         internal static string? DeadLetterInfo(Rejected rejected, string name)
         {
             if (rejected.Error?.Info is not { } info)
+            {
                 return null;
+            }
+
             foreach (var entry in info)
             {
                 var key = entry.Key switch
@@ -925,7 +1057,9 @@ public sealed partial class AmqpHost : IDisposable
                     _ => null
                 };
                 if (key == name && entry.Value is string value)
+                {
                     return value;
+                }
             }
             return null;
         }

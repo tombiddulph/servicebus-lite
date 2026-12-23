@@ -33,7 +33,10 @@ public sealed class ManagementExamples : IManagementReader
     {
         var properties = new Dictionary<string, PropertyValue> { ["region"] = new("string", "west") };
         if (entity == West)
+        {
             properties["routed"] = new("string", "yes");
+        }
+
         bool expired = subqueue == Subqueue.DeadLetter;
         var summary = new MessageSummary(new(entity, subqueue, sequence), DeliveryState.Active, Now.AddMinutes(-5),
             DeliveryCount: 0, EncodedSize: 128, MessageId: "order-97", Subject: "created", ContentType: "application/json",
@@ -45,23 +48,23 @@ public sealed class ManagementExamples : IManagementReader
 
     public Task<BrokerSummary> GetBrokerAsync(CancellationToken cancellationToken)
     {
-        Check(cancellationToken, null);
+        Check(null, cancellationToken);
         return Task.FromResult(new BrokerSummary(Ready, "test", "in-memory", Now.AddHours(-1)));
     }
 
     public Task<EntityPage> ListEntitiesAsync(EntityQuery query, CancellationToken cancellationToken)
     {
-        Check(cancellationToken, query.Parent);
+        Check(query.Parent, cancellationToken);
         var entities = Entities.Where(e => e.Id.Kind == query.Kind && e.Id.Topic == query.Parent?.Name &&
             e.Id.Name.Contains(query.Search ?? "", StringComparison.OrdinalIgnoreCase));
         var items = entities.SkipWhile(e => query.Continuation is not null && e.Id.Name != query.Continuation)
             .Take(query.Limit + 1).ToArray();
-        return Task.FromResult(new EntityPage(items.Take(query.Limit).ToArray(), items.ElementAtOrDefault(query.Limit)?.Id.Name));
+        return Task.FromResult(new EntityPage([.. items.Take(query.Limit)], items.ElementAtOrDefault(query.Limit)?.Id.Name));
     }
 
     public Task<MessageCounts> GetCountsAsync(EntityId entity, CancellationToken cancellationToken)
     {
-        Check(cancellationToken, entity);
+        Check(entity, cancellationToken);
         var rows = Messages.Select(m => m.Summary).Where(m => m.Key.Entity == entity).ToArray();
         int Count(DeliveryState state) => rows.Count(m => m.Key.Subqueue == Subqueue.Main && m.State == state);
         return Task.FromResult(new MessageCounts(Count(DeliveryState.Active), Count(DeliveryState.Locked),
@@ -70,27 +73,32 @@ public sealed class ManagementExamples : IManagementReader
 
     public Task<MessagePage> ListMessagesAsync(MessageQuery query, CancellationToken cancellationToken)
     {
-        Check(cancellationToken, query.Entity);
+        Check(query.Entity, cancellationToken);
         var rows = Messages.Select(m => m.Summary)
             .Where(m => m.Key.Entity == query.Entity && m.Key.Subqueue == query.Subqueue &&
                 m.Key.SequenceNumber >= query.FromSequence && (query.State is null || m.State == query.State))
             .OrderBy(m => m.Key.SequenceNumber).Take(query.Limit + 1).ToArray();
-        return Task.FromResult(new MessagePage(rows.Take(query.Limit).ToArray(), rows.ElementAtOrDefault(query.Limit)?.Key.SequenceNumber));
+        return Task.FromResult(new MessagePage([.. rows.Take(query.Limit)], rows.ElementAtOrDefault(query.Limit)?.Key.SequenceNumber));
     }
 
     public Task<MessageDetail> GetMessageAsync(MessageKey key, CancellationToken cancellationToken)
     {
-        Check(cancellationToken, key.Entity);
+        Check(key.Entity, cancellationToken);
         return Task.FromResult(Messages.SingleOrDefault(m => m.Summary.Key == key)
             ?? throw new ManagementException(ManagementError.NotFound, "Message no longer available."));
     }
 
-    private void Check(CancellationToken cancellationToken, EntityId? target)
+    private void Check(EntityId? target, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (Failure is { } error)
+        {
             throw new ManagementException(error, "Simulated broker failure.");
+        }
+
         if (target is not null && !Entities.Any(e => e.Id == target))
+        {
             throw new ManagementException(ManagementError.StaleTarget, "Target changed. Refresh the entity list.");
+        }
     }
 }

@@ -13,16 +13,23 @@ public static class ServiceBusLiteDataVolumeExtensions
         name ??= VolumeNameGenerator.Generate(builder, "data");
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         if (!char.IsAsciiLetterOrDigit(name[0]) || name.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not ('_' or '.' or '-')))
+        {
             throw new ArgumentException("Expected a Docker volume name.", nameof(name));
+        }
 
         foreach (var broker in builder.ApplicationBuilder.Resources.OfType<ServiceBusLiteResource>())
         {
             foreach (var mount in broker.Annotations.OfType<ContainerMountAnnotation>())
             {
                 if (broker == builder.Resource && mount.Target == "/data")
+                {
                     throw new InvalidOperationException($"Broker '{broker.Name}' already has a data mount.");
+                }
+
                 if (mount.Type == ContainerMountType.Volume && mount.Source == name)
+                {
                     throw new InvalidOperationException($"Volume '{name}' is already mounted by broker '{broker.Name}'.");
+                }
             }
         }
 

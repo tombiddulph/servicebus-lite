@@ -54,7 +54,9 @@ public sealed class MessageSearchTests
             query with { DeadLetterReason = "Expired" }, query with { Property = new("symbol", "west") },
             query with { BodyContains = "order.*" }
         })
+        {
             Assert.Empty((await reader.SearchMessagesAsync(miss, 0, default)).Items);
+        }
     }
 
     [Fact]
@@ -129,7 +131,10 @@ public sealed class MessageSearchTests
         var body = new byte[256 * 1024];
         reader.Messages.Clear();
         for (int i = 1; i <= 25; i++)
+        {
             reader.Messages.Add(Example(Orders, i) with { Body = body });
+        }
+
         var selected = reader.Messages.Select(message => message.Summary).ToArray();
         var error = await Assert.ThrowsAsync<ManagementException>(() =>
             reader.ExportSelectedAsync(selected, stream, default));

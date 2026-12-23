@@ -12,7 +12,7 @@ internal sealed class TransactionRawClient : IDisposable
     private readonly Connection _connection;
     private readonly Session _session;
     private readonly List<SenderLink> _links = [];
-    private readonly Dictionary<string, SenderLink> _senders = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, SenderLink> _senders = [with(StringComparer.Ordinal)];
     private SenderLink? _controller;
 
     private TransactionRawClient(Connection connection)
@@ -71,7 +71,10 @@ internal sealed class TransactionRawClient : IDisposable
     private SenderLink GetSenderLink(string address)
     {
         if (_senders.TryGetValue(address, out var existing))
+        {
             return existing;
+        }
+
         var link = new SenderLink(_session, $"transaction-{Guid.NewGuid():N}", address);
         _links.Add(link);
         _senders.Add(address, link);

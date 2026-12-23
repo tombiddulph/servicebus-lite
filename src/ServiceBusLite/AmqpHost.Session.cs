@@ -16,19 +16,25 @@ public sealed partial class AmqpHost
     private const string LockedUntilKey = "com.microsoft:locked-until-utc";
     private const string TimeoutKey = "com.microsoft:timeout";
     private readonly Dictionary<Connection, Dictionary<string, (string OwnerToken, ListenerLink Link)>> _sessionLinks =
-        new(ConnectionIdentityComparer.Instance);
+        [with(ConnectionIdentityComparer.Instance)];
     private readonly object _sessionLinkSync = new();
 
     internal string? ResolveSessionOwner(Connection? connection, string? linkName)
     {
         if (connection is null || string.IsNullOrWhiteSpace(linkName))
+        {
             return null;
+        }
+
         lock (_sessionLinkSync)
         {
             if (!_sessionLinks.TryGetValue(connection, out var links) ||
                 !links.TryGetValue(linkName, out var registration) ||
                 registration.Link.IsClosed)
+            {
                 return null;
+            }
+
             return registration.OwnerToken;
         }
     }
@@ -39,7 +45,10 @@ public sealed partial class AmqpHost
         {
             var connection = link.Session.Connection;
             if (!_sessionLinks.TryGetValue(connection, out var links))
-                _sessionLinks[connection] = links = new Dictionary<string, (string, ListenerLink)>(StringComparer.Ordinal);
+            {
+                _sessionLinks[connection] = links = [with(StringComparer.Ordinal)];
+            }
+
             links[link.Name] = (ownerToken, link);
         }
     }
@@ -52,10 +61,15 @@ public sealed partial class AmqpHost
             if (!_sessionLinks.TryGetValue(connection, out var links) ||
                 !links.TryGetValue(link.Name, out var registration) ||
                 !string.Equals(registration.OwnerToken, ownerToken, StringComparison.Ordinal))
+            {
                 return;
+            }
+
             links.Remove(link.Name);
             if (links.Count == 0)
+            {
                 _sessionLinks.Remove(connection);
+            }
         }
     }
 
@@ -102,13 +116,22 @@ public sealed partial class AmqpHost
             sessionId = null;
             nonExclusive = source.FilterSet is { } filters && HasFilter(filters, NonExclusiveSessionFilterKey);
             if (source.FilterSet is not { } set)
+            {
                 return false;
+            }
+
             foreach (var pair in set)
             {
                 if (!string.Equals(pair.Key?.ToString(), SessionFilterKey, StringComparison.Ordinal))
+                {
                     continue;
+                }
+
                 if (pair.Value is not null and not string)
+                {
                     throw new ArgumentException("Invalid session filter value.");
+                }
+
                 sessionId = pair.Value as string;
                 return true;
             }
@@ -118,11 +141,17 @@ public sealed partial class AmqpHost
         private static bool TrySetSessionFilterValue(Source source, string sessionId)
         {
             if (source.FilterSet is not { } filters)
+            {
                 return false;
+            }
+
             foreach (var key in filters.Keys.ToArray())
             {
                 if (!string.Equals(key?.ToString(), SessionFilterKey, StringComparison.Ordinal))
+                {
                     continue;
+                }
+
                 filters[key] = sessionId;
                 return true;
             }
@@ -136,7 +165,10 @@ public sealed partial class AmqpHost
                 foreach (var pair in properties)
                 {
                     if (!string.Equals(pair.Key?.ToString(), TimeoutKey, StringComparison.Ordinal))
+                    {
                         continue;
+                    }
+
                     try
                     {
                         return Math.Max(0, Convert.ToInt64(pair.Value, System.Globalization.CultureInfo.InvariantCulture));
@@ -254,18 +286,28 @@ public sealed partial class AmqpHost
                 while (true)
                 {
                     if (host._disposed || !host._started)
+                    {
                         return;
+                    }
+
                     if (context.Link.IsClosed)
+                    {
                         return;
+                    }
 
                     SessionAcquisition? lease = null;
                     lock (host._queueSync)
                     {
                         if (host._disposed || !host._started)
+                        {
                             return;
+                        }
+
                         if (host._queues.Values.Any(endpoint =>
                                 ReferenceEquals(endpoint.Queue, queue) || ReferenceEquals(endpoint.DeadLetters?.Queue, queue)))
+                        {
                             lease = queue.AcquireNextSession(owner);
+                        }
                     }
                     if (lease is not null)
                     {
@@ -302,8 +344,11 @@ public sealed partial class AmqpHost
                     return;
                 }
                 if (context.Attach.Source is Source attachSource)
+                {
                     TrySetSessionFilterValue(attachSource, lease.SessionId);
-                context.Attach.Properties ??= new Fields();
+                }
+
+                context.Attach.Properties ??= [];
                 context.Attach.Properties[new Symbol(LockedUntilKey)] = lease.LockedUntil.UtcDateTime.Ticks;
                 host.RegisterSessionLink(context.Link, owner);
                 context.Link.AddClosedCallback((_, _) => source.Release());
@@ -352,9 +397,13 @@ public sealed partial class AmqpHost
                 // the current delivery limit. Acknowledge even with zero credit.
                 source.SetCredit(context.Messages > 0);
                 if (context.Link.IsDraining && context.Messages <= 0)
+                {
                     context.Link.CompleteDrain();
+                }
                 else
+                {
                     base.OnFlow(context);
+                }
             }
         }
 
@@ -373,9 +422,13 @@ public sealed partial class AmqpHost
                 lock (queue.SyncRoot)
                 {
                     if (hasCredit)
+                    {
                         _paused = false;
+                    }
                     else if (!link.IsClosed)
+                    {
                         _paused = true;
+                    }
                 }
             }
 
@@ -384,12 +437,17 @@ public sealed partial class AmqpHost
                 lock (queue.SyncRoot)
                 {
                     if (_released)
+                    {
                         return;
+                    }
+
                     _released = true;
                     try
                     {
                         if (queue.RequiresSession)
+                        {
                             queue.ReleaseSessionLock(sessionId, owner);
+                        }
                     }
                     catch (ObjectDisposedException)
                     {
@@ -456,7 +514,9 @@ public sealed partial class AmqpHost
                 try
                 {
                     if (!link.IsClosed)
+                    {
                         link.Close(TimeSpan.Zero, SessionLockLost());
+                    }
                 }
                 catch (Exception ex) when (ex is ObjectDisposedException or AmqpException or InvalidOperationException)
                 {
@@ -510,8 +570,8 @@ public sealed partial class AmqpHost
                                     },
                                     _ => SessionLockLost()
                                 };
-                                lockLost = result != Broker.SettlementResult.Success &&
-                                    result != Broker.SettlementResult.InvalidState;
+                                lockLost = result is not SettlementResult.Success and
+                                    not SettlementResult.InvalidState;
                             }
                         }
                     }
@@ -535,9 +595,14 @@ public sealed partial class AmqpHost
                     : QueueEndpoint.SettlementAcknowledgement(outcome, error);
                 dispositionContext.Link.DisposeMessage(message, response, true);
                 if (lockLost)
+                {
                     CloseLockLost();
+                }
+
                 if (error is null)
+                {
                     operation?.Succeed();
+                }
             }
 
             private ReceiveContext Delivery(ListenerLink current, ReceivedMessage received) =>

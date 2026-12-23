@@ -1,11 +1,10 @@
-using Azure.Messaging.ServiceBus;
+using System.Xml.Linq;
 using Azure.Messaging.ServiceBus.Administration;
 using ServiceBusLite.Administration;
 using ServiceBusLite.Broker.Configuration;
-using System.Xml.Linq;
+using Xunit;
 using BrokerQueueProperties = ServiceBusLite.Broker.Configuration.QueueProperties;
 using BrokerTopicProperties = ServiceBusLite.Broker.Configuration.TopicProperties;
-using Xunit;
 
 namespace ServiceBusLite.Conformance.Administration;
 

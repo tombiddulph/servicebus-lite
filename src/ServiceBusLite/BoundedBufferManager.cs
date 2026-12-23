@@ -1,7 +1,7 @@
-namespace ServiceBusLite;
 
 using Amqp;
 
+namespace ServiceBusLite;
 /// <summary>
 /// Bounds AMQPNetLite's growable frame and delivery assembly buffers while still
 /// allowing valid fragmented deliveries up to the broker's 256 KiB completion limit.
@@ -21,13 +21,18 @@ internal sealed class BoundedBufferManager : IBufferManager
     {
         ArgumentOutOfRangeException.ThrowIfNegative(bufferSize);
         if (bufferSize > MaxBufferSize)
+        {
             throw new AmqpException(ErrorCode.MessageSizeExceeded, LimitMessage);
+        }
+
         return ((IBufferManager)_buffers).TakeBuffer(bufferSize);
     }
 
     public void ReturnBuffer(ArraySegment<byte> buffer)
     {
         if (buffer.Array is { Length: <= MaxBufferSize })
+        {
             ((IBufferManager)_buffers).ReturnBuffer(buffer);
+        }
     }
 }

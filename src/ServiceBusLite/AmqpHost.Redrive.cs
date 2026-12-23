@@ -12,21 +12,26 @@ public sealed partial class AmqpHost
             cancellationToken.ThrowIfCancellationRequested();
             if (request?.Source is not { Entity.Kind: EntityKind.Queue or EntityKind.Subscription, SequenceNumber: > 0 } key ||
                 request.Confirmation != key.Entity.Name || request.Replacement is not { ScheduledFor: null } replacement)
+            {
                 throw Invalid();
+            }
 
             var target = request.Replacement?.Destination;
             using var operation = Telemetry.StartOperation("publish", deferTrace: true,
                 targetKind: target?.Kind == EntityKind.Topic ? "topic" : "queue", targetIdentity: target?.Name);
             using var message = ManagementSend.Create(replacement);
             operation?.StartTrace(message);
-            var result = WithBroker(cancellationToken, () =>
+            var result = WithBroker(() =>
             {
                 var owner = Resolve(key.Entity);
                 RequireReceive(owner);
                 var path = key.Entity.Kind == EntityKind.Queue ? request.Confirmation
                     : $"{key.Entity.Topic}/Subscriptions/{request.Confirmation}";
                 if (owner.Name != path)
+                {
                     throw Invalid();
+                }
+
                 var source = key.Subqueue switch
                 {
                     Subqueue.Main => owner,
@@ -49,7 +54,7 @@ public sealed partial class AmqpHost
                         "No subscription matched the replacement. The source was preserved."),
                     _ => throw new ManagementException(ManagementError.Unavailable, "This move cannot be committed atomically.")
                 };
-            });
+            }, cancellationToken);
             operation?.Succeed();
             return Task.FromResult(result);
         }

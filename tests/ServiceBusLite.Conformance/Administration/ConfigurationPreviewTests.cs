@@ -37,7 +37,9 @@ public sealed class ConfigurationPreviewTests
             Assert.Equal(target.IsQueue, single.Get("orders") is not null);
             Assert.Equal(!target.IsQueue, single.GetTopic("events") is not null);
             if (target.Subscription is not null)
+            {
                 Assert.Equal(target.Subscription, Assert.Single(single.GetTopic("events")!.Configuration.Subscriptions).Name);
+            }
         }
         Assert.Throws<ManagementException>(() => preview.Export(new("events", false, "west", "missing")));
     }
@@ -63,7 +65,9 @@ public sealed class ConfigurationPreviewTests
         var empty = preview.Export();
         Assert.Contains("match-none", Assert.Single(empty.Warnings));
         using (var fresh = Seed(empty))
+        {
             Assert.Empty(Route(fresh, "workers", "west"));
+        }
 
         await admin.CreateRuleAsync("events", "workers", new Sdk.CreateRuleOptions("sql", new Sdk.SqlRuleFilter("region = 'west'"))
         {

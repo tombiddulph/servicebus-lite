@@ -9,8 +9,14 @@ builder.AddOrdersClient();
 builder.Services.AddHostedService<OrderWorker>();
 await builder.Build().RunAsync();
 
-internal sealed class OrderWorker(ServiceBusClient client, ILogger<OrderWorker> log) : BackgroundService
+internal sealed partial class OrderWorker(ServiceBusClient client, ILogger<OrderWorker> log) : BackgroundService
 {
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Dead-lettered {MessageId}: {Reason}")]
+    private static partial void LogDeadLettered(ILogger logger, string messageId, string reason);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Completed {MessageId}")]
+    private static partial void LogCompleted(ILogger logger, string messageId);
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         await using var receiver = client.CreateReceiver(Order.Queue);
@@ -30,12 +36,12 @@ internal sealed class OrderWorker(ServiceBusClient client, ILogger<OrderWorker> 
             {
                 var reason = order is { Id: > 0 } ? "InvalidQuantity" : "InvalidOrder";
                 await receiver.DeadLetterMessageAsync(message, reason, "Expected a positive order ID and quantity.", stoppingToken);
-                log.LogWarning("Dead-lettered {MessageId}: {Reason}", message.MessageId, reason);
+                LogDeadLettered(log, message.MessageId, reason);
                 continue;
             }
 
             await receiver.CompleteMessageAsync(message, stoppingToken);
-            log.LogInformation("Completed {MessageId}", message.MessageId);
+            LogCompleted(log, message.MessageId);
         }
     }
 }

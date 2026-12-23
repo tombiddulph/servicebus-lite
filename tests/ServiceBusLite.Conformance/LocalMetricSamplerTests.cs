@@ -149,7 +149,9 @@ public sealed class LocalMetricSamplerTests
             {
                 Assert.Equal(1, point.GetSumLong());
                 foreach (var tag in point.Tags)
+                {
                     tags.Add(tag.Key, tag.Value);
+                }
             }
             Assert.Equal(2, tags.Count);
             Assert.Equal("publish", tags["servicebuslite.operation"]);

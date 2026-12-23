@@ -43,7 +43,10 @@ public sealed class AutoForwardingTests
         var received = await ReceiveInOrderAsync(receiver, bodies.Length, ct);
         Assert.Equal(bodies, received.Select(message => message.Body.ToString()));
         foreach (var message in received)
+        {
             await receiver.CompleteMessageAsync(message, ct);
+        }
+
         Assert.Null(await sourceReceiver.PeekMessageAsync(cancellationToken: ct));
     }
 
@@ -75,16 +78,24 @@ public sealed class AutoForwardingTests
         var forwarded = await ReceiveInOrderAsync(receiver, before.Length, ct);
         Assert.Equal(before, forwarded.Select(message => message.Body.ToString()));
         foreach (var message in forwarded)
+        {
             await receiver.CompleteMessageAsync(message, ct);
+        }
+
         Assert.Null(await sourceReceiver.PeekMessageAsync(cancellationToken: ct));
 
         var after = Enumerable.Range(0, 5).Select(index => $"after-{index:D2}").ToArray();
         foreach (var body in after)
+        {
             await sender.SendMessageAsync(new ServiceBusMessage(body), ct);
+        }
+
         var later = await ReceiveInOrderAsync(receiver, after.Length, ct);
         Assert.Equal(after, later.Select(message => message.Body.ToString()));
         foreach (var message in later)
+        {
             await receiver.CompleteMessageAsync(message, ct);
+        }
     }
 
     [Fact]
@@ -114,12 +125,16 @@ public sealed class AutoForwardingTests
         await using var receiver = client.CreateReceiver("final-queue");
         var bodies = Enumerable.Range(0, 20).Select(index => $"chain-{index:D2}").ToArray();
         foreach (var body in bodies)
+        {
             await sender.SendMessageAsync(new ServiceBusMessage(body), ct);
+        }
 
         var received = await ReceiveInOrderAsync(receiver, bodies.Length, ct);
         Assert.Equal(bodies, received.Select(message => message.Body.ToString()));
         foreach (var message in received)
+        {
             await receiver.CompleteMessageAsync(message, ct);
+        }
 
         await admin.CreateTopicAsync("topic-target", ct);
         await admin.CreateSubscriptionAsync("topic-target", "sink", ct);
@@ -135,7 +150,9 @@ public sealed class AutoForwardingTests
         var topicReceived = await ReceiveInOrderAsync(topicReceiver, topicBodies.Length, ct);
         Assert.Equal(topicBodies, topicReceived.Select(message => message.Body.ToString()));
         foreach (var message in topicReceived)
+        {
             await topicReceiver.CompleteMessageAsync(message, ct);
+        }
     }
 
     [Fact]
@@ -174,7 +191,10 @@ public sealed class AutoForwardingTests
         Assert.Equal(bodies, received.Select(message => message.Body.ToString()));
         Assert.All(received, message => Assert.Equal("forwarded", message.ApplicationProperties["route"]));
         foreach (var message in received)
+        {
             await sink.CompleteMessageAsync(message, ct);
+        }
+
         Assert.Null(await workers.PeekMessageAsync(cancellationToken: ct));
 
         await admin.CreateTopicAsync("target-topic", ct);
@@ -192,7 +212,9 @@ public sealed class AutoForwardingTests
         var relayed = await ReceiveInOrderAsync(final, relayBodies.Length, ct);
         Assert.Equal(relayBodies, relayed.Select(message => message.Body.ToString()));
         foreach (var message in relayed)
+        {
             await final.CompleteMessageAsync(message, ct);
+        }
 
         await admin.CreateQueueAsync("late-sink", ct);
         await admin.CreateTopicAsync("late-events", ct);
@@ -207,14 +229,18 @@ public sealed class AutoForwardingTests
         var lateForwarded = await ReceiveInOrderAsync(lateSink, lateBefore.Length, ct);
         Assert.Equal(lateBefore, lateForwarded.Select(message => message.Body.ToString()));
         foreach (var message in lateForwarded)
+        {
             await lateSink.CompleteMessageAsync(message, ct);
+        }
 
         var lateAfter = Enumerable.Range(0, 4).Select(index => $"late-after-{index}").ToArray();
         await lateSender.SendMessagesAsync(lateAfter.Select(body => new ServiceBusMessage(body)), ct);
         var lateLater = await ReceiveInOrderAsync(lateSink, lateAfter.Length, ct);
         Assert.Equal(lateAfter, lateLater.Select(message => message.Body.ToString()));
         foreach (var message in lateLater)
+        {
             await lateSink.CompleteMessageAsync(message, ct);
+        }
     }
 
     [Fact]
@@ -282,7 +308,9 @@ public sealed class AutoForwardingTests
         Assert.Equal(autoBodies, automatic.Select(message => message.Body.ToString()));
         Assert.All(automatic, message => Assert.Equal("MaxDeliveryCountExceeded", message.DeadLetterReason));
         foreach (var message in automatic)
+        {
             await target.CompleteMessageAsync(message, ct);
+        }
     }
 
     [Fact]
@@ -405,7 +433,9 @@ public sealed class AutoForwardingTests
                 new ServiceBusMessage("later"), DateTimeOffset.UtcNow.AddMinutes(5), ct));
         }
         await using (var emptyTarget = client.CreateReceiver("second"))
+        {
             Assert.Null(await emptyTarget.PeekMessageAsync(cancellationToken: ct));
+        }
 
         await using var sender = client.CreateSender("first");
         await using var receiver = client.CreateReceiver("second");
@@ -462,7 +492,9 @@ public sealed class AutoForwardingTests
                 var received = await ReceiveInOrderAsync(receiver, bodies.Length, ct);
                 Assert.Equal(bodies, received.Select(message => message.Body.ToString()));
                 foreach (var message in received)
+                {
                     await receiver.CompleteMessageAsync(message, ct);
+                }
 
                 await using var deadSender = client.CreateSender("dead-source");
                 await using var deadSource = client.CreateReceiver("dead-source");
@@ -555,7 +587,9 @@ public sealed class AutoForwardingTests
         var queued = await ReceiveInOrderAsync(queueReceiver, queueBodies.Length, ct);
         Assert.Equal(queueBodies, queued.Select(message => message.Body.ToString()));
         foreach (var message in queued)
+        {
             await queueReceiver.CompleteMessageAsync(message, ct);
+        }
 
         await using var eventSender = client.CreateSender("seed-events");
         await using var eventSink = client.CreateReceiver("event-sink");
@@ -564,7 +598,9 @@ public sealed class AutoForwardingTests
         var events = await ReceiveInOrderAsync(eventSink, eventBodies.Length, ct);
         Assert.Equal(eventBodies, events.Select(message => message.Body.ToString()));
         foreach (var message in events)
+        {
             await eventSink.CompleteMessageAsync(message, ct);
+        }
     }
 
     [Fact]
@@ -630,7 +666,9 @@ public sealed class AutoForwardingTests
         Assert.Equal(topicBodies, topicForwarded.Select(message => message.Body.ToString()));
         Assert.All(topicForwarded, message => Assert.Equal("MaxDeliveryCountExceeded", message.DeadLetterReason));
         foreach (var message in topicForwarded)
+        {
             await topicTarget.CompleteMessageAsync(message, ct);
+        }
     }
 
     [Fact]

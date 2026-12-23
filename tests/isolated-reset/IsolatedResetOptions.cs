@@ -36,18 +36,32 @@ public sealed class IsolatedResetOptions
     internal void Validate()
     {
         if (ConfigPath is not null && ConfigJson is not null)
+        {
             throw new ArgumentException("Set either ConfigPath or ConfigJson, not both.");
+        }
+
         if (StartupTimeout <= TimeSpan.Zero)
+        {
             throw new ArgumentOutOfRangeException(nameof(StartupTimeout));
+        }
+
         if (ShutdownTimeout <= TimeSpan.Zero)
+        {
             throw new ArgumentOutOfRangeException(nameof(ShutdownTimeout));
+        }
+
         if (RootDirectory is not null)
         {
             if (string.IsNullOrWhiteSpace(RootDirectory))
+            {
                 throw new ArgumentException("RootDirectory cannot be blank.", nameof(RootDirectory));
+            }
+
             var full = Path.GetFullPath(RootDirectory);
             if (string.Equals(full, Path.GetPathRoot(full), StringComparison.Ordinal))
+            {
                 throw new ArgumentException("RootDirectory cannot be a filesystem root.", nameof(RootDirectory));
+            }
         }
     }
 }

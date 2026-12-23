@@ -58,7 +58,9 @@ public sealed class ActivityTests(ITestOutputHelper output)
             await Expect(links).ToContainTextAsync("orders", new() { IgnoreCase = true });
             var content = history + json + await page.ContentAsync();
             foreach (var secret in new[] { "private-", "SAS_KEY_VALUE", first.LockToken, retry.LockToken, second.LockToken })
+            {
                 Assert.DoesNotContain(secret, content, StringComparison.OrdinalIgnoreCase);
+            }
 
             ILocator Button(string name) => page.GetByRole(AriaRole.Button, new() { Name = name, Exact = true });
         });
@@ -127,8 +129,10 @@ public sealed class ActivityTests(ITestOutputHelper output)
             Assert.DoesNotContain("synthetic-original", metadata);
             Assert.DoesNotContain("bodyBase64", metadata, StringComparison.OrdinalIgnoreCase);
             using (var document = JsonDocument.Parse(await DownloadAsync("Export selected with body")))
+            {
                 Assert.Equal(Convert.ToBase64String("synthetic-original"u8.ToArray()),
                     document.RootElement.GetProperty("bodyBase64").GetString());
+            }
 
             await Button("Replay in composer").ClickAsync();
             var dialog = page.GetByRole(AriaRole.Dialog);

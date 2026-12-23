@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.RegularExpressions;
 
 namespace ServiceBusLite.Broker.Filters;
@@ -41,8 +42,10 @@ public sealed class SqlFilter
         ArgumentNullException.ThrowIfNull(options);
 
         if (expression.Length > Math.Min(options.MaxLength, SqlOptions.SupportedMaxLength))
+        {
             throw new SqlParseException(
                 $"Expression length {expression.Length} exceeds the supported limit of {Math.Min(options.MaxLength, SqlOptions.SupportedMaxLength)}.");
+        }
 
         var parser = new Parser(Lexer.Lex(expression), options);
         Pred pred = parser.ParseOr();
@@ -79,8 +82,10 @@ public sealed class SqlFilter
         private void Count()
         {
             if (++_count > Math.Min(_options.MaxExpressions, SqlOptions.SupportedMaxExpressions))
+            {
                 throw new SqlParseException(
                     $"Expression count exceeds the supported limit of {Math.Min(_options.MaxExpressions, SqlOptions.SupportedMaxExpressions)}.");
+            }
         }
 
         private bool AtKeyword(string keyword) => AtKeyword(0, keyword);
@@ -96,21 +101,29 @@ public sealed class SqlFilter
         private void ExpectKeyword(string keyword)
         {
             if (!AtKeyword(keyword))
+            {
                 throw new SqlParseException($"Expected '{keyword}'.", Cur.Pos);
+            }
+
             Advance();
         }
 
         private Tok Expect(TokKind kind, string what)
         {
             if (Cur.Kind != kind)
+            {
                 throw new SqlParseException($"Expected {what}.", Cur.Pos);
+            }
+
             return Advance();
         }
 
         public void ExpectEnd()
         {
             if (Cur.Kind != TokKind.End)
+            {
                 throw new SqlParseException("Unexpected input after the end of the expression.", Cur.Pos);
+            }
         }
 
         public Pred ParseOr()
@@ -164,7 +177,10 @@ public sealed class SqlFilter
             if (Cur.Kind == TokKind.LParen)
             {
                 if (++_nesting > MaximumNesting)
+                {
                     throw new SqlParseException($"Parenthesis nesting exceeds the supported limit of {MaximumNesting}.", Cur.Pos);
+                }
+
                 Advance();
                 try
                 {
@@ -199,7 +215,10 @@ public sealed class SqlFilter
             {
                 string op = Advance().Text;
                 if (!IsComparison(op))
+                {
                     throw new SqlParseException($"Operator '{op}' is not supported.", Cur.Pos);
+                }
+
                 Operand right = ParseOperand();
                 return (sys, usr) => Compare(op, left.Resolve(sys, usr), right.Resolve(sys, usr));
             }
@@ -224,7 +243,11 @@ public sealed class SqlFilter
                 while (true)
                 {
                     list.Add(ParseOperand());
-                    if (Cur.Kind != TokKind.Comma) break;
+                    if (Cur.Kind != TokKind.Comma)
+                    {
+                        break;
+                    }
+
                     Advance();
                 }
 
@@ -293,7 +316,9 @@ public sealed class SqlFilter
     private static bool? Compare(string op, Resolved left, Resolved right)
     {
         if (!left.Exists || !right.Exists || left.Value is null || right.Value is null)
+        {
             return null; // unknown
+        }
 
         return CompareValues(op, left.Value, right.Value);
     }
@@ -307,7 +332,10 @@ public sealed class SqlFilter
         {
             order = CompareNumbers(a, b);
             if (order is null)
+            {
                 return null;
+            }
+
             equal = order == 0;
         }
         else if (a is string sa && b is string sb)
@@ -346,16 +374,23 @@ public sealed class SqlFilter
         IReadOnlyDictionary<string, object?> user)
     {
         if (!operand.Exists || operand.Value is null)
+        {
             return null; // unknown
+        }
 
         bool? result = false;
         foreach (Operand item in list)
         {
             bool? cmp = Compare("=", operand, item.Resolve(system, user));
             if (cmp == true)
+            {
                 return negated ? false : true;
+            }
+
             if (cmp == null)
+            {
                 result = null;
+            }
         }
 
         return negated ? !result : result;
@@ -364,9 +399,14 @@ public sealed class SqlFilter
     private static bool? Like(Resolved operand, Regex pattern, bool negated)
     {
         if (!operand.Exists || operand.Value is null)
+        {
             return null; // unknown
+        }
+
         if (operand.Value is not string s)
+        {
             return negated; // a non-string never matches LIKE
+        }
 
         bool match = pattern.IsMatch(s);
         return negated ? !match : match;
@@ -385,12 +425,12 @@ public sealed class SqlFilter
     {
         try
         {
-            return Convert.ToDecimal(a).CompareTo(Convert.ToDecimal(b));
+            return Convert.ToDecimal(a, CultureInfo.InvariantCulture).CompareTo(Convert.ToDecimal(b, CultureInfo.InvariantCulture));
         }
         catch (OverflowException)
         {
-            double da = Convert.ToDouble(a);
-            double db = Convert.ToDouble(b);
+            double da = Convert.ToDouble(a, CultureInfo.InvariantCulture);
+            double db = Convert.ToDouble(b, CultureInfo.InvariantCulture);
             return double.IsFinite(da) && double.IsFinite(db) ? da.CompareTo(db) : null;
         }
     }
@@ -404,15 +444,24 @@ public sealed class SqlFilter
             if (c == '\\')
             {
                 if (i + 1 == pattern.Length)
+                {
                     throw new SqlParseException("LIKE pattern ends with an escape character.");
+                }
+
                 sb.Append(Regex.Escape(pattern[++i].ToString()));
             }
             else if (c == '%')
+            {
                 sb.Append(".*");
+            }
             else if (c == '_')
+            {
                 sb.Append('.');
+            }
             else
+            {
                 sb.Append(Regex.Escape(c.ToString()));
+            }
         }
 
         return new Regex(

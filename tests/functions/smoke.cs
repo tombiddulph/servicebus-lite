@@ -233,9 +233,14 @@ finally
         catch (Exception ex) { cleanupErrors.Add($"remove image {functionImage}: {ex.Message}"); }
     }
     foreach (var error in cleanupErrors)
+    {
         Console.Error.WriteLine($"CLEANUP_FAILED: {error}");
+    }
+
     if (cleanupErrors.Count > 0)
+    {
         failed = true;
+    }
 }
 
 return failed ? 1 : 0;
@@ -245,13 +250,23 @@ async Task WaitForHostAsync(string address, HttpClient http, CancellationToken c
     await WaitUntilAsync(async () =>
     {
         if ((await Docker("host running state", ["inspect", "-f", "{{.State.Running}}", hostName], TimeSpan.FromSeconds(10))) != "true")
+        {
             throw new InvalidOperationException("Functions host exited before becoming ready.");
+        }
+
         try
         {
             using var response = await http.GetAsync($"http://{address}/", cancellationToken);
-            if (!response.IsSuccessStatusCode) return false;
+            if (!response.IsSuccessStatusCode)
+            {
+                return false;
+            }
+
             var body = await response.Content.ReadAsStringAsync(cancellationToken);
-            if (!body.Contains("up and running", StringComparison.OrdinalIgnoreCase)) return false;
+            if (!body.Contains("up and running", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException) { return false; }
         var logs = await Docker("host logs", ["logs", hostName], TimeSpan.FromSeconds(10));
@@ -322,7 +337,9 @@ async Task<List<ReceiptRecord>> ReceiveReceiptsAsync(ServiceBusClient client, Di
             await receiver.CompleteMessageAsync(message, cancellationToken);
         }
         if (Complete(received, expected))
+        {
             return received;
+        }
     }
     throw new InvalidOperationException($"Timed out waiting for receipts. Expected {expected.Count} message IDs, observed {Describe(received)}.");
 }
@@ -335,7 +352,10 @@ void ValidateReceipts(List<ReceiptRecord> receipts, Dictionary<string, ExpectedR
     var groups = receipts.GroupBy(r => r.OriginalMessageId ?? "", StringComparer.Ordinal)
         .ToDictionary(g => g.Key, g => g.OrderBy(r => r.DeliveryCount).ToArray(), StringComparer.Ordinal);
     foreach (var key in groups.Keys)
+    {
         Check(expected.ContainsKey(key), $"{phase}: unexpected receipt for '{key}'.");
+    }
+
     foreach (var (id, wanted) in expected)
     {
         Check(groups.TryGetValue(id, out var actual), $"{phase}: missing receipt for '{id}'.");
@@ -366,7 +386,11 @@ async Task VerifyPeekAsync(ServiceBusClient client, string entity, string? subsc
     {
         await using var receiver = subscription is null ? client.CreateReceiver(entity) : client.CreateReceiver(entity, subscription);
         var message = await receiver.PeekMessageAsync(cancellationToken: cancellationToken);
-        if (message is null) return false;
+        if (message is null)
+        {
+            return false;
+        }
+
         Check(message.MessageId == expectedId, $"Expected pending '{expectedId}' on {entity}, observed '{message.MessageId}'.");
         return true;
     }, TimeSpan.FromSeconds(8), $"{entity} pending message {expectedId}", cancellationToken);
@@ -393,7 +417,10 @@ async Task DumpEvidenceAsync(string label, string failedStage)
     {
         var containers = await Docker("evidence containers", ["ps", "-a", "--filter", $"label={label}", "--format", "{{.Names}} {{.Status}}"], TimeSpan.FromSeconds(10));
         foreach (var line in containers.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+        {
             Console.Error.WriteLine($"container: {line.Trim()}");
+        }
+
         foreach (var line in containers.Split('\n', StringSplitOptions.RemoveEmptyEntries))
         {
             var container = line.Trim().Split(' ', 2)[0];
@@ -402,7 +429,9 @@ async Task DumpEvidenceAsync(string label, string failedStage)
                 var logs = await Docker($"logs {container}", ["logs", "--tail", "80", container], TimeSpan.FromSeconds(10));
                 Console.Error.WriteLine($"--- {container} logs (tail 80) ---");
                 foreach (var logLine in logs.Split('\n').TakeLast(80))
+                {
                     Console.Error.WriteLine(logLine.Length <= 500 ? logLine : logLine[..500] + "…");
+                }
             }
             catch (Exception ex) { Console.Error.WriteLine($"--- {container} logs unavailable: {ex.Message}"); }
         }
@@ -416,9 +445,16 @@ async Task WaitUntilAsync(Func<Task<bool>> condition, TimeSpan timeout, string d
     while (true)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (await condition()) return;
+        if (await condition())
+        {
+            return;
+        }
+
         if (DateTime.UtcNow >= end)
+        {
             throw new TimeoutException($"Timed out after {timeout.TotalSeconds:F0}s waiting for {description}.");
+        }
+
         await Task.Delay(250, cancellationToken);
     }
 }
@@ -443,11 +479,18 @@ async Task<string> Docker(string name, IReadOnlyList<string> arguments, TimeSpan
 {
     var (exit, output, errors, timedOut) = await RunAsync("docker", arguments, timeout, cancellationToken);
     if (timedOut)
+    {
         throw new TimeoutException($"{name} timed out after {timeout.TotalSeconds:F0}s.");
+    }
+
     if (exit != 0)
     {
         var detail = (output + "\n" + errors).Trim();
-        if (detail.Length > 4000) detail = detail[..4000] + "…";
+        if (detail.Length > 4000)
+        {
+            detail = detail[..4000] + "…";
+        }
+
         throw new InvalidOperationException($"{name} exited {exit}: {detail}");
     }
     return errors.Length == 0 ? output.Trim() : (output + "\n" + errors).Trim();
@@ -467,10 +510,14 @@ static async Task<(int Exit, string Output, string Errors, bool TimedOut)> RunAs
         RedirectStandardError = true,
         UseShellExecute = false
     };
-    foreach (var argument in arguments) info.ArgumentList.Add(argument);
+    foreach (var argument in arguments)
+    {
+        info.ArgumentList.Add(argument);
+    }
+
     using var process = Process.Start(info) ?? throw new InvalidOperationException($"Could not start {command}.");
-    var stdout = process.StandardOutput.ReadToEndAsync();
-    var stderr = process.StandardError.ReadToEndAsync();
+    var stdout = process.StandardOutput.ReadToEndAsync(CancellationToken.None);
+    var stderr = process.StandardError.ReadToEndAsync(CancellationToken.None);
     using var timeoutSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
     timeoutSource.CancelAfter(timeout);
     var timedOut = false;
@@ -482,9 +529,8 @@ static async Task<(int Exit, string Output, string Errors, bool TimedOut)> RunAs
     {
         timedOut = !cancellationToken.IsCancellationRequested;
         try { process.Kill(entireProcessTree: true); } catch { }
-        try { await process.WaitForExitAsync(); } catch { }
-        if (cancellationToken.IsCancellationRequested)
-            throw new OperationCanceledException(cancellationToken);
+        try { await process.WaitForExitAsync(CancellationToken.None); } catch { }
+        cancellationToken.ThrowIfCancellationRequested();
     }
     return (process.ExitCode, await stdout, await stderr, timedOut);
 }
@@ -505,9 +551,12 @@ static int CountOccurrences(string text, string value)
 
 static void Check(bool condition, string message)
 {
-    if (!condition) throw new InvalidOperationException(message);
+    if (!condition)
+    {
+        throw new InvalidOperationException(message);
+    }
 }
 
-sealed record ReceiptRecord(string Source, string? OriginalMessageId, int DeliveryCount, string Action);
+internal sealed record ReceiptRecord(string Source, string? OriginalMessageId, int DeliveryCount, string Action);
 
-sealed record ExpectedReceipt(string Source, (int DeliveryCount, string Action)[] Steps);
+internal sealed record ExpectedReceipt(string Source, (int DeliveryCount, string Action)[] Steps);

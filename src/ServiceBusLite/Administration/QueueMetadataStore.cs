@@ -1,8 +1,8 @@
+using System.Xml;
+using System.Xml.Linq;
 using Microsoft.Data.Sqlite;
 using ServiceBusLite.Broker.Configuration;
 using ServiceBusLite.Broker.Filters;
-using System.Xml;
-using System.Xml.Linq;
 
 namespace ServiceBusLite.Administration;
 
@@ -17,14 +17,16 @@ public sealed partial class QueueMetadataStore : IDisposable
     internal SqlOptions SqlOptions { get; }
     internal string? DatabasePath { get; }
     internal object QueueSync { get; } = new();
-    private readonly Dictionary<string, TopicMetadata> _topics = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, Dictionary<string, string>> _versions = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, TopicMetadata> _topics = [with(StringComparer.OrdinalIgnoreCase)];
+    private readonly Dictionary<string, Dictionary<string, string>> _versions = [with(StringComparer.OrdinalIgnoreCase)];
 
     // Check the version and perform the mutation under the same lock as SDK writes, before QueueSync.
     internal T WithMetadataLock<T>(Func<T> action)
     {
         lock (_gate)
+        {
             return action();
+        }
     }
 
     internal string VersionOf(string name, string? subscription = null)
@@ -32,9 +34,15 @@ public sealed partial class QueueMetadataStore : IDisposable
         lock (_gate)
         {
             if (!_versions.TryGetValue(name, out var versions))
-                _versions[name] = versions = new(StringComparer.OrdinalIgnoreCase);
+            {
+                _versions[name] = versions = [with(StringComparer.OrdinalIgnoreCase)];
+            }
+
             if (!versions.TryGetValue(subscription ?? "", out var version))
+            {
                 versions[subscription ?? ""] = version = Guid.NewGuid().ToString("N");
+            }
+
             return version;
         }
     }
@@ -109,7 +117,10 @@ public sealed partial class QueueMetadataStore : IDisposable
                 """;
             command.ExecuteNonQuery();
             if (DatabasePath is not null)
+            {
                 Broker.SqliteQueueStore.EnsureSchema(_connection);
+            }
+
             LoadAdminTopics();
         }
         catch
@@ -124,7 +135,10 @@ public sealed partial class QueueMetadataStore : IDisposable
         lock (_gate)
         {
             if (_topics.ContainsKey(queue.Name) || Get(queue.Name) is not null)
+            {
                 return false;
+            }
+
             ValidateForwardingWith(queue: queue);
             using var command = _connection.CreateCommand();
             command.CommandText = """
@@ -133,7 +147,10 @@ public sealed partial class QueueMetadataStore : IDisposable
                 """;
             AddParameters(command, queue);
             if (command.ExecuteNonQuery() == 0)
+            {
                 return false;
+            }
+
             Added?.Invoke(queue);
             return true;
         }
@@ -158,7 +175,10 @@ public sealed partial class QueueMetadataStore : IDisposable
         foreach (var topic in config.Topics)
         {
             if (topic is null)
+            {
                 throw new ArgumentException("Configuration contains a null topic.", nameof(config));
+            }
+
             ValidateQueueName(topic.Name, names);
             configuredTopics.Add(TopicMetadataOptionsMapper.FromConfiguration(topic));
             var subscriptions = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -190,19 +210,38 @@ public sealed partial class QueueMetadataStore : IDisposable
         lock (_gate)
         {
             foreach (var topic in topics)
+            {
                 if (Get(topic) is not null)
+                {
                     throw new InvalidOperationException($"Topic '{topic}' conflicts with a persisted queue.");
+                }
+            }
+
             foreach (var topic in configuredTopics)
+            {
                 if (_topics.TryGetValue(topic.Name, out var existing) && !existing.IsConfigurationOwned)
+                {
                     throw new InvalidOperationException($"Configured topic '{topic.Name}' conflicts with an admin-created topic.");
+                }
+            }
+
             foreach (var queue in queues)
+            {
                 if (_topics.ContainsKey(queue.Name))
+                {
                     throw new InvalidOperationException($"Queue '{queue.Name}' conflicts with a topic.");
+                }
+            }
 
             var effectiveQueues = GetAll().ToList();
             foreach (var queue in queues)
+            {
                 if (!effectiveQueues.Any(existing => NameEquals(existing.Name, queue.Name)))
+                {
                     effectiveQueues.Add(queue);
+                }
+            }
+
             var effectiveTopics = _topics.Values
                 .Where(existing => !configuredTopics.Any(topic => NameEquals(topic.Name, existing.Name)))
                 .Concat(configuredTopics)
@@ -295,20 +334,24 @@ public sealed partial class QueueMetadataStore : IDisposable
                 queues.Add(new QueueMetadata(reader.GetString(0), reader.GetString(1)));
             }
 
-            return queues.OrderBy(queue => queue.Name, StringComparer.OrdinalIgnoreCase).ToArray();
+            return [.. queues.OrderBy(queue => queue.Name, StringComparer.OrdinalIgnoreCase)];
         }
     }
 
     internal TopicMetadata? GetTopic(string name)
     {
         lock (_gate)
+        {
             return _topics.GetValueOrDefault(name);
+        }
     }
 
     internal IReadOnlyList<TopicMetadata> GetTopics()
     {
         lock (_gate)
-            return _topics.Values.OrderBy(topic => topic.Name, StringComparer.OrdinalIgnoreCase).ToArray();
+        {
+            return [.. _topics.Values.OrderBy(topic => topic.Name, StringComparer.OrdinalIgnoreCase)];
+        }
     }
 
     internal TopicMutationResult TryAddSubscription(string topicName, SubscriptionConfiguration subscription) =>
@@ -316,7 +359,10 @@ public sealed partial class QueueMetadataStore : IDisposable
         {
             if (configuration.Subscriptions.Any(existing =>
                 string.Equals(existing.Name, subscription.Name, StringComparison.OrdinalIgnoreCase)))
+            {
                 return (TopicMutationResult.AlreadyExists, null);
+            }
+
             return (TopicMutationResult.Success, configuration with
             {
                 Subscriptions = [.. configuration.Subscriptions, subscription]
@@ -328,7 +374,10 @@ public sealed partial class QueueMetadataStore : IDisposable
         {
             var index = IndexOf(configuration.Subscriptions, subscription.Name, item => item.Name);
             if (index < 0)
+            {
                 return (TopicMutationResult.NotFound, null);
+            }
+
             var existing = configuration.Subscriptions[index];
             var updated = existing with { Properties = subscription.Properties };
             return (TopicMutationResult.Success, configuration with
@@ -345,7 +394,7 @@ public sealed partial class QueueMetadataStore : IDisposable
                 ? (TopicMutationResult.NotFound, null)
                 : (TopicMutationResult.Success, configuration with
                 {
-                    Subscriptions = configuration.Subscriptions.Where((_, itemIndex) => itemIndex != index).ToArray()
+                    Subscriptions = [.. configuration.Subscriptions.Where((_, itemIndex) => itemIndex != index)]
                 });
         });
 
@@ -354,7 +403,10 @@ public sealed partial class QueueMetadataStore : IDisposable
         {
             if (subscription.Rules.Any(existing =>
                 string.Equals(existing.Name, rule.Name, StringComparison.OrdinalIgnoreCase)))
+            {
                 return (TopicMutationResult.AlreadyExists, null);
+            }
+
             return (TopicMutationResult.Success, subscription with { Rules = [.. subscription.Rules, rule] });
         }));
 
@@ -376,7 +428,10 @@ public sealed partial class QueueMetadataStore : IDisposable
             var rules = subscription.Rules.Where(rule =>
                 !string.Equals(rule.Name, ruleName, StringComparison.OrdinalIgnoreCase)).ToArray();
             if (rules.Length == subscription.Rules.Count)
+            {
                 return (TopicMutationResult.NotFound, null);
+            }
+
             return (TopicMutationResult.Success, subscription with
             {
                 Rules = rules,
@@ -390,12 +445,18 @@ public sealed partial class QueueMetadataStore : IDisposable
             lock (QueueSync)
             {
                 if (_topics.ContainsKey(topic.Name) || Get(topic.Name) is not null)
+                {
                     return TopicMutationResult.AlreadyExists;
+                }
+
                 ValidateForwardingWith(topic: topic);
 
                 using var transaction = BeginMetadataTransaction();
                 if (transaction is not null)
+                {
                     SaveTopology(transaction, topic);
+                }
+
                 TopicAdded?.Invoke(topic);
                 try
                 {
@@ -422,14 +483,23 @@ public sealed partial class QueueMetadataStore : IDisposable
             lock (QueueSync)
             {
                 if (!_topics.TryGetValue(name, out var existing))
+                {
                     return TopicMutationResult.NotFound;
+                }
+
                 if (existing.IsConfigurationOwned)
+                {
                     return TopicMutationResult.ConfigurationOwned;
+                }
+
                 RejectInboundForwarding(GetAll(), _topics.Values, name, "Topic");
 
                 using var transaction = BeginMetadataTransaction();
                 if (transaction is not null)
+                {
                     DeleteTopology(transaction, existing);
+                }
+
                 transaction?.Commit();
                 _topics.Remove(name);
                 _versions.Remove(name);
@@ -445,8 +515,11 @@ public sealed partial class QueueMetadataStore : IDisposable
         lock (QueueSync)
         {
             if (Get(queue.Name) is null)
-                return false;
-            ValidateForwardingWith(queue: queue);
+                {
+                    return false;
+                }
+
+                ValidateForwardingWith(queue: queue);
             using var command = _connection.CreateCommand();
             command.CommandText = """
                 UPDATE queue_metadata SET name = $name, description_xml = $description
@@ -454,8 +527,11 @@ public sealed partial class QueueMetadataStore : IDisposable
                 """;
             AddParameters(command, queue);
             if (command.ExecuteNonQuery() == 0)
-                return false;
-            _versions.Remove(queue.Name);
+                {
+                    return false;
+                }
+
+                _versions.Remove(queue.Name);
             Updated?.Invoke(queue);
             return true;
         }
@@ -467,13 +543,19 @@ public sealed partial class QueueMetadataStore : IDisposable
             lock (QueueSync)
             {
                 if (Get(name) is null)
+                {
                     return false;
+                }
+
                 RejectInboundForwarding(GetAll(), _topics.Values, name, "Queue");
                 var removed = RemoveLiveQueue is { } remove
                     ? remove(name, DeleteMetadataAndMessages)
                     : DeleteMetadataAndMessages();
                 if (removed)
+                {
                     Removed?.Invoke(name);
+                }
+
                 return removed;
             }
 
@@ -486,9 +568,15 @@ public sealed partial class QueueMetadataStore : IDisposable
             var key = Normalize(name);
             command.Parameters.AddWithValue("$key", key);
             if (command.ExecuteNonQuery() == 0)
+            {
                 return false;
+            }
+
             if (DatabasePath is not null)
+            {
                 Broker.SqliteQueueStore.DeleteAll(transaction, key, key + "/$DEADLETTERQUEUE");
+            }
+
             transaction.Commit();
             _versions.Remove(name);
             return true;
@@ -513,6 +601,8 @@ public sealed partial class QueueMetadataStore : IDisposable
         !name.Contains('\\') &&
         !name.Any(character => char.IsWhiteSpace(character) || char.IsControl(character));
 
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Usage", "CA2208",
+        Justification = "Both callers validate their config argument and report that parameter to the caller.")]
     private static void ValidateQueueName(string name, HashSet<string> names)
     {
         if (!IsValidEntityName(name))
@@ -531,7 +621,10 @@ public sealed partial class QueueMetadataStore : IDisposable
         var elements = new List<XElement>();
         AddDuration(elements, "LockDuration", properties.LockDuration);
         if (properties.Status != MessagingStatus.Active)
+        {
             elements.Add(new XElement(ServiceBusNamespace + "Status", properties.Status));
+        }
+
         AddBoolean(elements, "RequiresDuplicateDetection", properties.RequiresDuplicateDetection);
         AddBoolean(elements, "RequiresSession", properties.RequiresSession);
         AddDuration(elements, "DefaultMessageTimeToLive", properties.DefaultMessageTimeToLive);
@@ -586,7 +679,9 @@ public sealed partial class QueueMetadataStore : IDisposable
             command.CommandText = "SELECT name, description_xml FROM admin_topic_metadata ORDER BY normalized_name;";
             using var reader = command.ExecuteReader();
             while (reader.Read())
+            {
                 storedTopics.Add((reader.GetString(0), reader.GetString(1)));
+            }
         }
 
         foreach (var (name, description) in storedTopics)
@@ -615,10 +710,12 @@ public sealed partial class QueueMetadataStore : IDisposable
             command.Parameters.AddWithValue("$topic", topicKey);
             using var reader = command.ExecuteReader();
             while (reader.Read())
+            {
                 stored.Add((reader.GetString(0), reader.GetString(1), reader.GetInt64(2) != 0));
+            }
         }
 
-        return stored.Select(subscription =>
+        return [.. stored.Select(subscription =>
         {
             var parsed = SubscriptionRuleXmlParser.ParseSubscription(subscription.Name, subscription.Description, SqlOptions);
             return parsed with
@@ -626,7 +723,7 @@ public sealed partial class QueueMetadataStore : IDisposable
                 Rules = LoadAdminRules(topicKey, Normalize(subscription.Name)),
                 CreateDefaultRuleWhenEmpty = subscription.CreateDefaultRuleWhenEmpty
             };
-        }).ToArray();
+        })];
     }
 
     private IReadOnlyList<RuleConfiguration> LoadAdminRules(string topicKey, string subscriptionKey)
@@ -643,10 +740,12 @@ public sealed partial class QueueMetadataStore : IDisposable
             command.Parameters.AddWithValue("$subscription", subscriptionKey);
             using var reader = command.ExecuteReader();
             while (reader.Read())
+            {
                 stored.Add(reader.GetString(0));
+            }
         }
 
-        return stored.Select(description => SubscriptionRuleXmlParser.ParseRule(description, SqlOptions)).ToArray();
+        return [.. stored.Select(description => SubscriptionRuleXmlParser.ParseRule(description, SqlOptions))];
     }
 
     private SqliteTransaction? BeginMetadataTransaction() =>
@@ -729,7 +828,9 @@ public sealed partial class QueueMetadataStore : IDisposable
         var scheduledKey = key + "/$SCHEDULED";
         Broker.SqliteQueueStore.DeleteAll(transaction, scheduledKey, scheduledKey + "/$DEADLETTERQUEUE");
         foreach (var subscription in topic.Configuration.Subscriptions)
+        {
             DeleteSubscriptionQueueRows(transaction, topic.Name, subscription.Name);
+        }
 
         using var command = transaction.Connection!.CreateCommand();
         command.Transaction = transaction;
@@ -761,7 +862,9 @@ public sealed partial class QueueMetadataStore : IDisposable
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (var name in before.Where(name => !after.Contains(name))
             .Concat(after.Where(name => !before.Contains(name))))
+        {
             DeleteSubscriptionQueueRows(transaction, existing.Name, name);
+        }
     }
 
     private TopicMutationResult MutateAdminTopic(
@@ -773,13 +876,20 @@ public sealed partial class QueueMetadataStore : IDisposable
             lock (QueueSync)
             {
                 if (!_topics.TryGetValue(topicName, out var existing))
+                {
                     return TopicMutationResult.NotFound;
+                }
+
                 if (existing.IsConfigurationOwned)
+                {
                     return TopicMutationResult.ConfigurationOwned;
+                }
 
                 var (result, configuration) = change(existing.Configuration);
                 if (result != TopicMutationResult.Success)
+                {
                     return result;
+                }
 
                 var updated = existing with
                 {
@@ -795,9 +905,14 @@ public sealed partial class QueueMetadataStore : IDisposable
                 }
 
                 if (UpdateLiveTopic is { } update)
+                {
                     update(updated, Commit);
+                }
                 else
+                {
                     Commit();
+                }
+
                 _topics[topicName] = updated;
                 // A topic delete also deletes its children, and topic TTL can affect every subscription.
                 _versions.Remove(topicName);
@@ -814,7 +929,10 @@ public sealed partial class QueueMetadataStore : IDisposable
     {
         var index = IndexOf(configuration.Subscriptions, name, item => item.Name);
         if (index < 0)
+        {
             return (TopicMutationResult.NotFound, null);
+        }
+
         var (result, subscription) = change(configuration.Subscriptions[index]);
         return result != TopicMutationResult.Success
             ? (result, null)
@@ -824,11 +942,16 @@ public sealed partial class QueueMetadataStore : IDisposable
     private static int IndexOf<T>(IReadOnlyList<T> items, string name, Func<T, string> getName)
     {
         for (var index = 0; index < items.Count; index++)
+        {
             if (string.Equals(getName(items[index]), name, StringComparison.OrdinalIgnoreCase))
+            {
                 return index;
+            }
+        }
+
         return -1;
     }
 
     private static IReadOnlyList<T> Replace<T>(IReadOnlyList<T> items, int index, T value) =>
-        items.Select((item, itemIndex) => itemIndex == index ? value : item).ToArray();
+        [.. items.Select((item, itemIndex) => itemIndex == index ? value : item)];
 }

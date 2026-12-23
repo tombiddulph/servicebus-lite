@@ -55,7 +55,10 @@ public sealed class TransactionConnectionScopeTests
         var received = await TransactionDeliveries.ReceiveAsync(receiver, 2, ct);
         Assert.Equal(["other-message", "owner-message"], received.Select(message => message.Body.ToString()).Order());
         foreach (var message in received)
+        {
             await receiver.CompleteMessageAsync(message, ct);
+        }
+
         Assert.Null(await receiver.ReceiveMessageAsync(TimeSpan.FromMilliseconds(300), ct));
     }
 
@@ -79,10 +82,16 @@ internal static class TransactionDeliveries
         {
             var remaining = TimeSpan.FromSeconds(5) - started.Elapsed;
             if (remaining <= TimeSpan.Zero)
+            {
                 break;
+            }
+
             var batch = await receiver.ReceiveMessagesAsync(count - messages.Count, remaining, ct);
             if (batch.Count == 0)
+            {
                 break;
+            }
+
             messages.AddRange(batch);
         }
         Assert.Equal(count, messages.Count);

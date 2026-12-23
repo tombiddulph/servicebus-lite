@@ -18,7 +18,9 @@ internal static class ExplorerNavigation
         void OnFailed(object? sender, IRequest request)
         {
             if (request.ResourceType is "script" or "stylesheet" && request.Failure == "net::ERR_NETWORK_CHANGED")
+            {
                 interrupted = true;
+            }
         }
 
         page.RequestFailed += OnFailed;
@@ -33,6 +35,8 @@ internal static class ExplorerNavigation
 
         // Retry the document once, before the workflow can interact with it.
         if (interrupted)
+        {
             await page.ReloadAsync();
+        }
     }
 }

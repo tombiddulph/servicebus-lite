@@ -1,8 +1,8 @@
 using System.Net.Security;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
-using Azure.Messaging.ServiceBus.Administration;
 using Azure.Core.Pipeline;
+using Azure.Messaging.ServiceBus.Administration;
 using ServiceBusLite.Administration;
 using Xunit;
 

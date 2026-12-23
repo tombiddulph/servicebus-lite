@@ -35,10 +35,14 @@ var sqlite = SqliteVersion();
 var reasons = new List<string>();
 
 if (hostArch != processArch)
+{
     reasons.Add($"host {hostOs}/{hostArch} differs from .NET process {processArch}");
+}
 
 if (hostOs == "darwin" && NormalizeArch(TryRun("sysctl", "-n", "hw.optional.arm64") ?? "") == "1" && processArch != "arm64")
+{
     reasons.Add($".NET process {processArch} is emulated on Apple Silicon (Rosetta)");
+}
 
 string? dockerClient = null, dockerServer = null, dockerDaemon = null, dockerArch = null;
 if (checkDocker)
@@ -59,7 +63,9 @@ if (checkDocker)
         {
             (dockerClient, dockerServer, dockerDaemon) = (fields[0], fields[1], fields[2]);
             if (dockerArch != hostArch)
+            {
                 reasons.Add($"Docker daemon {dockerDaemon} differs from host {hostOs}/{hostArch}");
+            }
         }
     }
 }
@@ -84,20 +90,30 @@ if (image is not null)
         {
             (imagePlatform, imageId, imageVersion) = (fields[0], fields[1], fields[2] is { Length: > 0 } label ? label : "unlabeled");
             if (imageArch != hostArch)
+            {
                 reasons.Add($"image {imagePlatform} differs from host {hostOs}/{hostArch}");
+            }
         }
     }
 }
 
 if (requiredArch is not null && requiredArch != hostArch)
+{
     reasons.Add($"required native architecture {requiredArch}, found {hostArch}");
+}
 
 Console.WriteLine($"Architecture guard: host={hostOs}/{hostArch} ({hostDetail})");
 Console.WriteLine($"Architecture guard: process={RuntimeInformation.RuntimeIdentifier} ({processArch}), .NET={dotnetRuntime}, SDK={sdk}");
 if (checkDocker)
+{
     Console.WriteLine($"Architecture guard: docker=client {dockerClient ?? "unknown"}/server {dockerServer ?? "unknown"}, daemon={dockerDaemon ?? "unknown"}");
+}
+
 if (image is not null)
+{
     Console.WriteLine($"Architecture guard: image={image} platform={imagePlatform ?? "unknown"} id={imageId ?? "unknown"} version={imageVersion ?? "unknown"}");
+}
+
 Console.WriteLine($"Architecture guard: sqlite={sqlite.Library} (Microsoft.Data.Sqlite {sqlite.Package})");
 
 if (reasons.Count > 0)
@@ -175,9 +191,16 @@ static string? TryRun(string command, params string[] arguments)
             UseShellExecute = false
         };
         foreach (var argument in arguments)
+        {
             info.ArgumentList.Add(argument);
+        }
+
         using var process = Process.Start(info);
-        if (process is null) return null;
+        if (process is null)
+        {
+            return null;
+        }
+
         var output = process.StandardOutput.ReadToEnd();
         process.StandardError.ReadToEnd();
         process.WaitForExit();

@@ -22,7 +22,10 @@ internal sealed class RuleManager(QueueMetadataStore store) : IRuleManager
         {
             var rule = Parse(request!.Rule);
             if (!sub.Rules.Any(existing => existing.Name == rule.Name))
+            {
                 throw Missing();
+            }
+
             return store.TryUpdateRule(topic, sub.Name, rule);
         });
 
@@ -30,9 +33,15 @@ internal sealed class RuleManager(QueueMetadataStore store) : IRuleManager
         Execute(request?.Target, cancellationToken, request?.Version, (topic, sub) =>
         {
             if (string.IsNullOrWhiteSpace(request!.Name) || request.Confirmation != request.Name)
+            {
                 throw Invalid("Type the exact rule name to confirm deletion.");
+            }
+
             if (!sub.Rules.Any(existing => existing.Name == request.Name))
+            {
                 throw Missing();
+            }
+
             return store.TryRemoveRule(topic, sub.Name, request.Name);
         });
 
@@ -47,10 +56,16 @@ internal sealed class RuleManager(QueueMetadataStore store) : IRuleManager
             {
                 if (value.ValueKind != JsonValueKind.String || key[4..] is not ("Subject" or "MessageId" or
                     "CorrelationId" or "ContentType" or "SessionId" or "ReplyTo" or "ReplyToSessionId" or "To"))
+                {
                     throw Invalid("Use a supported sys. name and a string value for system properties.");
+                }
+
                 system[key[4..]] = value.GetString();
                 if (key == "sys.Subject")
+                {
                     system["Label"] = value.GetString();
+                }
+
                 continue;
             }
             application[key] = value.ValueKind switch
@@ -77,7 +92,9 @@ internal sealed class RuleManager(QueueMetadataStore store) : IRuleManager
         ct.ThrowIfCancellationRequested();
         if (target is not { Kind: EntityKind.Subscription, Topic: { } parent } ||
             !QueueMetadataStore.IsValidEntityName(parent) || !QueueMetadataStore.IsValidEntityName(target.Name))
+        {
             throw Invalid("Select a subscription and its parent topic.");
+        }
 
         SubscriptionConfiguration Find(TopicMetadata topic) =>
             topic.Configuration.Subscriptions.FirstOrDefault(s => s.Name.Equals(target.Name, StringComparison.OrdinalIgnoreCase))
@@ -93,21 +110,36 @@ internal sealed class RuleManager(QueueMetadataStore store) : IRuleManager
                 if (mutate is not null)
                 {
                     if (topic.IsConfigurationOwned)
+                    {
                         throw Invalid("Configured subscriptions are read-only.");
+                    }
+
                     if (string.IsNullOrWhiteSpace(version))
+                    {
                         throw Invalid("A subscription version is required.");
+                    }
+
                     if (version != store.VersionOf(topic.Name, sub.Name))
+                    {
                         throw new ManagementException(ManagementError.StaleTarget, "Subscription changed. Refresh rules before editing.");
+                    }
+
                     var result = mutate(topic.Name, sub);
                     if (result == TopicMutationResult.AlreadyExists)
+                    {
                         throw Invalid("A rule with this name already exists.");
+                    }
+
                     if (result != TopicMutationResult.Success)
+                    {
                         throw Missing();
+                    }
+
                     sub = Find(store.GetTopic(parent)!);
                 }
                 return new RuleSet(new(EntityKind.Subscription, sub.Name, topic.Name), store.VersionOf(topic.Name, sub.Name),
                     topic.IsConfigurationOwned, sub.Rules.Count == 0 && sub.CreateDefaultRuleWhenEmpty,
-                    sub.Rules.Select(Describe).ToArray(), store.SqlOptions.MaxLength, store.SqlOptions.MaxExpressions);
+                    [.. sub.Rules.Select(Describe)], store.SqlOptions.MaxLength, store.SqlOptions.MaxExpressions);
             }));
         }
         catch (SqliteException ex)
@@ -122,7 +154,9 @@ internal sealed class RuleManager(QueueMetadataStore store) : IRuleManager
         if (rule is null || string.IsNullOrWhiteSpace(rule.Name) || rule.Name.Length > 50 ||
             rule.Name is "." or ".." || rule.Name.IndexOfAny(['/', '\\', '?', '#', '%']) >= 0 ||
             rule.Name.Any(c => char.IsWhiteSpace(c) || char.IsControl(c)))
+        {
             throw Invalid("Enter a rule name of 1–50 characters without whitespace or URL separators.");
+        }
 
         try
         {
@@ -132,7 +166,7 @@ internal sealed class RuleManager(QueueMetadataStore store) : IRuleManager
                 { SqlFilter: null, SqlAction: null, Correlation: { } c } =>
                     new CorrelationRuleFilter(c.CorrelationId, c.ContentType, c.Subject, c.MessageId, c.ReplyTo,
                         c.ReplyToSessionId, c.SessionId, c.To, c.ApplicationProperties?.ToDictionary(
-                            pair => pair.Key, pair => Scalar(pair.Key, pair.Value), StringComparer.Ordinal) ?? new()),
+                            pair => pair.Key, pair => Scalar(pair.Key, pair.Value), StringComparer.Ordinal) ?? []),
                 _ => throw Invalid("Choose one filter. Actions require a SQL filter.")
             };
             // Validate the same representation used by SDK administration and durable recovery.
@@ -142,7 +176,10 @@ internal sealed class RuleManager(QueueMetadataStore store) : IRuleManager
                 (expected with { Properties = stored.Properties } != stored ||
                  expected.Properties.Any(pair => !stored.Properties.TryGetValue(pair.Key, out var actual) ||
                      !JsonElement.DeepEquals(pair.Value, actual) || Describe(pair.Value).Type != Describe(actual).Type)))
+            {
                 throw Invalid("Correlation values must preserve their text, type and precision in Service Bus XML.");
+            }
+
             return parsed;
         }
         catch (ConfigurationParseException ex)
@@ -177,11 +214,20 @@ internal sealed class RuleManager(QueueMetadataStore store) : IRuleManager
     private static JsonElement Scalar(string key, PropertyValue? property)
     {
         if (string.IsNullOrWhiteSpace(key) || property?.Value is not { } text)
+        {
             throw Invalid("Every correlation property needs a name and a non-null value.");
+        }
+
         if (property.Type == "string")
+        {
             return JsonSerializer.SerializeToElement(text);
+        }
+
         if (property.Type == "boolean" && bool.TryParse(text, out var flag))
+        {
             return JsonSerializer.SerializeToElement(flag);
+        }
+
         if (property.Type is "int" or "long" or "decimal" or "double")
         {
             try
@@ -192,7 +238,10 @@ internal sealed class RuleManager(QueueMetadataStore store) : IRuleManager
                     // The router infers numeric width from JSON; never silently change an exact-type match.
                     var type = Describe(number).Type;
                     if (type != property.Type)
+                    {
                         throw Invalid($"The broker matches this number as {type}. Select {type}.");
+                    }
+
                     return number;
                 }
             }

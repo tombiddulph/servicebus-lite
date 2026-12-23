@@ -43,7 +43,9 @@ public static class ConfigJsonParser
 
             var namespaceArray = Array(Required(user, "Namespaces", userPath), "$.UserConfig.Namespaces");
             if (namespaceArray.GetArrayLength() != 1)
+            {
                 throw Error("$.UserConfig.Namespaces", "exactly one namespace is supported");
+            }
 
             var logging = user.TryGetProperty("Logging", out var loggingElement)
                 ? ParseLogging(loggingElement, "$.UserConfig.Logging")
@@ -62,9 +64,15 @@ public static class ConfigJsonParser
 
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var queue in queues)
+        {
             AddUnique(names, queue.Name, $"{path}.Queues");
+        }
+
         foreach (var topic in topics)
+        {
             AddUnique(names, topic.Name, $"{path}.Topics");
+        }
+
         (queues, topics) = ValidateForwarding(queues, topics, path);
 
         return new BrokerConfiguration(name, queues, topics, logging);
@@ -159,7 +167,10 @@ public static class ConfigJsonParser
         if (filterType.Equals("Correlation", StringComparison.OrdinalIgnoreCase))
         {
             if (properties.TryGetProperty("SqlFilter", out _))
+            {
                 throw Error($"{propertiesPath}.SqlFilter", "is not valid for a Correlation rule");
+            }
+
             var filterPath = $"{propertiesPath}.CorrelationFilter";
             var filter = Object(Required(properties, "CorrelationFilter", propertiesPath), filterPath);
             Only(filter, filterPath,
@@ -172,18 +183,27 @@ public static class ConfigJsonParser
                 foreach (var property in appPropertiesObject.EnumerateObject())
                 {
                     if (property.Value.ValueKind is JsonValueKind.Null or JsonValueKind.Object or JsonValueKind.Array)
+                    {
                         throw Error($"{filterPath}.Properties.{property.Name}", "must be a non-null JSON scalar");
+                    }
+
                     if (property.Value.ValueKind == JsonValueKind.Number
                         && !property.Value.TryGetDecimal(out _)
                         && (!property.Value.TryGetDouble(out var number) || !double.IsFinite(number)))
+                    {
                         throw Error($"{filterPath}.Properties.{property.Name}", "number is outside the supported finite range");
+                    }
+
                     appProperties.Add(property.Name, property.Value.Clone());
                 }
             }
 
             var action = OptionalObject(properties, "Action", propertiesPath);
             if (action.ValueKind != JsonValueKind.Undefined)
+            {
                 throw Error($"{propertiesPath}.Action", "SQL actions are only supported with SQL rules");
+            }
+
             return new RuleConfiguration(name, new CorrelationRuleFilter(
                 OptionalString(filter, "CorrelationId", filterPath),
                 OptionalString(filter, "ContentType", filterPath),
@@ -199,7 +219,10 @@ public static class ConfigJsonParser
         if (filterType.Equals("Sql", StringComparison.OrdinalIgnoreCase))
         {
             if (properties.TryGetProperty("CorrelationFilter", out _))
+            {
                 throw Error($"{propertiesPath}.CorrelationFilter", "is not valid for a SQL rule");
+            }
+
             var filterPath = $"{propertiesPath}.SqlFilter";
             var filter = Object(Required(properties, "SqlFilter", propertiesPath), filterPath);
             Only(filter, filterPath, "SqlExpression");
@@ -231,13 +254,18 @@ public static class ConfigJsonParser
     private static List<T> ReadArray<T>(JsonElement obj, string propertyName, string path, Func<JsonElement, string, T> parse)
     {
         if (!obj.TryGetProperty(propertyName, out var element))
+        {
             return [];
+        }
 
         var arrayPath = $"{path}.{propertyName}";
         var array = Array(element, arrayPath);
         var result = new List<T>(array.GetArrayLength());
         for (var index = 0; index < array.GetArrayLength(); index++)
+        {
             result.Add(parse(array[index], $"{arrayPath}[{index}]"));
+        }
+
         return result;
     }
 
@@ -249,7 +277,9 @@ public static class ConfigJsonParser
     private static JsonElement Object(JsonElement element, string path)
     {
         if (element.ValueKind != JsonValueKind.Object)
+        {
             throw Error(path, "must be a JSON object");
+        }
 
         return element;
     }
@@ -257,24 +287,36 @@ public static class ConfigJsonParser
     private static JsonElement Array(JsonElement element, string path)
     {
         if (element.ValueKind != JsonValueKind.Array)
+        {
             throw Error(path, "must be a JSON array");
+        }
+
         return element;
     }
 
     private static void Only(JsonElement obj, string path, params string[] allowed)
     {
         if (obj.ValueKind == JsonValueKind.Undefined)
+        {
             return;
+        }
 
         foreach (var property in obj.EnumerateObject())
+        {
             if (!allowed.Contains(property.Name, StringComparer.Ordinal))
+            {
                 throw Error($"{path}.{property.Name}", $"unsupported property '{property.Name}'; remove it or add support before loading");
+            }
+        }
     }
 
     private static JsonElement Required(JsonElement obj, string name, string path)
     {
         if (!obj.TryGetProperty(name, out var value))
+        {
             throw Error($"{path}.{name}", "is required");
+        }
+
         return value;
     }
 
@@ -284,16 +326,25 @@ public static class ConfigJsonParser
     private static string String(JsonElement element, string path)
     {
         if (element.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(element.GetString()))
+        {
             throw Error(path, "must be a non-empty string");
+        }
+
         return element.GetString()!;
     }
 
     private static string? OptionalString(JsonElement obj, string name, string path)
     {
         if (!TryGet(obj, name, out var element))
+        {
             return null;
+        }
+
         if (element.ValueKind != JsonValueKind.String)
+        {
             throw Error($"{path}.{name}", "must be a string");
+        }
+
         return element.GetString();
     }
 
@@ -301,44 +352,68 @@ public static class ConfigJsonParser
     {
         var raw = OptionalString(obj, name, path);
         if (raw is null)
+        {
             return null;
+        }
+
         var target = ForwardingTarget.Parse(raw, out var error);
         if (error is not null)
+        {
             throw Error($"{path}.{name}", error);
+        }
+
         return target;
     }
 
     private static bool? OptionalBoolean(JsonElement obj, string name, string path)
     {
         if (!TryGet(obj, name, out var element))
+        {
             return null;
+        }
+
         if (element.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+        {
             throw Error($"{path}.{name}", "must be true or false");
+        }
+
         return element.GetBoolean();
     }
 
     private static int? OptionalInteger(JsonElement obj, string name, string path)
     {
         if (!TryGet(obj, name, out var element))
+        {
             return null;
+        }
+
         if (element.ValueKind != JsonValueKind.Number || !element.TryGetInt32(out var value) || value <= 0)
+        {
             throw Error($"{path}.{name}", "must be a positive 32-bit integer");
+        }
+
         return value;
     }
 
     private static TimeSpan? OptionalDuration(JsonElement obj, string name, string path, bool mustBePositive = false)
     {
         if (!TryGet(obj, name, out var element))
+        {
             return null;
+        }
+
         var value = String(element, $"{path}.{name}");
         try
         {
             var duration = XmlConvert.ToTimeSpan(value);
             if (duration < TimeSpan.Zero || mustBePositive && duration == TimeSpan.Zero)
+            {
                 throw Error($"{path}.{name}", mustBePositive ? "must be greater than zero" : "must not be negative");
+            }
+
             return duration;
         }
-        catch (Exception exception) when ((exception is FormatException or OverflowException) && exception is not ConfigurationParseException)
+        catch (Exception exception) when (exception is (FormatException or OverflowException) and not ConfigurationParseException)
         {
             throw new ConfigurationParseException($"must be an ISO-8601 duration, got '{value}'", $"{path}.{name}", exception);
         }
@@ -347,7 +422,10 @@ public static class ConfigJsonParser
     private static MessagingStatus OptionalStatus(JsonElement obj, string name, string path, Func<string?, MessagingStatus> parse)
     {
         if (!TryGet(obj, name, out var element))
+        {
             return MessagingStatus.Active;
+        }
+
         var value = String(element, $"{path}.{name}");
         try
         {
@@ -364,9 +442,14 @@ public static class ConfigJsonParser
     {
         var canonical = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var queue in queues)
+        {
             canonical[queue.Name] = queue.Name;
+        }
+
         foreach (var topic in topics)
+        {
             canonical[topic.Name] = topic.Name;
+        }
 
         var nodes = new List<ForwardingNode>();
         var sourcePaths = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -382,9 +465,15 @@ public static class ConfigJsonParser
                 $"{basePath}.Properties.ForwardDeadLetteredMessagesTo");
             var links = new List<ForwardingLink>();
             if (forwardTo is not null)
+            {
                 links.Add(new(forwardTo, "Properties.ForwardTo"));
+            }
+
             if (deadLetterTo is not null)
+            {
                 links.Add(new(deadLetterTo, "Properties.ForwardDeadLetteredMessagesTo"));
+            }
+
             nodes.Add(new(queue.Name, links));
             updatedQueues.Add(queue with
             {
@@ -413,9 +502,15 @@ public static class ConfigJsonParser
                 var deadLetterTo = CanonicalTarget(properties.ForwardDeadLetteredMessagesTo,
                     $"{subscriptionPath}.ForwardDeadLetteredMessagesTo");
                 if (forwardTo is not null)
+                {
                     links.Add(new(forwardTo, $"Subscriptions[{subscriptionIndex}].Properties.ForwardTo"));
+                }
+
                 if (deadLetterTo is not null)
+                {
                     links.Add(new(deadLetterTo, $"Subscriptions[{subscriptionIndex}].Properties.ForwardDeadLetteredMessagesTo"));
+                }
+
                 updatedSubscriptions.Add(subscription with
                 {
                     Properties = properties with
@@ -434,7 +529,10 @@ public static class ConfigJsonParser
             var sourcePath = sourcePaths[problem.SourceName];
             var propertyPath = $"{sourcePath}.{problem.Property}";
             if (problem.IsCycle)
+            {
                 throw Error(propertyPath, $"forwarding cycle detected: {string.Join(" -> ", problem.Cycle)}");
+            }
+
             throw Error(propertyPath, $"forwarding target '{problem.Target}' was not found in this namespace");
         }
 
@@ -443,9 +541,15 @@ public static class ConfigJsonParser
         string? CanonicalTarget(string? target, string targetPath)
         {
             if (target is null)
+            {
                 return null;
+            }
+
             if (!canonical.TryGetValue(target, out var resolved))
+            {
                 throw Error(targetPath, $"forwarding target '{target}' was not found in this namespace");
+            }
+
             return resolved;
         }
     }
@@ -454,19 +558,26 @@ public static class ConfigJsonParser
     {
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var value in values)
+        {
             AddUnique(seen, value, path);
+        }
     }
 
     private static void AddUnique(HashSet<string> names, string name, string path)
     {
         if (!names.Add(name))
+        {
             throw Error(path, $"contains duplicate name '{name}'");
+        }
     }
 
     private static bool TryGet(JsonElement obj, string name, out JsonElement value)
     {
         if (obj.ValueKind == JsonValueKind.Object)
+        {
             return obj.TryGetProperty(name, out value);
+        }
+
         value = default;
         return false;
     }

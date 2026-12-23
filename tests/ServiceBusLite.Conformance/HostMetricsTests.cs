@@ -80,7 +80,10 @@ public sealed class HostMetricsTests
         var queue = Assert.Single((await reader.ListEntitiesAsync(new(EntityKind.Queue), default)).Items).Id;
         var sender = (IMessageSender)reader;
         for (int i = 0; i < 4097; i++)
+        {
             await sender.SendAsync(new(queue, default), default);
+        }
+
         var source = new AmqpHost.MetricSource(host);
         var sample = source.Read();
         Assert.Equal(4097, sample.Gauges.MainDepth);
@@ -90,7 +93,10 @@ public sealed class HostMetricsTests
         Assert.Equal(4097, sample.Entities![queue].Gauges.Active);
 
         for (int i = 0; i < 64; i++)
+        {
             host.AddTopic(new TopicConfiguration($"events{i}", new(null, null, null), []));
+        }
+
         sample = source.Read();
         Assert.True(sample.EntitiesTruncated);
         Assert.Equal(64, sample.Entities!.Count);
@@ -114,7 +120,10 @@ public sealed class HostMetricsTests
         Next();
         var history = host.History;
         for (int i = 0; i < 255; i++)
+        {
             history.Record(DiagnosticEventKind.Scheduled, new(), "orders");
+        }
+
         var deferred = new DiagnosticMessage();
         history.Record(DiagnosticEventKind.DeferredRetrieved, deferred, "orders");
         history.Record(DiagnosticEventKind.ReceivedAndDeleted, deferred, "orders");

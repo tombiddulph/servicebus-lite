@@ -50,7 +50,9 @@ public sealed class ForwardingDuplicateDetectionTests
             Assert.Equal(["first", "other"], received.Select(message => message.Body.ToString()));
             Assert.Null(await target.ReceiveMessageAsync(TimeSpan.FromMilliseconds(300), ct));
             foreach (var message in received)
+            {
                 await target.CompleteMessageAsync(message, ct);
+            }
         }
 
         await using (var direct = client.CreateSender("target-dup"))
@@ -64,7 +66,9 @@ public sealed class ForwardingDuplicateDetectionTests
             Assert.Equal(["direct", "fresh"], received.Select(message => message.Body.ToString()));
             Assert.Null(await target.ReceiveMessageAsync(TimeSpan.FromMilliseconds(300), ct));
             foreach (var message in received)
+            {
                 await target.CompleteMessageAsync(message, ct);
+            }
         }
 
         await using (var sender = client.CreateSender("front"))
@@ -77,7 +81,9 @@ public sealed class ForwardingDuplicateDetectionTests
             Assert.Equal(["chain-first", "chain-fresh"], received.Select(message => message.Body.ToString()));
             Assert.Null(await target.ReceiveMessageAsync(TimeSpan.FromMilliseconds(300), ct));
             foreach (var message in received)
+            {
                 await target.CompleteMessageAsync(message, ct);
+            }
         }
     }
 
@@ -131,7 +137,10 @@ public sealed class ForwardingDuplicateDetectionTests
         Assert.Null(await final.ReceiveMessageAsync(TimeSpan.FromMilliseconds(300), ct));
 
         await using (var directSink = client.CreateSender("sink"))
+        {
             await directSink.SendMessageAsync(new ServiceBusMessage("direct-sink") { MessageId = "sink-id" }, ct);
+        }
+
         await CompleteNextAsync(sink, "direct-sink", ct);
         await events.SendMessageAsync(new ServiceBusMessage("topic-to-sink") { MessageId = "sink-id" }, ct);
         await CompleteNextAsync(plain, "topic-to-sink", ct);
@@ -238,10 +247,15 @@ public sealed class ForwardingDuplicateDetectionTests
 
             await using var target = client.CreateReceiver("late-target");
             await using (var direct = client.CreateSender("late-target"))
+            {
                 await direct.SendMessageAsync(new ServiceBusMessage("direct") { MessageId = "same" }, ct);
+            }
+
             await CompleteNextAsync(target, "direct", ct);
             await using (var source = client.CreateSender("late-source"))
+            {
                 await source.SendMessageAsync(new ServiceBusMessage("backlog") { MessageId = "same" }, ct);
+            }
 
             var sourceProperties = (await admin.GetQueueAsync("late-source", ct)).Value;
             sourceProperties.ForwardTo = "late-target";
@@ -426,7 +440,7 @@ public sealed class ForwardingDuplicateDetectionTests
     {
         using var command = connection.CreateCommand();
         command.CommandText = $"SELECT COUNT(*) FROM {table};";
-        return Convert.ToInt64(command.ExecuteScalar());
+        return Convert.ToInt64(command.ExecuteScalar(), System.Globalization.CultureInfo.InvariantCulture);
     }
 
     private static ServiceBusAdministrationClient CreateAdminClient(int port) => new(

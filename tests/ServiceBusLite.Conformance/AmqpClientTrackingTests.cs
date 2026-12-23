@@ -61,7 +61,9 @@ public sealed class AmqpClientTrackingTests
             var json = JsonSerializer.Serialize(snapshot);
             foreach (var secret in new[] { "private-body", "private-key-name", "secret-key", "$cbs",
                 "SharedAccessSignature", one.LockToken, two.LockToken, Convert.ToHexString(Guid.Parse(one.LockToken).ToByteArray()) })
+            {
                 Assert.DoesNotContain(secret, json, StringComparison.OrdinalIgnoreCase);
+            }
 
             await first.CompleteMessageAsync(one, ct);
             await second.CompleteMessageAsync(two, ct);
@@ -94,7 +96,10 @@ public sealed class AmqpClientTrackingTests
         {
             var session = new Session(connection);
             for (int i = 0; i < AmqpClientTracker.CapacityPerKind; i++)
+            {
                 _ = new SenderLink(session, $"sender-{i}", "orders");
+            }
+
             var extraSession = new Session(connection);
             var extra = new SenderLink(extraSession, "overflow", "orders");
             using var message = new Message("still accepted");

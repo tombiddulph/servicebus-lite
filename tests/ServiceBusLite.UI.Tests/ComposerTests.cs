@@ -355,7 +355,11 @@ public sealed class ComposerTests(ITestOutputHelper output)
         public Task<SendResult> SendAsync(SendRequest request, CancellationToken cancellationToken)
         {
             Requests.Add(request);
-            if (Requests.Count == 2) throw new ManagementException(ManagementError.Uncertain, "Lost acknowledgement.");
+            if (Requests.Count == 2)
+            {
+                throw new ManagementException(ManagementError.Uncertain, "Lost acknowledgement.");
+            }
+
             return Task.FromResult(new SendResult(request.MessageId!, Requests.Count));
         }
 

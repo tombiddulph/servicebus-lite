@@ -3,7 +3,6 @@ using System.Text;
 using System.Text.Json;
 using System.Xml;
 using System.Xml.Linq;
-using Microsoft.AspNetCore.Http;
 using ServiceBusLite.Broker.Configuration;
 
 namespace ServiceBusLite.Administration;
@@ -22,11 +21,15 @@ internal static class SubscriptionRuleAdministration
     {
         var path = context.Request.Path.Value?.Trim('/');
         if (string.IsNullOrWhiteSpace(path))
+        {
             return false;
+        }
 
         var parts = path.Split('/');
         if (parts.Length is < 2 or > 5 || !parts[1].Equals("Subscriptions", StringComparison.OrdinalIgnoreCase))
+        {
             return false;
+        }
 
         var topic = store.GetTopic(parts[0]);
         if (parts.Length == 2)
@@ -38,9 +41,14 @@ internal static class SubscriptionRuleAdministration
             }
 
             if (topic is null)
+            {
                 context.Response.StatusCode = StatusCodes.Status404NotFound;
+            }
             else
+            {
                 await WriteFeedAsync(context, topic.Configuration.Subscriptions, SubscriptionEntry, GetSkip(context), GetTop(context));
+            }
+
             return true;
         }
 
@@ -67,9 +75,14 @@ internal static class SubscriptionRuleAdministration
 
             var subscription = Find(topic.Configuration.Subscriptions, subscriptionName);
             if (subscription is null)
+            {
                 context.Response.StatusCode = StatusCodes.Status404NotFound;
+            }
             else
+            {
                 await WriteFeedAsync(context, subscription.Rules, RuleEntry, GetSkip(context), GetTop(context));
+            }
+
             return true;
         }
 
@@ -259,9 +272,15 @@ internal static class SubscriptionRuleAdministration
             Boolean("RequiresSession", properties.RequiresSession),
             new XElement(ServiceBus + "Status", properties.Status));
         if (properties.ForwardTo is not null)
+        {
             description.Add(new XElement(ServiceBus + "ForwardTo", properties.ForwardTo));
+        }
+
         if (properties.ForwardDeadLetteredMessagesTo is not null)
+        {
             description.Add(new XElement(ServiceBus + "ForwardDeadLetteredMessagesTo", properties.ForwardDeadLetteredMessagesTo));
+        }
+
         if (subscription.Rules.FirstOrDefault(rule => rule.Name.Equals("$Default", StringComparison.OrdinalIgnoreCase)) is { } defaultRule)
         {
             var defaultDescription = RuleDescription(defaultRule);
@@ -288,9 +307,12 @@ internal static class SubscriptionRuleAdministration
                     new XAttribute(Xsi + "type", filterType),
                     new XElement(ServiceBus + "SqlExpression", sql.Expression));
                 if (rule.ActionExpression is { } expression)
+                {
                     action = new XElement(ServiceBus + "Action",
                         new XAttribute(Xsi + "type", "SqlRuleAction"),
                         new XElement(ServiceBus + "SqlExpression", expression));
+                }
+
                 break;
             case CorrelationRuleFilter correlation:
                 filter = CorrelationFilter(correlation);
@@ -303,7 +325,10 @@ internal static class SubscriptionRuleAdministration
             new XElement(ServiceBus + "Name", rule.Name),
             filter);
         if (action is not null)
+        {
             description.Add(action);
+        }
+
         return description;
     }
 
@@ -320,10 +345,13 @@ internal static class SubscriptionRuleAdministration
         Add(element, "SessionId", filter.SessionId);
         Add(element, "To", filter.To);
         if (filter.Properties.Count > 0)
+        {
             element.Add(new XElement(ServiceBus + "Properties", filter.Properties.Select(pair =>
                 new XElement(ServiceBus + "KeyValueOfstringanyType",
                     new XElement(ServiceBus + "Key", pair.Key),
                     ScalarElement(pair.Value)))));
+        }
+
         return element;
     }
 
@@ -346,7 +374,9 @@ internal static class SubscriptionRuleAdministration
     private static void Add(XElement parent, string name, string? value)
     {
         if (value is not null)
+        {
             parent.Add(new XElement(ServiceBus + name, value));
+        }
     }
 
     private static XElement? Duration(string name, TimeSpan? value) =>

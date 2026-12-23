@@ -69,7 +69,10 @@ public sealed class InspectorTests(ITestOutputHelper output)
             binary[^1] = 0x01;
             await using var sender = broker.Client.CreateSender("orders");
             foreach (var content in new[] { """{"n":42}""", "<x><y>ok</y></x>", hostile, nested })
+            {
                 await sender.SendMessageAsync(new ServiceBusMessage(content));
+            }
+
             await sender.SendMessageAsync(new ServiceBusMessage(binary));
             var sections = AmqpMessageBody.FromData([new byte[] { 0x00 }, new byte[] { 0xff }]);
             await sender.SendMessageAsync(new ServiceBusMessage(new AmqpAnnotatedMessage(sections)));

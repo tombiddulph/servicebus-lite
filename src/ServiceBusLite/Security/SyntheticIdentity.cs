@@ -1,10 +1,10 @@
-namespace ServiceBusLite.Security;
 
 using System.Globalization;
 using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 
+namespace ServiceBusLite.Security;
 // A local App Service-style endpoint. No cloud discovery, signing keys or JWTs.
 internal sealed class SyntheticIdentity
 {
@@ -25,21 +25,33 @@ internal sealed class SyntheticIdentity
         var port = read("SERVICEBUSLITE_IDENTITY_PORT");
         var header = read("SERVICEBUSLITE_IDENTITY_HEADER");
         if (port is null && header is null)
+        {
             return null;
+        }
+
         if (!ushort.TryParse(port, NumberStyles.None, CultureInfo.InvariantCulture, out var number) || number == 0)
+        {
             throw new LocalSecurityConfigurationException("Set SERVICEBUSLITE_IDENTITY_PORT to a port from 1 to 65535.");
+        }
+
         if (header is not { Length: 36 } || !header.StartsWith("sbl-", StringComparison.Ordinal) ||
             !header[4..].All(char.IsAsciiHexDigit))
+        {
             throw new LocalSecurityConfigurationException("Set SERVICEBUSLITE_IDENTITY_HEADER to sbl- followed by 32 synthetic hex digits.");
+        }
+
         if (read("SERVICEBUSLITE_CONTAINER_BIND") is { } bind &&
             (!bool.TryParse(bind, out var enabled) || enabled))
+        {
             throw new LocalSecurityConfigurationException("Synthetic identity requires SERVICEBUSLITE_CONTAINER_BIND=false or unset.");
+        }
+
         return new SyntheticIdentity(number, header);
     }
 
     internal async Task<WebApplication> StartAsync()
     {
-        var builder = WebApplication.CreateSlimBuilder(Array.Empty<string>());
+        var builder = WebApplication.CreateSlimBuilder([]);
         builder.Configuration.Sources.Clear();
         builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(server =>
@@ -69,19 +81,33 @@ internal sealed class SyntheticIdentity
         if (request.Path.Value != "/identity" || request.Host.Value != $"127.0.0.1:{Port}" ||
             !IPAddress.Loopback.Equals(context.Connection.RemoteIpAddress) ||
             request.Headers.ContainsKey("Origin") || request.Headers.Keys.Any(k => k.StartsWith("Sec-Fetch-", StringComparison.OrdinalIgnoreCase)))
+        {
             return Reject(404);
+        }
+
         if (!HttpMethods.IsGet(request.Method))
+        {
             return Reject(405);
+        }
+
         if (request.ContentLength > 0 || request.Headers.ContainsKey("Transfer-Encoding"))
+        {
             return Reject(400);
+        }
+
         var header = request.Headers["X-IDENTITY-HEADER"];
         if (header.Count != 1 || header[0] is not { } value ||
             !CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(value), _header))
+        {
             return Reject(403);
+        }
+
         var query = request.Query;
         if (query.Count != 2 || query["api-version"].ToString() != "2019-08-01" ||
             query["resource"].ToString() is not ("https://servicebus.azure.net" or "https://servicebus.azure.net/"))
+        {
             return Reject(400);
+        }
 
         var ticket = Issue(DateTimeOffset.UtcNow);
         return response.WriteAsJsonAsync(new
@@ -124,12 +150,18 @@ internal sealed class SyntheticIdentity
         if (type != "jwt" || !Uri.TryCreate(audience, UriKind.Absolute, out var uri) ||
             uri.Scheme is not ("sb" or "amqps" or "amqp") || uri.Host != "127.0.0.1" ||
             uri.UserInfo.Length != 0 || uri.Query.Length != 0 || uri.Fragment.Length != 0 || token is null)
+        {
             return SasTokenValidation.Invalid("invalid-audience");
+        }
+
         lock (_gate)
         {
             var ticket = Matches(_current) ? _current : Matches(_previous) ? _previous : null;
             if (ticket is null)
+            {
                 return SasTokenValidation.Invalid("invalid-token");
+            }
+
             return SasTokenValidation.Valid(new SasGrant(SasTokenValidator.NormalizePath(uri.AbsolutePath),
                 SasRights.Send | SasRights.Listen, ticket.Expiry));
         }

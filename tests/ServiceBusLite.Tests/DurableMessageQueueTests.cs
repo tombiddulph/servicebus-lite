@@ -15,7 +15,11 @@ public class DurableMessageQueueTests : IDisposable
     public void Dispose()
     {
         if (Directory.Exists(_directory))
+        {
             Directory.Delete(_directory, recursive: true);
+        }
+
+        GC.SuppressFinalize(this);
     }
 
     private MessageQueue NewQueue(string name = "q", QueueOptions? options = null, TimeProvider? time = null) =>
@@ -76,14 +80,16 @@ public class DurableMessageQueueTests : IDisposable
         using (var q = NewQueue())
         {
             var received = q.RetrieveDeferred([second, first], ReceiveMode.PeekLock);
-            Assert.Equal(new[] { second, first }, received.Select(message => message.SequenceNumber));
-            tokens = received.Select(message => message.LockToken!).ToArray();
+            Assert.Equal([second, first], received.Select(message => message.SequenceNumber));
+            tokens = [.. received.Select(message => message.LockToken!)];
         }
 
         using (var q = NewQueue())
         {
             foreach (var token in tokens)
+            {
                 Assert.Equal(SettlementResult.Success, q.Complete(token));
+            }
         }
     }
 
@@ -94,13 +100,17 @@ public class DurableMessageQueueTests : IDisposable
         {
             var sequences = new[] { q.Enqueue(MessageHelpers.New()), q.Enqueue(MessageHelpers.New()) };
             foreach (var sequence in sequences)
+            {
                 q.Defer(q.Receive(ReceiveMode.PeekLock)!.LockToken!);
+            }
 
             Assert.Equal(2, q.RetrieveDeferred(sequences, ReceiveMode.ReceiveAndDelete).Count);
         }
 
         using (var q = NewQueue())
+        {
             Assert.Equal(0, q.Count);
+        }
     }
 
     [Fact]
@@ -186,7 +196,7 @@ public class DurableMessageQueueTests : IDisposable
     {
         var message = new Message
         {
-            Payload = new byte[] { 1, 2, 3 },
+            Payload = [1, 2, 3],
             MessageId = "id",
             ContentType = "application/octet-stream",
             CorrelationId = "corr",
@@ -201,7 +211,9 @@ public class DurableMessageQueueTests : IDisposable
             },
         };
         using (var q = NewQueue())
+        {
             q.Enqueue(message);
+        }
 
         using (var q = NewQueue())
         {

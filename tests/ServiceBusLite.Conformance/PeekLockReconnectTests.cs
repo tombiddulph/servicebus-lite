@@ -43,7 +43,10 @@ public sealed class PeekLockReconnectTests
 
         var remainingLock = lockedUntil - DateTimeOffset.UtcNow;
         if (remainingLock > TimeSpan.Zero)
+        {
             await Task.Delay(remainingLock, timeout.Token);
+        }
+
         await Task.Delay(TimeSpan.FromMilliseconds(100), timeout.Token);
 
         await using var replacementClient = CreateClient(amqpPort);

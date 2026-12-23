@@ -60,7 +60,10 @@ async Task Run(string mode, bool replacement = false)
         if (mode == "read-only")
         {
             while (Docker("inspect", "-f", "{{.State.Running}}", id) == "true")
+            {
                 await Task.Delay(200, token);
+            }
+
             Check(Docker("wait", id) != "0" && Docker("logs", id).Contains("SQLite error", StringComparison.OrdinalIgnoreCase),
                 "Expected SQLite startup failure on a read-only volume.");
             return;
@@ -73,7 +76,9 @@ async Task Run(string mode, bool replacement = false)
             try
             {
                 if (await http.GetStringAsync($"http://{adminAddress}/health", token) == """{"ready":true}""")
+                {
                     break;
+                }
             }
             catch (HttpRequestException) { }
             await Task.Delay(200, token);
@@ -133,11 +138,17 @@ async Task Run(string mode, bool replacement = false)
                 "Unexpected queue metadata after replacement.");
             Check((await admin.QueueExistsAsync("deadletter", token)).Value == (mode == "SQLite"),
                 "Unexpected dead-letter queue metadata after replacement.");
-            if (mode == "SQLite") await admin.DeleteQueueAsync("smoke", token);
+            if (mode == "SQLite")
+            {
+                await admin.DeleteQueueAsync("smoke", token);
+            }
+
             await using var receiver = client.CreateReceiver("orders");
             var message = await receiver.ReceiveMessageAsync(TimeSpan.FromSeconds(3), token);
             if (mode == "memory")
+            {
                 Check(message is null, "Message leaked between in-memory containers.");
+            }
             else
             {
                 Check(message?.Body.ToString() == mode, "Message did not survive container replacement.");
@@ -179,7 +190,10 @@ static void ArchitectureGuard(string image)
         RedirectStandardError = true
     };
     foreach (var argument in new[] { "run", "--file", "tests/architecture/guard.cs", "-c", "Release", "--", "--image", image })
+    {
         info.ArgumentList.Add(argument);
+    }
+
     using var process = Process.Start(info)!;
     var errors = process.StandardError.ReadToEndAsync();
     var output = process.StandardOutput.ReadToEnd();
@@ -190,14 +204,19 @@ static void ArchitectureGuard(string image)
         throw new InvalidOperationException("Architecture guard refused emulated or mismatched execution.");
     }
     foreach (var line in output.Split('\n').Where(l => l.StartsWith("Architecture guard:", StringComparison.Ordinal)))
+    {
         Console.WriteLine(line.Trim());
+    }
 }
 
 static string Docker(params string[] arguments)
 {
     var info = new ProcessStartInfo("docker") { RedirectStandardOutput = true, RedirectStandardError = arguments[0] == "logs" };
     foreach (var argument in arguments)
+    {
         info.ArgumentList.Add(argument);
+    }
+
     using var process = Process.Start(info)!;
     var errors = info.RedirectStandardError ? process.StandardError.ReadToEndAsync() : null;
     var output = process.StandardOutput.ReadToEnd();
@@ -208,5 +227,8 @@ static string Docker(params string[] arguments)
 
 static void Check(bool condition, string error)
 {
-    if (!condition) throw new InvalidOperationException(error);
+    if (!condition)
+    {
+        throw new InvalidOperationException(error);
+    }
 }

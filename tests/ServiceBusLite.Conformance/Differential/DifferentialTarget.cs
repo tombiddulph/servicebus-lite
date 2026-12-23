@@ -45,14 +45,20 @@ internal sealed class ServiceBusDifferentialAdmin(ServiceBusAdministrationClient
     public async Task<bool> HasQueuesAsync(CancellationToken cancellationToken)
     {
         await foreach (var _ in _client.GetQueuesAsync(cancellationToken))
+        {
             return true;
+        }
+
         return false;
     }
 
     public async Task<bool> HasTopicsAsync(CancellationToken cancellationToken)
     {
         await foreach (var _ in _client.GetTopicsAsync(cancellationToken))
+        {
             return true;
+        }
+
         return false;
     }
 
@@ -65,9 +71,13 @@ internal sealed class ServiceBusDifferentialAdmin(ServiceBusAdministrationClient
     public async ValueTask DisposeAsync()
     {
         if (_client is IAsyncDisposable asyncDisposable)
+        {
             await asyncDisposable.DisposeAsync();
+        }
         else if (_client is IDisposable disposable)
+        {
             disposable.Dispose();
+        }
     }
 }
 
@@ -166,11 +176,14 @@ public sealed class DifferentialTarget : IAsyncDisposable
         catch
         {
             if (adminServer is not null)
+            {
                 await adminServer.DisposeAsync();
+            }
+
             host?.Dispose();
             store.Dispose();
-            if (directory is not null)
-                directory.Delete(recursive: true);
+            directory?.Delete(recursive: true);
+
             throw;
         }
     }
@@ -261,23 +274,35 @@ public sealed class DifferentialTarget : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         if (_disposed)
+        {
             return;
+        }
+
         _disposed = true;
 
         if (IsReference)
         {
             await CleanupReferenceAsync();
             if (_admin is not null)
+            {
                 await _admin.DisposeAsync();
+            }
+
             return;
         }
 
         if (_adminServer is not null)
+        {
             await _adminServer.DisposeAsync();
+        }
+
         _host?.Dispose();
         _store?.Dispose();
         if (_admin is not null)
+        {
             await _admin.DisposeAsync();
+        }
+
         if (_directory is not null)
         {
             try
@@ -327,7 +352,10 @@ public sealed class DifferentialTarget : IAsyncDisposable
     private async Task CleanupReferenceAsync()
     {
         if (_admin is null || _owned.Count == 0)
+        {
             return;
+        }
+
         using var cleanup = new CancellationTokenSource(CleanupTimeout);
         var failed = false;
         for (var index = _owned.Count - 1; index >= 0; index--)
@@ -336,9 +364,13 @@ public sealed class DifferentialTarget : IAsyncDisposable
             try
             {
                 if (isTopic)
+                {
                     await _admin.DeleteTopicAsync(name, cleanup.Token);
+                }
                 else
+                {
                     await _admin.DeleteQueueAsync(name, cleanup.Token);
+                }
             }
             catch (ServiceBusException exception) when (
                 exception.Reason == ServiceBusFailureReason.MessagingEntityNotFound)

@@ -85,7 +85,9 @@ public class ServiceBusLiteToolResourceTests
             Assert.Equal(4, ports.Distinct().Count());
             var listeners = IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners();
             foreach (var port in ports)
+            {
                 Assert.Equal(IPAddress.Loopback, Assert.Single(listeners, ep => ep.Port == port).Address);
+            }
 
             var config = await ExecutionConfigurationBuilder.Create(consumer.Resource)
                 .WithEnvironmentVariablesConfig()
@@ -161,9 +163,13 @@ public class ServiceBusLiteToolResourceTests
             Assert.True(app.ResourceNotifications.TryGetCurrentState("consumer", out var consumer));
             // A very fast exit can be observed before Running, failing the dependency immediately.
             if (consumer.Snapshot.State?.Text == KnownResourceStates.Waiting)
+            {
                 Assert.False(startup.IsCompleted);
+            }
             else
+            {
                 Assert.Equal(KnownResourceStates.FailedToStart, consumer.Snapshot.State?.Text);
+            }
         }
         finally
         {
@@ -198,7 +204,9 @@ public class ServiceBusLiteToolResourceTests
         public LocalToolFactAttribute()
         {
             if (string.IsNullOrWhiteSpace(Feed))
+            {
                 Skip = "Set SERVICEBUSLITE_TEST_TOOL_FEED to a local folder containing the packed ServiceBusLite tool.";
+            }
         }
     }
 }

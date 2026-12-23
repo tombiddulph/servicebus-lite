@@ -26,7 +26,7 @@ public class ServiceBusLiteDashboardTests
             Assert.Equal($"{origin}/$explorer/", Link(bus, "Explorer"));
             Assert.Equal($"{origin}/health", Link(bus, "Health"));
             Assert.Empty(bus.Annotations.OfType<OtlpExporterAnnotation>());
-            Assert.DoesNotContain(env.Keys, key => key.StartsWith("OTEL_") || key == "SERVICEBUSLITE_OTEL_ENABLED");
+            Assert.DoesNotContain(env.Keys, key => key.StartsWith("OTEL_", StringComparison.Ordinal) || key == "SERVICEBUSLITE_OTEL_ENABLED");
         }
     }
 
@@ -38,7 +38,7 @@ public class ServiceBusLiteDashboardTests
         var env = await Resolve(builder, 32160);
         Assert.NotEqual("true", env.GetValueOrDefault("SERVICEBUSLITE_UI_ENABLED"));
         Assert.False(env.ContainsKey("SERVICEBUSLITE_UI_ORIGIN"));
-        Assert.DoesNotContain(env.Keys, key => key.StartsWith("OTEL_") || key == "SERVICEBUSLITE_OTEL_ENABLED");
+        Assert.DoesNotContain(env.Keys, key => key.StartsWith("OTEL_", StringComparison.Ordinal) || key == "SERVICEBUSLITE_OTEL_ENABLED");
         Assert.DoesNotContain(builder.Resource.Annotations.OfType<ResourceUrlAnnotation>(), link => link.Url.Contains("$explorer"));
         Assert.Empty(queue.Resource.Annotations.OfType<ResourceUrlAnnotation>());
     }
@@ -115,12 +115,20 @@ public class ServiceBusLiteDashboardTests
         {
             List<ResourceUrlAnnotation> urls = [];
             if (resource == bus)
+            {
                 urls.Add(new() { Endpoint = bus.HttpEndpoint, Url = bus.HttpEndpoint.Url });
+            }
+
             var context = new ResourceUrlsCallbackContext(host.ExecutionContext, resource, urls, deadline.Token);
             foreach (var callback in resource.Annotations.OfType<ResourceUrlsCallbackAnnotation>())
+            {
                 await callback.Callback(context);
+            }
+
             foreach (var url in urls)
+            {
                 resource.Annotations.Add(url);
+            }
         }
         var result = await ExecutionConfigurationBuilder.Create(bus)
             .WithEnvironmentVariablesConfig()

@@ -17,7 +17,10 @@ public sealed class MetricsTests(ITestOutputHelper output)
             page.Request += (_, request) =>
             {
                 var uri = new Uri(request.Url);
-                if (!uri.IsLoopback) external.Enqueue(uri.Host);
+                if (!uri.IsLoopback)
+                {
+                    external.Enqueue(uri.Host);
+                }
             };
             await using var sender = broker.Client.CreateSender("orders");
             await sender.SendMessageAsync(new("private-payload"));

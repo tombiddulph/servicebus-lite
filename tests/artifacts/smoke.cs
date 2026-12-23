@@ -3,6 +3,7 @@
 #:package Microsoft.Playwright@1.66.1
 
 using System.Diagnostics;
+using System.Globalization;
 using System.IO.Compression;
 using System.Net;
 using System.Net.Sockets;
@@ -20,13 +21,18 @@ var version = args[3];
 Check(FileVersionInfo.GetVersionInfo("published/ServiceBusLite.dll").ProductVersion?.Split('+')[0] == version,
     "Published version does not match the tool.");
 using var package = ZipFile.OpenRead($"feed/ServiceBusLite.{version}.nupkg");
-Check(package.Entries.All(e => !e.Name.EndsWith(".db") && !e.Name.EndsWith(".sqlite") &&
+Check(package.Entries.All(e => !e.Name.EndsWith(".db", StringComparison.Ordinal) && !e.Name.EndsWith(".sqlite", StringComparison.Ordinal) &&
     e.Name is not ("Config.json" or ".env" or "secrets.json")), "Unwanted runtime data in tool package.");
 using var dependencies = package.GetEntry("tools/net11.0/any/ServiceBusLite.deps.json")!.Open();
 using var document = JsonDocument.Parse(dependencies);
 foreach (var library in document.RootElement.GetProperty("libraries").EnumerateObject())
+{
     if (library.Value.GetProperty("type").GetString() == "package")
+    {
         Check(!library.Name.Split('/')[1].Contains('-'), $"Prerelease dependency: {library.Name}.");
+    }
+}
+
 using var playwright = enabled ? await Playwright.CreateAsync() : null;
 await using var browser = enabled ? await playwright!.Chromium.LaunchAsync(new()
 {
@@ -38,7 +44,9 @@ await Verify("container", args[1], args[2]);
 await Launch("published", "published/ServiceBusLite");
 await Launch("tool", $"tool-{args[0]}/servicebus-lite");
 if (enabled)
+{
     Console.WriteLine($"Artifact host: {RuntimeInformation.RuntimeIdentifier}, .NET {Environment.Version}, Chromium {browser!.Version}");
+}
 
 async Task Launch(string name, string executable)
 {
@@ -54,9 +62,12 @@ async Task Launch(string name, string executable)
         WorkingDirectory = Directory.CreateDirectory($"{name}-{enabled}-data").FullName
     };
     foreach (var key in start.Environment.Keys.Where(k => k.StartsWith("SERVICEBUSLITE_", StringComparison.OrdinalIgnoreCase)).ToArray())
+    {
         start.Environment.Remove(key);
-    start.Environment["SERVICEBUSLITE_ADMIN_PORT"] = admin.Port.ToString();
-    start.Environment["SERVICEBUSLITE_AMQP_PORT"] = messaging.Port.ToString();
+    }
+
+    start.Environment["SERVICEBUSLITE_ADMIN_PORT"] = admin.Port.ToString(CultureInfo.InvariantCulture);
+    start.Environment["SERVICEBUSLITE_AMQP_PORT"] = messaging.Port.ToString(CultureInfo.InvariantCulture);
     start.Environment["SERVICEBUSLITE_METADATA_PATH"] = "broker.db";
     start.Environment["SERVICEBUSLITE_UI_ENABLED"] = args[0];
     http.Stop();
@@ -70,7 +81,11 @@ async Task Launch(string name, string executable)
     }
     finally
     {
-        if (!broker.HasExited) broker.Kill(entireProcessTree: true);
+        if (!broker.HasExited)
+        {
+            broker.Kill(entireProcessTree: true);
+        }
+
         await broker.WaitForExitAsync();
     }
 }
@@ -89,7 +104,10 @@ async Task Verify(string name, string admin, string amqp, Process? broker = null
         Check(broker?.HasExited != true, $"{name} exited during startup.");
         try
         {
-            if (await http.GetStringAsync("/health", token) == """{"ready":true}""") break;
+            if (await http.GetStringAsync("/health", token) == """{"ready":true}""")
+            {
+                break;
+            }
         }
         catch (HttpRequestException) { }
         await Task.Delay(150, token);
@@ -122,7 +140,7 @@ async Task Verify(string name, string admin, string amqp, Process? broker = null
     foreach (var asset in assets)
     {
         using var response = await http.GetAsync("_content/ServiceBusLite.Explorer/" + asset, token);
-        var mime = asset.EndsWith(".css") ? "text/css" : "javascript";
+        var mime = asset.EndsWith(".css", StringComparison.Ordinal) ? "text/css" : "javascript";
         Check(response.IsSuccessStatusCode && response.Content.Headers.ContentType?.MediaType?.Contains(mime) == true
             && (await response.Content.ReadAsByteArrayAsync(token)).Length > 0, $"Missing or invalid {asset}.");
     }
@@ -133,7 +151,11 @@ async Task Verify(string name, string admin, string amqp, Process? broker = null
     var failed = false;
     await context.RouteAsync("**/*", route =>
     {
-        if (route.Request.Url.StartsWith(root, StringComparison.Ordinal)) return route.ContinueAsync();
+        if (route.Request.Url.StartsWith(root, StringComparison.Ordinal))
+        {
+            return route.ContinueAsync();
+        }
+
         failed = true;
         return route.AbortAsync();
     });
@@ -144,18 +166,31 @@ async Task Verify(string name, string admin, string amqp, Process? broker = null
     page.PageError += (_, _) => failed = true;
     page.RequestFailed += (_, request) =>
     {
-        if (request.ResourceType is "stylesheet" or "script") failed = true;
+        if (request.ResourceType is "stylesheet" or "script")
+        {
+            failed = true;
+        }
     };
     page.Response += (_, response) =>
     {
-        if (response.Status >= 400) failed = true;
+        if (response.Status >= 400)
+        {
+            failed = true;
+        }
     };
     for (var i = 0; i < 2; i++)
     {
         connected = false;
         Stage(i == 0 ? "navigate" : "reload");
-        if (i == 0) await page.GotoAsync(root + entity);
-        else await page.ReloadAsync();
+        if (i == 0)
+        {
+            await page.GotoAsync(root + entity);
+        }
+        else
+        {
+            await page.ReloadAsync();
+        }
+
         Stage("interactive");
         await Expect(page.GetByRole(AriaRole.Button, new() { Name = "Skip to content" })).ToBeEnabledAsync();
         await Expect(page.GetByRole(AriaRole.Button, new() { Name = "Commands and entities" })).ToBeEnabledAsync();
@@ -188,5 +223,8 @@ static string Connection(string address) =>
 
 static void Check(bool condition, string error)
 {
-    if (!condition) throw new InvalidOperationException(error);
+    if (!condition)
+    {
+        throw new InvalidOperationException(error);
+    }
 }

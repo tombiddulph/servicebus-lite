@@ -84,7 +84,10 @@ internal static class SessionProcessorScenario
         }
 
         if (failure is not null)
+        {
             throw new XunitException(failure);
+        }
+
         Assert.Equal(1, deliveries);
         await using var receiver = await AcceptReleasedSessionAsync(client, queue, sessionId, cancellationToken);
         Assert.True(await receiver.PeekMessageAsync(cancellationToken: cancellationToken) is null,
@@ -115,6 +118,8 @@ public sealed class LongLocalSessionFactAttribute : FactAttribute
     public LongLocalSessionFactAttribute()
     {
         if (Environment.GetEnvironmentVariable("SERVICEBUS_DIFFERENTIAL_LONG_LOCAL") != "YES")
+        {
             Skip = "Set SERVICEBUS_DIFFERENTIAL_LONG_LOCAL=YES to run the five-minute local session scenario.";
+        }
     }
 }

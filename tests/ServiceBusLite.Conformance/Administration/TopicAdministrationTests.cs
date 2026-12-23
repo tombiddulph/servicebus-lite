@@ -34,7 +34,10 @@ public sealed class TopicAdministrationTests
 
         var listed = new List<TopicProperties>();
         await foreach (var topic in admin.GetTopicsAsync(timeout.Token))
+        {
             listed.Add(topic);
+        }
+
         Assert.Contains(listed, topic => topic.Name == topicName);
 
         fetched.Value.DefaultMessageTimeToLive = TimeSpan.FromHours(2);

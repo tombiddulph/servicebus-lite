@@ -19,7 +19,9 @@ public sealed partial class SubscriptionRouter
 
         var router = new SubscriptionRouter();
         if (subscription.Rules.Count > 0 || !subscription.CreateDefaultRuleWhenEmpty)
+        {
             router.RemoveRule(Rule.DefaultName);
+        }
 
         foreach (RuleConfiguration configuredRule in subscription.Rules)
         {
@@ -42,7 +44,9 @@ public sealed partial class SubscriptionRouter
         get
         {
             lock (_rulesGate)
-                return _rules.ToArray();
+            {
+                return [.. _rules];
+            }
         }
     }
 
@@ -52,7 +56,10 @@ public sealed partial class SubscriptionRouter
         lock (_rulesGate)
         {
             if (_rules.Any(existing => string.Equals(existing.Name, rule.Name, StringComparison.OrdinalIgnoreCase)))
+            {
                 throw new ArgumentException($"A rule named '{rule.Name}' already exists.", nameof(rule));
+            }
+
             _rules.Add(rule);
         }
     }
@@ -64,7 +71,10 @@ public sealed partial class SubscriptionRouter
         {
             var index = _rules.FindIndex(rule => string.Equals(rule.Name, name, StringComparison.OrdinalIgnoreCase));
             if (index < 0)
+            {
                 return false;
+            }
+
             _rules.RemoveAt(index);
             return true;
         }
@@ -75,7 +85,7 @@ public sealed partial class SubscriptionRouter
         IReadOnlyDictionary<string, object?> applicationProperties)
         => RouteCore(systemProperties, applicationProperties, null);
 
-    private IReadOnlyList<RoutedMessage> RouteCore(
+    private List<RoutedMessage> RouteCore(
         IReadOnlyDictionary<string, object?> systemProperties,
         IReadOnlyDictionary<string, object?> applicationProperties,
         Action<Rule, int?, RoutedMessage?>? evaluated)
@@ -85,7 +95,9 @@ public sealed partial class SubscriptionRouter
 
         Rule[] rules;
         lock (_rulesGate)
-            rules = _rules.ToArray();
+        {
+            rules = [.. _rules];
+        }
 
         var routed = new List<RoutedMessage>();
         int actionlessIndex = -1;
@@ -158,7 +170,9 @@ public sealed partial class SubscriptionRouter
                 Dictionary<string, object?> changed = action.Apply(system, application);
                 application.Clear();
                 foreach (var pair in changed)
+                {
                     application.Add(pair.Key, pair.Value);
+                }
             });
     }
 

@@ -18,13 +18,25 @@ internal static class ExplorerHosting
         builder.Services.Configure<KeyManagementOptions>(options => options.XmlRepository = new SessionKeys());
         builder.Services.AddSingleton(reader);
         if (reader is IMessageSender sender)
+        {
             builder.Services.AddSingleton(sender);
+        }
+
         if (reader is IManagementReceiver receiver)
+        {
             builder.Services.AddSingleton(_ => new ReceiveSessions(receiver));
+        }
+
         if (reader is IActivityReader activity)
+        {
             builder.Services.AddSingleton(activity);
+        }
+
         if (reader is IMetricReader metrics)
+        {
             builder.Services.AddSingleton(_ => metrics);
+        }
+
         builder.Services.AddRazorComponents().AddInteractiveServerComponents();
     }
 
@@ -32,7 +44,7 @@ internal static class ExplorerHosting
     private sealed class SessionKeys : IXmlRepository
     {
         private readonly ConcurrentBag<XElement> _keys = [];
-        public IReadOnlyCollection<XElement> GetAllElements() => _keys.Select(key => new XElement(key)).ToArray();
+        public IReadOnlyCollection<XElement> GetAllElements() => [.. _keys.Select(key => new XElement(key))];
         public void StoreElement(XElement element, string friendlyName) => _keys.Add(new XElement(element));
     }
 
@@ -47,7 +59,10 @@ internal static class ExplorerHosting
                 routes.MapStaticAssets();
                 routes.MapManagementApi();
                 if (app.Services.GetService<IMessageSender>() is { } sender)
+                {
                     routes.MapManagementCommands(sender);
+                }
+
                 routes.MapRazorComponents<App>().AddInteractiveServerRenderMode(options =>
                 {
                     options.DisableWebSocketCompression = true;
@@ -71,7 +86,9 @@ internal static class ExplorerHosting
             var path = request.Path.Value!;
             var explorer = request.Path.StartsWithSegments(Prefix, out var relative);
             if (explorer)
+            {
                 context.Response.OnStarting(ProtectResponse, context.Response);
+            }
 
             // Peers inside the container network address the SDK listener by service name.
             var sdkAlias = !explorer && mappedPorts && adminAlias is not null &&
@@ -118,7 +135,9 @@ internal static class ExplorerHosting
     {
         var origin = request.Headers.Origin;
         if (origin.Count != 1)
+        {
             return false;
+        }
 
         var host = request.Host;
         var expected = $"{request.Scheme}://{host.Host}";
@@ -134,7 +153,9 @@ internal static class ExplorerHosting
         var host = authority.Host;
         if (!host.Equals("localhost", StringComparison.OrdinalIgnoreCase) && host != "127.0.0.1" &&
             !(host == "[::1]" && request.HttpContext.Connection.LocalIpAddress?.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6))
+        {
             return false;
+        }
 
         var port = authority.Port ?? (request.IsHttps ? 443 : 80);
         return port is > 0 and <= 65535 && (mappedPorts || request.HttpContext.Connection.LocalPort == port) &&

@@ -26,7 +26,9 @@ internal static class QueueMetadataOptionsMapper
     internal static QueueOptions Parse(XElement? root)
     {
         if (root is null || root.Name != ServiceBusNamespace + "QueueDescription")
+        {
             throw new XmlException("Queue metadata must have a Service Bus QueueDescription root.");
+        }
 
         var defaults = new QueueOptions();
         var options = new QueueOptions
@@ -45,7 +47,10 @@ internal static class QueueMetadataOptionsMapper
         };
         if (options.LockDuration <= TimeSpan.Zero || options.DefaultTimeToLive <= TimeSpan.Zero ||
             options.MaxDeliveryCount <= 0 || options.DuplicateDetectionHistoryTimeWindow <= TimeSpan.Zero)
+        {
             throw new FormatException("Queue durations and maximum delivery count must be positive.");
+        }
+
         return options;
     }
 
@@ -65,9 +70,13 @@ internal static class QueueMetadataOptionsMapper
                 continue;
             }
             if (element is null)
+            {
                 root.Add(new XElement(field, value));
+            }
             else
+            {
                 element.Value = value;
+            }
         }
     }
 
@@ -76,7 +85,10 @@ internal static class QueueMetadataOptionsMapper
         var value = root.Element(ServiceBusNamespace + name)?.Value;
         var target = ForwardingTarget.Parse(value, out var error);
         if (error is not null)
+        {
             throw new FormatException($"Invalid {name}: {error}");
+        }
+
         return target;
     }
 

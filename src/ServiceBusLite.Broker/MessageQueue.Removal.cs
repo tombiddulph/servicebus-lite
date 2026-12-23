@@ -39,9 +39,14 @@ public sealed partial class MessageQueue
         ArgumentNullException.ThrowIfNull(sequenceNumbers);
         var selection = sequenceNumbers.Take(MaxRemovalBatchSize + 1).ToArray();
         if (selection.Length is < 1 or > MaxRemovalBatchSize)
+        {
             throw new ArgumentOutOfRangeException(nameof(sequenceNumbers));
+        }
+
         if (selection.Any(id => id <= 0) || selection.Distinct().Count() != selection.Length)
+        {
             throw new ArgumentException("Sequence numbers must be positive and unique.", nameof(sequenceNumbers));
+        }
 
         lock (_sync)
         {
@@ -53,11 +58,17 @@ public sealed partial class MessageQueue
             foreach (var id in selection)
             {
                 if (!_messages.TryGetValue(id, out var entry))
+                {
                     stale.Add(id);
+                }
                 else if (entry.State != MessageState.Active || entry.ExpiresAt <= now)
+                {
                     skipped.Add(id);
+                }
                 else
+                {
                     candidates.Add(new(id, entry.DeliveryCount, entry.EnqueuedTime, new(entry.Message)));
+                }
             }
             return new(InstanceId, candidates, skipped, stale);
         }
@@ -76,7 +87,9 @@ public sealed partial class MessageQueue
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (_disposed || _parent?._disposed == true || InstanceId != preview.InstanceId)
+            {
                 return new([], [], [.. preview.Eligible, .. preview.Skipped, .. preview.Stale]);
+            }
 
             var now = _time.GetUtcNow();
             var confirmed = new List<RemovalPreview.Candidate>();
@@ -86,11 +99,17 @@ public sealed partial class MessageQueue
             {
                 if (!_messages.TryGetValue(item.Sequence, out var entry) ||
                     !item.Identity.TryGetTarget(out var original) || original != entry.Message)
+                {
                     stale.Add(item.Sequence);
+                }
                 else if (entry.State != MessageState.Active || entry.ExpiresAt <= now || entry.DeliveryCount != item.DeliveryCount)
+                {
                     skipped.Add(item.Sequence);
+                }
                 else
+                {
                     confirmed.Add(item);
+                }
             }
 
             cancellationToken.ThrowIfCancellationRequested();
@@ -102,7 +121,10 @@ public sealed partial class MessageQueue
                 removed = committed;
             }
             foreach (var id in removed)
+            {
                 RemoveCommitted(id);
+            }
+
             return new(removed, skipped, stale);
         }
     }

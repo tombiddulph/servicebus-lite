@@ -1,4 +1,3 @@
-using ServiceBusLite.Broker;
 using ServiceBusLite.Broker.Diagnostics;
 using ServiceBusLite.Diagnostics;
 using ServiceBusLite.Management;
@@ -22,7 +21,9 @@ public sealed partial class AmqpHost
         public LocalMetricSnapshot GetMetrics(int windowMinutes = 1)
         {
             if (!host.IsReady)
+            {
                 throw new ManagementException(ManagementError.Unavailable, "Broker is not ready.");
+            }
             // The process-wide Meter includes unrelated hosts. This sampler owns no listener or timer.
             var sampler = LazyInitializer.EnsureInitialized(ref host._metrics,
                 () => new LocalMetricSampler(new MetricSource(host).Read, listenForOperations: false));
@@ -38,7 +39,7 @@ public sealed partial class AmqpHost
         private static readonly MessageTotals Zero = new(0, 0, 0, 0, 0, 0, 0);
         private DiagnosticCursor? _cursor;
         private MessageTotals _totals = Zero;
-        private Dictionary<string, Counter> _entities = new(StringComparer.OrdinalIgnoreCase);
+        private Dictionary<string, Counter> _entities = [with(StringComparer.OrdinalIgnoreCase)];
 
         private sealed class Counter(EntityId id)
         {
@@ -54,7 +55,9 @@ public sealed partial class AmqpHost
             lock (host._queueSync)
             {
                 if (!host.IsReady)
+                {
                     return default;
+                }
 
                 var entities = new Dictionary<string, Counter>(StringComparer.OrdinalIgnoreCase);
                 void Include(string path, EntityId id)
@@ -73,16 +76,25 @@ public sealed partial class AmqpHost
                         : new(EntityKind.Subscription, path[(split + Subscription.Length)..], queue.InstanceId, path[..split]));
                 }
                 foreach (var topic in host._topics.Values.Take(MaxEntities - entities.Count))
+                {
                     Include(topic.Configuration.Name, new(EntityKind.Topic, topic.Configuration.Name, topic.Scheduled.InstanceId));
+                }
+
                 _entities = entities;
                 bool truncated = entities.Count != host._queues.Count + host._topics.Count;
                 bool gap = ReadEvents();
                 var amqp = host.GetAmqpSnapshot();
                 bool knownLinks = !amqp.IsTruncated && amqp.Links.All(link => link.EntityPath is not null);
                 if (knownLinks)
+                {
                     foreach (var link in amqp.Links)
+                    {
                         if (entities.TryGetValue(MainPath(link.EntityPath!), out var counter))
+                        {
                             counter.Links++;
+                        }
+                    }
+                }
 
                 var inputs = new Dictionary<EntityId, LocalMetricInput>();
                 long active = 0, locked = 0, deferred = 0, scheduled = 0;
@@ -126,7 +138,10 @@ public sealed partial class AmqpHost
                 {
                     // A deferred receive-and-delete emits both records for the same delivery.
                     if (item.Kind == ReceivedAndDeleted && retrieved == item.Message.InstanceId)
+                    {
                         continue;
+                    }
+
                     retrieved = item.Kind == DeferredRetrieved ? item.Message.InstanceId : null;
                     _totals = Count(_totals, item.Kind);
                     if (item.EntityPath is null)
@@ -138,11 +153,15 @@ public sealed partial class AmqpHost
                     {
                         entity.Totals = Count(entity.Totals, item.Kind);
                         if (item.Kind == Copied && entity.Id.Topic is { } topic && _entities.TryGetValue(topic, out var parent))
+                        {
                             parent.Totals = Count(parent.Totals, Copied);
+                        }
                     }
                 }
                 if (page.Events.Count < 256)
+                {
                     return gap;
+                }
             }
             return true;
         }
@@ -164,7 +183,11 @@ public sealed partial class AmqpHost
 
         private static long? DatabaseBytes(string? path)
         {
-            if (path is null) return null;
+            if (path is null)
+            {
+                return null;
+            }
+
             try { return new FileInfo(path).Length; }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
         }

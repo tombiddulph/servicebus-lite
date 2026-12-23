@@ -38,7 +38,9 @@ internal sealed partial class ConfigurationPreview(QueueMetadataStore store) : I
             {
                 targets.Add(new(topic.Name, false, sub.Name));
                 foreach (var rule in sub.Rules)
+                {
                     targets.Add(new(topic.Name, false, sub.Name, rule.Name));
+                }
             }
         }
         return targets;
@@ -50,11 +52,13 @@ internal sealed partial class ConfigurationPreview(QueueMetadataStore store) : I
         var warnings = new List<string>();
         if (target is not null)
         {
-            queues = queues.Where(q => target is { IsQueue: true, Subscription: null, Rule: null }
-                && Names.Equals(q.Name, target.Name)).ToArray();
-            topics = topics.Where(t => !target.IsQueue && Names.Equals(t.Name, target.Name)).ToArray();
+            queues = [.. queues.Where(q => target is { IsQueue: true, Subscription: null, Rule: null }
+                && Names.Equals(q.Name, target.Name))];
+            topics = [.. topics.Where(t => !target.IsQueue && Names.Equals(t.Name, target.Name))];
             if (queues.Count + topics.Count == 0)
+            {
                 throw Missing();
+            }
         }
 
         var ns = new
@@ -97,9 +101,13 @@ internal sealed partial class ConfigurationPreview(QueueMetadataStore store) : I
     {
         var subscriptions = topic.Subscriptions;
         if (target?.Subscription is { } name)
+        {
             subscriptions = [subscriptions.FirstOrDefault(s => Names.Equals(s.Name, name)) ?? throw Missing()];
+        }
         else if (target?.Rule is not null)
+        {
             throw Missing();
+        }
 
         return new
         {
@@ -109,7 +117,10 @@ internal sealed partial class ConfigurationPreview(QueueMetadataStore store) : I
             {
                 var rules = sub.Rules;
                 if (target?.Rule is { } rule)
+                {
                     rules = [rules.FirstOrDefault(r => Names.Equals(r.Name, rule)) ?? throw Missing()];
+                }
+
                 if (rules.Count == 0 && !sub.CreateDefaultRuleWhenEmpty)
                 {
                     warnings.Add($"{topic.Name}/{sub.Name}: Config.json restores the match-all $Default rule for an empty list. " +
@@ -138,16 +149,25 @@ internal sealed partial class ConfigurationPreview(QueueMetadataStore store) : I
     private BrokerConfiguration Parse(ReadOnlyMemory<byte> file)
     {
         if (file.Length > IConfigurationPreview.MaxBytes)
+        {
             throw Invalid("Config.json exceeds the 1 MiB limit. Use a smaller selection.");
+        }
+
         try
         {
             var bytes = file.Span;
             if (bytes.StartsWith(Encoding.UTF8.Preamble))
+            {
                 bytes = bytes[Encoding.UTF8.Preamble.Length..];
+            }
+
             var text = new UTF8Encoding(false, true).GetString(bytes);
             if (text.Contains("Endpoint=sb://", StringComparison.OrdinalIgnoreCase) ||
                 text.Contains("SharedAccessKey=", StringComparison.OrdinalIgnoreCase))
+            {
                 throw Invalid("Remove connection strings from topology definitions.");
+            }
+
             var config = ConfigJsonParser.Parse(text, store.SqlOptions);
             store.ValidateTopology(config);
             return config;
@@ -156,11 +176,20 @@ internal sealed partial class ConfigurationPreview(QueueMetadataStore store) : I
         {
             // The parser can quote submitted values and arbitrary property names.
             if (ex.InnerException is JsonException json)
+            {
                 throw Invalid($"Invalid JSON at line {json.LineNumber + 1}, byte {json.BytePositionInLine}.");
+            }
+
             if (ex.Message.StartsWith("unsupported property", StringComparison.Ordinal))
+            {
                 throw Invalid("Unsupported property. Use only Config.json topology fields.");
+            }
+
             if (ex.Path.Contains(".CorrelationFilter.Properties.", StringComparison.Ordinal))
+            {
                 throw Invalid("Correlation properties must be strings, booleans or finite numbers.");
+            }
+
             var reason = ex.InnerException switch
             {
                 Broker.Filters.SqlParseException => $"Invalid SQL or exceeded broker limits ({store.SqlOptions.MaxLength} characters, {store.SqlOptions.MaxExpressions} expressions)",

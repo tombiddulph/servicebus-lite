@@ -1,0 +1,96 @@
+root = true
+
+# ==============================================================================
+# General Formatting (All Files)
+# ==============================================================================
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+indent_style = space
+indent_size = 4
+
+[*.{csproj,props,targets,xml,json,yml,yaml}]
+indent_size = 2
+
+[*.md]
+trim_trailing_whitespace = false
+
+# ==============================================================================
+# C# Files
+# ==============================================================================
+[*.cs]
+
+# --- Namespaces & Usings ---
+csharp_style_namespace_declarations = file_scoped:warning
+csharp_using_directive_placement = outside_namespace:warning
+dotnet_sort_system_directives_first = true
+dotnet_separate_import_directive_groups = false
+
+# --- Braces & Layout (Allman Style) ---
+csharp_prefer_braces = true:warning
+csharp_new_line_before_open_brace = all
+csharp_new_line_before_else = true
+csharp_new_line_before_catch = true
+csharp_new_line_before_finally = true
+csharp_indent_case_contents = true
+csharp_indent_switch_labels = true
+
+# --- 'var' & Type Preferences ---
+# Use 'var' when the type is obvious on the right-hand side; explicit types otherwise
+csharp_style_var_when_type_is_apparent = true:warning
+csharp_style_var_for_built_in_types = false:suggestion
+csharp_style_var_elsewhere = false:suggestion
+dotnet_style_predefined_type_for_locals_parameters_members = true:warning
+dotnet_style_predefined_type_for_member_access = true:warning
+
+# --- Modifiers & 'this.' Qualification ---
+dotnet_style_qualification_for_field = false:warning
+dotnet_style_qualification_for_property = false:warning
+dotnet_style_qualification_for_method = false:warning
+dotnet_style_qualification_for_event = false:warning
+dotnet_style_require_accessibility_modifiers = for_non_interface_members:warning
+dotnet_style_readonly_field = true:warning
+
+# --- Modern C# Features ---
+csharp_style_implicit_object_creation_when_type_is_apparent = true:warning
+dotnet_style_prefer_collection_expression = when_types_loosely_match:warning
+csharp_style_prefer_primary_constructors = true:suggestion
+csharp_style_prefer_range_operator = true:warning
+csharp_style_prefer_index_operator = true:warning
+csharp_style_pattern_matching_over_is_with_cast_check = true:warning
+csharp_style_pattern_matching_over_as_with_null_check = true:warning
+csharp_style_prefer_switch_expression = true:warning
+csharp_style_prefer_pattern_matching = true:warning
+csharp_style_prefer_not_pattern = true:warning
+csharp_style_prefer_extended_property_pattern = true:warning
+
+# --- Null Checks & Simplifications ---
+dotnet_style_coalesce_expression = true:warning
+dotnet_style_null_propagation = true:warning
+dotnet_style_object_initializer = true:warning
+dotnet_style_collection_initializer = true:warning
+csharp_style_prefer_simplified_boolean_expressions = true:warning
+
+# --- Expression-Bodied Members ---
+csharp_style_expression_bodied_properties = true:suggestion
+csharp_style_expression_bodied_accessors = true:suggestion
+csharp_style_expression_bodied_lambdas = true:suggestion
+csharp_style_expression_bodied_methods = when_on_single_line:suggestion
+csharp_style_expression_bodied_constructors = false:suggestion
+
+# --- Unused Code Diagnostics ---
+# Unnecessary using directives (suggestion; XML doc generation is not enabled globally)
+dotnet_diagnostic.IDE0005.severity = suggestion
+# Unused private members
+dotnet_diagnostic.IDE0051.severity = warning
+# Unread private members
+dotnet_diagnostic.IDE0052.severity = warning
+
+# ==============================================================================
+# Tests
+# ==============================================================================
+[tests/**/*.cs]
+# Allow descriptive test names with underscores
+dotnet_diagnostic.CA1707.severity = none

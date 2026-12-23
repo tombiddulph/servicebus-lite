@@ -132,8 +132,12 @@ internal sealed class SqliteQueueStore : IDisposable
         using (var reader = columns.ExecuteReader())
         {
             while (reader.Read())
+            {
                 if (string.Equals(reader.GetString(1), "session_id", StringComparison.OrdinalIgnoreCase))
+                {
                     hasSessionId = true;
+                }
+            }
         }
         if (!hasSessionId)
         {
@@ -153,7 +157,10 @@ internal sealed class SqliteQueueStore : IDisposable
         lock (_gate)
         {
             if (_transaction is not null)
+            {
                 throw new InvalidOperationException("A transaction is already active on this store.");
+            }
+
             using var transaction = _connection.BeginTransaction();
             _transaction = transaction;
             try
@@ -182,7 +189,10 @@ internal sealed class SqliteQueueStore : IDisposable
     private T WithTransaction<T>(Func<SqliteTransaction, T> action)
     {
         if (_transaction is { } active)
+        {
             return action(active);
+        }
+
         using var transaction = _connection.BeginTransaction();
         var result = action(transaction);
         transaction.Commit();
@@ -197,7 +207,10 @@ internal sealed class SqliteQueueStore : IDisposable
             return WithTransaction(transaction =>
             {
                 if (duplicate is not null && !AcceptProbe(duplicate, transaction))
+                {
                     return 0;
+                }
+
                 var sequence = AllocateSequence(queueName, transaction);
                 InsertRow(transaction, queueName, sequence, message);
                 return sequence;
@@ -287,7 +300,9 @@ internal sealed class SqliteQueueStore : IDisposable
                     count.Value = item.DeliveryCount;
                     enqueued.Value = item.EnqueuedAt.ToString("O", CultureInfo.InvariantCulture);
                     if (command.ExecuteNonQuery() == 1)
+                    {
                         removed.Add(item.Sequence);
+                    }
                 }
                 return removed;
             });
@@ -339,11 +354,17 @@ internal sealed class SqliteQueueStore : IDisposable
             var transaction = active ?? owned!;
             var savepoint = active is not null && keepConsumedWhenNoMessages ? "forward_move" : null;
             if (savepoint is not null)
+            {
                 ExecuteSql(transaction, $"SAVEPOINT {savepoint};");
+            }
+
             try
             {
                 if (consumed is { } source && !keepConsumedWhenNoMessages)
+                {
                     DeleteConsumed(transaction, source);
+                }
+
                 var accepted = new bool[probes.Count];
                 for (var index = 0; index < probes.Count; index++)
                 {
@@ -358,7 +379,10 @@ internal sealed class SqliteQueueStore : IDisposable
                 {
                     var item = messages[index];
                     if (item.ProbeIndex is { } probe && !accepted[probe])
+                    {
                         continue;
+                    }
+
                     sequences[index] = AllocateSequence(item.Queue, transaction);
                     InsertRow(transaction, item.Queue, sequences[index], item.Message);
                     inserted++;
@@ -384,7 +408,10 @@ internal sealed class SqliteQueueStore : IDisposable
                     consumedRemoved = true;
                 }
                 if (savepoint is not null)
+                {
                     ExecuteSql(transaction, $"RELEASE SAVEPOINT {savepoint};");
+                }
+
                 owned?.Commit();
                 return new StoreBatchResult(sequences, accepted, consumedRemoved);
             }
@@ -422,7 +449,9 @@ internal sealed class SqliteQueueStore : IDisposable
         delete.Parameters.AddWithValue("$queue", source.Queue);
         delete.Parameters.AddWithValue("$sequence", source.Sequence);
         if (delete.ExecuteNonQuery() != 1)
+        {
             throw new InvalidOperationException("The scheduled message is no longer stored.");
+        }
     }
 
     private bool AcceptProbe(DuplicateProbe probe, SqliteTransaction transaction)
@@ -438,7 +467,9 @@ internal sealed class SqliteQueueStore : IDisposable
             find.Parameters.AddWithValue("$message_id", probe.MessageId);
             var existing = find.ExecuteScalar();
             if (existing is long expiresAt && expiresAt > probe.Now.UtcTicks)
+            {
                 return false;
+            }
         }
 
         using (var prune = _connection.CreateCommand())

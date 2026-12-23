@@ -102,7 +102,9 @@ public sealed class QueueRemovalTests : IDisposable
             Verify(reopened);
         }
         else
+        {
             Verify(queue);
+        }
     }
 
     [Theory]
@@ -116,7 +118,10 @@ public sealed class QueueRemovalTests : IDisposable
         original.Dispose();
         using var replacement = Open(durable);
         if (!durable)
+        {
             replacement.Enqueue(MessageHelpers.New());
+        }
+
         Assert.Equal([1L], original.RemoveAvailable(preview).Stale);
         Assert.Equal([1L], replacement.RemoveAvailable(preview).Stale);
         Assert.Equal(1, replacement.Count);

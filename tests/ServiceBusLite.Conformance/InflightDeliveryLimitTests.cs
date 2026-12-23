@@ -76,7 +76,10 @@ public sealed class InflightDeliveryLimitTests
         // Keep the encoded message below 256 KiB while forcing several transfer frames.
         var body = new byte[256 * 1024 - 1024];
         for (int i = 0; i < body.Length; i++)
+        {
             body[i] = (byte)('a' + i % 26);
+        }
+
         using var outbound = new Message { BodySection = new Data { Binary = body } };
         var encoded = outbound.Encode();
         var payload = encoded.Buffer.AsSpan(encoded.Offset, encoded.Length).ToArray();
@@ -248,7 +251,9 @@ public sealed class InflightDeliveryLimitTests
                 received.Write(bytes);
                 var frame = DecodeFrame(bytes);
                 if (frame.Command is Microsoft.Azure.Amqp.Framing.Close close)
+                {
                     return (close, received.ToArray());
+                }
             }
         }
 
@@ -324,7 +329,9 @@ public sealed class InflightDeliveryLimitTests
             {
                 var frame = DecodeFrame(await ReadFrameAsync(ct));
                 if (frame.Command is T command)
+                {
                     return command;
+                }
             }
         }
 

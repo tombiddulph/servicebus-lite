@@ -9,7 +9,9 @@ const string endpoint = "http://127.0.0.1:15303/identity";
 if (Environment.GetEnvironmentVariable("IDENTITY_ENDPOINT") != endpoint ||
     Environment.GetEnvironmentVariable("AZURE_TOKEN_CREDENTIALS") != "ManagedIdentityCredential" ||
     Environment.GetEnvironmentVariable("IDENTITY_HEADER") is not { Length: 36 })
+{
     throw new InvalidOperationException("Run via tests/identity/run.sh in an isolated environment.");
+}
 
 var mode = args.Single();
 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
@@ -91,34 +93,48 @@ catch (Exception) when (expected != SslPolicyErrors.None && observed == expected
     return;
 }
 if (mode is not ("managed" or "default"))
+{
     throw new InvalidOperationException("Expected the connection or send to fail.");
+}
+
 await using var receiver = client.CreateReceiver("orders");
 var delivery = await receiver.ReceiveMessageAsync(TimeSpan.FromSeconds(5), ct);
 if (delivery?.MessageId != id || delivery.Body.ToString() != "synthetic")
+{
     throw new InvalidOperationException("Missing or unexpected message.");
+}
+
 await receiver.AbandonMessageAsync(delivery, cancellationToken: ct);
 var retry = await receiver.ReceiveMessageAsync(TimeSpan.FromSeconds(5), ct);
 if (retry?.MessageId != id || retry.DeliveryCount != 2)
+{
     throw new InvalidOperationException("Unexpected redelivery.");
+}
+
 await receiver.CompleteMessageAsync(retry, ct);
 if (await receiver.PeekMessageAsync(cancellationToken: ct) is not null)
+{
     throw new InvalidOperationException("Completion left a message.");
+}
 
-sealed class IdentityResponseObserver() : DelegatingHandler(new HttpClientHandler { UseProxy = false, AllowAutoRedirect = false })
+internal sealed class IdentityResponseObserver() : DelegatingHandler(new HttpClientHandler { UseProxy = false, AllowAutoRedirect = false })
 {
     public HttpStatusCode? Status { get; private set; }
 
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
         if (request.RequestUri?.GetLeftPart(UriPartial.Path) != "http://127.0.0.1:15303/identity")
+        {
             throw new InvalidOperationException("Unexpected identity request destination.");
+        }
+
         var response = await base.SendAsync(request, cancellationToken);
         Status = response.StatusCode;
         return response;
     }
 }
 
-sealed class InvalidCredential : TokenCredential
+internal sealed class InvalidCredential : TokenCredential
 {
     public override AccessToken GetToken(TokenRequestContext requestContext, CancellationToken cancellationToken) =>
         new("unissued-synthetic", DateTimeOffset.UtcNow.AddHours(1));

@@ -244,7 +244,7 @@ public sealed class ReferenceTargetConfigurationTests
     {
         var environment = EmulatorEnvironment();
         environment[ReferenceTargetEnvironment.TimeoutVariable] = timeout;
-        Assert.Equal(TimeSpan.FromSeconds(int.Parse(timeout)),
+        Assert.Equal(TimeSpan.FromSeconds(int.Parse(timeout, System.Globalization.CultureInfo.InvariantCulture)),
             ReferenceTargetEnvironment.Load(Get(environment)).ScenarioTimeout);
     }
 
@@ -278,8 +278,12 @@ public sealed class ReferenceTargetConfigurationTests
     private static void Copy(Dictionary<string, string?> source, Dictionary<string, string?> destination)
     {
         foreach (var (key, value) in source)
+        {
             if (key != ReferenceTargetEnvironment.TargetVariable)
+            {
                 destination[key] = value;
+            }
+        }
     }
 
     private static Func<string, string?> Get(Dictionary<string, string?> environment) =>

@@ -23,7 +23,10 @@ public sealed class OperationLogTests
         using var environment = new LogEnvironment("true", otelEnabled: "false", sdkDisabled: "true");
         using var capture = new LogCapture();
         using (var providers = Telemetry.StartIfEnabled())
+        {
             Assert.Null(providers);
+        }
+
         Assert.False(Telemetry.ActivitySource.HasListeners());
         Assert.False(Telemetry.MetricsEnabled);
 
@@ -83,7 +86,9 @@ public sealed class OperationLogTests
         using (var untraced = new Amqp.Message())
         using (var operation = Telemetry.StartOperation("publish", deferTrace: true,
             targetKind: "queue", targetIdentity: new string('z', 600)))
+        {
             operation!.StartTrace(untraced);
+        }
 
         var raw = capture.Raw;
         var lines = capture.OperationLines();
@@ -129,10 +134,10 @@ public sealed class OperationLogTests
 
         Assert.All(logs, log =>
         {
-            Assert.Equal(new[]
-            {
+            Assert.Equal(
+            [
                 "duration_ms", "event", "operation", "outcome", "span_id", "target", "timestamp", "trace_id"
-            }, log.EnumerateObject().Select(property => property.Name).Order(StringComparer.Ordinal));
+            ], log.EnumerateObject().Select(property => property.Name).Order(StringComparer.Ordinal));
             Assert.Equal("operation", log.GetProperty("event").GetString());
             Assert.True(log.GetProperty("duration_ms").GetDouble() >= 0);
             Assert.True(double.IsFinite(log.GetProperty("duration_ms").GetDouble()));
@@ -195,7 +200,9 @@ public sealed class OperationLogTests
         public void Dispose()
         {
             foreach (var (variable, value) in _original)
+            {
                 Environment.SetEnvironmentVariable(variable, value);
+            }
         }
     }
 
@@ -208,7 +215,7 @@ public sealed class OperationLogTests
 
         internal string Raw => _writer.ToString();
 
-        internal IReadOnlyList<(JsonDocument Document, string Raw)> OperationLines()
+        internal List<(JsonDocument Document, string Raw)> OperationLines()
         {
             var lines = new List<(JsonDocument, string)>();
             foreach (var line in Raw.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
@@ -217,9 +224,13 @@ public sealed class OperationLogTests
                 {
                     var document = JsonDocument.Parse(line);
                     if (document.RootElement.TryGetProperty("event", out var value) && value.GetString() == "operation")
+                    {
                         lines.Add((document, line));
+                    }
                     else
+                    {
                         document.Dispose();
+                    }
                 }
                 catch (JsonException)
                 {

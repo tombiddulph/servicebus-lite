@@ -12,7 +12,9 @@ public sealed partial class QueueMetadataStore
         try
         {
             lock (_gate)
+            {
                 return (GetAll(), GetTopics());
+            }
         }
         catch (SqliteException ex)
         {
@@ -28,7 +30,10 @@ public sealed partial class QueueMetadataStore
     {
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var queue in config.Queues)
+        {
             ValidateQueueName(queue.Name, names);
+        }
+
         foreach (var topic in config.Topics)
         {
             ValidateQueueName(topic.Name, names);

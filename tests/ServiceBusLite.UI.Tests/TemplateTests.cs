@@ -136,7 +136,10 @@ public sealed class TemplateTests(ITestOutputHelper output)
             json.Replace("\"test\"", "null"),
             json.Replace("test", new string('x', 256 * 1024))
         })
+        {
             Assert.Throws<FormatException>(() => MessageTemplate.Import(Encoding.UTF8.GetBytes(invalid), Orders));
+        }
+
         Assert.Throws<FormatException>(() => MessageTemplate.Import(new byte[MessageTemplate.MaxBytes + 1], Orders));
     }
 
@@ -221,7 +224,11 @@ public sealed class TemplateTests(ITestOutputHelper output)
             Requests.Add(request);
             stop?.Cancel();
             cancellationToken.ThrowIfCancellationRequested();
-            if (Requests.Count == 2 && failure is { } error) throw new ManagementException(error, "Failed");
+            if (Requests.Count == 2 && failure is { } error)
+            {
+                throw new ManagementException(error, "Failed");
+            }
+
             return Task.FromResult(new SendResult(request.MessageId!, Requests.Count));
         }
         public Task CancelAsync(MessageKey key, CancellationToken cancellationToken) => throw new NotSupportedException();

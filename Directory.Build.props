@@ -1,0 +1,16 @@
+<Project>
+  <PropertyGroup>
+    <!-- 1. Run IDE style rules during 'dotnet build', not just in your editor -->
+    <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
+
+    <!-- 2. Enable built-in .NET code quality (CA) analyzers and latest warning waves -->
+    <EnableNETAnalyzers>true</EnableNETAnalyzers>
+    <AnalysisLevel>latest-recommended</AnalysisLevel>
+
+    <!-- 3. Fail the build on any compiler or analyzer warning -->
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+
+    <!-- 4. Enforce nullable reference type checks -->
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+</Project>

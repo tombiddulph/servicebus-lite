@@ -79,11 +79,20 @@ public sealed class ServiceBusLiteFixture : IAsyncLifetime, IAsyncDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (_container is not null)
+        {
             throw new InvalidOperationException("The fixture has already been started.");
+        }
+
         if (string.IsNullOrWhiteSpace(_options.Image))
-            throw new ArgumentException("An image name is required.", nameof(Options));
+        {
+            throw new ArgumentException("An image name is required.");
+        }
+
         if (_options.StartupTimeout <= TimeSpan.Zero)
-            throw new ArgumentOutOfRangeException(nameof(Options), "StartupTimeout must be positive.");
+        {
+            throw new ArgumentOutOfRangeException(null, "StartupTimeout must be positive.");
+        }
+
         cancellationToken.ThrowIfCancellationRequested();
 
         string? configPath = null;
@@ -91,7 +100,9 @@ public sealed class ServiceBusLiteFixture : IAsyncLifetime, IAsyncDisposable
         {
             configPath = Path.GetFullPath(_options.ConfigPath);
             if (!File.Exists(configPath))
+            {
                 throw new FileNotFoundException("Config.json was not found.", configPath);
+            }
         }
 
         try
@@ -133,9 +144,14 @@ public sealed class ServiceBusLiteFixture : IAsyncLifetime, IAsyncDisposable
                 .WithCreateParameterModifier(parameters =>
                 {
                     if (parameters.HostConfig?.PortBindings is not { } portBindings)
+                    {
                         return;
+                    }
+
                     foreach (var binding in portBindings.Values.SelectMany(static bindings => bindings))
+                    {
                         binding.HostIP = IPAddress.Loopback.ToString();
+                    }
                 })
                 .WithWaitStrategy(Wait.ForUnixContainer()
                     .UntilHttpRequestIsSucceeded(
@@ -170,8 +186,10 @@ public sealed class ServiceBusLiteFixture : IAsyncLifetime, IAsyncDisposable
             var amqpPort = container.GetMappedPublicPort(ContainerAmqpPort);
             var administrationPort = container.GetMappedPublicPort(ContainerAdministrationPort);
             if (amqpPort == 0 || administrationPort == 0 || amqpPort == administrationPort)
+            {
                 throw new InvalidOperationException(
                     $"Unexpected mapped ports for '{ContainerName}': AMQP {amqpPort}, administration {administrationPort}.");
+            }
 
             _amqpPort = amqpPort;
             _administrationPort = administrationPort;
@@ -209,7 +227,10 @@ public sealed class ServiceBusLiteFixture : IAsyncLifetime, IAsyncDisposable
     public async Task DisposeAsync()
     {
         if (_disposed && _container is null && _network is null && _volume is null)
+        {
             return;
+        }
+
         _disposed = true;
         _started = false;
         await CleanupAsync().ConfigureAwait(false);
@@ -217,20 +238,26 @@ public sealed class ServiceBusLiteFixture : IAsyncLifetime, IAsyncDisposable
 
     ValueTask IAsyncDisposable.DisposeAsync() => new(DisposeAsync());
 
-    private string ConnectionString(int port) =>
+    private static string ConnectionString(int port) =>
         $"Endpoint=sb://127.0.0.1:{port};SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;";
 
     private T Running<T>(Func<T> read)
     {
         if (!_started || _disposed || _container is null)
+        {
             throw new InvalidOperationException("The fixture is not running.");
+        }
+
         return read();
     }
 
     private static async Task<bool> IsReadyAsync(HttpResponseMessage response)
     {
         if (response.StatusCode != HttpStatusCode.OK)
+        {
             return false;
+        }
+
         var body = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
         return body.Trim() == """{"ready":true}""";
     }
@@ -278,9 +305,14 @@ public sealed class ServiceBusLiteFixture : IAsyncLifetime, IAsyncDisposable
         }
 
         if (errors is { Count: 1 })
+        {
             ExceptionDispatchInfo.Capture(errors[0]).Throw();
+        }
+
         if (errors is { Count: > 1 })
+        {
             throw new AggregateException(errors);
+        }
     }
 
     private async Task IgnoreCleanupErrorsAsync()

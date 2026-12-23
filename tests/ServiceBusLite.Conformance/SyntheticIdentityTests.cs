@@ -45,7 +45,9 @@ public sealed class SyntheticIdentityTests
         }));
         Assert.Contains("identity", error.Message, StringComparison.OrdinalIgnoreCase);
         if (header is not null)
+        {
             Assert.DoesNotContain(header, error.Message);
+        }
     }
 
     [Fact]
@@ -155,9 +157,15 @@ public sealed class SyntheticIdentityTests
         {
             using var bad = new HttpRequestMessage(method ?? HttpMethod.Get, path);
             if (header is not null)
+            {
                 bad.Headers.Add("X-IDENTITY-HEADER", header);
+            }
+
             if (extra is { } pair)
+            {
                 bad.Headers.Add(pair.Key, pair.Value);
+            }
+
             using var result = await client.SendAsync(bad);
             Assert.Equal(expected, result.StatusCode);
             Assert.Empty(await result.Content.ReadAsStringAsync());

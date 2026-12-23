@@ -10,6 +10,8 @@ namespace ServiceBusLite.Aspire.Hosting.Tests;
 
 public class ServiceBusLiteTopologyTests
 {
+    private static readonly int[] NestedPropertyValue = [1, 2];
+
     [Fact]
     public async Task Children_have_stable_distinct_names_and_reference_their_own_namespace()
     {
@@ -42,9 +44,9 @@ public class ServiceBusLiteTopologyTests
         Assert.Null(config.Exception);
         var env = config.EnvironmentVariables.ToDictionary();
         Assert.Contains("localhost:32101", env[$"ConnectionStrings__{west.Resource.Name}"]);
-        Assert.Contains(env, p => p.Key.EndsWith("_ADMIN_CONNECTION_STRING") && p.Value.Contains("localhost:32102"));
-        Assert.Contains(env, p => p.Key.EndsWith("_ENTITY_PATH") && p.Value == west.Resource.EntityPath);
-        Assert.Contains(env, p => p.Key.EndsWith("_ENTITY_NAME") && p.Value == "west");
+        Assert.Contains(env, p => p.Key.EndsWith("_ADMIN_CONNECTION_STRING", StringComparison.Ordinal) && p.Value.Contains("localhost:32102"));
+        Assert.Contains(env, p => p.Key.EndsWith("_ENTITY_PATH", StringComparison.Ordinal) && p.Value == west.Resource.EntityPath);
+        Assert.Contains(env, p => p.Key.EndsWith("_ENTITY_NAME", StringComparison.Ordinal) && p.Value == "west");
     }
 
     [Fact]
@@ -63,7 +65,7 @@ public class ServiceBusLiteTopologyTests
         Assert.Throws<ArgumentException>(() => west.WithSqlRule("x", " "));
         Assert.Throws<ArgumentException>(() => west.WithCorrelationRule("WESTERN", new(CorrelationId: "123")));
         Assert.Throws<ArgumentException>(() => west.WithCorrelationRule("x", new(Properties:
-            new Dictionary<string, object> { ["nested"] = new[] { 1, 2 } })));
+            new Dictionary<string, object> { ["nested"] = NestedPropertyValue })));
     }
 
     [Fact]
@@ -241,7 +243,9 @@ public class ServiceBusLiteTopologyTests
         public LocalImageFactAttribute()
         {
             if (string.IsNullOrWhiteSpace(Tag))
+            {
                 Skip = "Set SERVICEBUSLITE_TEST_IMAGE_TAG to run against a local servicebus-lite image.";
+            }
         }
     }
 }

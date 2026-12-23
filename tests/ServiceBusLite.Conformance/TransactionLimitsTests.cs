@@ -82,7 +82,10 @@ public sealed class TransactionLimitsTests
         Assert.Equal(["operation-prior-retried", "operation-retried"],
             messages.Select(message => message.Body.ToString()).Order());
         foreach (var message in messages)
+        {
             await receiver.CompleteMessageAsync(message);
+        }
+
         Assert.Null(await receiver.PeekMessageAsync());
     }
 
@@ -122,7 +125,10 @@ public sealed class TransactionLimitsTests
         Assert.Equal(["bytes-prior-retried", "bytes-retried"],
             messages.Select(message => message.Body.ToString()).Order());
         foreach (var message in messages)
+        {
             await receiver.CompleteMessageAsync(message);
+        }
+
         Assert.Null(await receiver.PeekMessageAsync());
     }
 
@@ -158,18 +164,27 @@ public sealed class TransactionLimitsTests
         Assert.Equal(["delivery-prior-retried", "delivery-retried"],
             retried.Select(message => message.Body.ToString()).Order());
         foreach (var message in retried)
+        {
             await receiver.CompleteMessageAsync(message);
+        }
+
         Assert.Null(await receiver.PeekMessageAsync());
 
         using var smallBatch = await sender.CreateMessageBatchAsync();
         for (var index = 0; index < 5; index++)
+        {
             Assert.True(smallBatch.TryAddMessage(new ServiceBusMessage($"small-{index}") { MessageId = $"small-{index}" }));
+        }
+
         await CompleteScopeAsync(() => sender.SendMessagesAsync(smallBatch));
         var small = await TransactionDeliveries.ReceiveAsync(receiver, 5);
         Assert.Equal(5, small.Count);
         Assert.Equal(Enumerable.Range(0, 5).Select(index => $"small-{index}"), small.Select(message => message.Body.ToString()));
         foreach (var message in small)
+        {
             await receiver.CompleteMessageAsync(message);
+        }
+
         Assert.Null(await receiver.PeekMessageAsync());
     }
 
@@ -188,7 +203,10 @@ public sealed class TransactionLimitsTests
         var byteError = await Assert.ThrowsAsync<ServiceBusException>(() => CompleteScopeAsync(async () =>
         {
             for (var index = 0; index < 16; index++)
+            {
                 await sender.SendMessageAsync(new ServiceBusMessage(large) { MessageId = $"sdk-large-{index}" });
+            }
+
             await sender.SendMessageAsync(new ServiceBusMessage(large) { MessageId = "sdk-byte-overlimit-id" });
         }));
         Assert.Equal(ServiceBusFailureReason.QuotaExceeded, byteError.Reason);
@@ -203,7 +221,10 @@ public sealed class TransactionLimitsTests
         Assert.Equal(["byte-prior-retried", "byte-retried"],
             retried.Select(message => message.Body.ToString()).Order());
         foreach (var message in retried)
+        {
             await receiver.CompleteMessageAsync(message);
+        }
+
         Assert.Null(await receiver.PeekMessageAsync());
     }
 

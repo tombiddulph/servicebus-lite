@@ -1,5 +1,4 @@
 using ServiceBusLite.Administration;
-using ServiceBusLite.Broker;
 using ServiceBusLite.Broker.Configuration;
 using Xunit;
 
@@ -107,7 +106,9 @@ public sealed class QueueMetadataOptionsMapperTests
                     ForwardTo: null))
             ], [], null);
             using (var store = new QueueMetadataStore(databasePath))
+            {
                 store.SeedQueues(configuration, _ => throw new Xunit.Sdk.XunitException("Unexpected warning."));
+            }
 
             using var reopened = new QueueMetadataStore(databasePath);
             var persisted = Assert.IsType<QueueMetadata>(reopened.Get("orders"));

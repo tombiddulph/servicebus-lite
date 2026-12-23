@@ -68,7 +68,10 @@ public sealed partial class MessageQueue
         lock (_sync)
         {
             if (!targets.Add(this))
+            {
                 return;
+            }
+
             _parent?.CollectTransactionTargets(targets);
             _deadLetterQueue?.CollectTransactionTargets(targets);
         }

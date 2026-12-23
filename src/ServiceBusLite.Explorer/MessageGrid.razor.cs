@@ -18,8 +18,8 @@ public partial class MessageGrid
         ("Subject", row => row.Subject),
         ("Content type", row => row.ContentType),
         ("Dead-letter reason", row => row.DeadLetterReason),
-        ("Deliveries", row => row.DeliveryCount.ToString()),
-        ("Bytes", row => row.EncodedSize.ToString()),
+        ("Deliveries", row => row.DeliveryCount.ToString(CultureInfo.InvariantCulture)),
+        ("Bytes", row => row.EncodedSize.ToString(CultureInfo.InvariantCulture)),
         ("Scheduled for (UTC)", row => row.ScheduledFor),
         ("Enqueued (UTC)", row => row.EnqueuedAt),
         ("Expires (UTC)", row => row.ExpiresAt),
@@ -36,12 +36,15 @@ public partial class MessageGrid
 
     private void Toggle(string column)
     {
-        if (!hidden.Remove(column)) hidden.Add(column);
+        if (!hidden.Remove(column))
+        {
+            hidden.Add(column);
+        }
     }
 
     private static string[] ParseProperties(string names) =>
-        names.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
-            .Distinct().Take(3).ToArray();
+        [.. names.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+            .Distinct().Take(3)];
 
     private Task ChangePropertiesAsync()
     {
@@ -54,7 +57,11 @@ public partial class MessageGrid
         MessagePage result, CancellationToken token)
     {
         Dictionary<(MessageKey, string), string> values = [];
-        if (properties.Length == 0) return values;
+        if (properties.Length == 0)
+        {
+            return values;
+        }
+
         foreach (var row in result.Items)
         {
             // In-process reads complete synchronously. Let a view change cancel the remaining reads.
@@ -63,7 +70,11 @@ public partial class MessageGrid
             try
             {
                 var detail = await Reader.GetMessageAsync(row.Key, token);
-                if (!SameMessage(row, detail.Summary)) continue;
+                if (!SameMessage(row, detail.Summary))
+                {
+                    continue;
+                }
+
                 foreach (var name in properties)
                 {
                     var value = detail.ApplicationProperties.TryGetValue(name, out var property)
@@ -103,7 +114,11 @@ public partial class MessageGrid
 
     private async Task WidthChangedAsync(ChangeEventArgs args)
     {
-        if (!int.TryParse(args.Value?.ToString(), out var value)) return;
+        if (!int.TryParse(args.Value?.ToString(), out var value))
+        {
+            return;
+        }
+
         widthValue = Math.Clamp(value, MinColumnWidth, MaxColumnWidth);
         columnWidths[widthColumn] = widthValue;
         await StoreWidthsAsync();
@@ -134,7 +149,11 @@ public partial class MessageGrid
         try
         {
             var json = await JS.InvokeAsync<string?>("localStorage.getItem", WidthStorageKey);
-            if (json is null) return;
+            if (json is null)
+            {
+                return;
+            }
+
             var saved = JsonSerializer.Deserialize<Dictionary<string, int>>(json) ?? throw new JsonException();
             columnWidths = saved
                 .Where(pair => pair.Value is >= MinColumnWidth and <= MaxColumnWidth &&
@@ -154,15 +173,31 @@ public partial class MessageGrid
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        if (firstRender) await LoadViewsAsync();
-        if (selected is null) splitAttachedFor = null;
-        if (layoutAttached && (selected is null || splitAttachedFor == selected.Key)) return;
+        if (firstRender)
+        {
+            await LoadViewsAsync();
+        }
+
+        if (selected is null)
+        {
+            splitAttachedFor = null;
+        }
+
+        if (layoutAttached && (selected is null || splitAttachedFor == selected.Key))
+        {
+            return;
+        }
+
         try
         {
             await using var module = await JS.InvokeAsync<IJSObjectReference>("import",
                 "./" + Assets["_content/ServiceBusLite.Explorer/grid.js"]);
             await module.InvokeVoidAsync("attach", workspace);
-            if (selected is not null) await module.InvokeVoidAsync("reveal", inspector);
+            if (selected is not null)
+            {
+                await module.InvokeVoidAsync("reveal", inspector);
+            }
+
             layoutAttached = true;
             splitAttachedFor = selected?.Key;
         }
@@ -183,8 +218,11 @@ public partial class MessageGrid
                     !Enum.IsDefined(v.Subqueue) || v.State.HasValue && !Enum.IsDefined(v.State.Value) ||
                     Entity.Kind == EntityKind.Topic && (v.Subqueue != Subqueue.Main || v.State != DeliveryState.Scheduled) ||
                     v.Hidden.Any(name => !Columns.Any(c => c.Name == name))))
+                {
                     throw new JsonException();
-                views = saved.DistinctBy(v => v.Name).ToList();
+                }
+
+                views = [.. saved.DistinctBy(v => v.Name)];
             }
         }
         catch (Exception ex) when (ex is JSException or JsonException)
@@ -224,7 +262,7 @@ public partial class MessageGrid
         return StoreAsync(updated);
     }
 
-    private Task DeleteAsync(View view) => StoreAsync(views.Where(v => v != view).ToList());
+    private Task DeleteAsync(View view) => StoreAsync([.. views.Where(v => v != view)]);
 
     private async Task StoreAsync(List<View> updated)
     {
@@ -248,8 +286,16 @@ public partial class MessageGrid
         var delta = DateTimeOffset.UtcNow - value;
         var future = delta < TimeSpan.Zero;
         var span = future ? delta.Negate() : delta;
-        if (span.TotalSeconds < 45) return "just now";
-        if (span.TotalDays >= 30) return value.UtcDateTime.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        if (span.TotalSeconds < 45)
+        {
+            return "just now";
+        }
+
+        if (span.TotalDays >= 30)
+        {
+            return value.UtcDateTime.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        }
+
         var text = span.TotalMinutes < 60 ? $"{Math.Max(1, span.Minutes)} min"
             : span.TotalHours < 24 ? $"{span.Hours} h" : $"{span.Days} d";
         return future ? $"in {text}" : $"{text} ago";

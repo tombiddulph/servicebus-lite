@@ -13,11 +13,15 @@ using Xunit;
 namespace ServiceBusLite.Conformance;
 
 [CollectionDefinition("telemetry", DisableParallelization = true)]
-public sealed class TelemetryCollection { }
+public sealed class TelemetryCollectionDefinition { }
 
 [Collection("telemetry")]
 public sealed class TelemetryTests
 {
+    private static readonly string[] MetricLabelNames = ["servicebuslite.operation", "servicebuslite.outcome"];
+    private static readonly string[] OperationNames = ["publish", "receive", "settlement", "admin_http"];
+    private static readonly string[] Outcomes = ["success", "failure"];
+
     [Fact]
     public void Disabled_by_default_creates_no_application_providers()
     {
@@ -171,7 +175,7 @@ public sealed class TelemetryTests
         {
             Assert.Null(activity.Parent);
             Assert.Equal(
-                new[] { "servicebuslite.operation", "servicebuslite.outcome" },
+                ["servicebuslite.operation", "servicebuslite.outcome"],
                 activity.Tags.Select(tag => tag.Key).Order(StringComparer.Ordinal));
         });
 
@@ -184,11 +188,11 @@ public sealed class TelemetryTests
         Assert.DoesNotContain(capturedValues, value => value?.Contains(privateCredential, StringComparison.Ordinal) == true);
         Assert.NotEmpty(metrics);
         Assert.All(metricTags, tag =>
-            Assert.Contains(tag.Key, new[] { "servicebuslite.operation", "servicebuslite.outcome" }));
+            Assert.Contains(tag.Key, MetricLabelNames));
         Assert.All(metricTags.Where(tag => tag.Key == "servicebuslite.operation"), tag =>
-            Assert.Contains(tag.Value?.ToString(), new[] { "publish", "receive", "settlement", "admin_http" }));
+            Assert.Contains(tag.Value?.ToString(), OperationNames));
         Assert.All(metricTags.Where(tag => tag.Key == "servicebuslite.outcome"), tag =>
-            Assert.Contains(tag.Value?.ToString(), new[] { "success", "failure" }));
+            Assert.Contains(tag.Value?.ToString(), Outcomes));
     }
 
     private static List<KeyValuePair<string, object?>> GetMetricTags(IEnumerable<Metric> metrics)
@@ -278,7 +282,9 @@ public sealed class TelemetryTests
             get
             {
                 lock (_requests)
-                    return _requests.ToArray();
+                {
+                    return [.. _requests];
+                }
             }
         }
 

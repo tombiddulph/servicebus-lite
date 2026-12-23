@@ -1,8 +1,8 @@
 using System.Net;
 using System.Net.Sockets;
-using Azure.Messaging.ServiceBus;
 using Amqp;
 using Amqp.Framing;
+using Azure.Messaging.ServiceBus;
 using Xunit;
 
 namespace ServiceBusLite.Conformance;
@@ -40,11 +40,13 @@ public sealed class BatchRoundTripTests
         await sender.SendMessagesAsync(batch, timeout.Token);
         var received = await receiver.ReceiveMessagesAsync(batch.Count, TimeSpan.FromSeconds(5), timeout.Token);
 
-        Assert.Equal(new[] { "first body", "a different body", "last body" }, received.Select(message => message.Body.ToString()));
-        Assert.Equal(new[] { 1, 2, 3 }, received.Select(message => (int)message.ApplicationProperties["sequence"]!));
-        Assert.Equal(new[] { "alpha", "beta", "gamma" }, received.Select(message => (string)message.ApplicationProperties["kind"]!));
+        Assert.Equal(["first body", "a different body", "last body"], received.Select(message => message.Body.ToString()));
+        Assert.Equal([1, 2, 3], received.Select(message => (int)message.ApplicationProperties["sequence"]!));
+        Assert.Equal(["alpha", "beta", "gamma"], received.Select(message => (string)message.ApplicationProperties["kind"]!));
         foreach (var message in received)
+        {
             await receiver.CompleteMessageAsync(message, timeout.Token);
+        }
     }
 
     [Fact]

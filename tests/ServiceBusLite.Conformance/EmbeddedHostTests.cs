@@ -45,7 +45,9 @@ public sealed class EmbeddedHostTests
             {
                 o.InitialTime = DateTimeOffset.UtcNow;
                 if (durable)
+                {
                     o.DatabasePath = Path.Combine(directory.FullName, "broker.db");
+                }
             });
             await host.Administration.CreateQueueAsync(new CreateQueueOptions("orders")
             {

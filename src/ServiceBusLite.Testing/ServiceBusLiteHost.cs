@@ -106,7 +106,10 @@ public sealed class ServiceBusLiteHost : IAsyncDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed != 0, this);
         if (_clock is not ManualClock clock)
+        {
             throw new InvalidOperationException("Set InitialTime when starting the host to enable manual time.");
+        }
+
         ArgumentOutOfRangeException.ThrowIfLessThan(elapsed, TimeSpan.Zero);
         clock.Advance(elapsed);
         _broker.AdvanceTime();
@@ -115,7 +118,10 @@ public sealed class ServiceBusLiteHost : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
             return;
+        }
+
         using var store = _server.Store;
         using var broker = _broker;
         await _server.DisposeAsync();
@@ -135,7 +141,21 @@ public sealed class ServiceBusLiteHost : IAsyncDisposable
     {
         private readonly Lock _gate = new();
         private DateTimeOffset _now = start.ToUniversalTime();
-        public override DateTimeOffset GetUtcNow() { lock (_gate) return _now; }
-        public void Advance(TimeSpan elapsed) { lock (_gate) _now = _now.Add(elapsed); }
+
+        public override DateTimeOffset GetUtcNow()
+        {
+            lock (_gate)
+            {
+                return _now;
+            }
+        }
+
+        public void Advance(TimeSpan elapsed)
+        {
+            lock (_gate)
+            {
+                _now = _now.Add(elapsed);
+            }
+        }
     }
 }

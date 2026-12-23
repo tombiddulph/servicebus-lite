@@ -43,7 +43,10 @@ public sealed class SessionTests
             Amqp.Trace.TraceListener = (_, format, args) =>
             {
                 if (args is not [ushort channel, var command, ..])
+                {
                     return;
+                }
+
                 if (format.StartsWith("SEND", StringComparison.Ordinal) && command is Amqp.Framing.Transfer &&
                     channel != 0 && Interlocked.CompareExchange(ref heldChannel, channel, -1) == -1)
                 {
@@ -51,11 +54,19 @@ public sealed class SessionTests
                     resume.Wait(CallTimeout);
                 }
                 if (channel != Volatile.Read(ref heldChannel))
+                {
                     return;
+                }
+
                 if (format.StartsWith("RECV", StringComparison.Ordinal) && command is Amqp.Framing.End)
+                {
                     ending.TrySetResult();
+                }
+
                 if (!resume.IsSet && format.StartsWith("SEND", StringComparison.Ordinal) && command is Amqp.Framing.Begin)
+                {
                     overtookEnd.TrySetResult();
+                }
             };
             Assert.NotNull(await first.ReceiveMessageAsync(CallTimeout, ct));
             await paused.Task.WaitAsync(ct);
@@ -106,7 +117,10 @@ public sealed class SessionTests
 
         var listed = new List<string>();
         await foreach (var id in client.GetMessageSessionsAsync("sessions", ct))
+        {
             listed.Add(id);
+        }
+
         Assert.Equal(["alpha", "beta"], listed);
 
         await using var alpha = await client.AcceptSessionAsync("sessions", "alpha", cancellationToken: ct);
@@ -399,7 +413,7 @@ public sealed class SessionTests
                 Assert.NotNull(alphaFirst);
                 Assert.NotNull(alphaSecond);
                 Assert.Equal(["first", "alpha-second"],
-                    new[] { alphaFirst.Body.ToString(), alphaSecond.Body.ToString() });
+                    [alphaFirst.Body.ToString(), alphaSecond.Body.ToString()]);
                 await alpha.CompleteMessageAsync(alphaFirst, ct);
                 await alpha.CompleteMessageAsync(alphaSecond, ct);
                 Assert.Null(await alpha.ReceiveMessageAsync(TimeSpan.FromMilliseconds(300), ct));
@@ -758,7 +772,7 @@ public sealed class SessionTests
 
 
 [CollectionDefinition("sessions", DisableParallelization = true)]
-public sealed class SessionTestCollection;
+public sealed class SessionTestCollectionDefinition;
 
 public sealed class OptInLongSessionFactAttribute : FactAttribute
 {

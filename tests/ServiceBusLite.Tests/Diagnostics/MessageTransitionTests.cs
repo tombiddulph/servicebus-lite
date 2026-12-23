@@ -48,7 +48,7 @@ public sealed class MessageTransitionTests : IDisposable
         var events = queue.History!.ReadAfter().Events;
         Assert.Equal([Published, Delivered, LockRenewed, Abandoned, Delivered, LockExpired,
             Delivered, Deferred, DeferredRetrieved, Completed, Published], events.Select(e => e.Kind));
-        Assert.Equal(new int?[] { null, 1, 1, 1, 2, 2, 3, 3, 4, 4, null }, events.Select(e => e.DeliveryAttempt));
+        Assert.Equal([null, 1, 1, 1, 2, 2, 3, 3, 4, 4, null], events.Select(e => e.DeliveryAttempt));
         Assert.Equal(_clock.Start, events[0].TimestampUtc);
         Assert.Equal(_clock.GetUtcNow(), events[5].TimestampUtc);
         Assert.All(events.SkipLast(1), e =>

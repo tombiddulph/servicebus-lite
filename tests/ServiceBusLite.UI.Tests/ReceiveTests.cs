@@ -158,7 +158,7 @@ public sealed class ReceiveTests(ITestOutputHelper output)
             await receiver.CompleteMessageAsync(message);
         });
 
-    private static Task CaptureSocketAsync(IPage page) => page.AddInitScriptAsync("""
+    private static Task<IAsyncDisposable> CaptureSocketAsync(IPage page) => page.AddInitScriptAsync("""
         window.WebSocket = class extends WebSocket {
             constructor(...args) { super(...args); window.explorerSocket = this; }
         };

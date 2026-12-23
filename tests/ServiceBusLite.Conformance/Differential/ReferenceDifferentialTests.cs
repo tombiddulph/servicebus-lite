@@ -124,7 +124,9 @@ internal static class ReferenceScenarioRunner
         finally
         {
             if (target is not null)
+            {
                 await target.DisposeAsync();
+            }
         }
     }
 }

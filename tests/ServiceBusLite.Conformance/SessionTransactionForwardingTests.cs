@@ -40,7 +40,9 @@ public sealed class SessionTransactionForwardingTests
         await RollbackScopeAsync(() =>
             directSender.SendMessageAsync(new ServiceBusMessage("rolled-back") { SessionId = "direct-s" }, ct));
         await using (var empty = await client.AcceptSessionAsync("direct-session", "direct-s", cancellationToken: ct))
+        {
             Assert.Null(await empty.ReceiveMessageAsync(TimeSpan.FromMilliseconds(300), ct));
+        }
 
         await CompleteScopeAsync(() =>
             directSender.SendMessageAsync(new ServiceBusMessage("direct-committed") { SessionId = "direct-s" }, ct));
@@ -60,7 +62,9 @@ public sealed class SessionTransactionForwardingTests
                 SessionId = "tx-session"
             }, ct));
         await using (var emptyTarget = await client.AcceptSessionAsync("tx-target", "tx-session", cancellationToken: ct))
+        {
             Assert.Null(await emptyTarget.ReceiveMessageAsync(TimeSpan.FromMilliseconds(300), ct));
+        }
 
         await CompleteScopeAsync(() =>
             forwardSender.SendMessageAsync(new ServiceBusMessage("forward-committed")

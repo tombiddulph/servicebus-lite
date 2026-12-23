@@ -28,7 +28,9 @@ public static class SubscriptionRuleXmlParser
         {
             RequireServiceBusElement(element);
             if (!childNames.Add(element.Name))
+            {
                 throw new XmlException($"Service Bus XML element '{description.Name.LocalName}' repeats '{element.Name.LocalName}'.");
+            }
 
             switch (element.Name.LocalName)
             {
@@ -52,11 +54,17 @@ public static class SubscriptionRuleXmlParser
                     break;
                 case "DeadLetteringOnFilterEvaluationExceptions":
                     if (!XmlConvert.ToBoolean(element.Value))
+                    {
                         throw Unsupported(element);
+                    }
+
                     break;
                 case "EnableBatchedOperations":
                     if (!XmlConvert.ToBoolean(element.Value))
+                    {
                         throw Unsupported(element);
+                    }
+
                     break;
                 case "Status":
                     properties[element.Name.LocalName] =
@@ -64,11 +72,17 @@ public static class SubscriptionRuleXmlParser
                     break;
                 case "UserMetadata":
                     if (element.Value.Length != 0)
+                    {
                         throw Unsupported(element);
+                    }
+
                     break;
                 case "AutoDeleteOnIdle":
                     if (XmlConvert.ToTimeSpan(element.Value) != TimeSpan.MaxValue)
+                    {
                         throw Unsupported(element);
+                    }
+
                     break;
                 case "AccessedAt":
                 case "CreatedAt":
@@ -120,12 +134,18 @@ public static class SubscriptionRuleXmlParser
                 var expression = type == "TrueFilter" ? "1=1" : "1=0";
                 OnlyChildren(filter, "SqlExpression", "Parameters");
                 if (filter.Element(ServiceBus + "SqlExpression") is { } constant && constant.Value != expression)
+                {
                     throw Unsupported(filter);
+                }
+
                 EmptyParameters(filter);
                 properties["FilterType"] = "Sql";
                 properties["SqlFilter"] = new { SqlExpression = expression };
                 if (description.Element(ServiceBus + "Action") is not null)
+                {
                     throw Unsupported(description.Element(ServiceBus + "Action")!);
+                }
+
                 break;
             case "SqlFilter":
                 OnlyChildren(filter, "SqlExpression", "Parameters");
@@ -135,7 +155,10 @@ public static class SubscriptionRuleXmlParser
                 if (description.Element(ServiceBus + "Action") is { } sqlAction)
                 {
                     if (XsiType(sqlAction) != "SqlRuleAction")
+                    {
                         throw Unsupported(sqlAction);
+                    }
+
                     OnlyChildren(sqlAction, "SqlExpression", "Parameters");
                     EmptyParameters(sqlAction);
                     properties["Action"] = new { SqlExpression = RequiredChild(sqlAction, "SqlExpression").Value };
@@ -145,7 +168,10 @@ public static class SubscriptionRuleXmlParser
                 properties["FilterType"] = "Correlation";
                 properties["CorrelationFilter"] = ParseCorrelationFilter(filter);
                 if (description.Element(ServiceBus + "Action") is not null)
+                {
                     throw Unsupported(description.Element(ServiceBus + "Action")!);
+                }
+
                 break;
             default:
                 throw new NotSupportedException($"Service Bus rule filter '{type}' is not supported.");
@@ -193,7 +219,9 @@ public static class SubscriptionRuleXmlParser
             var value = RequiredChild(item, "Value");
             OnlyChildren(item, "Key", "Value");
             if (!result.TryAdd(key, ParseScalar(value)))
+            {
                 throw new FormatException($"Correlation property '{key}' occurs more than once.");
+            }
         }
         return result;
     }
@@ -206,7 +234,9 @@ public static class SubscriptionRuleXmlParser
             ? element.GetNamespaceOfPrefix(type.Split(':')[0])
             : null;
         if (type is not null && typeNamespace != Xsd)
+        {
             throw Unsupported(element);
+        }
 
         return localType switch
         {
@@ -243,11 +273,17 @@ public static class SubscriptionRuleXmlParser
         });
         var root = XDocument.Load(reader).Root;
         if (root?.Name != Atom + "entry")
+        {
             throw new XmlException("Administration description must have an Atom entry root.");
+        }
+
         var content = root.Element(Atom + "content");
         var description = content?.Elements().SingleOrDefault();
         if (description?.Name != ServiceBus + expectedName)
+        {
             throw new XmlException($"Administration entry must contain a Service Bus {expectedName}.");
+        }
+
         return description;
     }
 
@@ -264,7 +300,10 @@ public static class SubscriptionRuleXmlParser
             ? element.GetDefaultNamespace()
             : element.GetNamespaceOfPrefix(type[..separator]);
         if (namespaceName != ServiceBus)
+        {
             throw new NotSupportedException($"XML type '{type}' is not a Service Bus rule type.");
+        }
+
         return separator < 0 ? type : type[(separator + 1)..];
     }
 
@@ -272,7 +311,9 @@ public static class SubscriptionRuleXmlParser
     {
         var parameters = parent.Element(ServiceBus + "Parameters");
         if (parameters is not null && parameters.HasElements)
+        {
             throw Unsupported(parameters);
+        }
     }
 
     private static void OnlyChildren(XElement parent, params string[] allowed)
@@ -282,16 +323,23 @@ public static class SubscriptionRuleXmlParser
         {
             RequireServiceBusElement(child);
             if (!allowed.Contains(child.Name.LocalName, StringComparer.Ordinal))
+            {
                 throw Unsupported(child);
+            }
+
             if (!seen.Add(child.Name.LocalName))
+            {
                 throw new XmlException($"Service Bus XML element '{parent.Name.LocalName}' repeats '{child.Name.LocalName}'.");
+            }
         }
     }
 
     private static void RequireServiceBusElement(XElement element)
     {
         if (element.Name.Namespace != ServiceBus)
+        {
             throw new NotSupportedException($"XML element '{element.Name}' is not in the Service Bus namespace.");
+        }
     }
 
     private static NotSupportedException Unsupported(XElement element) =>

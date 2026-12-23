@@ -12,9 +12,14 @@ public sealed partial class QueueMetadataStore
         var queueList = queues.ToList();
         var topicList = topics.ToList();
         foreach (var queue in queueList)
+        {
             nodes.Add(new(queue.Name, ReadQueueForwardLinks(queue)));
+        }
+
         foreach (var topic in topicList)
+        {
             nodes.Add(new(topic.Name, ReadSubscriptionForwardLinks(topic)));
+        }
 
         if (ForwardingValidator.FindProblem(nodes) is { } problem)
         {
@@ -37,12 +42,18 @@ public sealed partial class QueueMetadataStore
             .Where(item => !NameEquals(item.Name, removeQueue) && !NameEquals(item.Name, queue?.Name))
             .ToList();
         if (queue is not null)
+        {
             queues.Add(queue);
+        }
+
         var topics = _topics.Values
             .Where(item => !NameEquals(item.Name, removeTopic) && !NameEquals(item.Name, topic?.Name))
             .ToList();
         if (topic is not null)
+        {
             topics.Add(topic);
+        }
+
         ValidateForwardingTopology(queues, topics);
     }
 
@@ -52,26 +63,38 @@ public sealed partial class QueueMetadataStore
         foreach (var queue in queues)
         {
             if (NameEquals(queue.Name, target))
+            {
                 continue;
+            }
+
             foreach (var link in ReadQueueForwardLinks(queue))
+            {
                 if (NameEquals(link.Target, target))
+                {
                     throw new InvalidOperationException(
                         $"{sourceKind} '{target}' is the forwarding target of queue '{queue.Name}' ({link.Property}).");
+                }
+            }
         }
         foreach (var topic in topics)
         {
             if (NameEquals(topic.Name, target))
+            {
                 continue;
+            }
+
             foreach (var link in ReadSubscriptionForwardLinks(topic))
+            {
                 if (NameEquals(link.Target, target))
                 {
                     throw new InvalidOperationException(
                         $"{sourceKind} '{target}' is the forwarding target of topic '{topic.Name}' ({link.Property}).");
                 }
+            }
         }
     }
 
-    private static IReadOnlyList<ForwardingLink> ReadQueueForwardLinks(QueueMetadata metadata)
+    private static List<ForwardingLink> ReadQueueForwardLinks(QueueMetadata metadata)
     {
         XElement? root;
         try
@@ -88,20 +111,28 @@ public sealed partial class QueueMetadataStore
             return [];
         }
         if (root is null)
+        {
             return [];
+        }
 
         var links = new List<ForwardingLink>();
         var forwardTo = ParseTarget(ElementValue(root, "ForwardTo"), $"queue '{metadata.Name}' ForwardTo");
         if (forwardTo is not null)
+        {
             links.Add(new(forwardTo, "ForwardTo"));
+        }
+
         var deadLetter = ParseTarget(ElementValue(root, "ForwardDeadLetteredMessagesTo"),
             $"queue '{metadata.Name}' ForwardDeadLetteredMessagesTo");
         if (deadLetter is not null)
+        {
             links.Add(new(deadLetter, "ForwardDeadLetteredMessagesTo"));
+        }
+
         return links;
     }
 
-    private static IReadOnlyList<ForwardingLink> ReadSubscriptionForwardLinks(TopicMetadata topic)
+    private static List<ForwardingLink> ReadSubscriptionForwardLinks(TopicMetadata topic)
     {
         var links = new List<ForwardingLink>();
         for (var index = 0; index < topic.Configuration.Subscriptions.Count; index++)
@@ -110,11 +141,16 @@ public sealed partial class QueueMetadataStore
             var path = $"topic '{topic.Name}' subscription '{subscription.Name}'";
             var forwardTo = ParseTarget(subscription.Properties.ForwardTo, $"{path} ForwardTo");
             if (forwardTo is not null)
+            {
                 links.Add(new(forwardTo, $"Subscriptions[{index}].Properties.ForwardTo"));
+            }
+
             var deadLetter = ParseTarget(subscription.Properties.ForwardDeadLetteredMessagesTo,
                 $"{path} ForwardDeadLetteredMessagesTo");
             if (deadLetter is not null)
+            {
                 links.Add(new(deadLetter, $"Subscriptions[{index}].Properties.ForwardDeadLetteredMessagesTo"));
+            }
         }
         return links;
     }
@@ -128,7 +164,10 @@ public sealed partial class QueueMetadataStore
     {
         var target = ForwardingTarget.Parse(value, out var error);
         if (error is not null)
+        {
             throw new ArgumentException($"Invalid forwarding target for {context}: {error}");
+        }
+
         return target;
     }
 

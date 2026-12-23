@@ -1,11 +1,10 @@
-namespace ServiceBusLite.Diagnostics;
 
 using System.Diagnostics;
 using System.Diagnostics.Metrics;
 using System.Globalization;
 using System.Text;
-using Microsoft.AspNetCore.Http;
 
+namespace ServiceBusLite.Diagnostics;
 /// <summary>
 /// Read-only Prometheus text exposition for one broker. It observes the existing ServiceBusLite
 /// meter and activity source, and reads namespace aggregates without entity labels.
@@ -37,17 +36,25 @@ internal sealed class PrometheusMetrics : IDisposable
             InstrumentPublished = (instrument, listener) =>
             {
                 if (instrument.Meter == Telemetry.Meter && instrument.Name == "servicebuslite.operations")
+                {
                     listener.EnableMeasurementEvents(instrument);
+                }
             }
         };
         _meterListener.SetMeasurementEventCallback<long>((_, measurement, tags, _) =>
         {
             if (!TryReadTags(tags, out var operation, out var outcome))
+            {
                 return;
+            }
+
             lock (_gate)
             {
                 if (_disposed)
+                {
                     return;
+                }
+
                 var key = (operation, outcome);
                 _operations[key] = _operations.GetValueOrDefault(key) + measurement;
             }
@@ -64,15 +71,24 @@ internal sealed class PrometheusMetrics : IDisposable
                 var operation = activity.GetTagItem("servicebuslite.operation") as string;
                 var outcome = activity.GetTagItem("servicebuslite.outcome") as string;
                 if (!IsKnownOperation(operation) || outcome is not ("success" or "failure"))
+                {
                     return;
+                }
+
                 var seconds = activity.Duration.TotalSeconds;
                 lock (_gate)
                 {
                     if (_disposed)
+                    {
                         return;
+                    }
+
                     var key = (operation!, outcome);
                     if (!_latencies.TryGetValue(key, out var histogram))
+                    {
                         _latencies.Add(key, histogram = new Histogram(LatencyBuckets.Length));
+                    }
+
                     histogram.Record(seconds, LatencyBuckets);
                 }
             }
@@ -88,7 +104,9 @@ internal sealed class PrometheusMetrics : IDisposable
         context.Response.Headers.CacheControl = "no-store";
         context.Response.ContentLength = body.Length;
         if (!HttpMethods.IsHead(context.Request.Method))
+        {
             await context.Response.Body.WriteAsync(body, context.RequestAborted);
+        }
     }
 
     internal string Render()
@@ -97,16 +115,14 @@ internal sealed class PrometheusMetrics : IDisposable
         List<KeyValuePair<(string Operation, string Outcome), HistogramSnapshot>> latencies;
         lock (_gate)
         {
-            operations = _operations
+            operations = [.. _operations
                 .OrderBy(pair => pair.Key.Operation, StringComparer.Ordinal)
-                .ThenBy(pair => pair.Key.Outcome, StringComparer.Ordinal)
-                .ToList();
-            latencies = _latencies
+                .ThenBy(pair => pair.Key.Outcome, StringComparer.Ordinal)];
+            latencies = [.. _latencies
                 .OrderBy(pair => pair.Key.Operation, StringComparer.Ordinal)
                 .ThenBy(pair => pair.Key.Outcome, StringComparer.Ordinal)
                 .Select(pair => new KeyValuePair<(string Operation, string Outcome), HistogramSnapshot>(
-                    pair.Key, pair.Value.Snapshot()))
-                .ToList();
+                    pair.Key, pair.Value.Snapshot()))];
         }
         var input = _read?.Invoke() ?? default;
         var text = new StringBuilder();
@@ -114,9 +130,11 @@ internal sealed class PrometheusMetrics : IDisposable
         AppendHelp(text, "servicebuslite_operations_total", "counter",
             "ServiceBusLite operations by operation and outcome.");
         foreach (var pair in operations)
+        {
             AppendSample(text, "servicebuslite_operations_total",
                 Labels(("operation", pair.Key.Operation), ("outcome", pair.Key.Outcome)),
                 pair.Value.ToString(CultureInfo.InvariantCulture));
+        }
 
         AppendHelp(text, "servicebuslite_operation_duration_seconds", "histogram",
             "Duration of ServiceBusLite operations in seconds.");
@@ -188,9 +206,13 @@ internal sealed class PrometheusMetrics : IDisposable
         foreach (var tag in tags)
         {
             if (tag.Key == "servicebuslite.operation")
+            {
                 foundOperation = tag.Value as string;
+            }
             else if (tag.Key == "servicebuslite.outcome")
+            {
                 foundOutcome = tag.Value as string;
+            }
         }
         if (IsKnownOperation(foundOperation) && foundOutcome is "success" or "failure")
         {
@@ -213,7 +235,9 @@ internal sealed class PrometheusMetrics : IDisposable
     {
         AppendHelp(text, name, type, help);
         if (value is { } number)
+        {
             AppendSample(text, name, "", number.ToString(CultureInfo.InvariantCulture));
+        }
     }
 
     private static void AppendSample(StringBuilder text, string name, string labels, string value) =>
@@ -225,7 +249,10 @@ internal sealed class PrometheusMetrics : IDisposable
         for (var i = 0; i < labels.Length; i++)
         {
             if (i > 0)
+            {
                 text.Append(',');
+            }
+
             text.Append(labels[i].Name).Append("=\"").Append(EscapeLabel(labels[i].Value)).Append('"');
         }
         return text.Append('}').ToString();
@@ -243,7 +270,10 @@ internal sealed class PrometheusMetrics : IDisposable
         lock (_gate)
         {
             if (_disposed)
+            {
                 return;
+            }
+
             _disposed = true;
             _operations.Clear();
             _latencies.Clear();
@@ -264,9 +294,14 @@ internal sealed class PrometheusMetrics : IDisposable
             _sum += value;
             var index = 0;
             while (index < bounds.Length && value > bounds[index])
+            {
                 index++;
+            }
+
             for (var i = index; i <= bounds.Length; i++)
+            {
                 _buckets[i]++;
+            }
         }
 
         internal HistogramSnapshot Snapshot() => new((long[])_buckets.Clone(), _sum, _count);

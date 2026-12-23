@@ -124,7 +124,9 @@ public class ServiceBusLiteResourceTests
         public LocalImageFactAttribute()
         {
             if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("SERVICEBUSLITE_TEST_IMAGE_TAG")))
+            {
                 Skip = "Set SERVICEBUSLITE_TEST_IMAGE_TAG to run against a local servicebus-lite image.";
+            }
         }
     }
 

@@ -55,6 +55,7 @@ public static class ServiceBusLiteDashboardExtensions
         builder.WithUrls(context =>
         {
             if (bus.TryGetLastAnnotation<DashboardAnnotation>(out var dashboard) && dashboard.ManagementUi)
+            {
                 context.Urls.Add(new()
                 {
                     Endpoint = bus.HttpEndpoint,
@@ -62,6 +63,7 @@ public static class ServiceBusLiteDashboardExtensions
                     DisplayText = "Explorer",
                     DisplayOrder = 1
                 });
+            }
         });
 
     private sealed class DashboardAnnotation : IResourceAnnotation
@@ -74,7 +76,9 @@ public static class ServiceBusLiteDashboardExtensions
         ArgumentNullException.ThrowIfNull(builder);
         var bus = builder.Resource;
         if (bus.TryGetLastAnnotation<DashboardAnnotation>(out var dashboard))
+        {
             return dashboard;
+        }
 
         dashboard = new();
         bus.Annotations.Add(dashboard);
@@ -93,7 +97,9 @@ public static class ServiceBusLiteDashboardExtensions
             {
                 context.EnvironmentVariables["SERVICEBUSLITE_UI_ENABLED"] = dashboard.ManagementUi ? "true" : "false";
                 if (dashboard.ManagementUi)
+                {
                     context.EnvironmentVariables["SERVICEBUSLITE_UI_ORIGIN"] = origin;
+                }
             });
         return dashboard;
     }
