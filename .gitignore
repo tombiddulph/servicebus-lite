@@ -28,4 +28,6 @@ __pycache__/
 *.bundle
 *.log
 .private/
-site/
+tools/docs/.astro/
+tools/docs/dist/
+tools/docs/src/content/docs/
