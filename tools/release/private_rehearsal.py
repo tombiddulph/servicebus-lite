@@ -1173,10 +1173,12 @@ def prepare(staging: Path, repo: Path, expected_commit: str | None = None) -> No
 
     build_tool = staging / "build-tool"
     restore(f"src/{TOOL_ID}/{TOOL_ID}.csproj", build_tool)
-    tool_assets = build_tool / "obj" / TOOL_ID / "project.assets.json"
+    build_notices = staging / "build-notices"
+    restore("src/ServiceBusLite.Native/ServiceBusLite.Native.csproj", build_notices)
+    notice_assets = build_notices / "obj" / "ServiceBusLite.Native" / "project.assets.json"
     run(
-        [sys.executable, "tools/release/generate_notices.py", "--check", "--assets", str(tool_assets),
-         "--packages", json.loads(tool_assets.read_text(encoding="utf-8"))["project"]["restore"]["packagesPath"]],
+        [sys.executable, "tools/release/generate_notices.py", "--check", "--assets", str(notice_assets),
+         "--packages", json.loads(notice_assets.read_text(encoding="utf-8"))["project"]["restore"]["packagesPath"]],
         repo, env,
     )
     run(
