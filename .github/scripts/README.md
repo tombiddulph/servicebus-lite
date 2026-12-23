@@ -4,6 +4,12 @@
 
 The SDK jobs install the same broker package from a one-day workflow artefact. Java, Python, JavaScript and Go use ports `5672`/`5300`; Rust uses `5671`/`15302`. Same-repository runs cache Maven and Cargo dependencies and Rust build outputs. Release publishing builds its own reviewed assets separately.
 
+### .NET checks
+
+After the Release build, `test-ci.sh` runs differential and session conformance tests in separate test hosts alongside the rest of the solution. Each host keeps its xUnit collection settings. The network-isolated identity probe publishes from the same build and runs concurrently. The job waits for every check and fails if any fails. Manual ARM64 conformance continues to use `test-dotnet.sh` on the whole solution.
+
+The job summary shows test totals, failures and the 20 slowest tests. Only the sanitised Markdown summary is retained as a one-day artefact on test failure. Raw TRX files can contain message bodies and credentials; they stay in a temporary directory on the runner. To investigate locally, run `dotnet test -c Release --filter 'FullyQualifiedName~MethodName'` with the method from the summary.
+
 **Integration** runs manually from Actions (pick a single lane, `all`, or `arm64`). Run the lanes locally from the repository root using the commands below (install Chromium's OS dependencies separately outside Actions):
 
 | Lane | Command | Scope |
