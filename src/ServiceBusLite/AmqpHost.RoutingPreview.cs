@@ -17,7 +17,13 @@ public sealed partial class AmqpHost
             var topic = WithBroker(() =>
             {
                 Resolve(request.Destination);
-                return host._topics[request.Destination.Name].Configuration;
+                var topics = host._topics;
+                if (!topics.TryGetValue(request.Destination.Name, out var runtime) ||
+                    runtime.Scheduled.InstanceId != request.Destination.InstanceId)
+                {
+                    throw new ManagementException(ManagementError.StaleTarget, "Entity changed. Refresh the entity list.");
+                }
+                return runtime.Configuration;
             }, cancellationToken);
             var observed = host._timeProvider.GetUtcNow();
             using var message = ManagementSend.Create(request);

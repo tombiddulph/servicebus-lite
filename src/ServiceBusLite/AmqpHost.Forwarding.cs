@@ -40,7 +40,9 @@ public sealed partial class AmqpHost
 
     private void CollectForwardingQueues(string target, HashSet<string> path, HashSet<MessageQueue> queues)
     {
-        if (_queues.TryGetValue(target, out var endpoint) && endpoint.AllowSend)
+        var queueSnapshot = _queues;
+        var topicSnapshot = _topics;
+        if (queueSnapshot.TryGetValue(target, out var endpoint) && endpoint.AllowSend)
         {
             var queue = endpoint.Queue;
             if (!path.Add("queue:" + queue.Name))
@@ -62,7 +64,7 @@ public sealed partial class AmqpHost
             return;
         }
 
-        if (_topics.TryGetValue(target, out var topic))
+        if (topicSnapshot.TryGetValue(target, out var topic))
         {
             if (!path.Add("topic:" + topic.Configuration.Name))
             {
@@ -88,14 +90,13 @@ public sealed partial class AmqpHost
 
     private void DrainPendingForwarding()
     {
-        lock (_queueSync)
+        var queues = _queues;
+        foreach (var endpoint in queues.Values.ToArray())
         {
-            foreach (var endpoint in _queues.Values)
+            if (!string.IsNullOrEmpty(endpoint.Queue.Options.ForwardTo))
             {
-                if (!string.IsNullOrEmpty(endpoint.Queue.Options.ForwardTo))
-                {
-                    DrainForwardingSafely(endpoint.Queue);
-                }
+                using var queueScope = LockForwardingClosure(endpoint.Queue);
+                DrainForwardingSafely(endpoint.Queue);
             }
         }
     }
@@ -166,7 +167,9 @@ public sealed partial class AmqpHost
     private IReadOnlyList<(MessageQueue Queue, BrokerMessage Message, DateTimeOffset? ScheduledFor)> ResolveForwarding(
         BrokerMessage message, DateTimeOffset? scheduledFor, string target, HashSet<string> path)
     {
-        if (_queues.TryGetValue(target, out var endpoint) && endpoint.AllowSend)
+        var queueSnapshot = _queues;
+        var topicSnapshot = _topics;
+        if (queueSnapshot.TryGetValue(target, out var endpoint) && endpoint.AllowSend)
         {
             if (endpoint.Deleted)
             {
@@ -203,7 +206,7 @@ public sealed partial class AmqpHost
             return [(queue, checkedMessage, scheduledFor)];
         }
 
-        if (_topics.TryGetValue(target, out var topic))
+        if (topicSnapshot.TryGetValue(target, out var topic))
         {
             var topicKey = "topic:" + topic.Configuration.Name;
             if (!path.Add(topicKey))

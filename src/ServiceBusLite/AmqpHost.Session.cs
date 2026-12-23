@@ -207,16 +207,17 @@ public sealed partial class AmqpHost
 
             var address = ResolveQueueAddress(attach, clientIsReceiver: true);
             MessageQueue? queue;
-            lock (host._queueSync)
+            var queues = host._queues;
+            if (address is null || !queues.TryGetValue(MainQueuePath(address), out var endpoint) || endpoint.Deleted)
             {
-                if (address is null || !host._queues.TryGetValue(MainQueuePath(address), out var endpoint))
-                {
-                    context.Complete(new Error(ErrorCode.NotFound) { Description = "The messaging entity could not be found." });
-                    return;
-                }
-                queue = address.EndsWith("/$DEADLETTERQUEUE", StringComparison.Ordinal)
-                    ? endpoint.DeadLetters!.Queue
-                    : endpoint.Queue;
+                context.Complete(new Error(ErrorCode.NotFound) { Description = "The messaging entity could not be found." });
+                return;
+            }
+            queue = address.EndsWith("/$DEADLETTERQUEUE", StringComparison.Ordinal)
+                ? endpoint.DeadLetters!.Queue
+                : endpoint.Queue;
+            using (host.LockForwardingClosure(queue))
+            {
                 if (!queue.RequiresSession)
                 {
                     context.Complete(new Error(ErrorCode.NotAllowed)
@@ -236,10 +237,9 @@ public sealed partial class AmqpHost
             if (requested is not null)
             {
                 SessionAcquisition? lease;
-                lock (host._queueSync)
+                using (host.LockForwardingClosure(queue))
                 {
-                    if (host._queues.Values.All(endpoint =>
-                            !ReferenceEquals(endpoint.Queue, queue) && !ReferenceEquals(endpoint.DeadLetters?.Queue, queue)))
+                    if (!IsRegistered(host, queue))
                     {
                         context.Complete(new Error(ErrorCode.NotFound) { Description = "The messaging entity could not be found." });
                         return;
@@ -260,11 +260,16 @@ public sealed partial class AmqpHost
 
             var timeoutMs = ReadTimeout(attach);
             SessionAcquisition? immediate;
-            lock (host._queueSync)
+            using (host.LockForwardingClosure(queue))
             {
                 if (!host.IsReady)
                 {
                     context.Complete(new Error(ErrorCode.InternalError) { Description = "Broker is not ready." });
+                    return;
+                }
+                if (!IsRegistered(host, queue))
+                {
+                    context.Complete(new Error(ErrorCode.NotFound) { Description = "The messaging entity could not be found." });
                     return;
                 }
                 immediate = queue.AcquireNextSession(owner);
@@ -275,6 +280,13 @@ public sealed partial class AmqpHost
                 return;
             }
             _ = WaitForNextSessionAsync(context, queue, owner, timeoutMs);
+        }
+
+        private static bool IsRegistered(AmqpHost host, MessageQueue queue)
+        {
+            var queues = host._queues;
+            return queues.Values.Any(endpoint =>
+                ReferenceEquals(endpoint.Queue, queue) || ReferenceEquals(endpoint.DeadLetters?.Queue, queue));
         }
 
         private async Task WaitForNextSessionAsync(AttachContext context, MessageQueue queue, string owner, long timeoutMs)
@@ -296,15 +308,14 @@ public sealed partial class AmqpHost
                     }
 
                     SessionAcquisition? lease = null;
-                    lock (host._queueSync)
+                    using (host.LockForwardingClosure(queue))
                     {
                         if (host._disposed || !host._started)
                         {
                             return;
                         }
 
-                        if (host._queues.Values.Any(endpoint =>
-                                ReferenceEquals(endpoint.Queue, queue) || ReferenceEquals(endpoint.DeadLetters?.Queue, queue)))
+                        if (IsRegistered(host, queue))
                         {
                             lease = queue.AcquireNextSession(owner);
                         }
@@ -434,6 +445,7 @@ public sealed partial class AmqpHost
 
             public void Release()
             {
+                using var queueScope = host.LockForwardingClosure(queue);
                 lock (queue.SyncRoot)
                 {
                     if (_released)
@@ -493,6 +505,7 @@ public sealed partial class AmqpHost
 
             private ReceivedMessage? TryReceive(ReceiveMode mode, out bool lockLost)
             {
+                using var queueScope = host.LockForwardingClosure(queue);
                 lock (queue.SyncRoot)
                 {
                     lockLost = false;
@@ -536,6 +549,7 @@ public sealed partial class AmqpHost
                 {
                     if (receiveContext.UserToken is string token)
                     {
+                        using var queueScope = host.LockForwardingClosure(queue);
                         lock (queue.SyncRoot)
                         {
                             if (deliveryState is TransactionalState)

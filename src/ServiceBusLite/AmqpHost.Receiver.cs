@@ -8,17 +8,20 @@ public sealed partial class AmqpHost
 {
     private sealed partial class ManagementReader : IManagementReceiver
     {
-        public IReceiveSession CreateSession() => new ReceiveSession(this, host._queueSync, host._timeProvider);
+        public IReceiveSession CreateSession() => new ReceiveSession(this, host._timeProvider);
 
-        private sealed class ReceiveSession(ManagementReader reader, Lock sync, TimeProvider clock) : IReceiveSession
+        internal QueueLockScope LockQueue(MessageQueue queue) => host.LockForwardingClosure(queue);
+
+        private sealed class ReceiveSession(ManagementReader reader, TimeProvider clock) : IReceiveSession
         {
             // Access only under the registration lock. Each DLQ has its own instance ID.
+            private readonly Lock _gate = new();
             private readonly Dictionary<Guid, (Guid Queue, string Token, DateTimeOffset Until)> _locks = [];
             private bool _disposed;
 
             public void Dispose()
             {
-                lock (sync)
+                lock (_gate)
                 {
                     _disposed = true;
                     _locks.Clear();
@@ -107,15 +110,20 @@ public sealed partial class AmqpHost
                     {
                         var (message, handle) = reader.WithBroker<(ReceivedMessage?, Guid?)>(() =>
                         {
-                            var queue = Target(request.Entity, request.Subqueue, mode == ReceiveMode.PeekLock ? 1 : 0);
-                            RequireReceive(queue);
-                            if (items.Count == 0 && waitMs > 0 && (long)clock.GetElapsedTime(started).TotalMilliseconds >= waitMs)
+                            lock (_gate)
                             {
-                                return default;
-                            }
+                                var queue = Target(request.Entity, request.Subqueue, mode == ReceiveMode.PeekLock ? 1 : 0);
+                                RequireReceive(queue);
+                                if (items.Count == 0 && waitMs > 0 &&
+                                    (long)clock.GetElapsedTime(started).TotalMilliseconds >= waitMs)
+                                {
+                                    return default;
+                                }
 
-                            var received = Commit(() => queue.Receive(mode));
-                            return (received, received is null ? null : Track(queue, received));
+                                using var queueScope = reader.LockQueue(queue);
+                                var received = Commit(() => queue.Receive(mode));
+                                return (received, received is null ? null : Track(queue, received));
+                            }
                         }, cancellationToken);
                         if (message is not null)
                         {
@@ -164,15 +172,19 @@ public sealed partial class AmqpHost
                 var mode = Mode(request.Mode, request.ConfirmDelete);
                 var batch = reader.WithBroker(() =>
                 {
-                    var queue = Target(request.Entity, request.Subqueue, mode == ReceiveMode.PeekLock ? sequences.Length : 0);
-                    RequireReceive(queue);
-                    var messages = Commit(() => queue.RetrieveDeferred(sequences, mode));
-                    if (messages.Count == 0)
+                    lock (_gate)
                     {
-                        throw new ManagementException(ManagementError.NotFound, "Deferred batch is unavailable.");
-                    }
+                        var queue = Target(request.Entity, request.Subqueue, mode == ReceiveMode.PeekLock ? sequences.Length : 0);
+                        RequireReceive(queue);
+                        using var queueScope = reader.LockQueue(queue);
+                        var messages = Commit(() => queue.RetrieveDeferred(sequences, mode));
+                        if (messages.Count == 0)
+                        {
+                            throw new ManagementException(ManagementError.NotFound, "Deferred batch is unavailable.");
+                        }
 
-                    return messages.Select(m => (Message: m, Handle: Track(queue, m))).ToArray();
+                        return messages.Select(m => (Message: m, Handle: Track(queue, m))).ToArray();
+                    }
                 }, cancellationToken);
                 return Task.FromResult(new ReceiveResult([.. batch.Select(item =>
                     Decode(request.Entity, request.Subqueue, item.Message, item.Handle))]));
@@ -216,35 +228,39 @@ public sealed partial class AmqpHost
 
             private SettlementResult Settle(SettlementRequest request, Guid handle)
             {
-                var queue = Target(request.Entity, request.Subqueue);
-                if (!_locks.TryGetValue(handle, out var owned) || owned.Queue != queue.InstanceId)
+                lock (_gate)
                 {
-                    return new(handle, SettlementOutcome.LockLost);
-                }
-
-                // The queue checks expiry and the current token at mutation time, including after renewal.
-                if (request.Action == SettlementAction.Renew)
-                {
-                    if (Commit(() => queue.RenewLock(owned.Token)) is { } until)
+                    var queue = Target(request.Entity, request.Subqueue);
+                    if (!_locks.TryGetValue(handle, out var owned) || owned.Queue != queue.InstanceId)
                     {
-                        _locks[handle] = (owned.Queue, owned.Token, until);
-                        return new(handle, SettlementOutcome.Succeeded, until);
+                        return new(handle, SettlementOutcome.LockLost);
                     }
-                    _locks.Remove(handle);
-                    return new(handle, SettlementOutcome.LockLost);
-                }
 
-                var result = Commit(() => request.Action switch
-                {
-                    SettlementAction.Complete => queue.Complete(owned.Token),
-                    SettlementAction.Abandon => queue.Abandon(owned.Token),
-                    SettlementAction.Defer => queue.Defer(owned.Token),
-                    SettlementAction.DeadLetter => queue.DeadLetter(owned.Token, request.Reason!, request.Description),
-                    _ => throw Invalid()
-                });
-                _locks.Remove(handle);
-                return new(handle, result == Broker.SettlementResult.Success
-                    ? SettlementOutcome.Succeeded : SettlementOutcome.LockLost);
+                    using var queueScope = reader.LockQueue(queue);
+                    // The queue checks expiry and the current token at mutation time, including after renewal.
+                    if (request.Action == SettlementAction.Renew)
+                    {
+                        if (Commit(() => queue.RenewLock(owned.Token)) is { } until)
+                        {
+                            _locks[handle] = (owned.Queue, owned.Token, until);
+                            return new(handle, SettlementOutcome.Succeeded, until);
+                        }
+                        _locks.Remove(handle);
+                        return new(handle, SettlementOutcome.LockLost);
+                    }
+
+                    var result = Commit(() => request.Action switch
+                    {
+                        SettlementAction.Complete => queue.Complete(owned.Token),
+                        SettlementAction.Abandon => queue.Abandon(owned.Token),
+                        SettlementAction.Defer => queue.Defer(owned.Token),
+                        SettlementAction.DeadLetter => queue.DeadLetter(owned.Token, request.Reason!, request.Description),
+                        _ => throw Invalid()
+                    });
+                    _locks.Remove(handle);
+                    return new(handle, result == Broker.SettlementResult.Success
+                        ? SettlementOutcome.Succeeded : SettlementOutcome.LockLost);
+                }
             }
         }
     }

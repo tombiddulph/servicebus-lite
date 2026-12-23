@@ -30,6 +30,7 @@ internal sealed class QueueManagement(MessageQueue queue, AmqpHost host, bool sc
 
             var associatedLink = request.ApplicationProperties?["associated-link-name"] as string;
             var sessionOwner = host.ResolveSessionOwner(requestContext.Link.Session.Connection, associatedLink);
+            using var queueScope = host.LockForwardingClosure(queue);
             lock (queue.SyncRoot)
             {
                 // Existing locks can still be renewed or settled. A status change only

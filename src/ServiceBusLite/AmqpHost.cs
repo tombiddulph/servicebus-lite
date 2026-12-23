@@ -23,12 +23,17 @@ public sealed partial class AmqpHost : IDisposable
     private readonly LocalSecurityOptions? _security;
     private readonly LocalAuthorizer? _authorizer;
     private readonly TimeProvider _timeProvider;
-    private readonly Lock _queueSync;
-    private readonly Dictionary<string, QueueEndpoint> _queues = [with(StringComparer.OrdinalIgnoreCase)];
-    private readonly Dictionary<string, TopicRuntime> _topics = [with(StringComparer.OrdinalIgnoreCase)];
+    // Lock order: QueueMetadataStore._gate -> _topologySync (== QueueMetadataStore.QueueSync)
+    // -> _transactionSync -> TopicEndpoint.SyncRoot -> sorted MessageQueue locks
+    // (by LockKey, LockId; parent and DLQ share one lock) -> SqliteQueueStore._gate.
+    // Single-entity operations only take the entity lock(s). Forwarding and topic snapshots are
+    // immutable reference swaps so entity locks never acquire topology, topic or transaction locks.
+    private readonly Lock _topologySync;
+    private volatile Dictionary<string, QueueEndpoint> _queues = [with(StringComparer.OrdinalIgnoreCase)];
+    private volatile Dictionary<string, TopicRuntime> _topics = [with(StringComparer.OrdinalIgnoreCase)];
     private ITimer? _topicScheduler;
     private volatile bool _started;
-    private bool _disposed;
+    private volatile bool _disposed;
 
     public bool IsReady => _started;
     public bool IsTls => _security?.TlsCertificate is not null;
@@ -80,7 +85,7 @@ public sealed partial class AmqpHost : IDisposable
         _transactionCoordinator = new TransactionCoordinator(this);
         _store = store;
         _sqlOptions = store?.SqlOptions ?? sqlOptions ?? new SqlOptions();
-        _queueSync = store?.QueueSync ?? new Lock();
+        _topologySync = store?.QueueSync ?? new Lock();
         _host.AddressResolver = (_, attach) => !attach.Role && attach.Target is Amqp.Transactions.Coordinator
             ? CoordinatorAddress
             : ResolveQueueAddress(attach, attach.Role);
@@ -112,6 +117,7 @@ public sealed partial class AmqpHost : IDisposable
             store.Updated += UpdateQueue;
             store.Removed += RemoveQueue;
             store.RemoveLiveQueue = RemoveLiveQueue;
+            store.RemoveLiveTopic = RemoveLiveTopic;
             store.TopicAdded += AddTopic;
             store.UpdateLiveTopic = UpdateTopic;
             store.TopicRemoved += RemoveTopic;
@@ -145,7 +151,7 @@ public sealed partial class AmqpHost : IDisposable
 
     internal void AddTopic(Broker.Configuration.TopicConfiguration topic)
     {
-        lock (_queueSync)
+        lock (_topologySync)
         {
             RegisterTopic(topic);
         }
@@ -153,7 +159,7 @@ public sealed partial class AmqpHost : IDisposable
 
     private void AddTopic(TopicMetadata topic)
     {
-        lock (_queueSync)
+        lock (_topologySync)
         {
             RegisterTopic(topic.Configuration, topic.IsConfigurationOwned);
         }
@@ -161,94 +167,130 @@ public sealed partial class AmqpHost : IDisposable
 
     private void RegisterTopic(Broker.Configuration.TopicConfiguration topic, bool configurationOwned = true)
     {
-        var subscriptions = new Dictionary<string, Broker.MessageQueue>(StringComparer.OrdinalIgnoreCase);
-        foreach (var sub in topic.Subscriptions)
+        lock (_topologySync)
         {
-            var path = $"{topic.Name}/Subscriptions/{sub.Name}";
-            var queue = CreateQueue(path, GetSubscriptionQueueOptions(topic, sub));
-            subscriptions.Add(sub.Name, queue);
-        }
-
-        var scheduled = CreateQueue($"{topic.Name}/$scheduled", GetTopicScheduledOptions(topic), topicName: topic.Name);
-        var publisher = new TopicEndpoint(topic, subscriptions, _queueSync, scheduled, _sqlOptions, this);
-        var runtime = new TopicRuntime(topic, publisher, subscriptions, scheduled, configurationOwned);
-        var address = "/" + topic.Name.ToUpperInvariant();
-        _topics.Add(topic.Name, runtime);
-        try
-        {
-            foreach (var queue in subscriptions.Values)
+            var subscriptions = new Dictionary<string, Broker.MessageQueue>(StringComparer.OrdinalIgnoreCase);
+            foreach (var sub in topic.Subscriptions)
             {
-                RegisterQueue(queue, allowSend: false);
+                var path = $"{topic.Name}/Subscriptions/{sub.Name}";
+                var queue = CreateQueue(path, GetSubscriptionQueueOptions(topic, sub));
+                subscriptions.Add(sub.Name, queue);
             }
 
-            _host.RegisterRequestProcessor(address + "/$MANAGEMENT",
-                AuthorizeManagement(new QueueManagement(scheduled, this, scheduleOnly: true), address + "/$MANAGEMENT"));
-        }
-        catch
-        {
-            _topics.Remove(topic.Name);
-            _host.UnregisterRequestProcessor(address + "/$MANAGEMENT");
-            scheduled.Dispose();
-            foreach (var queue in subscriptions.Values)
+            var scheduled = CreateQueue($"{topic.Name}/$scheduled", GetTopicScheduledOptions(topic), topicName: topic.Name);
+            var publisher = new TopicEndpoint(topic, subscriptions, scheduled, _sqlOptions, this);
+            var runtime = new TopicRuntime(topic, publisher, subscriptions, scheduled, configurationOwned);
+            var address = "/" + topic.Name.ToUpperInvariant();
+            var updatedTopics = new Dictionary<string, TopicRuntime>(_topics, StringComparer.OrdinalIgnoreCase)
             {
-                RemoveQueue(queue.Name);
-            }
+                [topic.Name] = runtime
+            };
+            _topics = updatedTopics;
+            try
+            {
+                foreach (var queue in subscriptions.Values)
+                {
+                    RegisterQueue(queue, allowSend: false);
+                }
 
-            throw;
+                _host.RegisterRequestProcessor(address + "/$MANAGEMENT",
+                    AuthorizeManagement(new QueueManagement(scheduled, this, scheduleOnly: true), address + "/$MANAGEMENT"));
+            }
+            catch
+            {
+                var restoredTopics = new Dictionary<string, TopicRuntime>(_topics, StringComparer.OrdinalIgnoreCase);
+                restoredTopics.Remove(topic.Name);
+                _topics = restoredTopics;
+                _host.UnregisterRequestProcessor(address + "/$MANAGEMENT");
+                scheduled.Dispose();
+                foreach (var queue in subscriptions.Values)
+                {
+                    RemoveQueue(queue.Name);
+                }
+
+                throw;
+            }
         }
     }
 
     private void UpdateTopic(TopicMetadata topic, Action commit)
     {
-        var existing = _topics[topic.Name];
-        var subscriptions = new Dictionary<string, Broker.MessageQueue>(StringComparer.OrdinalIgnoreCase);
-        var added = new List<Broker.MessageQueue>();
-        try
+        lock (_topologySync)
         {
-            foreach (var subscription in topic.Configuration.Subscriptions)
+            var existing = _topics[topic.Name];
+            var subscriptions = new Dictionary<string, Broker.MessageQueue>(StringComparer.OrdinalIgnoreCase);
+            var added = new List<Broker.MessageQueue>();
+            try
             {
-                if (existing.Subscriptions.TryGetValue(subscription.Name, out var queue))
+                foreach (var subscription in topic.Configuration.Subscriptions)
                 {
+                    if (existing.Subscriptions.TryGetValue(subscription.Name, out var queue))
+                    {
+                        subscriptions.Add(subscription.Name, queue);
+                        continue;
+                    }
+
+                    queue = CreateQueue(
+                        $"{topic.Name}/Subscriptions/{subscription.Name}",
+                        GetSubscriptionQueueOptions(topic.Configuration, subscription),
+                        loadFromStore: false);
+                    added.Add(queue);
+                    RegisterQueue(queue, allowSend: false);
                     subscriptions.Add(subscription.Name, queue);
-                    continue;
                 }
 
-                queue = CreateQueue(
-                    $"{topic.Name}/Subscriptions/{subscription.Name}",
-                    GetSubscriptionQueueOptions(topic.Configuration, subscription),
-                    loadFromStore: false);
-                added.Add(queue);
-                RegisterQueue(queue, allowSend: false);
-                subscriptions.Add(subscription.Name, queue);
-            }
+                var roots = new List<(Broker.MessageQueue Queue, Broker.QueueOptions? Override)>
+                {
+                    (existing.Scheduled, GetTopicScheduledOptions(topic.Configuration)),
+                    (existing.Scheduled, null)
+                };
+                foreach (var queue in existing.Subscriptions.Values)
+                {
+                    roots.Add((queue, null));
+                }
+                foreach (var subscription in topic.Configuration.Subscriptions)
+                {
+                    roots.Add((subscriptions[subscription.Name], GetSubscriptionQueueOptions(topic.Configuration, subscription)));
+                }
 
-            existing.Publisher.UpdateConfiguration(topic.Configuration, subscriptions, commit, _sqlOptions);
-        }
-        catch
-        {
-            foreach (var queue in added)
+                lock (existing.Publisher.SyncRoot)
+                {
+                    using var queueScope = LockForwardingClosure(roots);
+                    existing.Publisher.UpdateConfiguration(topic.Configuration, subscriptions, commit, _sqlOptions);
+                    existing.Scheduled.UpdateOptions(GetTopicScheduledOptions(topic.Configuration));
+                    foreach (var subscription in topic.Configuration.Subscriptions)
+                    {
+                        if (existing.Subscriptions.TryGetValue(subscription.Name, out var queue))
+                        {
+                            if (_queues.TryGetValue(queue.Name, out var endpoint))
+                            {
+                                endpoint.UpdateOptions(GetSubscriptionQueueOptions(topic.Configuration, subscription));
+                            }
+                        }
+                    }
+
+                    foreach (var removed in existing.Subscriptions.Where(pair => !subscriptions.ContainsKey(pair.Key)))
+                    {
+                        DeleteSubscriptionQueue(removed.Value.Name);
+                    }
+
+                    var updatedTopics = new Dictionary<string, TopicRuntime>(_topics, StringComparer.OrdinalIgnoreCase)
+                    {
+                        [topic.Name] = existing with { Configuration = topic.Configuration, Subscriptions = subscriptions }
+                    };
+                    _topics = updatedTopics;
+                }
+            }
+            catch
             {
-                DeleteSubscriptionQueue(queue.Name);
-            }
+                foreach (var queue in added)
+                {
+                    DeleteSubscriptionQueue(queue.Name);
+                }
 
-            throw;
-        }
-
-        existing.Scheduled.UpdateOptions(GetTopicScheduledOptions(topic.Configuration));
-        foreach (var subscription in topic.Configuration.Subscriptions)
-        {
-            if (existing.Subscriptions.TryGetValue(subscription.Name, out var queue))
-            {
-                _queues[queue.Name].UpdateOptions(GetSubscriptionQueueOptions(topic.Configuration, subscription));
+                throw;
             }
         }
-
-        foreach (var removed in existing.Subscriptions.Where(pair => !subscriptions.ContainsKey(pair.Key)))
-        {
-            DeleteSubscriptionQueue(removed.Value.Name);
-        }
-
-        _topics[topic.Name] = existing with { Configuration = topic.Configuration, Subscriptions = subscriptions };
     }
 
     private static Broker.QueueOptions GetTopicScheduledOptions(Broker.Configuration.TopicConfiguration topic) => new()
@@ -281,22 +323,39 @@ public sealed partial class AmqpHost : IDisposable
         };
     }
 
-    private void RemoveTopic(string name)
+    private void RemoveTopic(string name) => RemoveLiveTopic(name, static () => true);
+
+    private bool RemoveLiveTopic(string name, Func<bool> commitDeletion)
     {
-        lock (_queueSync)
+        lock (_topologySync)
         {
-            if (!_topics.Remove(name, out var topic))
+            var topics = _topics;
+            if (!topics.TryGetValue(name, out var topic))
             {
-                return;
+                return commitDeletion();
             }
 
-            var address = "/" + name.ToUpperInvariant();
-            topic.Publisher.MarkDeleted();
-            topic.Scheduled.DeleteEntity(static () => true);
-            _host.UnregisterRequestProcessor(address + "/$MANAGEMENT");
-            foreach (var queue in topic.Subscriptions.Values)
+            lock (topic.Publisher.SyncRoot)
             {
-                DeleteSubscriptionQueue(queue.Name);
+                using var queueScope = Broker.MessageQueue.AcquireLocks(
+                    [topic.Scheduled, .. topic.Subscriptions.Values]);
+                if (!commitDeletion())
+                {
+                    return false;
+                }
+
+                var updatedTopics = new Dictionary<string, TopicRuntime>(topics, StringComparer.OrdinalIgnoreCase);
+                updatedTopics.Remove(name);
+                _topics = updatedTopics;
+                var address = "/" + name.ToUpperInvariant();
+                topic.Publisher.MarkDeleted();
+                topic.Scheduled.DeleteEntity(static () => true);
+                _host.UnregisterRequestProcessor(address + "/$MANAGEMENT");
+                foreach (var queue in topic.Subscriptions.Values)
+                {
+                    DeleteSubscriptionQueue(queue.Name);
+                }
+                return true;
             }
         }
     }
@@ -314,7 +373,7 @@ public sealed partial class AmqpHost : IDisposable
 
     private void AddQueue(QueueMetadata metadata)
     {
-        lock (_queueSync)
+        lock (_topologySync)
         {
             RegisterQueue(CreateQueue(metadata.Name, GetQueueOptions(metadata)), allowSend: true);
         }
@@ -322,7 +381,7 @@ public sealed partial class AmqpHost : IDisposable
 
     private Broker.MessageQueue CreateQueue(string name, Broker.QueueOptions? options, bool loadFromStore = true, string? topicName = null)
     {
-        var queue = new Broker.MessageQueue(name, options, _messageStore, _queueSync, loadFromStore, _timeProvider)
+        var queue = new Broker.MessageQueue(name, options, _messageStore, null, loadFromStore, _timeProvider)
         {
             History = History,
             TopicName = topicName,
@@ -332,14 +391,26 @@ public sealed partial class AmqpHost : IDisposable
         return queue;
     }
 
-    private bool RemoveLiveQueue(string name, Func<bool> commitDeletion) =>
-        _queues.TryGetValue(name, out var endpoint) ? endpoint.DeleteEntity(commitDeletion) : commitDeletion();
+    private bool RemoveLiveQueue(string name, Func<bool> commitDeletion)
+    {
+        lock (_topologySync)
+        {
+            return _queues.TryGetValue(name, out var endpoint) ? endpoint.DeleteEntity(commitDeletion) : commitDeletion();
+        }
+    }
 
     private void UpdateQueue(QueueMetadata metadata)
     {
-        if (_queues.TryGetValue(metadata.Name, out var endpoint))
+        lock (_topologySync)
         {
-            endpoint.UpdateOptions(GetQueueOptions(metadata));
+            if (!_queues.TryGetValue(metadata.Name, out var endpoint))
+            {
+                return;
+            }
+
+            var options = GetQueueOptions(metadata);
+            using var queueScope = LockForwardingClosure([(endpoint.Queue, endpoint.Queue.Options), (endpoint.Queue, options)]);
+            endpoint.UpdateOptions(options);
         }
     }
 
@@ -359,34 +430,126 @@ public sealed partial class AmqpHost : IDisposable
 
     private void RegisterQueue(Broker.MessageQueue queue, bool allowSend)
     {
-        var name = queue.Name;
-        var deadLetters = queue.DeadLetterQueue;
-        var endpoint = new QueueEndpoint(queue, this)
+        lock (_topologySync)
         {
-            AllowSend = allowSend,
-            DeadLetters = new QueueEndpoint(deadLetters, this)
-        };
-        var management = new QueueManagement(queue, this);
-        _queues.Add(name, endpoint);
-        var address = "/" + name.ToUpperInvariant();
-        _host.RegisterRequestProcessor(address + "/$MANAGEMENT",
-            AuthorizeManagement(management, address + "/$MANAGEMENT"));
-        _host.RegisterRequestProcessor(address + "/$DEADLETTERQUEUE/$MANAGEMENT",
-            AuthorizeManagement(new QueueManagement(deadLetters, this), address + "/$DEADLETTERQUEUE/$MANAGEMENT"));
+            var name = queue.Name;
+            var deadLetters = queue.DeadLetterQueue;
+            var endpoint = new QueueEndpoint(queue, this)
+            {
+                AllowSend = allowSend,
+                DeadLetters = new QueueEndpoint(deadLetters, this)
+            };
+            var management = new QueueManagement(queue, this);
+            var updatedQueues = new Dictionary<string, QueueEndpoint>(_queues, StringComparer.OrdinalIgnoreCase)
+            {
+                [name] = endpoint
+            };
+            _queues = updatedQueues;
+            var address = "/" + name.ToUpperInvariant();
+            _host.RegisterRequestProcessor(address + "/$MANAGEMENT",
+                AuthorizeManagement(management, address + "/$MANAGEMENT"));
+            _host.RegisterRequestProcessor(address + "/$DEADLETTERQUEUE/$MANAGEMENT",
+                AuthorizeManagement(new QueueManagement(deadLetters, this), address + "/$DEADLETTERQUEUE/$MANAGEMENT"));
+        }
     }
 
     private void RemoveQueue(string name)
     {
-        if (!_queues.Remove(name, out var endpoint))
+        lock (_topologySync)
         {
-            return;
+            var queues = _queues;
+            if (!queues.TryGetValue(name, out var endpoint))
+            {
+                return;
+            }
+
+            var updatedQueues = new Dictionary<string, QueueEndpoint>(queues, StringComparer.OrdinalIgnoreCase);
+            updatedQueues.Remove(name);
+            _queues = updatedQueues;
+            endpoint.Deleted = true;
+            endpoint.DeadLetters!.Deleted = true;
+            var address = "/" + name.ToUpperInvariant();
+            _host.UnregisterRequestProcessor(address + "/$MANAGEMENT");
+            _host.UnregisterRequestProcessor(address + "/$DEADLETTERQUEUE/$MANAGEMENT");
+        }
+    }
+
+    private HashSet<Broker.MessageQueue> CollectForwardingClosure(
+        IEnumerable<(Broker.MessageQueue Queue, Broker.QueueOptions? Override)> roots)
+    {
+        var closure = new HashSet<Broker.MessageQueue>(ReferenceEqualityComparer.Instance);
+        var pending = new Stack<(Broker.MessageQueue Queue, Broker.QueueOptions? Override)>();
+        foreach (var root in roots)
+        {
+            pending.Push(root);
         }
 
-        endpoint.Deleted = true;
-        endpoint.DeadLetters!.Deleted = true;
-        var address = "/" + name.ToUpperInvariant();
-        _host.UnregisterRequestProcessor(address + "/$MANAGEMENT");
-        _host.UnregisterRequestProcessor(address + "/$DEADLETTERQUEUE/$MANAGEMENT");
+        var seen = new HashSet<Broker.MessageQueue>(ReferenceEqualityComparer.Instance);
+        while (pending.Count > 0)
+        {
+            var (queue, overridden) = pending.Pop();
+            var family = queue.RootQueue;
+            if (!seen.Add(family))
+            {
+                continue;
+            }
+
+            closure.Add(family);
+            var options = overridden ?? family.Options;
+            EnqueueTarget(options.ForwardTo);
+            EnqueueTarget(options.ForwardDeadLetteredMessagesTo);
+        }
+
+        return closure;
+
+        void EnqueueTarget(string? target)
+        {
+            if (string.IsNullOrEmpty(target))
+            {
+                return;
+            }
+
+            var queues = _queues;
+            var topics = _topics;
+            if (queues.TryGetValue(target, out var endpoint))
+            {
+                if (endpoint.AllowSend)
+                {
+                    pending.Push((endpoint.Queue, null));
+                }
+                return;
+            }
+
+            if (topics.TryGetValue(target, out var topic))
+            {
+                pending.Push((topic.Scheduled, null));
+                foreach (var subscription in topic.Subscriptions.Values)
+                {
+                    pending.Push((subscription, null));
+                }
+            }
+        }
+    }
+
+    internal Broker.QueueLockScope LockForwardingClosure(Broker.MessageQueue root) =>
+        LockForwardingClosure([(root, null)]);
+
+    private Broker.QueueLockScope LockForwardingClosure(
+        IEnumerable<(Broker.MessageQueue Queue, Broker.QueueOptions? Override)> roots)
+    {
+        var rootList = roots.ToArray();
+        while (true)
+        {
+            var preview = CollectForwardingClosure(rootList);
+            var scope = Broker.MessageQueue.AcquireLocks(preview);
+            var verified = CollectForwardingClosure(rootList);
+            if (verified.All(scope.Contains))
+            {
+                return scope;
+            }
+
+            scope.Dispose();
+        }
     }
 
     // Bind links to the entity generation that accepted the attach. Unregistering
@@ -406,57 +569,56 @@ public sealed partial class AmqpHost : IDisposable
                     context.Complete(LocalAuthorizer.UnauthorizedError());
                     return;
                 }
-                lock (host._queueSync)
+                var queues = host._queues;
+                var topics = host._topics;
+                var name = address[1..];
+                if (attach.Role)
                 {
-                    var name = address[1..];
-                    if (attach.Role)
+                    const string suffix = "/$DEADLETTERQUEUE";
+                    var dead = name.EndsWith(suffix, StringComparison.Ordinal);
+                    if (queues.TryGetValue(dead ? name[..^suffix.Length] : name, out var queue) && !queue.Deleted)
                     {
-                        const string suffix = "/$DEADLETTERQUEUE";
-                        var dead = name.EndsWith(suffix, StringComparison.Ordinal);
-                        if (host._queues.TryGetValue(dead ? name[..^suffix.Length] : name, out var queue))
+                        if (!queue.Queue.CanReceive)
                         {
-                            if (!queue.Queue.CanReceive)
-                            {
-                                context.Complete(DisabledError());
-                                return;
-                            }
-                            var hasSessionFilter = attach.Source is Source source &&
-                                SessionLinkProcessor.HasSessionFilter(source);
-                            var requiresSession = queue.Queue.RequiresSession;
-                            if (requiresSession && !hasSessionFilter)
-                            {
-                                context.Complete(new Error(ErrorCode.NotAllowed)
-                                {
-                                    Description = "The messaging entity requires a session receiver."
-                                });
-                                return;
-                            }
-                            if (!requiresSession && hasSessionFilter)
-                            {
-                                context.Complete(new Error(ErrorCode.NotAllowed)
-                                {
-                                    Description = "The messaging entity is not session-enabled."
-                                });
-                                return;
-                            }
-                            if (!requiresSession)
-                            {
-                                var endpoint = dead ? queue.DeadLetters! : queue;
-                                context.Complete(new DrainableSource(endpoint, host.AuthorizeReceiver(endpoint, address), context.Link), 0);
-                                return;
-                            }
-                        }
-                    }
-                    else
-                    {
-                        IMessageProcessor? target = host._topics.TryGetValue(name, out var topic)
-                            ? topic.Publisher
-                            : host._queues.TryGetValue(name, out var queue) && queue.AllowSend ? queue : null;
-                        if (target is not null)
-                        {
-                            context.Complete(new TargetLinkEndpoint(host.AuthorizeSender(target, address), context.Link), target.Credit);
+                            context.Complete(DisabledError());
                             return;
                         }
+                        var hasSessionFilter = attach.Source is Source source &&
+                            SessionLinkProcessor.HasSessionFilter(source);
+                        var requiresSession = queue.Queue.RequiresSession;
+                        if (requiresSession && !hasSessionFilter)
+                        {
+                            context.Complete(new Error(ErrorCode.NotAllowed)
+                            {
+                                Description = "The messaging entity requires a session receiver."
+                            });
+                            return;
+                        }
+                        if (!requiresSession && hasSessionFilter)
+                        {
+                            context.Complete(new Error(ErrorCode.NotAllowed)
+                            {
+                                Description = "The messaging entity is not session-enabled."
+                            });
+                            return;
+                        }
+                        if (!requiresSession)
+                        {
+                            var endpoint = dead ? queue.DeadLetters! : queue;
+                            context.Complete(new DrainableSource(endpoint, host.AuthorizeReceiver(endpoint, address), context.Link), 0);
+                            return;
+                        }
+                    }
+                }
+                else
+                {
+                    IMessageProcessor? target = topics.TryGetValue(name, out var topic)
+                        ? topic.Publisher
+                        : queues.TryGetValue(name, out var queue) && queue.AllowSend && !queue.Deleted ? queue : null;
+                    if (target is not null)
+                    {
+                        context.Complete(new TargetLinkEndpoint(host.AuthorizeSender(target, address), context.Link), target.Credit);
+                        return;
                     }
                 }
             }
@@ -524,50 +686,39 @@ public sealed partial class AmqpHost : IDisposable
 
     internal void AdvanceTime()
     {
-        lock (_queueSync)
+        var topics = _topics;
+        foreach (var topic in topics.Values.ToArray())
         {
-            foreach (var topic in _topics.Values)
-            {
-                topic.Publisher.PublishDue();
-            }
+            topic.Publisher.PublishDue();
+        }
 
-            foreach (var queue in _queues.Values)
-            {
-                queue.Queue.ProcessTimeChange();
-            }
+        var queues = _queues;
+        foreach (var queue in queues.Values.ToArray())
+        {
+            using var queueScope = LockForwardingClosure(queue.Queue);
+            queue.Queue.ProcessTimeChange();
         }
     }
 
     private void PublishScheduled(object? state)
     {
-        if (!_queueSync.TryEnter())
+        if (!_started)
         {
             return;
         }
 
-        try
+        var topics = _topics;
+        foreach (var topic in topics.Values.ToArray())
         {
-            if (!_started)
+            try
             {
-                return;
+                topic.Publisher.TryPublishDue();
             }
-
-            foreach (var topic in _topics.Values)
+            catch (Exception ex) when (ex is Microsoft.Data.Sqlite.SqliteException or AmqpException or InvalidDataException or ArgumentException or InvalidOperationException)
             {
-                try
-                {
-                    topic.Publisher.PublishDue();
-                }
-                catch (Exception ex) when (ex is Microsoft.Data.Sqlite.SqliteException or AmqpException or InvalidDataException or ArgumentException or InvalidOperationException)
-                {
-                    // Leave the scheduled row in place for retry after a failed publish.
-                    using var operation = Telemetry.StartOperation("publish", targetKind: "topic", targetIdentity: topic.Configuration.Name);
-                }
+                // Leave the scheduled row in place for retry after a failed publish.
+                using var operation = Telemetry.StartOperation("publish", targetKind: "topic", targetIdentity: topic.Configuration.Name);
             }
-        }
-        finally
-        {
-            _queueSync.Exit();
         }
     }
 
@@ -586,6 +737,7 @@ public sealed partial class AmqpHost : IDisposable
             _store.Updated -= UpdateQueue;
             _store.Removed -= RemoveQueue;
             _store.RemoveLiveQueue = null;
+            _store.RemoveLiveTopic = null;
             _store.TopicAdded -= AddTopic;
             _store.UpdateLiveTopic = null;
             _store.TopicRemoved -= RemoveTopic;
@@ -596,19 +748,24 @@ public sealed partial class AmqpHost : IDisposable
         }
         finally
         {
-            lock (_queueSync)
+            lock (_topologySync)
             {
-                foreach (var queue in _queues.Values)
+                var queues = _queues;
+                foreach (var queue in queues.Values.ToArray())
                 {
                     queue.Dispose();
                 }
 
-                foreach (var topic in _topics.Values)
+                var topics = _topics;
+                foreach (var topic in topics.Values.ToArray())
                 {
                     topic.Scheduled.Dispose();
                 }
 
-                _transactionsByConnection.Clear();
+                lock (_transactionSync)
+                {
+                    _transactionsByConnection.Clear();
+                }
                 _messageStore?.Dispose();
                 _disposed = true;
             }
@@ -792,7 +949,19 @@ public sealed partial class AmqpHost : IDisposable
                 _receivers.Remove((ListenerLink)link);
             }
         }
-        internal bool DeleteEntity(Func<bool> commitDeletion) => queue.DeleteEntity(commitDeletion);
+        internal bool DeleteEntity(Func<bool> commitDeletion)
+        {
+            lock (queue.SyncRoot)
+            {
+                var deleted = queue.DeleteEntity(commitDeletion);
+                if (deleted)
+                {
+                    Deleted = true;
+                    DeadLetters?.Deleted = true;
+                }
+                return deleted;
+            }
+        }
         internal void Dispose() => queue.Dispose();
 
         public void Process(MessageContext messageContext)
@@ -839,23 +1008,25 @@ public sealed partial class AmqpHost : IDisposable
 
                     PrepareQueueSend(message, queue, pending);
                 }
-                lock (queue.SyncRoot)
+                using var queueScope = host?.LockForwardingClosure(queue);
+                if (Deleted)
                 {
-                    if (!queue.CanSend)
-                    {
-                        throw new AmqpException(DisabledError());
-                    }
-
-                    if (!string.IsNullOrEmpty(queue.Options.ForwardTo) &&
-                        pending.Any(item => item.Item3.HasValue))
-                    {
-                        throw new AmqpException(new Error(ErrorCode.NotAllowed)
-                        {
-                            Description = "Scheduling messages on a forwarding queue is not supported."
-                        });
-                    }
-                    Broker.MessageQueue.EnqueueBatch(pending);
+                    throw new AmqpException(ErrorCode.NotFound, "The messaging entity could not be found.");
                 }
+                if (!queue.CanSend)
+                {
+                    throw new AmqpException(DisabledError());
+                }
+
+                if (!string.IsNullOrEmpty(queue.Options.ForwardTo) &&
+                    pending.Any(item => item.Item3.HasValue))
+                {
+                    throw new AmqpException(new Error(ErrorCode.NotAllowed)
+                    {
+                        Description = "Scheduling messages on a forwarding queue is not supported."
+                    });
+                }
+                Broker.MessageQueue.EnqueueBatch(pending);
             }
             catch (AmqpException ex)
             {
@@ -913,6 +1084,7 @@ public sealed partial class AmqpHost : IDisposable
 
         private Broker.ReceivedMessage? TryReceive(ListenerLink link, Broker.ReceiveMode mode)
         {
+            using var queueScope = host?.LockForwardingClosure(queue);
             lock (queue.SyncRoot)
             {
                 if (Deleted || _paused.Contains(link))
@@ -971,6 +1143,7 @@ public sealed partial class AmqpHost : IDisposable
                     }
                     else
                     {
+                        using var queueScope = host?.LockForwardingClosure(queue);
                         var result = outcome switch
                         {
                             Accepted => queue.Complete(token),
