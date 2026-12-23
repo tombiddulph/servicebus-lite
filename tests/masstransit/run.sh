@@ -85,10 +85,10 @@ cd "$root"
 require_free_port "$amqp_port"
 require_free_port "$admin_port"
 
-dotnet build src/ServiceBusLite/ServiceBusLite.csproj -c Release --nologo -warnaserror --disable-build-servers >/dev/null
+dotnet build src/ServiceBusLite.Native/ServiceBusLite.Native.csproj -c Release --nologo -warnaserror --disable-build-servers >/dev/null
 dotnet build tests/masstransit/MassTransitProbe.csproj -c Release --nologo -warnaserror --disable-build-servers >/dev/null
 
-broker_dll="$root/src/ServiceBusLite/bin/Release/net11.0/ServiceBusLite.dll"
+broker_dll="$root/src/ServiceBusLite.Native/bin/Release/net11.0/ServiceBusLite.Native.dll"
 probe_dll="$root/tests/masstransit/bin/Release/net11.0/MassTransitProbe.dll"
 [[ -f "$broker_dll" ]] || fail "missing built broker at $broker_dll."
 [[ -f "$probe_dll" ]] || fail "missing built probe at $probe_dll."

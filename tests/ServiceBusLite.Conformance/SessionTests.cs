@@ -30,8 +30,7 @@ public sealed class SessionTests
 
         // The sessions collection runs without parallel tests. Pause the writer
         // after sending the transfer, while it still owns the session command queue.
-        var level = Amqp.Trace.TraceLevel;
-        var listener = Amqp.Trace.TraceListener;
+        var listener = Microsoft.Azure.Amqp.AmqpTrace.FrameLogger;
         using var resume = new ManualResetEventSlim();
         int heldChannel = -1;
         var paused = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -39,16 +38,20 @@ public sealed class SessionTests
         var overtookEnd = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         try
         {
-            Amqp.Trace.TraceLevel = Amqp.TraceLevel.Frame;
-            Amqp.Trace.TraceListener = (_, format, args) =>
+            Microsoft.Azure.Amqp.AmqpTrace.FrameLogger = frame =>
             {
-                if (args is not [ushort channel, var command, ..])
+                var separator = frame.IndexOf('|');
+                if (separator < 0 || frame.Length < separator + 6 ||
+                    !int.TryParse(frame.AsSpan(separator + 3, 2), System.Globalization.NumberStyles.HexNumber,
+                        System.Globalization.CultureInfo.InvariantCulture, out var channel))
                 {
                     return;
                 }
 
-                if (format.StartsWith("SEND", StringComparison.Ordinal) && command is Amqp.Framing.Transfer &&
-                    channel != 0 && Interlocked.CompareExchange(ref heldChannel, channel, -1) == -1)
+                var command = frame.AsSpan(separator + 6);
+                var sending = frame.Contains(" SEND FRM(", StringComparison.Ordinal);
+                if (sending && command.StartsWith("transfer", StringComparison.OrdinalIgnoreCase) &&
+                    Interlocked.CompareExchange(ref heldChannel, channel, -1) == -1)
                 {
                     paused.SetResult();
                     resume.Wait(CallTimeout);
@@ -58,12 +61,13 @@ public sealed class SessionTests
                     return;
                 }
 
-                if (format.StartsWith("RECV", StringComparison.Ordinal) && command is Amqp.Framing.End)
+                if (!sending && command.StartsWith("end", StringComparison.OrdinalIgnoreCase))
                 {
                     ending.TrySetResult();
                 }
 
-                if (!resume.IsSet && format.StartsWith("SEND", StringComparison.Ordinal) && command is Amqp.Framing.Begin)
+                if (!resume.IsSet && sending && command.StartsWith("begin", StringComparison.OrdinalIgnoreCase) &&
+                    frame.Contains("remote-channel", StringComparison.Ordinal))
                 {
                     overtookEnd.TrySetResult();
                 }
@@ -86,8 +90,7 @@ public sealed class SessionTests
         finally
         {
             resume.Set();
-            Amqp.Trace.TraceListener = listener;
-            Amqp.Trace.TraceLevel = level;
+            Microsoft.Azure.Amqp.AmqpTrace.FrameLogger = listener;
         }
     }
 

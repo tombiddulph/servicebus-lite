@@ -7,7 +7,7 @@ publish=(-c Release -warnaserror)
 if [[ ${2:-} == --no-build ]]; then
   publish+=(--no-build)
 fi
-dotnet publish src/ServiceBusLite "${publish[@]}" -o "$work/broker"
+dotnet publish src/ServiceBusLite.Native "${publish[@]}" -p:PublishAot=false -o "$work/broker"
 dotnet publish tests/identity "${publish[@]}" -o "$work/client"
 cp tests/identity/probe.sh "$work/"
 (

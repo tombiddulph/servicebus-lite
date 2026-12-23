@@ -114,6 +114,8 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
             ContainerId = options.ContainerId,
             HostName = "127.0.0.1",
             MaxFrameSize = (uint)options.MaxMessageSize,
+            // The SDK advertises half its configured idle timeout.
+            MinIdleTimeout = 2500,
             OperationTimeout = options.OperationTimeout,
         };
         if (options.IdleTimeout is { } idle)

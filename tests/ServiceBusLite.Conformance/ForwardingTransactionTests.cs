@@ -201,7 +201,7 @@ public sealed class ForwardingTransactionTests
     public async Task Transactional_forwarding_expansion_counts_toward_staged_delivery_and_byte_limits(bool sqlite)
     {
         var deliverySubscriptions = string.Join(",", Enumerable
-            .Range(0, AmqpHost.MaxStagedDeliveriesPerTransaction)
+            .Range(0, Native.Transactions.NativeTransactions.MaxStagedDeliveriesPerTransaction)
             .Select(index => $$"""{"Name":"sub-{{index}}"}"""));
         var byteSubscriptions = string.Join(",", Enumerable
             .Range(0, 20)

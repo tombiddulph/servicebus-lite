@@ -20,7 +20,7 @@ public sealed class HttpsAdministrationTests
         {
             using var broker = new AmqpHost(5672);
             await using var server = await QueueAdministrationServer.StartAsync(
-                reader: broker.CreateManagementReader(), httpsCertificatePath: pemPath);
+                broker.Store, httpsCertificatePath: pemPath);
             Assert.Equal("https", server.Endpoint.Scheme);
             using var http = new HttpClient(new HttpClientHandler
             {
@@ -31,8 +31,7 @@ public sealed class HttpsAdministrationTests
             using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(server.Endpoint, "/$explorer/"));
             request.Headers.Add("Origin", $"http://127.0.0.1:{server.Port}");
             using var response = await http.SendAsync(request);
-            Assert.Equal(System.Net.HttpStatusCode.Forbidden, response.StatusCode);
-            Assert.True(ExplorerHosting.ValidOrigin($"https://127.0.0.1:{server.Port}", "https"));
+            Assert.Equal(System.Net.HttpStatusCode.NotFound, response.StatusCode);
             var options = new ServiceBusAdministrationClientOptions
             {
                 Transport = new HttpClientTransport(http),

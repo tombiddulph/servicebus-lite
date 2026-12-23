@@ -23,7 +23,7 @@ public sealed class PrometheusMetricsTests
     public void Label_escaping_writes_prometheus_escapes_as_utf8()
     {
         var buffer = new ArrayBufferWriter<byte>();
-        PrometheusMetrics.WriteEscapedLabel(buffer, "slash\\quote\"line\n\ttab-é-😀");
+        Native.Diagnostics.NativePrometheusMetrics.WriteEscapedLabel(buffer, "slash\\quote\"line\n\ttab-é-😀");
 
         Assert.Equal("slash\\\\quote\\\"line\\n\ttab-é-😀", Encoding.UTF8.GetString(buffer.WrittenSpan));
     }
@@ -67,7 +67,8 @@ public sealed class PrometheusMetricsTests
         using var host = new AmqpHost(port);
         host.Start();
         await using var server = await QueueAdministrationServer.StartAsync(
-            isReady: () => host.IsReady, prometheusEnabled: true, metricsHost: host, cancellationToken: ct);
+            isReady: () => host.IsReady, prometheusEnabled: true,
+            hooks: new() { MetricsWriter = host.DiagnosticsSource.Prometheus.WriteResponseAsync }, cancellationToken: ct);
         await using var client = new ServiceBusClient(
             $"Endpoint=sb://127.0.0.1:{port};SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey={privateCredential};UseDevelopmentEmulator=true;",
             new ServiceBusClientOptions { RetryOptions = { MaxRetries = 0, TryTimeout = TimeSpan.FromSeconds(10) } });
@@ -170,7 +171,8 @@ public sealed class PrometheusMetricsTests
         using var host = new AmqpHost(FreePort());
         host.Start();
         await using var server = await QueueAdministrationServer.StartAsync(
-            isReady: () => host.IsReady, prometheusEnabled: true, metricsHost: host);
+            isReady: () => host.IsReady, prometheusEnabled: true,
+            hooks: new() { MetricsWriter = host.DiagnosticsSource.Prometheus.WriteResponseAsync });
         using var http = new HttpClient { BaseAddress = server.Endpoint };
         var origin = server.Endpoint.GetLeftPart(UriPartial.Authority);
 

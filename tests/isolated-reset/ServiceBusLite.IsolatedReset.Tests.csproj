@@ -19,6 +19,6 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="../../src/ServiceBusLite/ServiceBusLite.csproj" />
+    <ProjectReference Include="../../src/ServiceBusLite.Native/ServiceBusLite.Native.csproj" />
   </ItemGroup>
 </Project>

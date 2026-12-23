@@ -137,6 +137,10 @@ public sealed class ErrorMappingTests
         Assert.False(peer.Client.Poll(TimeSpan.FromMilliseconds(150), SelectMode.SelectRead));
         protocolHeader[4] = 0;
         await stream.WriteAsync(protocolHeader, ct);
+        using var open = Microsoft.Azure.Amqp.Framing.Frame.EncodeCommand(
+            Microsoft.Azure.Amqp.Framing.FrameType.Amqp, 0,
+            new Microsoft.Azure.Amqp.Framing.Open { ContainerId = "oversized-frame-probe" }, 0);
+        await stream.WriteAsync(open.Buffer.AsMemory(open.Offset, open.Length), ct);
         await stream.ReadExactlyAsync(serverHeader, ct);
         Assert.Equal(protocolHeader, serverHeader);
         await ReadNegotiationFrameAsync(stream, ct);

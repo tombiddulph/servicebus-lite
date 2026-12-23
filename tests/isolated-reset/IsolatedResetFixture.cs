@@ -283,16 +283,16 @@ public sealed class IsolatedResetFixture : IAsyncDisposable
         var baseDirectory = AppContext.BaseDirectory;
         var candidates = new List<string>
         {
-            Path.Combine(baseDirectory, "ServiceBusLite"),
-            Path.Combine(baseDirectory, "ServiceBusLite.exe"),
-            Path.Combine(baseDirectory, "ServiceBusLite.dll")
+            Path.Combine(baseDirectory, "ServiceBusLite.Native"),
+            Path.Combine(baseDirectory, "ServiceBusLite.Native.exe"),
+            Path.Combine(baseDirectory, "ServiceBusLite.Native.dll")
         };
         var sourceRoot = RepositoryRoot();
         foreach (var configuration in new[] { "Release", "Debug" })
         {
-            var output = Path.Combine(sourceRoot, "src", "ServiceBusLite", "bin", configuration, "net11.0");
-            candidates.Add(Path.Combine(output, "ServiceBusLite"));
-            candidates.Add(Path.Combine(output, "ServiceBusLite.dll"));
+            var output = Path.Combine(sourceRoot, "src", "ServiceBusLite.Native", "bin", configuration, "net11.0");
+            candidates.Add(Path.Combine(output, "ServiceBusLite.Native"));
+            candidates.Add(Path.Combine(output, "ServiceBusLite.Native.dll"));
         }
 
         foreach (var candidate in candidates)
@@ -316,7 +316,7 @@ public sealed class IsolatedResetFixture : IAsyncDisposable
         }
 
         throw new IsolatedResetException(IsolatedResetError.InvalidOperation,
-            "Could not locate the servicebus-lite broker output. Build src/ServiceBusLite or set BrokerExecutablePath.");
+            "Could not locate the servicebus-lite broker output. Build src/ServiceBusLite.Native or set BrokerExecutablePath.");
     }
 
     private static (string FileName, string[] Arguments) BrokerCommand(string path)

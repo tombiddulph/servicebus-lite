@@ -143,7 +143,7 @@ public sealed class TransactionBoundaryTests
         Assert.IsType<Accepted>(await RawTransactionConnection.DischargeAsync(firstCoordinator, barrier, fail: true));
 
         // Fill the remaining per-connection slots so link detach must release every transaction.
-        for (var index = 1; index < AmqpHost.MaxPendingTransactionsPerConnection; index++)
+        for (var index = 1; index < Native.Transactions.NativeTransactions.MaxPendingTransactionsPerConnection; index++)
         {
             Assert.IsType<Declared>(await RawTransactionConnection.SendCommandAsync(firstCoordinator, new Declare()));
         }
@@ -161,7 +161,7 @@ public sealed class TransactionBoundaryTests
         Assert.Equal(0, (await reader.GetCountsAsync(destinationId, ct)).Active);
 
         var fresh = new List<byte[]>();
-        for (var index = 0; index < AmqpHost.MaxPendingTransactionsPerConnection; index++)
+        for (var index = 0; index < Native.Transactions.NativeTransactions.MaxPendingTransactionsPerConnection; index++)
         {
             fresh.Add(Assert.IsType<Declared>(
                 await RawTransactionConnection.SendCommandAsync(secondCoordinator, new Declare())).TxnId);

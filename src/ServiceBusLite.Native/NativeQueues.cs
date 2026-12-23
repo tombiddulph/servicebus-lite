@@ -55,7 +55,17 @@ internal sealed class NativeQueues : IDisposable
     {
         lock (_metadata.QueueSync)
         {
-            var options = QueueMetadataOptionsMapper.Parse(metadata.DescriptionXml);
+            QueueOptions options;
+            try
+            {
+                options = QueueMetadataOptionsMapper.Parse(metadata.DescriptionXml);
+            }
+            catch (Exception ex) when (ex is System.Xml.XmlException or FormatException or OverflowException or ArgumentException)
+            {
+                // Early preview databases allowed unvalidated queue descriptions.
+                Console.Error.WriteLine($"Queue '{metadata.Name}' has invalid stored delivery settings; using defaults.");
+                options = new QueueOptions();
+            }
             var queue = new MessageQueue(metadata.Name, options, Storage, sync: null, timeProvider: _clock)
             {
                 History = Registry.History

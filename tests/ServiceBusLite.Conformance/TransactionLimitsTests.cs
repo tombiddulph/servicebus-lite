@@ -26,7 +26,7 @@ public sealed class TransactionLimitsTests
         await using var broker = await LimitBroker.StartAsync(sqlite);
         using var raw = await TransactionRawClient.ConnectAsync(broker.Port);
         var transactions = new List<byte[]>();
-        for (var index = 0; index < AmqpHost.MaxPendingTransactionsPerConnection; index++)
+        for (var index = 0; index < Native.Transactions.NativeTransactions.MaxPendingTransactionsPerConnection; index++)
         {
             var declared = Assert.IsType<Declared>(await raw.SendCommandAsync(new Declare()));
             Assert.NotEmpty(declared.TxnId);
@@ -56,7 +56,7 @@ public sealed class TransactionLimitsTests
         await using var broker = await LimitBroker.StartAsync(sqlite);
         using var raw = await TransactionRawClient.ConnectAsync(broker.Port);
         var transaction = Assert.IsType<Declared>(await raw.SendCommandAsync(new Declare())).TxnId;
-        for (var index = 0; index < AmqpHost.MaxStagedOperationsPerTransaction; index++)
+        for (var index = 0; index < Native.Transactions.NativeTransactions.MaxStagedOperationsPerTransaction; index++)
         {
             var outcome = await raw.SendTransactedAsync("orders", transaction, $"staged-{index}", $"operation-{index}");
             Assert.IsType<Accepted>(outcome);
@@ -143,7 +143,7 @@ public sealed class TransactionLimitsTests
         await using var sender = client.CreateSender("orders");
         await using var receiver = client.CreateReceiver("orders", new ServiceBusReceiverOptions { PrefetchCount = 0 });
         using var batch = await sender.CreateMessageBatchAsync();
-        var count = AmqpHost.MaxStagedDeliveriesPerTransaction + 1;
+        var count = Native.Transactions.NativeTransactions.MaxStagedDeliveriesPerTransaction + 1;
         for (var index = 0; index < count; index++)
         {
             var messageId = index == count - 1 ? "delivery-overlimit-id" : $"delivery-{index}";

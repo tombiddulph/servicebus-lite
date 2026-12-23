@@ -150,7 +150,11 @@ public static class Program
             }
             var localManagement = ReadFlag("SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED");
             using var security = LocalSecurityLoader.Load(Environment.GetEnvironmentVariable);
-            if (amqp == admin || security?.Identity?.Port == amqp || security?.Identity?.Port == admin)
+            if (security?.Identity?.Port == amqp || security?.Identity?.Port == admin)
+            {
+                return Fail("SERVICEBUSLITE_IDENTITY_PORT must differ from the AMQP and administration ports.", 1);
+            }
+            if (amqp == admin)
             {
                 return Fail("AMQP, administration and identity ports must be distinct.", 1);
             }
@@ -173,6 +177,10 @@ public static class Program
             var config = Environment.GetEnvironmentVariable("SERVICEBUSLITE_CONFIG_PATH") is { } configPath
                 ? ConfigJsonParser.Parse(await File.ReadAllTextAsync(configPath).ConfigureAwait(false), sql)
                 : null;
+            // Keep a stable inode across restarts: unlinking on close could let two
+            // writers take different locks for the same database.
+            using var writerLease = path is null or ":memory:" ? null :
+                new FileStream(path + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
             using var store = new QueueMetadataStore(path, sql, durability);
             if (config is not null)
             {
@@ -229,6 +237,9 @@ public static class Program
             Sender = reader,
             Receiver = reader,
             Removal = reader,
+            EntityManager = new EntityManager(host.Store),
+            RuleManager = new RuleManager(host.Store),
+            ConfigurationPreview = new ConfigurationPreview(host.Store),
             MetricReader = reader,
             ActivityReader = reader,
             ActivityCapture = reader
