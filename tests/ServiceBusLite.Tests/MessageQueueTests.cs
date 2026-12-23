@@ -419,6 +419,33 @@ public class MessageQueueTests
     }
 
     [Fact]
+    public void Peek_and_deferred_payloads_are_isolated_from_callers()
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        using var q = NewQueue(clock);
+        byte[] original = [1, 2, 3];
+        var payload = original.ToArray();
+        var sequence = q.Enqueue(new Message { Payload = payload });
+
+        var peeked = Assert.Single(q.Peek());
+        peeked.Payload[0] = 9;
+        Assert.Equal(original, Assert.Single(q.Peek()).Payload);
+
+        var locked = q.Receive(ReceiveMode.PeekLock)!;
+        locked.Payload[0] = 8;
+        Assert.Equal(SettlementResult.Success, q.Abandon(locked.LockToken!));
+        Assert.Equal(original, Assert.Single(q.Peek()).Payload);
+
+        var deferred = q.Receive(ReceiveMode.PeekLock)!;
+        Assert.Equal(sequence, deferred.SequenceNumber);
+        Assert.Equal(SettlementResult.Success, q.Defer(deferred.LockToken!));
+        var retrieved = q.RetrieveDeferred(sequence, ReceiveMode.PeekLock)!;
+        retrieved.Payload[0] = 7;
+        Assert.Equal(SettlementResult.Success, q.Abandon(retrieved.LockToken!));
+        Assert.Equal(original, Assert.Single(q.Peek()).Payload);
+    }
+
+    [Fact]
     public void QueueOptions_RequirePositiveValues()
     {
         var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);

@@ -97,7 +97,7 @@ internal static class ManagementSend
             {
                 message.MessageAnnotations = new MessageAnnotations
                 {
-                    [new Symbol("x-opt-scheduled-enqueue-time")] = DateTimeOffset.FromUnixTimeMilliseconds(due.ToUnixTimeMilliseconds()).UtcDateTime
+                    [AmqpHost.ScheduledEnqueueTimeSymbol] = DateTimeOffset.FromUnixTimeMilliseconds(due.ToUnixTimeMilliseconds()).UtcDateTime
                 };
             }
 
