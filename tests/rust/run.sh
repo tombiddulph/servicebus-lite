@@ -13,7 +13,21 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT TERM
 
-dotnet build src/ServiceBusLite -c Release --nologo -warnaserror
+broker=${SERVICEBUSLITE_BROKER:-}
+if [[ -n "$broker" ]]; then
+  if [[ "$broker" != /* ]]; then
+    echo "SERVICEBUSLITE_BROKER must be an absolute path: $broker" >&2
+    exit 2
+  fi
+  if [[ ! -x "$broker" ]]; then
+    echo "SERVICEBUSLITE_BROKER is not executable: $broker" >&2
+    exit 2
+  fi
+  broker_command=("$broker")
+else
+  dotnet build src/ServiceBusLite -c Release --nologo -warnaserror
+  broker_command=(dotnet src/ServiceBusLite/bin/Release/net11.0/ServiceBusLite.dll)
+fi
 target=${CARGO_TARGET_DIR:-tests/rust/target}
 cargo build --locked --target-dir "$target" --manifest-path tests/rust/Cargo.toml
 
@@ -26,13 +40,23 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 1 -sha256 \
     exit 1
   }
 
+if [[ -n "${DOTNET_ROOT:-}" ]]; then
+  dotnet_root="$DOTNET_ROOT"
+else
+  dotnet_path=$(command -v dotnet) || {
+    echo "dotnet is required to locate the .NET runtime" >&2
+    exit 2
+  }
+  dotnet_root=$(dirname "$(readlink -f "$dotnet_path")")
+fi
+
 # Ignore ambient broker configuration, especially storage and container binds.
-env -i PATH="$PATH" HOME="$HOME" \
+env -i PATH="$PATH" HOME="$HOME" DOTNET_ROOT="$dotnet_root" \
   SERVICEBUSLITE_AMQP_PORT=5671 SERVICEBUSLITE_ADMIN_PORT=15302 \
   SERVICEBUSLITE_UI_ENABLED=false \
   SERVICEBUSLITE_TLS_CERT_PATH="$work/server.crt" \
   SERVICEBUSLITE_TLS_KEY_PATH="$work/server.key" \
-  dotnet src/ServiceBusLite/bin/Release/net11.0/ServiceBusLite.dll >"$work/broker.log" 2>&1 &
+  "${broker_command[@]}" >"$work/broker.log" 2>&1 &
 pid=$!
 deadline=$((SECONDS + 20))
 until grep -q '^AMQP ready on 127.0.0.1:5671' "$work/broker.log"; do

@@ -1,6 +1,8 @@
 # CI entry points
 
-**Test** runs automatically on PRs and pushes to `main` across fresh `ubuntu-24.04` VMs: Release build (`-warnaserror`), solution tests, the isolated Docker identity probe, and installed-tool Python, JavaScript, Java, and Go SDK checks (ports `5672`/`5300`).
+**Test** runs automatically on PRs and pushes to `main` across fresh `ubuntu-24.04` VMs. On PRs, `ci_changes.py` compares the tested merge tree with the base commit. Ordinary documentation changes run only change detection and its tests. `docs/testing.md` and `CHANGELOG.md` also run the .NET checks. SDK test changes select the affected SDKs, and .NET test changes select the Release build, solution tests and isolated Docker identity probe. Shared or unknown paths and every push to `main` run all checks.
+
+The SDK jobs install the same broker package from a one-day workflow artefact. Java, Python, JavaScript and Go use ports `5672`/`5300`; Rust uses `5671`/`15302`. Same-repository runs cache Maven and Cargo dependencies and Rust build outputs. Release publishing builds its own reviewed assets separately.
 
 **Integration** runs manually from Actions (pick a single lane, `all`, or `arm64`). Run the lanes locally from the repository root using the commands below (install Chromium's OS dependencies separately outside Actions):
 
