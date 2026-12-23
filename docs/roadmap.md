@@ -12,8 +12,9 @@ and platforms.
   framework probes (Aspire, MassTransit, Azure Functions, Testcontainers).
 - Keeping startup, memory, and local administration performance measured when
   storage or packaging changes (see [benchmarks](../tests/benchmarks/README.md)).
-- Expanding optional differential checks and Apple Silicon verification
-  (native Linux ARM64 is verified; see [ARM64 notes](maintainers/arm64.md)).
+- Expanding optional differential checks and macOS Playwright shortcut parity
+  (native Linux ARM64, Apple Silicon host checks, and Docker Desktop `linux/arm64`
+  lanes are verified; see [ARM64 notes](maintainers/arm64.md)).
 
 ## Open release-readiness checks
 
