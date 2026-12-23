@@ -17,7 +17,7 @@ Transport key: **HTTP** = existing `/$explorer/api/v1` route (`Administration/Ma
 | `ListMessagesAsync` (`MessageGrid.razor`, `DeadLetters.razor`) | HTTP `GET /messages` | Covered. |
 | `GetMessageAsync` (`MessageGrid.razor.cs`, `MessageInspector.razor`, `DeadLetters.razor`, `Entities.razor`) | HTTP `GET /message`, `/body` (256 KiB cap) | Covered. |
 | `SearchMessagesAsync` (`MessageSearch.razor` `RunSearchAsync`) | HTTP `POST /search` | Covered. Needs an async wrapper in the client (`Task.Run` today). |
-| `IEntityManager.GetAsync` / `IRuleManager.GetAsync` | HTTP `GET /entity`, `/rules` (only when registered) | Covered. Registration depends on `!ownsStore` (`QueueAdministrationServer.cs`). Test hosts lose these routes. |
+| `IEntityManager.GetAsync` / `IRuleManager.GetAsync` | HTTP `GET /entity`, `/rules` (only when registered) | Covered when the caller provides a store and the reader implements `IMessageSender` (`QueueAdministrationServer.cs`). |
 | `IMetricReader.GetMetrics` (`Metrics.razor`) | **none** | **#61** read contract (window, entity samples, truncation flag); **#63** consume. |
 | `IActivityReader.GetActivityStatus` / `ReadActivity` (`Activity.razor`, `MessageInspector.razor`) | **none** | **#61** read contract; **#63** consume. `GetActivityStatus` advances `_lastPosition` (`AmqpHost.Activity.cs`), so polling is a side-effecting read. |
 | `IActivityReader.GetConnections` (`Activity.razor`) | **none** | **#61** read contract. No existing test. |
@@ -52,7 +52,7 @@ Transport key: **HTTP** = existing `/$explorer/api/v1` route (`Administration/Ma
 | --- | --- | --- | --- |
 | Receive panel | `IReceiveSession` created in `ReceivePanel.razor.cs` `OnInitialized`, disposed in `Dispose` (clears `_locks`; broker locks expire). | `ReceiveSessions` (`ReceiveSessions.cs`) keyed by `RequestVerificationToken`, max 64, 10-min idle, swept only on next `For()` call. | **#63** map circuit lifetime to channel lease. **#61** lease keyed by channel owner, not antiforgery token. Dispose on disconnect. |
 | Receive wait | `ReceiveAsync` waits up to 30 s; Explorer cancels after 3 s (`ReceivePanel.razor.cs` `CancelAfter`). | `POST /receive` ties wait to `RequestAborted`. | Cancel frame or lease-scoped cancellation in channel. |
-| Auto-renew | Browser tick triggers `Renew` for 5 min (`renewLimit`). | None. | **#63** owner-bound renew with explicit deadline. |
+| Auto-renew | Browser tick triggers `Renew` for up to 5 min (`renewLimit`). | `POST /settle` supports individual renewals. | **#63** retain the renewal schedule in Explorer with an explicit deadline and owner-bound handles. |
 | Settlement | `SettleAsync` per handle. Handles are local `Guid`s (`AmqpHost.Receiver.cs` `_locks`, 1,000 cap). | `POST /settle`. | Handles scoped to owner. Never reuse across owners. |
 | Removal session | `IRemovalSession` per `RemovalPanel`/`MessageSearch`; one pending review. Not disposed. | `POST /preview-removal`, `/remove` via `ReceiveSessions.Removal`. | Review TTL (2 min) and single-use must survive the wire. |
 
@@ -119,9 +119,9 @@ From `docs/browser-safety.md` and `ExplorerHosting.UseAdministrationBoundary`:
 
 ## Risks
 
-- **Lock leak on Decode failure** (`AmqpHost.Receiver.cs`): `Track` adds the handle before `Decode`. If `Decode` throws `Uncertain` and no items were collected, the handle is never returned. The lock lives until expiry. Contract must not expose partial receive results without owner acknowledgement.
+- **Unreturned lock handle on decode failure** (`AmqpHost.Receiver.cs`): `Track` adds the handle before `Decode`. If decoding throws, the caller cannot use that handle. Test the retry and lock-expiry behaviour for both the first item and a later item in a partial batch.
 - **Explorer export buffer:** 8 MiB check runs after each write, so one item can exceed the cap. The whole export is held in memory.
 - **Activity status side effect:** `GetActivityStatus` advances a cursor. Remote polling must tolerate duplicate or missing catch-up.
-- **Management registration coupling:** `IEntityManager`, `IRuleManager`, `IConfigurationPreview` register only when `!ownsStore` (`QueueAdministrationServer.cs`). Embedded/test hosts do not get them. Separate-process tests must set up the same store.
+- **Management registration coupling:** `QueueAdministrationServer` registers `IConfigurationPreview` for a supplied store and reader. `IEntityManager` and `IRuleManager` also require a reader implementing `IMessageSender`. Exercise both full and reduced capability sets.
 - **Idle HTTP owners:** `ReceiveSessions` sweeps idle owners only on the next request. Locks persist until expiry in between.
 - **Test coverage:** No tests for `GetConnections`, `ReceiveSessions`, or channel-level owner disposal.

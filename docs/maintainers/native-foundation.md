@@ -5,6 +5,9 @@ on `feature/native-aot`, starting from `fee79f6`. It implements the
 [Native AOT decision](../design/adr-native-aot.md). The release process still
 uses the [current four-artifact policy](release-policy.md).
 
+The [Explorer inventory](native-explorer-inventory.md) maps in-process calls
+to existing routes and identifies missing contracts for the process split.
+
 ## Executable boundary
 
 The initial `ServiceBusLite.Native` target is a development check. A successful
