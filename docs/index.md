@@ -1,12 +1,12 @@
 # servicebus-lite
 
-A lightweight, clean-room Azure Service Bus emulator for local development and testing. Run a single process with in-memory or SQLite storage, connect with official Azure Service Bus SDKs, and inspect traffic in the built-in offline Explorer — with no Azure subscription, SQL Server, or fixed entity quotas.
+A lightweight, clean-room Azure Service Bus emulator for local development and testing. Run a headless broker with in-memory or SQLite storage, connect with official Azure Service Bus SDKs, and inspect traffic in a separate offline Blazor Explorer — with no Azure subscription, SQL Server, or fixed entity quotas.
 
 - **Drop-in official SDK support:** works over AMQP 1.0 TCP with .NET, Python, JavaScript, Java, Go, and Rust using standard `UseDevelopmentEmulator=true` connection strings.
 - **No artificial quotas:** one local namespace with no fixed caps on queues, topics, subscriptions, filters, or concurrent connections.
 - **Optional persistence:** run in memory for fast resets or point at a SQLite file to keep entities, rules, messages, schedules, and dead letters across restarts.
-- **Offline Explorer & API:** browse, send, settle, preview topic routing, and recover dead letters locally with zero CDN assets.
-- **Flexible local hosting:** run from source, as a [.NET tool](dotnet-tool.md), in [Docker](docker.md), with [Aspire](aspire-tool.md), or in-process in tests via [ServiceBusLite.Testing](testing.md).
+- **Separate offline Explorer & API:** browse, send, settle, preview topic routing, and recover dead letters in a managed Blazor host with zero CDN assets.
+- **Flexible local hosting:** run the headless broker as a Native AOT [Docker](docker.md) image, a [.NET tool](dotnet-tool.md), or from source via `src/ServiceBusLite.Native` for managed debugging; use [Aspire](aspire-tool.md) or in-process tests via [ServiceBusLite.Testing](testing.md).
 
 ![Service Bus Lite Explorer showing a synthetic orders queue with a selected JSON message](images/explorer-orders.png)
 
@@ -15,7 +15,7 @@ A lightweight, clean-room Azure Service Bus emulator for local development and t
 
 ## Quick start
 
-Start the broker using the published `0.1.0-preview.2` .NET tool or container image (no Azure account or external database needed).
+Start the headless broker using the published `0.1.0-preview.2` .NET tool or container image (no Azure account or external database needed).
 
 ### 1. Start the broker
 
@@ -32,36 +32,44 @@ dotnet tool install -g ServiceBusLite --version 0.1.0-preview.2
 servicebus-lite
 ```
 
-**Option B — Docker (Linux AMD64 and ARM64):**
+The tool runs the headless broker only; it does not include Explorer or its JSON API.
+
+**Option B — Docker (headless Native AOT image, Linux AMD64 and ARM64):**
 
 ```sh
 docker run --rm --name servicebus-lite \
   -e SERVICEBUSLITE_CONTAINER_BIND=true \
-  -e SERVICEBUSLITE_UI_ENABLED=true \
   -p 127.0.0.1:5672:5672 -p 127.0.0.1:5300:5300 \
   ghcr.io/tombiddulph/servicebus-lite:0.1.0-preview.2
 ```
 
-Also mirrored on Docker Hub as `tombiddulph/servicebus-lite:0.1.0-preview.2`. Omit `-e SERVICEBUSLITE_UI_ENABLED=true` to run without Explorer.
+Also mirrored on Docker Hub as `tombiddulph/servicebus-lite:0.1.0-preview.2`. The image contains the native headless broker, not Explorer, Blazor, a shell, or `dotnet`. The administration port serves `/health` and SDK Atom administration only; see the [Docker guide](docker.md).
 
-**Option C — From source:**
+**Option C — From source for managed debugging:**
 
 ```sh
-dotnet run --project src/ServiceBusLite
+dotnet run --project src/ServiceBusLite.Native
 ```
 
 ```text
-AMQP ready on 127.0.0.1:5672. HTTP administration on 127.0.0.1:5300. Message storage: in-memory.
-Explorer: http://127.0.0.1:5300/$explorer/
+AMQP ready on 127.0.0.1:5672. Administration port: 5300.
 ```
 
-Startup creates a default `orders` queue when no config file is specified, and `/health` returns `{"ready":true}` (HTTP 200) once AMQP is listening:
+`src/ServiceBusLite.Native` is the same broker host used for Native AOT publishing and the `.NET` tool. Startup creates a default `orders` queue when no config file is specified, and `/health` returns `{"ready":true}` (HTTP 200) once AMQP is listening:
 
 ```sh
 curl -fsS http://127.0.0.1:5300/health
 ```
 
-Open `http://127.0.0.1:5300/$explorer/` in a browser with WebSockets enabled, or connect an SDK client. Press `Ctrl+C` to stop (in-memory state is discarded on shutdown).
+Connect an SDK client, or start the separate offline Explorer below. Press `Ctrl+C` to stop (in-memory state is discarded on shutdown).
+
+To use Explorer, keep the broker on loopback as your OS user with `SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED=true` (for example `SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED=true dotnet run --project src/ServiceBusLite.Native` or `SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED=true dnx ServiceBusLite@0.1.0-preview.2`), then start the managed Explorer host in another terminal from the repository root:
+
+```sh
+dotnet run --project src/ServiceBusLite.Explorer.Host
+```
+
+Open `http://127.0.0.1:5301/$explorer/` in a browser with WebSockets enabled. Explorer connects over a private per-user named-pipe channel and cannot cross a container boundary.
 
 ### 2. Send and receive with the .NET SDK
 
@@ -107,16 +115,17 @@ Run `dotnet run`:
 Received demo-1001: {"orderId":"demo-1001","quantity":2,"status":"created"}
 ```
 
-The same connection string works across all [tested SDKs](compatibility.md#sdks). For HTTP administration clients, use `Endpoint=sb://localhost:5300;`.
+The same connection string works across all [tested SDKs](compatibility.md#sdks). For HTTP administration clients, use `Endpoint=sb://localhost:5300;`. The broker and tool ship no AMQPNetLite dependency.
 
-## Published packages and images
+## Packages, images, and ways to run
 
 All prebuilt artefacts for `0.1.0-preview.2` are published from the same commit (checksum manifests are on the [GitHub release](https://github.com/tombiddulph/servicebus-lite/releases)):
 
 | Artefact | Where to get it | Guide |
 | --- | --- | --- |
 | **.NET tool** | `dnx ServiceBusLite@0.1.0-preview.2` · `dotnet tool install -g ServiceBusLite --version 0.1.0-preview.2` | [.NET tool](dotnet-tool.md) |
-| **Docker image** | `ghcr.io/tombiddulph/servicebus-lite:0.1.0-preview.2` · `tombiddulph/servicebus-lite:0.1.0-preview.2` | [Docker](docker.md) |
+| **Docker image** | `ghcr.io/tombiddulph/servicebus-lite:0.1.0-preview.2` · `tombiddulph/servicebus-lite:0.1.0-preview.2` (headless Native AOT broker) | [Docker](docker.md) |
+| **Explorer host (from source)** | `dotnet run --project src/ServiceBusLite.Explorer.Host` | [Explorer guide](management-ui.md) |
 | **In-process test host** | `dotnet add package ServiceBusLite.Testing --version 0.1.0-preview.2` | [In-process testing](testing.md) |
 | **Aspire hosting** | `dotnet add package ServiceBusLite.Aspire.Hosting --version 0.1.0-preview.2` | [Aspire hosting](../src/ServiceBusLite.Aspire.Hosting/README.md) |
 
@@ -127,5 +136,5 @@ All prebuilt artefacts for `0.1.0-preview.2` are published from the same commit 
 | **Compatibility & migration** | [SDK compatibility](compatibility.md) · [Migration & troubleshooting](migration.md) · [Scope](scope.md) · [Roadmap](roadmap.md) |
 | **Explorer & API** | [Explorer guide](management-ui.md) · [Diagnostic workflows](diagnostic-workflows.md) · [Local JSON API](management-api.md) · [Browser safety](browser-safety.md) |
 | **Broker features** | [Filters & SQL rules](filters.md) · [Duplicate detection](duplicate-detection.md) · [Local TLS & SAS](tls-and-sas.md) · [HTTPS administration](https.md) · [Synthetic managed identity](managed-identity.md) · [Telemetry](telemetry.md) |
-| **Hosting & frameworks** | [In-process testing](testing.md) · [.NET tool](dotnet-tool.md) · [Docker](docker.md) · [Aspire hosting](aspire-tool.md) · [Azure Functions](functions.md) |
+| **Hosting & frameworks** | [In-process testing](testing.md) · [.NET tool](dotnet-tool.md) · [Docker](docker.md) · [Aspire hosting](aspire-tool.md) · [Explorer host](management-ui.md) · [Azure Functions](functions.md) |
 | **Design & maintainers** | [Architecture](design/architecture.md) · [Message lifecycle](design/message-lifecycle.md) · [Native ARM64 verification](maintainers/arm64.md) · [Release runbook](maintainers/release-runbook.md) |

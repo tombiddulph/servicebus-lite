@@ -1,6 +1,6 @@
 # Local diagnostics and OpenTelemetry
 
-Explorer works offline with OpenTelemetry disabled. See [diagnostic-workflows.md](diagnostic-workflows.md) for walkthroughs using synthetic data.
+Explorer works offline with OpenTelemetry disabled. The separate Explorer host displays broker diagnostic state over the private local management channel; start the broker with `SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED=true` and run `dotnet run --project src/ServiceBusLite.Explorer.Host` (see [management-ui.md](management-ui.md)). See [diagnostic-workflows.md](diagnostic-workflows.md) for walkthroughs using synthetic data.
 
 | Question | Where to look | Default and scope |
 | --- | --- | --- |
@@ -10,6 +10,7 @@ Explorer works offline with OpenTelemetry disabled. See [diagnostic-workflows.md
 | Can I read the body? | **Entities → Peek** (live) or **Activity → Lifecycle** (captured) | Body capture off by default. |
 | Which client operation led to this span? | OTLP collector or [Aspire dashboard](aspire-dashboard.md) | External trace/metric export off until enabled. |
 | Which broker operation ran without a collector? | Process stdout, `docker logs`, or Aspire console logs | Off until `SERVICEBUSLITE_OPERATION_LOGS=true`. |
+| Can Explorer show it? | Separate `src/ServiceBusLite.Explorer.Host` process | Requires broker `SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED=true`; same OS user/namespace only. |
 
 ## Activity and retention
 
@@ -52,7 +53,7 @@ Emit one compact JSON line on stdout per completed HTTP administration or AMQP o
 
 ```bash
 SERVICEBUSLITE_OPERATION_LOGS=true SERVICEBUSLITE_OTEL_ENABLED=false \
-  dotnet run --project src/ServiceBusLite
+  dotnet run --project src/ServiceBusLite.Native
 ```
 
 Startup lines stay plain text; filter for `"event":"operation"`:
@@ -88,10 +89,10 @@ The `ServiceBusLite` activity source and meter instrument AMQP publish, receive,
 
 ## Prometheus scrape endpoint
 
-Set `SERVICEBUSLITE_PROMETHEUS_ENABLED=true` to expose `GET /metrics` (`text/plain; version=0.0.4`, `Cache-Control: no-store`) on the administration listener, independent of `SERVICEBUSLITE_OTEL_ENABLED` and `OTEL_SDK_DISABLED`, under Kestrel's [authority and origin checks](browser-safety.md). When disabled, `/metrics` remains a normal queue name.
+Set `SERVICEBUSLITE_PROMETHEUS_ENABLED=true` to expose `GET /metrics` (`text/plain; version=0.0.4`, `Cache-Control: no-store`) on the headless broker's administration listener, independent of `SERVICEBUSLITE_OTEL_ENABLED` and `OTEL_SDK_DISABLED`, under the broker's [authority and origin checks](browser-safety.md). Explorer is not served on that listener. When disabled, `/metrics` remains a normal queue name.
 
 ```sh
-SERVICEBUSLITE_PROMETHEUS_ENABLED=true dotnet run --project src/ServiceBusLite
+SERVICEBUSLITE_PROMETHEUS_ENABLED=true dotnet run --project src/ServiceBusLite.Native
 curl -sS http://127.0.0.1:5300/metrics
 ```
 

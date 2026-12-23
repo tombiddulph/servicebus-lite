@@ -17,10 +17,10 @@ persistence and local developer tooling.
 | Duplicate detection | Per-queue and per-topic `MessageId` window | Shared across sessions ([details](duplicate-detection.md)) |
 | Transactions | Local AMQP `TransactionScope` | Bounded atomic sends and settlements on one connection, including cross-entity and topic fan-out ([details](compatibility.md#transactions)) |
 | Auto-forwarding | Local `ForwardTo` and `ForwardDeadLetteredMessagesTo` | Ordered chains from queues and subscriptions to local queues and topics ([details](compatibility.md#local-auto-forwarding)) |
-| Administration | `Config.json` + HTTP/HTTPS administration (`5300`) | Create/get/update/delete/list queues, topics, subscriptions, and rules; [opt-in HTTPS](https.md) via `SERVICEBUSLITE_ADMIN_HTTPS_PEM` |
-| Persistence | In-memory (default) and SQLite | Messages, locks, schedules, dead letters, sessions, duplicate history, and dynamic topology survive restarts in SQLite mode |
-| Packaging & tools | Local Docker image, .NET tool, [Explorer](management-ui.md), [Aspire hosting](../src/ServiceBusLite.Aspire.Hosting/README.md), [ServiceBusLite.Testing](testing.md) | Offline Explorer, `/$explorer/api/v1` JSON API, and in-process .NET test host with optional manual broker time |
-| Diagnostics | `/health`, [operation logs, OTLP, and Prometheus](telemetry.md) | All telemetry exports are opt-in and independent |
+| Administration | `Config.json` + broker HTTP/HTTPS administration (`5300`) | Create/get/update/delete/list queues, topics, subscriptions, and rules; [opt-in HTTPS](https.md) via `SERVICEBUSLITE_ADMIN_HTTPS_PEM`. The listener never serves Explorer or `/$explorer/api/v1`. |
+| Persistence | In-memory (default) and SQLite | Messages, locks, schedules, dead letters, sessions, duplicate history, and dynamic topology survive restarts in SQLite mode; the broker takes an exclusive file lock per metadata path |
+| Packaging & tools | Headless Native AOT Docker image, headless `ServiceBusLite` .NET tool (packed from `src/ServiceBusLite.Tool`), separate managed [Explorer host](management-ui.md), [Aspire hosting](../src/ServiceBusLite.Aspire.Hosting/README.md), [ServiceBusLite.Testing](testing.md) | Broker and tool ship no AMQPNetLite dependency. Explorer is a separate offline Blazor host on `127.0.0.1:5301` with `/$explorer/api/v1` over the same-OS-user local management channel; it cannot cross a container boundary. `ServiceBusLite.Testing` is an in-process .NET test host with optional manual broker time. |
+| Diagnostics | `/health`, [operation logs, OTLP, and Prometheus](telemetry.md) | All telemetry exports are opt-in and independent; Explorer views are supplied by the separate host |
 
 See the [compatibility matrix](compatibility.md#sdks) for tested SDK versions
 and [roadmap](roadmap.md) for open verification items. Advanced prefetch tuning
@@ -35,6 +35,7 @@ is not yet implemented.
 - Encoded AMQP messages larger than 256 KiB
 - Microsoft Entra ID / RBAC, Azure Resource Manager (ARM), and Azure Activity Logs
 - Managing remote Azure namespaces or long-term message archives
+- Remote or cross-container Explorer/private management-channel access; the channel is local to one OS user and OS namespace
 
 ## Quota policy
 

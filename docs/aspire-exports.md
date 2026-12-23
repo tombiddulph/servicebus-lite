@@ -76,7 +76,11 @@ await builder.build().run();
 Consumers receive `MESSAGING_CONNECTION_STRING` and
 `ConnectionStrings__messaging` (AMQP) plus `MESSAGING_ADMIN_CONNECTION_STRING`
 (HTTP), all with `UseDevelopmentEmulator=true`. Use injected values directly,
-as host ports vary per run. For local safety limits, see
+as host ports vary per run. The container broker is headless:
+`WithManagementUi()` only sets `SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED=true`
+for a separately managed Explorer and adds no UI link; `WithExplorerLink()` is a
+no-op, and the private channel cannot cross the container boundary. See
+[Aspire hosting](aspire.md) for details. For local safety limits, see
 [SECURITY.md](../SECURITY.md).
 
 ## Export limits
