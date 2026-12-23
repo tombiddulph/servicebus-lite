@@ -12,7 +12,7 @@ Unreleased entries describe work merged on `main`; published releases follow
   selects only the target RID's native SQLite asset; see the
   [R2R/Native AOT report](docs/maintainers/startup-packaging.md).
 
-## [0.1.0-preview.2] - Unreleased
+## [0.1.0-preview.2] - 2026-12-23
 
 ### Added
 

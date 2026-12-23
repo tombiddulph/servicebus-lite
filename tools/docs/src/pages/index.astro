@@ -10,23 +10,23 @@ const base = import.meta.env.BASE_URL.endsWith('/')
 const href = (path: string) => `${base}${path.replace(/^\/+/, '')}`;
 const repoUrl = 'https://github.com/tombiddulph/servicebus-lite';
 
-const dotnetStart = [
+const toolRun = 'dnx ServiceBusLite@0.1.0-preview.2';
+const toolInstall = [
+  'dotnet tool install -g ServiceBusLite --version 0.1.0-preview.2',
+  'servicebus-lite',
+].join('\n');
+const dotnetHealth = 'curl -fsS http://127.0.0.1:5300/health';
+const dockerRun = [
+  'docker run --rm --name servicebus-lite \\',
+  '  -e SERVICEBUSLITE_CONTAINER_BIND=true \\',
+  '  -e SERVICEBUSLITE_UI_ENABLED=true \\',
+  '  -p 127.0.0.1:5672:5672 -p 127.0.0.1:5300:5300 \\',
+  '  ghcr.io/tombiddulph/servicebus-lite:0.1.0-preview.2',
+].join('\n');
+const sourceStart = [
   'git clone https://github.com/tombiddulph/servicebus-lite.git',
   'cd servicebus-lite',
   'dotnet run --project src/ServiceBusLite',
-].join('\n');
-const dotnetHealth = 'curl -fsS http://127.0.0.1:5300/health';
-const dockerBuild = [
-  'git clone https://github.com/tombiddulph/servicebus-lite.git',
-  'cd servicebus-lite',
-  'docker build -t servicebus-lite:local .',
-].join('\n');
-const dockerRun = [
-  'docker run --rm --pull=never --name servicebus-lite \\',
-  '  -e SERVICEBUSLITE_CONTAINER_BIND=true \\',
-  '  -e SERVICEBUSLITE_UI_ENABLED=true \\',
-  '  -p 127.0.0.1:15672:5672 -p 127.0.0.1:15300:5300 \\',
-  '  servicebus-lite:local',
 ].join('\n');
 
 const features = [
@@ -165,41 +165,61 @@ const moreGuides = [
         <div class="quick-card">
           <header class="section-head">
             <p class="eyebrow">Quick start</p>
-            <h2 id="quick-start-title">From clone to first message.</h2>
+            <h2 id="quick-start-title">Up and running in seconds.</h2>
             <p class="section-lede">
-              Run from source with the .NET 11 SDK, or build the container locally. Both start with a
-              default <code>orders</code> queue; the Docker example publishes only to loopback.
+              Start the published <code>0.1.0-preview.2</code> broker with the .NET 11 tool or
+              multi-arch Docker image — no repository clone or SQL Server needed. Both start with a
+              default <code>orders</code> queue and bind only to loopback.
             </p>
           </header>
 
           <div class="quick-grid">
             <div class="quick-code">
               <Tabs>
-                <TabItem label=".NET" icon="seti:c-sharp">
-                  <p class="tab-note">Requires the .NET 11 SDK. Clone the repository, then start the broker.</p>
+                <TabItem label=".NET tool" icon="seti:c-sharp">
+                  <p class="tab-note">
+                    Requires the .NET 11 SDK. Run directly from NuGet.org with <code>dnx</code>, or
+                    install globally.
+                  </p>
+                  <p class="step-label"><span class="step-num">1</span>Start the broker</p>
+                  <Code code={toolRun} lang="sh" />
+                  <p class="step-label"><span class="step-num">2</span>Or install globally</p>
+                  <Code code={toolInstall} lang="sh" />
+                  <p class="code-hint">
+                    Open <code>http://127.0.0.1:5300/$explorer/</code>, then follow the
+                    <a href={href('getting-started/')}>getting started guide</a> to send and receive
+                    with the .NET SDK, or see the <a href={href('dotnet-tool/')}>.NET tool guide</a>.
+                  </p>
+                </TabItem>
+                <TabItem label="Docker" icon="seti:docker">
+                  <p class="tab-note">
+                    Published for Linux AMD64 and ARM64 on GHCR and Docker Hub
+                    (<code>tombiddulph/servicebus-lite:0.1.0-preview.2</code>). Explorer is opt-in
+                    on container binds.
+                  </p>
+                  <p class="step-label"><span class="step-num">1</span>Run the container</p>
+                  <Code code={dockerRun} lang="sh" />
+                  <p class="step-label"><span class="step-num">2</span>Check readiness</p>
+                  <Code code={dotnetHealth} lang="sh" />
+                  <p class="code-hint">
+                    Open <code>http://127.0.0.1:5300/$explorer/</code> for Explorer. See the
+                    <a href={href('docker/')}>Docker guide</a> for SQLite persistence, custom ports,
+                    and building from source.
+                  </p>
+                </TabItem>
+                <TabItem label="From source" icon="github">
+                  <p class="tab-note">
+                    Requires the .NET 11 SDK. Clone the repository to hack on the broker or run
+                    local conformance tests.
+                  </p>
                   <p class="step-label"><span class="step-num">1</span>Clone and start the broker</p>
-                  <Code code={dotnetStart} lang="sh" />
+                  <Code code={sourceStart} lang="sh" />
                   <p class="step-label"><span class="step-num">2</span>Check readiness</p>
                   <Code code={dotnetHealth} lang="sh" />
                   <p class="code-hint">
                     Open <code>http://127.0.0.1:5300/$explorer/</code>, then follow the
                     <a href={href('getting-started/')}>getting started guide</a> to send and receive
                     with the .NET SDK.
-                  </p>
-                </TabItem>
-                <TabItem label="Docker" icon="seti:docker">
-                  <p class="tab-note">
-                    No public image yet — build locally from a fresh clone. Explorer is opt-in on
-                    container binds, so the run command enables it.
-                  </p>
-                  <p class="step-label"><span class="step-num">1</span>Clone and build the image</p>
-                  <Code code={dockerBuild} lang="sh" />
-                  <p class="step-label"><span class="step-num">2</span>Run the container</p>
-                  <Code code={dockerRun} lang="sh" />
-                  <p class="code-hint">
-                    Open <code>http://127.0.0.1:15300/$explorer/</code> for Explorer. AMQP is mapped to
-                    host port <code>15672</code> and HTTP administration to <code>15300</code>; see the
-                    <a href={href('docker/')}>Docker guide</a> for persistence and configuration.
                   </p>
                 </TabItem>
               </Tabs>
@@ -227,13 +247,14 @@ const moreGuides = [
                 </div>
               </dl>
               <p class="aside-note">
-                The Docker example publishes host ports <code>15672</code> and <code>15300</code> to
-                loopback.
+                Also on NuGet.org: <code>ServiceBusLite.Testing</code> for in-process .NET tests
+                and <code>ServiceBusLite.Aspire.Hosting</code> for Aspire AppHosts.
               </p>
               <div class="aside-links">
                 <a href={href('getting-started/')}>Getting started <Icon name="right-arrow" /></a>
-                <a href={href('docker/')}>Docker guide <Icon name="right-arrow" /></a>
                 <a href={href('dotnet-tool/')}>.NET tool <Icon name="right-arrow" /></a>
+                <a href={href('docker/')}>Docker guide <Icon name="right-arrow" /></a>
+                <a href={href('testing/')}>In-process testing <Icon name="right-arrow" /></a>
               </div>
             </aside>
           </div>

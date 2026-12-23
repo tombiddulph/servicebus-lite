@@ -36,15 +36,17 @@ To run alongside Microsoft’s emulator during migration, override host ports wi
 `SERVICEBUSLITE_AMQP_PORT=15672` and `SERVICEBUSLITE_ADMIN_PORT=15300` (or
 Docker port mappings) and wait for `/health` before connecting clients:
 
-- **From source:** see the [README quick start](../README.md#quick-start).
-- **Docker:** build and run locally (including container aliases, volumes, and
-  Explorer opt-in) via [docs/docker.md](docker.md).
-- **.NET tool:** pack and install from a local feed via
+- **.NET tool:** run directly from NuGet.org with
+  `dnx ServiceBusLite@0.1.0-preview.2` or install globally via
   [docs/dotnet-tool.md](dotnet-tool.md).
-- **Aspire 17:** use the
-  [Aspire hosting package](../src/ServiceBusLite.Aspire.Hosting/README.md),
+- **Docker:** pull `ghcr.io/tombiddulph/servicebus-lite:0.1.0-preview.2` (or
+  `tombiddulph/servicebus-lite:0.1.0-preview.2` on Docker Hub) via
+  [docs/docker.md](docker.md).
+- **Aspire 17:** use the published `ServiceBusLite.Aspire.Hosting` package
+  ([Aspire hosting](../src/ServiceBusLite.Aspire.Hosting/README.md)),
   Docker-free [Aspire tool launcher](aspire-tool.md), or
   [orders sample](../samples/Aspire/README.md).
+- **From source:** see the [README quick start](../README.md#quick-start).
 
 ## Config.json compatibility
 
@@ -165,13 +167,15 @@ calls use `ServiceBusAdministrationClient` over HTTP, not AMQP. See
 
 - `ServiceBusAdministrationClient` defaults to HTTPS port `443` unless
   `UseDevelopmentEmulator=true` is present. A refused connection to `:443` means
-  the flag is missing or the port is wrong; HTTP administration has no TLS
-  endpoint.
+  the flag is missing or the port is wrong; administration defaults to plaintext
+  HTTP unless [HTTPS administration](https.md) (`SERVICEBUSLITE_ADMIN_HTTPS_PEM`)
+  is explicitly enabled.
 - Keep `ServiceBusTransportType.AmqpTcp`; `AmqpWebSockets` fails because
   WebSocket upgrades are unsupported.
 - When enabling [local AMQP TLS and SAS](tls-and-sas.md), omit
-  `UseDevelopmentEmulator=true` from the messaging connection string only and
-  keep it on the HTTP administration string.
+  `UseDevelopmentEmulator=true` from the messaging connection string, and keep
+  it on the administration string unless [HTTPS administration](https.md) is
+  also enabled.
 
 ### Azure Functions binding paths
 
