@@ -1,0 +1,212 @@
+using System.Text.Json;
+using ServiceBusLite.Diagnostics;
+
+namespace ServiceBusLite.Management.Local;
+
+public sealed partial class LocalManagementClient : IMessageSender, IRedrive, IRoutingPreview,
+    IActivityReader, IActivityCapture, IMetricReader, IConfigurationPreview, IEntityManager, IRuleManager,
+    IManagementReceiver, IMessageRemoval
+{
+    public Task<BrokerSummary> GetBrokerAsync(CancellationToken cancellationToken) =>
+        InvokeAsync(LocalOperation.GetBroker, null, LocalManagementJsonContext.Default.BrokerSummary, cancellationToken);
+
+    public Task<EntityPage> ListEntitiesAsync(EntityQuery query, CancellationToken cancellationToken) =>
+        InvokeAsync(LocalOperation.ListEntities,
+            LocalPayload.Encode(query, LocalManagementJsonContext.Default.EntityQuery),
+            LocalManagementJsonContext.Default.EntityPage, cancellationToken);
+
+    public Task<MessageCounts> GetCountsAsync(EntityId entity, CancellationToken cancellationToken) =>
+        InvokeAsync(LocalOperation.GetCounts,
+            LocalPayload.Encode(entity, LocalManagementJsonContext.Default.EntityId),
+            LocalManagementJsonContext.Default.MessageCounts, cancellationToken);
+
+    public Task<MessagePage> ListMessagesAsync(MessageQuery query, CancellationToken cancellationToken) =>
+        InvokeAsync(LocalOperation.ListMessages,
+            LocalPayload.Encode(query, LocalManagementJsonContext.Default.MessageQuery),
+            LocalManagementJsonContext.Default.MessagePage, cancellationToken);
+
+    public Task<MessageDetail> GetMessageAsync(MessageKey key, CancellationToken cancellationToken) =>
+        InvokeAsync(LocalOperation.GetMessage,
+            LocalPayload.Encode(key, LocalManagementJsonContext.Default.MessageKey),
+            LocalManagementJsonContext.Default.MessageDetail, cancellationToken);
+
+    public Task<MessageSearchPage> SearchMessagesAsync(MessageSearchQuery query, long fromSequence,
+        CancellationToken cancellationToken) =>
+        InvokeAsync(LocalOperation.SearchMessages,
+            LocalPayload.Encode(new LocalSearchRequest(query, fromSequence),
+                LocalManagementJsonContext.Default.LocalSearchRequest),
+            LocalManagementJsonContext.Default.MessageSearchPage, cancellationToken);
+
+    public async Task<LocalManagementExport> ExportSelectedAsync(IReadOnlyList<MessageSummary> selected,
+        CancellationToken cancellationToken = default)
+    {
+        var response = await InvokeAsync(LocalOperation.ExportMessages,
+            LocalPayload.Encode(new LocalExportRequest(selected), LocalManagementJsonContext.Default.LocalExportRequest),
+            LocalManagementJsonContext.Default.LocalExportResponse, cancellationToken).ConfigureAwait(false);
+        return new LocalManagementExport(response.Json, response.Stale);
+    }
+
+    public LocalMetricSnapshot GetMetrics(int windowMinutes = 1) =>
+        InvokeSync(LocalOperation.GetMetrics,
+            LocalPayload.Encode(new LocalMetricsRequest(windowMinutes),
+                LocalManagementJsonContext.Default.LocalMetricsRequest),
+            LocalManagementJsonContext.Default.LocalMetricSnapshot).GetAwaiter().GetResult();
+
+    public ActivityStatus GetActivityStatus() =>
+        InvokeSync(LocalOperation.GetActivityStatus, null, LocalManagementJsonContext.Default.ActivityStatus)
+            .GetAwaiter().GetResult();
+
+    public ActivityPage ReadActivity(ActivityQuery query) =>
+        InvokeSync(LocalOperation.ReadActivity,
+            LocalPayload.Encode(query, LocalManagementJsonContext.Default.ActivityQuery),
+            LocalManagementJsonContext.Default.ActivityPage).GetAwaiter().GetResult();
+
+    public ConnectionActivity GetConnections() =>
+        InvokeSync(LocalOperation.GetConnections, null, LocalManagementJsonContext.Default.ConnectionActivity)
+            .GetAwaiter().GetResult();
+
+    public byte[]? ReadCapturedBody(Guid brokerInstanceId, long position) =>
+        InvokeSync(LocalOperation.ReadCapturedBody,
+            LocalPayload.Encode(new LocalCapturedBodyRequest(brokerInstanceId, position),
+                LocalManagementJsonContext.Default.LocalCapturedBodyRequest),
+            LocalManagementJsonContext.Default.LocalCapturedBodyResponse).GetAwaiter().GetResult().Body;
+
+    public void SetCapture(bool enabled)
+    {
+        EnsureCapability(LocalManagementCapabilities.ActivityCapture);
+        var payload = LocalPayload.Encode(new LocalSetCaptureRequest(enabled),
+            LocalManagementJsonContext.Default.LocalSetCaptureRequest);
+        InvokeVoidAsync(LocalOperation.SetActivityCapture, payload, CancellationToken.None)
+            .GetAwaiter().GetResult();
+    }
+
+    public void SetBodyCapture(bool enabled)
+    {
+        EnsureCapability(LocalManagementCapabilities.ActivityCapture);
+        var payload = LocalPayload.Encode(new LocalSetBodyCaptureRequest(enabled),
+            LocalManagementJsonContext.Default.LocalSetBodyCaptureRequest);
+        InvokeVoidAsync(LocalOperation.SetBodyCapture, payload, CancellationToken.None)
+            .GetAwaiter().GetResult();
+    }
+
+    public void ClearHistory()
+    {
+        EnsureCapability(LocalManagementCapabilities.ActivityCapture);
+        InvokeVoidAsync(LocalOperation.ClearActivityHistory, null, CancellationToken.None)
+            .GetAwaiter().GetResult();
+    }
+
+    public IReadOnlyList<ConfigurationTarget> ListDefinitions()
+    {
+        EnsureCapability(LocalManagementCapabilities.ConfigurationPreview);
+        return InvokeSync(LocalOperation.ListConfigurationDefinitions, null,
+            LocalManagementJsonContext.Default.LocalDefinitionsResponse).GetAwaiter().GetResult().Items;
+    }
+
+    public ConfigurationExport Export(ConfigurationTarget? target = null)
+    {
+        EnsureCapability(LocalManagementCapabilities.ConfigurationPreview);
+        return InvokeSync(LocalOperation.ExportConfiguration,
+            LocalPayload.Encode(new LocalConfigurationExportRequest(target),
+                LocalManagementJsonContext.Default.LocalConfigurationExportRequest),
+            LocalManagementJsonContext.Default.ConfigurationExport).GetAwaiter().GetResult();
+    }
+
+    public IReadOnlyList<string> Compare(ReadOnlyMemory<byte> file)
+    {
+        EnsureCapability(LocalManagementCapabilities.ConfigurationPreview);
+        return InvokeSync(LocalOperation.CompareConfiguration,
+            LocalPayload.Encode(new LocalCompareRequest(file.ToArray()),
+                LocalManagementJsonContext.Default.LocalCompareRequest),
+            LocalManagementJsonContext.Default.LocalCompareResponse).GetAwaiter().GetResult().Messages;
+    }
+
+    public Task<SendResult> SendAsync(SendRequest request, CancellationToken cancellationToken) =>
+        InvokeAsync(LocalOperation.SendMessage,
+            LocalPayload.Encode(request, LocalManagementJsonContext.Default.SendRequest),
+            LocalManagementJsonContext.Default.SendResult, cancellationToken);
+
+    public Task CancelAsync(MessageKey key, CancellationToken cancellationToken) =>
+        InvokeVoidAsync(LocalOperation.CancelScheduled,
+            LocalPayload.Encode(new LocalCancelScheduledRequest(key, Confirm: true),
+                LocalManagementJsonContext.Default.LocalCancelScheduledRequest),
+            cancellationToken);
+
+    public Task<SendResult> RedriveAsync(RedriveRequest request, CancellationToken cancellationToken) =>
+        InvokeAsync(LocalOperation.RedriveMessage,
+            LocalPayload.Encode(request, LocalManagementJsonContext.Default.RedriveRequest),
+            LocalManagementJsonContext.Default.SendResult, cancellationToken);
+
+    public RoutingPreview Preview(SendRequest request, CancellationToken cancellationToken) =>
+        InvokeAsync(LocalOperation.PreviewRouting,
+            LocalPayload.Encode(request, LocalManagementJsonContext.Default.SendRequest),
+            LocalManagementJsonContext.Default.RoutingPreview, cancellationToken).GetAwaiter().GetResult();
+
+    Task<EntitySnapshot> IEntityManager.GetAsync(EntityTarget target, CancellationToken cancellationToken) =>
+        InvokeAsync(LocalOperation.EntityGet,
+            LocalPayload.Encode(target, LocalManagementJsonContext.Default.EntityTarget),
+            LocalManagementJsonContext.Default.EntitySnapshot, cancellationToken);
+
+    public Task<EntitySnapshot> CreateAsync(CreateEntity request, CancellationToken cancellationToken) =>
+        InvokeAsync(LocalOperation.EntityCreate,
+            LocalPayload.Encode(request, LocalManagementJsonContext.Default.CreateEntity),
+            LocalManagementJsonContext.Default.EntitySnapshot, cancellationToken);
+
+    public Task<EntitySnapshot> UpdateAsync(UpdateEntity request, CancellationToken cancellationToken) =>
+        InvokeAsync(LocalOperation.EntityUpdate,
+            LocalPayload.Encode(request, LocalManagementJsonContext.Default.UpdateEntity),
+            LocalManagementJsonContext.Default.EntitySnapshot, cancellationToken);
+
+    public Task DeleteAsync(DeleteEntity request, CancellationToken cancellationToken) =>
+        InvokeVoidAsync(LocalOperation.EntityDelete,
+            LocalPayload.Encode(request, LocalManagementJsonContext.Default.DeleteEntity),
+            cancellationToken);
+
+    Task<RuleSet> IRuleManager.GetAsync(EntityTarget target, CancellationToken cancellationToken) =>
+        InvokeAsync(LocalOperation.RuleGet,
+            LocalPayload.Encode(target, LocalManagementJsonContext.Default.EntityTarget),
+            LocalManagementJsonContext.Default.RuleSet, cancellationToken);
+
+    public Task<RuleSet> CreateAsync(SaveRule request, CancellationToken cancellationToken) =>
+        InvokeAsync(LocalOperation.RuleCreate,
+            LocalPayload.Encode(request, LocalManagementJsonContext.Default.SaveRule),
+            LocalManagementJsonContext.Default.RuleSet, cancellationToken);
+
+    public Task<RuleSet> UpdateAsync(SaveRule request, CancellationToken cancellationToken) =>
+        InvokeAsync(LocalOperation.RuleUpdate,
+            LocalPayload.Encode(request, LocalManagementJsonContext.Default.SaveRule),
+            LocalManagementJsonContext.Default.RuleSet, cancellationToken);
+
+    public Task<RuleSet> DeleteAsync(DeleteRule request, CancellationToken cancellationToken) =>
+        InvokeAsync(LocalOperation.RuleDelete,
+            LocalPayload.Encode(request, LocalManagementJsonContext.Default.DeleteRule),
+            LocalManagementJsonContext.Default.RuleSet, cancellationToken);
+
+    public RuleTrial Simulate(RuleDefinition rule, IReadOnlyDictionary<string, JsonElement> sample)
+    {
+        EnsureCapability(LocalManagementCapabilities.RuleManager);
+        return InvokeSync(LocalOperation.RuleSimulate,
+            LocalPayload.Encode(new LocalSimulateRequest(rule, sample),
+                LocalManagementJsonContext.Default.LocalSimulateRequest),
+            LocalManagementJsonContext.Default.RuleTrial).GetAwaiter().GetResult();
+    }
+
+    public IReceiveSession CreateSession()
+    {
+        EnsureCapability(LocalManagementCapabilities.Receiver);
+        var sessionClient = ConnectAsync(_options, CancellationToken.None).GetAwaiter().GetResult();
+        if ((sessionClient.Capabilities & LocalManagementCapabilities.Receiver) == 0)
+        {
+            sessionClient.Dispose();
+            throw new NotSupportedException("The local management server does not support receiving.");
+        }
+
+        return new LocalReceiveSession(sessionClient);
+    }
+
+    public IRemovalSession CreateRemovalSession()
+    {
+        EnsureCapability(LocalManagementCapabilities.Removal);
+        return new LocalRemovalSession(this);
+    }
+}
