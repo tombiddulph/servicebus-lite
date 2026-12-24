@@ -38,4 +38,11 @@ public sealed record MessageDetail(MessageSummary Summary, ReadOnlyMemory<byte> 
     string? DeadLetterDescription = null, string BodyKind = "data", IReadOnlyList<int>? DataSectionLengths = null)
 {
     [JsonIgnore] public Guid? PublicationId { get; init; }
+
+    [JsonIgnore]
+    public string? DeadLetterSource =>
+        Annotations.TryGetValue("x-opt-deadletter-source", out PropertyValue? value) &&
+        value.Type == "string"
+            ? value.Value
+            : null;
 }

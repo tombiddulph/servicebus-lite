@@ -21,6 +21,7 @@ public static class AmqpMessageCodec
     public const string SizeExceededCondition = "amqp:link:message-size-exceeded";
     public const string DeadLetterReasonProperty = "DeadLetterReason";
     public const string DeadLetterErrorDescriptionProperty = "DeadLetterErrorDescription";
+    public const string DeadLetterSourceAnnotation = "x-opt-deadletter-source";
 
     private const string SequenceNumberKey = "x-opt-sequence-number";
     private const string EnqueuedTimeKey = "x-opt-enqueued-time";
@@ -273,6 +274,80 @@ public static class AmqpMessageCodec
         if (!hadOriginalProperties && !wroteProperties && encodedProperties is not null)
         {
             WriteBytes(output, encodedProperties);
+        }
+
+        if (output.WrittenCount > MaxMessageSize)
+        {
+            throw new InvalidDataException("Encoded AMQP message exceeds 256 KiB.");
+        }
+
+        return output.WrittenSpan.ToArray();
+    }
+
+    /// <summary>
+    /// Returns a new canonical message with the specified message annotation set
+    /// (replacing any existing entry with the same key). All untouched sections
+    /// are copied byte-for-byte.
+    /// </summary>
+    public static byte[] SetMessageAnnotation(ReadOnlyMemory<byte> payload, string key, object? value)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(key);
+        if (payload.Length > MaxMessageSize)
+        {
+            throw new InvalidDataException("Encoded AMQP message exceeds 256 KiB.");
+        }
+
+        AmqpEnvelope envelope = Parse(payload);
+        var annotations = new List<KeyValuePair<object?, object?>>();
+        bool replaced = false;
+        if (envelope.MessageAnnotations is { } existingAnnotations)
+        {
+            foreach (KeyValuePair<object?, object?> entry in existingAnnotations.Entries)
+            {
+                if (string.Equals(AmqpAnnotationCollection.FormatKey(entry.Key), key, StringComparison.Ordinal))
+                {
+                    if (!replaced)
+                    {
+                        annotations.Add(new(new AmqpSymbol(key), value));
+                        replaced = true;
+                    }
+
+                    continue;
+                }
+
+                annotations.Add(entry);
+            }
+        }
+
+        if (!replaced)
+        {
+            annotations.Add(new(new AmqpSymbol(key), value));
+        }
+
+        byte[] encodedAnnotations = EncodeMapSection(0x72, annotations);
+        var output = new ArrayBufferWriter<byte>(payload.Length + encodedAnnotations.Length);
+        bool wroteAnnotations = false;
+        foreach (AmqpSectionSpan section in envelope.Sections)
+        {
+            if (section.Kind == AmqpSectionKind.MessageAnnotations)
+            {
+                WriteBytes(output, encodedAnnotations);
+                wroteAnnotations = true;
+                continue;
+            }
+
+            if (!wroteAnnotations && Rank(section.Kind) > 2)
+            {
+                WriteBytes(output, encodedAnnotations);
+                wroteAnnotations = true;
+            }
+
+            WriteBytes(output, payload.Span.Slice(section.Offset, section.Length));
+        }
+
+        if (!wroteAnnotations)
+        {
+            WriteBytes(output, encodedAnnotations);
         }
 
         if (output.WrittenCount > MaxMessageSize)

@@ -178,6 +178,8 @@ public sealed class RoutingForwardingTests
         Assert.Equal("poison-1", dead.MessageId);
         Assert.Equal("poison", dead.DeadLetterReason);
         Assert.Equal("invalid", dead.DeadLetterDescription);
+        Assert.Equal("events/Subscriptions/worker",
+            AmqpMessageCodec.DecodeEnvelope(dead.Payload).MessageAnnotations![AmqpMessageCodec.DeadLetterSourceAnnotation]);
         Assert.Equal(0, worker.DeadLetterQueue.Count);
 
         var deadDup = fixture.Queue("dead-dup");
@@ -194,6 +196,68 @@ public sealed class RoutingForwardingTests
         Assert.Equal(0, deadDup.Count);
         ReceivedMessage kept = Assert.Single(RoutingMessages.Receive(duplicateWorker.DeadLetterQueue, 1));
         Assert.Equal("retry", kept.DeadLetterReason);
+        AmqpEnvelope keptEnvelope = AmqpMessageCodec.DecodeEnvelope(kept.Payload);
+        Assert.True(keptEnvelope.MessageAnnotations is null ||
+            !keptEnvelope.MessageAnnotations.ContainsKey(AmqpMessageCodec.DeadLetterSourceAnnotation));
+    }
+
+    [Fact]
+    public void Set_message_annotation_preserves_other_annotations_and_replaces_existing_key()
+    {
+        byte[] withoutAnnotations = RoutingMessages.Encode(messageId: "plain", body: "hello"u8.ToArray());
+        byte[] added = AmqpMessageCodec.SetMessageAnnotation(
+            withoutAnnotations, AmqpMessageCodec.DeadLetterSourceAnnotation, "queue-a");
+        AmqpEnvelope addedEnvelope = AmqpMessageCodec.DecodeEnvelope(added);
+        Assert.Equal("queue-a", addedEnvelope.MessageAnnotations![AmqpMessageCodec.DeadLetterSourceAnnotation]);
+        Assert.Equal("plain", addedEnvelope.Properties!.MessageId);
+        Assert.Equal("hello"u8.ToArray(), addedEnvelope.Body.DataBytes.ToArray());
+
+        byte[] withCustom = AmqpMessageCodec.SetMessageAnnotation(added, "x-opt-custom", "keep");
+        byte[] replaced = AmqpMessageCodec.SetMessageAnnotation(
+            withCustom, AmqpMessageCodec.DeadLetterSourceAnnotation, "queue-b");
+        AmqpEnvelope replacedEnvelope = AmqpMessageCodec.DecodeEnvelope(replaced);
+        Assert.Equal("keep", replacedEnvelope.MessageAnnotations!["x-opt-custom"]);
+        Assert.Equal("queue-b", replacedEnvelope.MessageAnnotations[AmqpMessageCodec.DeadLetterSourceAnnotation]);
+        Assert.Single(replacedEnvelope.MessageAnnotations.Entries,
+            entry => entry.Key?.ToString() == AmqpMessageCodec.DeadLetterSourceAnnotation);
+    }
+
+    [Fact]
+    public void Dead_letter_source_survives_forward_to_chains_and_updates_when_dead_lettered_again()
+    {
+        using var fixture = new RoutingFixture("""
+            {"UserConfig":{"Namespaces":[{"Name":"local",
+              "Queues":[
+                {"Name":"source","Properties":{"ForwardDeadLetteredMessagesTo":"relay"}},
+                {"Name":"relay","Properties":{"ForwardTo":"relay-topic"}},
+                {"Name":"final","Properties":{"ForwardDeadLetteredMessagesTo":"second-target"}},
+                {"Name":"second-target"}
+              ],
+              "Topics":[
+                {"Name":"relay-topic","Subscriptions":[
+                  {"Name":"sub","Properties":{"ForwardTo":"final"}}
+                ]}
+              ]}]}}
+            """);
+        var source = fixture.Queue("source");
+        Assert.NotEqual(0, source.Enqueue(new BrokerMessage
+        {
+            Payload = RoutingMessages.Encode(messageId: "chain-1", body: "chain"u8.ToArray()),
+            MessageId = "chain-1"
+        }));
+
+        ReceivedMessage initial = source.Receive(ReceiveMode.PeekLock)!;
+        Assert.Equal(SettlementResult.Success, source.DeadLetter(initial.LockToken!, "first", "hop-1"));
+
+        var finalQueue = fixture.Queue("final");
+        ReceivedMessage chained = finalQueue.Receive(ReceiveMode.PeekLock)!;
+        Assert.Equal("source",
+            AmqpMessageCodec.DecodeEnvelope(chained.Payload).MessageAnnotations![AmqpMessageCodec.DeadLetterSourceAnnotation]);
+        Assert.Equal(SettlementResult.Success, finalQueue.DeadLetter(chained.LockToken!, "second", "hop-2"));
+
+        ReceivedMessage second = Assert.Single(RoutingMessages.Receive(fixture.Queue("second-target"), 1));
+        Assert.Equal("final",
+            AmqpMessageCodec.DecodeEnvelope(second.Payload).MessageAnnotations![AmqpMessageCodec.DeadLetterSourceAnnotation]);
     }
 
     [Fact]

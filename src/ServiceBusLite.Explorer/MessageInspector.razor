@@ -68,6 +68,7 @@
                     <div><dt>Scheduled for</dt><dd>@When(summary.ScheduledFor)</dd></div>
                     <div><dt>Dead-letter reason</dt><dd>@(summary.DeadLetterReason ?? "—")</dd></div>
                     <div><dt>Dead-letter description</dt><dd>@(detail.DeadLetterDescription ?? "—")</dd></div>
+                    <div><dt>Dead-letter source</dt><dd>@(detail.DeadLetterSource ?? "—")</dd></div>
                 </dl>
                 @if (ExplorerServices.Supports<IActivityReader>(Services, Reader))
                 {
