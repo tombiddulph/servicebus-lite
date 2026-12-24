@@ -81,15 +81,33 @@ public static class ServiceBusLiteToolResourceBuilderExtensions
                 File.WriteAllText(Path.Combine(path, ServiceBusLiteTopologyExtensions.ToolConfigFileName), configJson);
             }
 
-            tool.WithWorkingDirectory(path)
-                .WithEnvironment("DOTNET_CLI_HOME", path)
-                .WithEnvironment("NUGET_PACKAGES", Path.Combine(path, "packages"))
-                .WithEnvironment("TEMP", path)
-                .WithEnvironment("TMP", path)
-                .WithEnvironment("TMPDIR", path);
+            ApplyToolEnvironment(tool, path);
             return Task.CompletedTask;
         });
         return tool;
+    }
+
+    // Isolates the CLI home, package cache and working directory inside the per-run temp
+    // directory while leaving the process temp root alone on Unix.
+    //
+    // On macOS and Linux, NamedPipeServerStream binds a Unix domain socket at
+    // "<TMPDIR>/CoreFxPipe_<pipeName>". The per-run directory is deep enough to exceed
+    // sockaddr_un.sun_path (104 bytes on macOS) and differs from the TMPDIR that the Explorer
+    // and other host clients inherit, so redirecting it either fails bind() or hides the local
+    // management pipe. Windows named pipes live in the kernel namespace, so TEMP can stay
+    // inside the cleaned-up run directory there.
+    internal static void ApplyToolEnvironment(IResourceBuilder<ServiceBusLiteToolResource> tool, string path)
+    {
+        tool.WithWorkingDirectory(path)
+            .WithEnvironment("DOTNET_CLI_HOME", path)
+            .WithEnvironment("NUGET_PACKAGES", Path.Combine(path, "packages"));
+
+        if (OperatingSystem.IsWindows())
+        {
+            tool.WithEnvironment("TEMP", path)
+                .WithEnvironment("TMP", path)
+                .WithEnvironment("TMPDIR", path);
+        }
     }
 
     /// <summary>Exports broker traces and metrics to Aspire's OTLP collector.</summary>

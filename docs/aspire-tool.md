@@ -61,6 +61,10 @@ tool runs under your user account), and guard local registrations with
   `SERVICEBUSLITE_EXPLORER_ORIGIN`, `/health` readiness, and **Explorer**
   dashboard links; omitting the path enables the instance-scoped pipe on the
   tool broker for an external Explorer started with that same instance ID.
+  On macOS and Linux, start an external Explorer with the same `TMPDIR` as
+  the AppHost. .NET uses this directory for the management socket. If the
+  socket path is too long, set `TMPDIR` to a shorter private directory
+  before starting both processes.
 - **Temporary storage**: Each registration uses an isolated temporary working
   directory and SQLite database. Restarting within the same AppHost retains
   messages; stopping and disposing the AppHost deletes the directory.

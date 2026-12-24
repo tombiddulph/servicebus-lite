@@ -5,6 +5,13 @@ Unreleased entries describe work merged on `main`; published releases follow
 
 ## [Unreleased]
 
+### Fixed
+
+- `AddServiceBusLiteTool` with `.WithManagementUi(true)` starts on macOS and Linux:
+  the broker no longer redirects the Unix domain socket temp root into its deep
+  per-run directory, so the local management pipe binds within the macOS
+  `sockaddr_un.sun_path` limit and stays reachable from Explorer and other host clients.
+
 ## [0.1.1] - Draft
 
 ### Added

@@ -20,6 +20,8 @@
     <PackageReference Include="xunit.runner.visualstudio" Version="3.1.5" PrivateAssets="all" />
     <ProjectReference Include="../../src/ServiceBusLite.Aspire.Hosting/ServiceBusLite.Aspire.Hosting.csproj" Condition="'$(HostingPackageVersion)' == ''" />
     <PackageReference Include="ServiceBusLite.Aspire.Hosting" Version="[$(HostingPackageVersion)]" Condition="'$(HostingPackageVersion)' != ''" />
+    <!-- The Unix management regression test connects over the real local channel. -->
+    <ProjectReference Include="../../src/ServiceBusLite.Management/ServiceBusLite.Management.csproj" />
     <None Include="../aspire-distributed/Probe.csproj;../aspire-distributed/Program.cs" Link="Probe/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>
