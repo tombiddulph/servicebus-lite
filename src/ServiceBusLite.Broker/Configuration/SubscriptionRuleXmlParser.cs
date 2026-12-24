@@ -28,6 +28,9 @@ public static class SubscriptionRuleXmlParser
         bool? requiresSession = null;
         string? forwardTo = null;
         string? forwardDeadLetteredMessagesTo = null;
+        string? userMetadata = null;
+        bool? enableBatchedOperations = null;
+        bool? deadLetteringOnFilterEvaluationExceptions = null;
         var status = MessagingStatus.Active;
         var rules = new List<RuleConfiguration>();
         var childNames = new HashSet<XName>();
@@ -68,28 +71,16 @@ public static class SubscriptionRuleXmlParser
                     rules.Add(ParseRuleObject(element, sqlOptions, "$.Subscription.Rules[" + rules.Count + "]"));
                     break;
                 case "DeadLetteringOnFilterEvaluationExceptions":
-                    if (!XmlConvert.ToBoolean(element.Value))
-                    {
-                        throw Unsupported(element);
-                    }
-
+                    deadLetteringOnFilterEvaluationExceptions = XmlConvert.ToBoolean(element.Value);
                     break;
                 case "EnableBatchedOperations":
-                    if (!XmlConvert.ToBoolean(element.Value))
-                    {
-                        throw Unsupported(element);
-                    }
-
+                    enableBatchedOperations = XmlConvert.ToBoolean(element.Value);
                     break;
                 case "Status":
                     status = MessagingStatusParser.ParseSubscription(element.Value);
                     break;
                 case "UserMetadata":
-                    if (element.Value.Length != 0)
-                    {
-                        throw Unsupported(element);
-                    }
-
+                    userMetadata = element.Value;
                     break;
                 case "AutoDeleteOnIdle":
                     if (XmlConvert.ToTimeSpan(element.Value) != TimeSpan.MaxValue)
@@ -120,7 +111,10 @@ public static class SubscriptionRuleXmlParser
             requiresSession,
             forwardDeadLetteredMessagesTo,
             forwardTo,
-            status), rules);
+            status,
+            userMetadata,
+            enableBatchedOperations,
+            deadLetteringOnFilterEvaluationExceptions), rules);
     }
 
     public static RuleConfiguration ParseRule(string atomXml)

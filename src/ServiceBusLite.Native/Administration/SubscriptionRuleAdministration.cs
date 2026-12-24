@@ -275,9 +275,16 @@ internal static class SubscriptionRuleAdministration
             Duration("LockDuration", properties.LockDuration),
             Duration("DefaultMessageTimeToLive", properties.DefaultMessageTimeToLive),
             Boolean("DeadLetteringOnMessageExpiration", properties.DeadLetteringOnMessageExpiration),
+            Boolean("DeadLetteringOnFilterEvaluationExceptions", properties.DeadLetteringOnFilterEvaluationExceptions),
             Integer("MaxDeliveryCount", properties.MaxDeliveryCount),
             Boolean("RequiresSession", properties.RequiresSession),
+            Boolean("EnableBatchedOperations", properties.EnableBatchedOperations),
             new XElement(ServiceBus + "Status", properties.Status));
+        if (properties.UserMetadata is not null)
+        {
+            description.Add(new XElement(ServiceBus + "UserMetadata", properties.UserMetadata));
+        }
+
         if (properties.ForwardTo is not null)
         {
             description.Add(new XElement(ServiceBus + "ForwardTo", properties.ForwardTo));

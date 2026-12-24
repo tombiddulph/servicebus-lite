@@ -7,6 +7,7 @@ namespace ServiceBusLite.Native.Transport;
 internal static class NativeAddress
 {
     private const string DeadLetterSuffix = "/$deadletterqueue";
+    private const string TransferDeadLetterSuffix = "/$transfer/$deadletterqueue";
 
     internal static bool TryNormalize(string? address, out string normalized)
     {
@@ -39,15 +40,36 @@ internal static class NativeAddress
         return true;
     }
 
-    internal static bool TrySplitDeadLetter(string normalized, out string parent)
+    internal static bool TrySplitDeadLetter(string normalized, out string parent) =>
+        TrySplitDeadLetter(normalized, out parent, out _);
+
+    internal static bool TrySplitDeadLetter(string normalized, out string parent, out bool isTransferDeadLetter)
     {
+        // Check the transfer dead-letter suffix first because it also ends with /$deadletterqueue.
+        if (normalized.EndsWith(TransferDeadLetterSuffix, StringComparison.OrdinalIgnoreCase))
+        {
+            string candidate = normalized[..^TransferDeadLetterSuffix.Length].TrimEnd('/');
+            if (candidate.Length > 0)
+            {
+                parent = candidate;
+                isTransferDeadLetter = true;
+                return true;
+            }
+
+            parent = normalized;
+            isTransferDeadLetter = false;
+            return false;
+        }
+
         if (normalized.EndsWith(DeadLetterSuffix, StringComparison.OrdinalIgnoreCase))
         {
             parent = normalized[..^DeadLetterSuffix.Length].TrimEnd('/');
+            isTransferDeadLetter = false;
             return parent.Length > 0;
         }
 
         parent = normalized;
+        isTransferDeadLetter = false;
         return false;
     }
 

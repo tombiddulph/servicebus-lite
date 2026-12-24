@@ -84,6 +84,30 @@ public sealed class Message
 
     internal Message Clone(bool clonePayload) => new(this, clonePayload);
 
+    internal Message WithPayload(ReadOnlyMemory<byte> payload, Dictionary<string, object?> userProperties)
+    {
+        ArgumentNullException.ThrowIfNull(userProperties);
+        return new Message
+        {
+            PayloadMemory = payload,
+            MessageId = MessageId,
+            ContentType = ContentType,
+            CorrelationId = CorrelationId,
+            Subject = Subject,
+            PartitionKey = PartitionKey,
+            SessionId = SessionId,
+            TimeToLive = TimeToLive,
+            UserProperties = userProperties,
+            PublishTopic = PublishTopic,
+            CopyRule = CopyRule,
+            TopicCopy = TopicCopy,
+            DiagnosticBody = DiagnosticBody,
+            DuplicateChecks = DuplicateChecks,
+            DeadLetterReason = DeadLetterReason,
+            DeadLetterDescription = DeadLetterDescription,
+        };
+    }
+
     public string? MessageId { get; init; }
     public string? ContentType { get; init; }
     public string? CorrelationId { get; init; }
@@ -308,7 +332,7 @@ public sealed partial class MessageQueue : IDisposable
 {
     internal sealed class Entry
     {
-        public required Message Message { get; init; }
+        public required Message Message { get; set; }
         public DiagnosticMessage? Identity { get; set; }
         public int PriorAttempts { get; set; }
         public long SequenceNumber { get; set; }
@@ -1620,7 +1644,7 @@ public sealed partial class MessageQueue : IDisposable
         }
     }
 
-    public SettlementResult Abandon(string lockToken)
+    public SettlementResult Abandon(string lockToken, Message? updatedMessage = null)
     {
         lock (_sync)
         {
@@ -1630,9 +1654,9 @@ public sealed partial class MessageQueue : IDisposable
                 return SettlementResult.LockLost;
             }
 
-            if (!ExpireReleased(entry, abandoned: true))
+            if (!ExpireReleased(entry, abandoned: true, updatedMessage: updatedMessage))
             {
-                CommitUpdate(entry, MessageState.Active, entry.DeliveryCount, null, null);
+                CommitUpdate(entry, MessageState.Active, entry.DeliveryCount, null, null, updatedMessage);
                 Record(entry, Abandoned);
             }
             return SettlementResult.Success;
@@ -1658,7 +1682,7 @@ public sealed partial class MessageQueue : IDisposable
     }
 
     /// <summary>Hides the message from ordinary receives until retrieved by sequence number.</summary>
-    public SettlementResult Defer(string lockToken)
+    public SettlementResult Defer(string lockToken, Message? updatedMessage = null)
     {
         lock (_sync)
         {
@@ -1668,9 +1692,9 @@ public sealed partial class MessageQueue : IDisposable
                 return SettlementResult.LockLost;
             }
 
-            if (!ExpireReleased(entry))
+            if (!ExpireReleased(entry, updatedMessage: updatedMessage))
             {
-                CommitUpdate(entry, MessageState.Deferred, entry.DeliveryCount, null, null);
+                CommitUpdate(entry, MessageState.Deferred, entry.DeliveryCount, null, null, updatedMessage);
                 Record(entry, Deferred);
             }
             return SettlementResult.Success;
@@ -1832,7 +1856,8 @@ public sealed partial class MessageQueue : IDisposable
     }
 
     /// <summary>Moves a locked message to this queue's dead-letter queue with a reason.</summary>
-    public SettlementResult DeadLetter(string lockToken, string reason, string? description = null)
+    public SettlementResult DeadLetter(string lockToken, string reason, string? description = null,
+        Message? updatedMessage = null)
     {
         ArgumentException.ThrowIfNullOrEmpty(reason);
         lock (_sync)
@@ -1848,7 +1873,7 @@ public sealed partial class MessageQueue : IDisposable
                 return SettlementResult.LockLost;
             }
 
-            TransferToDeadLetter(entry, reason, description);
+            TransferToDeadLetter(entry, reason, description, updatedMessage: updatedMessage);
             return SettlementResult.Success;
         }
     }
@@ -2536,14 +2561,15 @@ public sealed partial class MessageQueue : IDisposable
         return ToReceived(entry, MessageState.Locked, lockToken, lockedUntil, clonePayload);
     }
 
-    private bool ExpireReleased(Entry entry, bool abandoned = false)
+    private bool ExpireReleased(Entry entry, bool abandoned = false, Message? updatedMessage = null)
     {
         if (entry.ExpiresAt is DateTimeOffset expiresAt && expiresAt <= _time.GetUtcNow())
         {
             DiagnosticEventKind? release = abandoned ? Abandoned : null;
             if (!IsDeadLetterQueue && Options.DeadLetterOnExpiration)
             {
-                TransferToDeadLetter(entry, "MessageTimeToLiveExpired", "Message TTL elapsed.", release, expired: true);
+                TransferToDeadLetter(entry, "MessageTimeToLiveExpired", "Message TTL elapsed.", release, expired: true,
+                    updatedMessage: updatedMessage);
             }
             else
             {
@@ -2559,7 +2585,7 @@ public sealed partial class MessageQueue : IDisposable
         }
 
         TransferToDeadLetter(entry, "MaxDeliveryCountExceeded",
-            $"Maximum delivery count of {Options.MaxDeliveryCount} exceeded.", Abandoned);
+            $"Maximum delivery count of {Options.MaxDeliveryCount} exceeded.", Abandoned, updatedMessage: updatedMessage);
         return true;
     }
 
@@ -2583,6 +2609,22 @@ public sealed partial class MessageQueue : IDisposable
         return false;
     }
 
+    internal bool TryGetLockedMessage(string lockToken, out Message? message)
+    {
+        lock (_sync)
+        {
+            ProcessDue();
+            if (TryFindLocked(lockToken, out var entry))
+            {
+                message = entry.Message;
+                return true;
+            }
+
+            message = null;
+            return false;
+        }
+    }
+
     private void DeleteExpired(Entry entry, DiagnosticEventKind? release)
     {
         CommitDelete(entry);
@@ -2595,12 +2637,13 @@ public sealed partial class MessageQueue : IDisposable
     }
 
     private void TransferToDeadLetter(Entry entry, string reason, string? description,
-        DiagnosticEventKind? release = null, bool expired = false)
+        DiagnosticEventKind? release = null, bool expired = false, Message? updatedMessage = null)
     {
+        Message message = updatedMessage ?? entry.Message;
         if (DeadLetterForwarder is { } forwarder && !string.IsNullOrEmpty(Options.ForwardDeadLetteredMessagesTo))
         {
             var path = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "queue:" + Name };
-            var targets = forwarder(this, entry.Message, reason, description, path);
+            var targets = forwarder(this, message, reason, description, path);
             if (targets.Count > 0 &&
                 TransferToForwardedDeadLetter(entry, targets, reason, description, release, expired))
             {
@@ -2613,10 +2656,12 @@ public sealed partial class MessageQueue : IDisposable
         // Persist the move (remove + re-sequence insert) atomically before touching the live entry.
         var sequence = _store is null
             ? ++dlq._sequence
-            : _store.MoveToDeadLetter(_storageKey, entry.SequenceNumber, dlq._storageKey, ToDeadLetterPersisted(entry, reason, description));
+            : _store.MoveToDeadLetter(_storageKey, entry.SequenceNumber, dlq._storageKey,
+                ToDeadLetterPersisted(entry, message, reason, description));
 
         var sourceSequence = entry.SequenceNumber;
         TrackRemove(sourceSequence);
+        entry.Message = message;
         entry.Message.DeadLetterReason = reason;
         entry.Message.DeadLetterDescription = description;
         entry.State = MessageState.Active;
@@ -2882,9 +2927,20 @@ public sealed partial class MessageQueue : IDisposable
     }
 
     /// <summary>Persists an in-place change before mutating the live entry, so a failed write leaves memory untouched.</summary>
-    private void CommitUpdate(Entry entry, MessageState state, int deliveryCount, string? lockToken, DateTimeOffset? lockedUntil)
+    private void CommitUpdate(Entry entry, MessageState state, int deliveryCount, string? lockToken,
+        DateTimeOffset? lockedUntil, Message? updatedMessage = null)
     {
-        _store?.UpdateLifecycle(_storageKey, entry.SequenceNumber, state, deliveryCount, lockToken, lockedUntil);
+        if (updatedMessage is null)
+        {
+            _store?.UpdateLifecycle(_storageKey, entry.SequenceNumber, state, deliveryCount, lockToken, lockedUntil);
+        }
+        else
+        {
+            _store?.UpdateLifecycleAndMessage(_storageKey, entry.SequenceNumber,
+                ToPersisted(entry, updatedMessage, state, deliveryCount, lockToken, lockedUntil));
+            entry.Message = updatedMessage;
+        }
+
         // A live lock owns the message past its TTL; releasing it restores the expiry deadline.
         Transition(entry, state, deliveryCount, lockToken, lockedUntil);
     }
@@ -3015,16 +3071,20 @@ public sealed partial class MessageQueue : IDisposable
 
     private static PersistedMessage ToPersisted(Entry entry, MessageState state, int deliveryCount, string? lockToken,
         DateTimeOffset? lockedUntil) =>
+        ToPersisted(entry, entry.Message, state, deliveryCount, lockToken, lockedUntil);
+
+    private static PersistedMessage ToPersisted(Entry entry, Message message, MessageState state, int deliveryCount,
+        string? lockToken, DateTimeOffset? lockedUntil) =>
         new(
-            entry.Message.PayloadMemory.ToArray(),
-            entry.Message.MessageId,
-            entry.Message.ContentType,
-            entry.Message.CorrelationId,
-            entry.Message.Subject,
-            entry.Message.PartitionKey,
-            entry.Message.SessionId,
-            entry.Message.TimeToLive?.Ticks,
-            SerializeUserProperties(entry.Message.UserProperties),
+            message.PayloadMemory.ToArray(),
+            message.MessageId,
+            message.ContentType,
+            message.CorrelationId,
+            message.Subject,
+            message.PartitionKey,
+            message.SessionId,
+            message.TimeToLive?.Ticks,
+            SerializeUserProperties(message.UserProperties),
             entry.EnqueuedTime,
             entry.ExpiresAt,
             entry.ScheduledFor,
@@ -3032,20 +3092,21 @@ public sealed partial class MessageQueue : IDisposable
             deliveryCount,
             lockToken,
             lockedUntil,
-            entry.Message.DeadLetterReason,
-            entry.Message.DeadLetterDescription);
+            message.DeadLetterReason,
+            message.DeadLetterDescription);
 
-    private static PersistedMessage ToDeadLetterPersisted(Entry entry, string reason, string? description) =>
+    private static PersistedMessage ToDeadLetterPersisted(Entry entry, Message message, string reason,
+        string? description) =>
         new(
-            entry.Message.PayloadMemory.ToArray(),
-            entry.Message.MessageId,
-            entry.Message.ContentType,
-            entry.Message.CorrelationId,
-            entry.Message.Subject,
-            entry.Message.PartitionKey,
-            entry.Message.SessionId,
-            entry.Message.TimeToLive?.Ticks,
-            SerializeUserProperties(entry.Message.UserProperties),
+            message.PayloadMemory.ToArray(),
+            message.MessageId,
+            message.ContentType,
+            message.CorrelationId,
+            message.Subject,
+            message.PartitionKey,
+            message.SessionId,
+            message.TimeToLive?.Ticks,
+            SerializeUserProperties(message.UserProperties),
             entry.EnqueuedTime,
             null, // DLQ messages never expire
             null,

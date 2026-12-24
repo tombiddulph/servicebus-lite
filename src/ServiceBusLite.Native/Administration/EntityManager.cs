@@ -159,7 +159,9 @@ internal sealed class EntityManager(QueueMetadataStore store) : IEntityManager
                     settings.LockDuration ?? previous?.LockDuration,
                     settings.MaxDeliveryCount ?? previous?.MaxDeliveryCount,
                     previous?.RequiresSession, previous?.ForwardDeadLetteredMessagesTo, previous?.ForwardTo,
-                    requestedStatus ?? previous?.Status ?? MessagingStatus.Active);
+                    requestedStatus ?? previous?.Status ?? MessagingStatus.Active,
+                    previous?.UserMetadata, previous?.EnableBatchedOperations,
+                    previous?.DeadLetteringOnFilterEvaluationExceptions);
                 // Materialize the default rule so SDK clients can list and remove it. Updates retain existing rules.
                 var subscription = new SubscriptionConfiguration(name, properties,
                     create ? [new(Broker.Routing.Rule.DefaultName, new SqlRuleFilter("1=1"), null)] : []);

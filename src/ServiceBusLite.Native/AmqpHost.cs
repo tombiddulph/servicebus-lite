@@ -86,7 +86,7 @@ public sealed class AmqpHost : IDisposable
                 }
             });
             _delivery = new QueueDeliveryHook(_sessions) { Transactions = _transactions, Routing = Routing };
-            _management = new NativeManagementEndpoint(Registry, AuthorizeManagement, _sessions.ResolveSessionOwner);
+            _management = new NativeManagementEndpoint(Registry, AuthorizeManagement, _sessions.ResolveSessionOwner, Store);
             _listener = new NativeListener(new NativeListenerOptions
             {
                 Port = port,
@@ -117,7 +117,9 @@ public sealed class AmqpHost : IDisposable
             "com.microsoft:peek-message" or "com.microsoft:receive-by-sequence-number" or
                 "com.microsoft:renew-lock" or "com.microsoft:update-disposition" or
                 "com.microsoft:renew-session-lock" or "com.microsoft:get-session-state" or
-                "com.microsoft:set-session-state" or "com.microsoft:get-message-sessions" => SasRights.Listen,
+                "com.microsoft:set-session-state" or "com.microsoft:get-message-sessions" or
+                "com.microsoft:enumerate-rules" or "com.microsoft:add-rule" or
+                "com.microsoft:remove-rule" => SasRights.Listen,
             _ => SasRights.Manage
         };
         return _grants is null || _grants.IsAuthorized(id, entity, right, _clock.GetUtcNow());

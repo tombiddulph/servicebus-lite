@@ -46,7 +46,10 @@ public sealed record SubscriptionProperties(
     bool? RequiresSession,
     string? ForwardDeadLetteredMessagesTo,
     string? ForwardTo,
-    MessagingStatus Status = MessagingStatus.Active);
+    MessagingStatus Status = MessagingStatus.Active,
+    string? UserMetadata = null,
+    bool? EnableBatchedOperations = null,
+    bool? DeadLetteringOnFilterEvaluationExceptions = null);
 
 public sealed record RuleConfiguration(string Name, RuleFilter Filter, string? ActionExpression);
 
