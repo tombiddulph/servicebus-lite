@@ -35,20 +35,20 @@ broker always returns `404` for `/$explorer` and rejects
 
 ## Ways to run
 
-The examples use [0.1.0](release-notes/0.1.0.md). For a standalone broker on
-Windows or Linux, see [native downloads](native-binaries.md). The optional
-[Explorer](management-ui.md) runs separately.
+The examples use [0.1.1](release-notes/0.1.1.md). For a standalone broker on
+Windows, Linux or Apple Silicon macOS, see [native downloads](native-binaries.md).
+The optional [Explorer](management-ui.md) runs separately.
 
 To run alongside Microsoft’s emulator during migration, override host ports with
 `SERVICEBUSLITE_AMQP_PORT=15672` and `SERVICEBUSLITE_ADMIN_PORT=15300` (or
 Docker port mappings) and wait for `/health` before connecting clients:
 
 - **.NET tool:** run the headless broker directly from NuGet.org with
-  `dnx ServiceBusLite@0.1.0` or install globally via
+  `dnx ServiceBusLite@0.1.1` or install globally via
   [docs/dotnet-tool.md](dotnet-tool.md).
 - **Docker:** pull the headless Native AOT broker image
-  `ghcr.io/tombiddulph/servicebus-lite:0.1.0` (or
-  `tombiddulph/servicebus-lite:0.1.0` on Docker Hub) via
+  `ghcr.io/tombiddulph/servicebus-lite:0.1.1` (or
+  `tombiddulph/servicebus-lite:0.1.1` on Docker Hub) via
   [docs/docker.md](docker.md). Explorer is not in the image.
 - **Aspire 17:** use the `ServiceBusLite.Aspire.Hosting` package
   ([Aspire hosting](../src/ServiceBusLite.Aspire.Hosting/README.md)),

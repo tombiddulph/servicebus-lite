@@ -5,14 +5,16 @@ Unreleased entries describe work merged on `main`; published releases follow
 
 ## [Unreleased]
 
-## [0.1.1] - Draft
+## [0.1.1](https://github.com/tombiddulph/servicebus-lite/releases/tag/v0.1.1) - 2026-12-24
+
+Published from [commit `d0e827e`](https://github.com/tombiddulph/servicebus-lite/commit/d0e827e766025ec3ecebe424aad72398605c6bc7).
 
 ### Added
 
 - Standalone macOS broker for Apple Silicon (`osx-arm64`).
   Download `servicebus-lite-0.1.1-osx-arm64.tar.gz` and keep the bundled
   SQLite library beside the executable. See the
-  [draft release notes](docs/release-notes/0.1.1.md).
+  [release notes](docs/release-notes/0.1.1.md).
 
 ### Changed
 

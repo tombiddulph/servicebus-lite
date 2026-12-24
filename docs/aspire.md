@@ -20,7 +20,7 @@ builder.Build().Run();
 ```
 
 `AddServiceBusLite` is run-mode only and rejects publish. By default it pulls
-`ghcr.io/tombiddulph/servicebus-lite:0.1.0` with `ImagePullPolicy.Missing`; chain
+`ghcr.io/tombiddulph/servicebus-lite:0.1.1` with `ImagePullPolicy.Missing`; chain
 `.WithLocalImage()` (or `.WithLocalImage(tag)`) to use a locally built
 `servicebus-lite:local` (`servicebus-lite:<tag>`) image with `ImagePullPolicy.Never`
 instead—replace earlier `.WithImageTag(tag)` calls so Aspire clears the GHCR

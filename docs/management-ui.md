@@ -8,21 +8,22 @@ in another terminal as the same OS user.
 
 ## Install or upgrade
 
-Version `0.1.0` ships Explorer separately. When upgrading from preview.2,
-stop the old broker, back up SQLite with its
-WAL sidecars, remove `SERVICEBUSLITE_UI_ENABLED=true`, and move UI bookmarks
+Version `0.1.1` ships Explorer separately. Before upgrading, stop the old
+broker and back up SQLite with its WAL sidecars. If upgrading from preview.2,
+also remove `SERVICEBUSLITE_UI_ENABLED=true` and move UI bookmarks
 and JSON API clients from the administration port to Explorer (default `5301`).
 
-1. Download the [native broker for Windows or Linux](native-binaries.md) and
-   [Explorer ZIP](https://github.com/tombiddulph/servicebus-lite/releases/download/v0.1.0/servicebus-lite-0.1.0-explorer.zip) from the
-   [0.1.0 release](https://github.com/tombiddulph/servicebus-lite/releases/tag/v0.1.0).
+1. Download the [native broker for Windows, Linux or Apple Silicon macOS](native-binaries.md) and
+   [Explorer ZIP](https://github.com/tombiddulph/servicebus-lite/releases/download/v0.1.1/servicebus-lite-0.1.1-explorer.zip) from the
+   [0.1.1 release](https://github.com/tombiddulph/servicebus-lite/releases/tag/v0.1.1).
    Compare both SHA-256 digests with `SHA256SUMS` and extract the archives
    into separate fresh directories. Keep the SQLite library beside the broker.
 2. From the broker directory, run `SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED=true ./ServiceBusLite.Native`
-   on Linux. In Windows PowerShell, set `$env:SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED = 'true'`
+   on Linux or Apple Silicon macOS. In Windows PowerShell, set `$env:SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED = 'true'`
    and run `.\ServiceBusLite.Native.exe`.
-   On macOS, use the [.NET tool](dotnet-tool.md) with the .NET 11 SDK:
-   `SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED=true dnx ServiceBusLite@0.1.0`.
+   Alternatively, on any supported platform with the .NET 11 SDK, use the
+   [.NET tool](dotnet-tool.md):
+   `SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED=true dnx ServiceBusLite@0.1.1`.
 3. Install the **ASP.NET Core 11 runtime** for the portable Explorer host.
    From its extracted directory, run `dotnet ServiceBusLite.Explorer.Host.dll`.
    Open `http://127.0.0.1:5301/$explorer/` with WebSockets enabled.
@@ -41,7 +42,7 @@ dotnet run --project src/ServiceBusLite.Explorer.Host
 
 Open `http://127.0.0.1:5301/$explorer/` in a browser with WebSockets enabled.
 The .NET tool can also run the broker side:
-`SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED=true dnx ServiceBusLite@0.1.0`.
+`SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED=true dnx ServiceBusLite@0.1.1`.
 
 ## Local management channel
 
