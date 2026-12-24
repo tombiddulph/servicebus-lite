@@ -8,7 +8,7 @@ The .NET and ASP.NET Core 11 runtimes are required.
 Add the package to your .NET 11 test project from NuGet.org:
 
 ```sh
-dotnet add package ServiceBusLite.Testing --version 0.1.0
+dotnet add package ServiceBusLite.Testing --version 0.1.1
 ```
 
 ```csharp
@@ -49,5 +49,5 @@ the host. Each host accepts placeholder credentials; use synthetic data only.
 
 To build a local package from the repository, run
 `dotnet pack src/ServiceBusLite.Testing -o ./artifacts` and add the resulting
-directory as a NuGet source alongside nuget.org. Reference version `0.1.0`
+directory as a NuGet source alongside nuget.org. Reference version `0.1.1`
 of `ServiceBusLite.Testing` from your test project.

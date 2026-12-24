@@ -33,15 +33,15 @@ python3 tools/release/private_rehearsal.py gate --staging "$staging" \
 
 ## Release workflow
 
-Stable `0.1.0` adds five downloads to the published preview.2 inventory:
+The `0.1.1` candidate includes six standalone downloads:
 
 - `servicebus-lite-{version}-{rid}.zip` for `win-x64` and `win-arm64`.
-- `servicebus-lite-{version}-{rid}.tar.gz` for `linux-x64` and `linux-arm64`.
+- `servicebus-lite-{version}-{rid}.tar.gz` for `linux-x64`, `linux-arm64` and `osx-arm64`.
 - `servicebus-lite-{version}-explorer.zip` for the portable managed host.
 
 Each native archive contains `ServiceBusLite.Native` (`.exe` on Windows) and the matching SQLite library. Run the extracted Explorer separately with `dotnet ServiceBusLite.Explorer.Host.dll` on ASP.NET Core 11.
 
-The [Release workflow](../../.github/workflows/nuget.yml) uploads temporary native Actions artifacts in both `rehearse` and `publish` (one-day retention). Only `publish` stages the complete seven-day Actions artifact. The five new downloads go only to the GitHub Release. Its `SHA256SUMS` covers all 13 other assets (14 total).
+The [Release workflow](../../.github/workflows/nuget.yml) uploads temporary native Actions artifacts in both `rehearse` and `publish` (one-day retention). Only `publish` stages the complete seven-day Actions artifact. The six standalone downloads go only to the GitHub Release. Its `SHA256SUMS` covers all 14 other assets (15 total).
 
 `downloads.release_rids(version)` controls the release matrix, required Native AOT jobs and archive inventory. For `0.1.0` only, the four Linux and Windows jobs must pass in a single `main` push at the candidate SHA; the macOS CI job can remain queued. Other versions require all five platforms. Test and manual Integration requirements are unchanged.
 

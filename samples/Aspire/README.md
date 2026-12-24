@@ -142,11 +142,11 @@ Stopping discards the in-memory queue and dead letters.
   ```
   Keep the source mapping in [NuGet.Config](NuGet.Config) so the AppHost uses
   the local build.
-- **Stale package after repacking `0.1.0`**: Delete
+- **Stale package after repacking `0.1.1`**: Delete
   `samples/Aspire/obj/packages/servicebuslite.aspire.hosting` first so NuGet
   restores the new build (`NUGET_PACKAGES` overrides this cache path).
 - **Image pull failure when overriding tags**: `AddServiceBusLite` defaults to
-  `ghcr.io/tombiddulph/servicebus-lite:0.1.0` (`ImagePullPolicy.Missing`). Use
+  `ghcr.io/tombiddulph/servicebus-lite:0.1.1` (`ImagePullPolicy.Missing`). Use
   `.WithLocalImage(tag)` (or `.WithLocalImage()` for `servicebus-lite:local`)
   rather than `.WithImageTag(tag)` so Aspire runs the local Docker build with
   `ImagePullPolicy.Never`.

@@ -70,7 +70,7 @@ public class AzureServiceBusLiteTests
         Assert.DoesNotContain(builder.Resources, r => r.GetType().Name.Contains("SqlServer", StringComparison.Ordinal));
 
         Assert.True(bus.Resource.TryGetContainerImageName(out var image));
-        Assert.Equal("ghcr.io/tombiddulph/servicebus-lite:0.1.0", image);
+        Assert.Equal("ghcr.io/tombiddulph/servicebus-lite:0.1.1", image);
         var policy = Assert.Single(bus.Resource.Annotations.OfType<ContainerImagePullPolicyAnnotation>());
         Assert.Equal(ImagePullPolicy.Missing, policy.ImagePullPolicy);
 

@@ -1,8 +1,8 @@
 # Native ARM64 verification
 
-For `0.1.0`, the [standalone ARM64 downloads](../native-binaries.md) cover
-Linux and Windows. Apple Silicon results below describe local verification;
-macOS users can run the [.NET tool](../dotnet-tool.md) or [Docker](../docker.md).
+The `0.1.1` [standalone ARM64 downloads](../native-binaries.md) cover
+Linux, Windows and macOS on Apple Silicon. Verify the `osx-arm64` archive
+on a native macOS runner for each candidate.
 
 The standalone broker, installed .NET tool, and local container are verified natively on `linux/arm64` and `linux/amd64`. On Apple Silicon (`darwin/arm64`, `osx-arm64`), native Darwin host execution and separate Docker Desktop `linux/arm64` VM container lanes (`oci`, packed Aspire `17.0.2`, and Testcontainers) are verified and recorded separately; see [compatibility.md](../compatibility.md). Multi-architecture publishing remains subject to [release approval](release-runbook.md).
 

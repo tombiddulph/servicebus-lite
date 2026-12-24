@@ -17,7 +17,8 @@ if str(Path(__file__).resolve().parent) not in sys.path:
 import multiarch
 
 
-VERSION = "0.1.0"
+VERSION = multiarch.release.read_versions(multiarch.release.ROOT)[0]
+VERSION_LABEL = f'org.opencontainers.image.version="{VERSION}"'
 COMMIT = "1" * 40
 
 
@@ -62,9 +63,9 @@ class MultiarchFixtureMixin:
         repo = root / "repo"
         repo.mkdir()
         dockerfile_text = (multiarch.release.ROOT / "Dockerfile").read_text(encoding="utf-8")
-        if version != "0.1.0":
+        if version != VERSION:
             dockerfile_text = dockerfile_text.replace(
-                'org.opencontainers.image.version="0.1.0"',
+                VERSION_LABEL,
                 f'org.opencontainers.image.version="{version}"',
             )
         (repo / "Dockerfile").write_text(dockerfile_text, encoding="utf-8")
@@ -461,12 +462,12 @@ class RuntimeDockerfileTests(unittest.TestCase):
                 "final-user-root": original.replace("USER 1654\nEXPOSE", "USER root\nEXPOSE"),
                 "wrong-ports": original.replace("EXPOSE 5672 5300", "EXPOSE 5672 8080"),
                 "wrong-version-label": original.replace(
-                    'org.opencontainers.image.version="0.1.0"',
+                    VERSION_LABEL,
                     'org.opencontainers.image.version="9.9.9"',
                 ),
                 "hardcoded-revision": original.replace(
-                    'org.opencontainers.image.version="0.1.0"',
-                    f'org.opencontainers.image.version="0.1.0" org.opencontainers.image.revision="{COMMIT}"',
+                    VERSION_LABEL,
+                    f'{VERSION_LABEL} org.opencontainers.image.revision="{COMMIT}"',
                 ),
                 "dangling-continuation": original + "\n\\",
             }
@@ -544,7 +545,8 @@ class CandidateAndAssemblyTests(MultiarchFixtureMixin, unittest.TestCase):
         # 4. Non-executable broker, wrong README version/RID, altered notice, or extra tar member fails closed.
         bad_cases = [
             {"broker_mode": 0o644},
-            {"readme_first_line": "Service Bus Lite 0.1.0 (linux-x64)"},
+            {"readme_first_line": f"Service Bus Lite {VERSION} (linux-x64)"},
+            {"readme_first_line": "Service Bus Lite 9.9.9 (linux-arm64)"},
             {"license_bytes": b"altered license\n"},
             {"extra_entries": [("ServiceBusLite.Native.dbg", "file", 0o644, 0, 0, b"dbg")]},
             {"omit_members": {"libe_sqlite3.so"}},

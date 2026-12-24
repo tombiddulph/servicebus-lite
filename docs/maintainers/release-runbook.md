@@ -27,9 +27,9 @@ For personal Docker Hub accounts, use a short-lived read/write token (no delete 
 
 The owner dispatches [Release](../../.github/workflows/nuget.yml) from `main`. PRs and ordinary pushes cannot publish; GitHub Environment approvals govern public promotion.
 
-1. **Confirm CI on the merged SHA:** Wait for **Test** to pass, then run **Integration** with `all` and `arm64` on the same SHA. For `0.1.0`, preflight and each registry `verify` check 18 named jobs: six Test push jobs, eight manual Integration jobs and four Native AOT jobs from one `main` push. They also check `main` HEAD and the absence of the version tag. Only `0.1.0` excludes `osx-arm64` from publication and qualification; macOS CI continues independently. Other versions require all five platforms.
+1. **Confirm CI on the merged SHA:** Wait for **Test** to pass, then run **Integration** with `all` and `arm64` on the same SHA. For `0.1.1`, preflight and each registry `verify` check 19 named jobs: six Test push jobs, eight manual Integration jobs and five Native AOT jobs from one `main` push. They also check `main` HEAD and the absence of the version tag. Only `0.1.0` excludes `osx-arm64` from publication and qualification.
 2. **Dispatch `rehearse` (default mode):** Both `rehearse` and `publish` upload the selected native archives as temporary Actions artifacts (one-day retention) for the build job. Verify the three NuGet packages, OCI image and two-platform index, native archives, Explorer ZIP, notices, checksums and release notes. Rehearsal creates no tag, registry publication or GitHub Release.
-3. **Review and dispatch `publish`:** Complete the checklist below, verify `docs/release-notes/<version>.github.md`, and confirm immutable releases remain enabled in repository settings (Actions cannot inspect this admin setting). Dispatch `publish` with the exact version (without `v`). Approving `release-candidate` allows the build to stage a **publicly downloadable** 7-day Actions artifact containing only the release files (14 for `0.1.0`).
+3. **Review and dispatch `publish`:** Complete the checklist below, verify `docs/release-notes/<version>.github.md`, and confirm immutable releases remain enabled in repository settings (Actions cannot inspect this admin setting). Dispatch `publish` with the exact version (without `v`). Approving `release-candidate` allows the build to stage a **publicly downloadable** 7-day Actions artifact containing only the release files (15 for `0.1.1`).
 4. **Approve each registry once:** Pause merges to `main` and external pushes until the release finishes. Record the run ID, artifact ID and `SHA256SUMS` digest from the build. Approve `dockerhub` and `ghcr` separately. The package jobs wait for the default Aspire image index to be anonymously readable at the approved GHCR digest. Review the build SHA and checksums before approving `nuget` and `github-packages` separately. Each job pushes the tool, Aspire and Testing in that order. All four jobs verify the same artifact without rebuilding. After indexing, smoke-test an AppHost with the default image and tool versions, without local overrides.
 5. **Publish GitHub release:** After all uploads succeed, verify registry visibility and consumer installs, confirm immutable releases are still enabled, and approve `github-release`. This creates `v<version>` at the tested SHA, uploads three packages, the multi-platform archive, index report, licence, notices, release notes, selected native archives, Explorer ZIP and `SHA256SUMS`, verifies GitHub asset digests, and checks the `immutable` flag. A stable `0.MINOR.PATCH` release publishes with `prerelease: false` and `make_latest: true`; a `0.MINOR.PATCH-preview.N` release stays a non-latest prerelease.
 6. **Handle failures conservatively:** Never auto-retry or overwrite published versions. Inspect destinations, tags, and drafts, preserve evidence, and cut a new version for fixes.
@@ -45,16 +45,16 @@ Use **Release → recover** only for an interrupted upload of an unchanged, appr
 
 ## Release verification checklist
 
-### Candidate inventory (`0.1.0`)
+### Candidate inventory (`0.1.1`)
 
-- [ ] **Native broker:** Extract `servicebus-lite-{version}-{rid}.zip` (`win-x64`, `win-arm64`) or `servicebus-lite-{version}-{rid}.tar.gz` (`linux-x64`, `linux-arm64`) on each matching platform. Launch `ServiceBusLite.Native` (`.exe` on Windows) with its bundled SQLite library and verify persistence across restart.
+- [ ] **Native broker:** Extract `servicebus-lite-{version}-{rid}.zip` (`win-x64`, `win-arm64`) or `servicebus-lite-{version}-{rid}.tar.gz` (`linux-x64`, `linux-arm64`, `osx-arm64`) on each matching platform. Launch `ServiceBusLite.Native` (`.exe` on Windows) with its bundled SQLite library and verify persistence across restart.
 - [ ] **Explorer:** Extract `servicebus-lite-{version}-explorer.zip` separately. Run `dotnet ServiceBusLite.Explorer.Host.dll` with the ASP.NET Core 11 runtime and verify the same-user channel against the matching broker.
-- [ ] **Checksums:** Confirm `SHA256SUMS` covers the other 13 files, including all five new archives, exactly once.
+- [ ] **Checksums:** Confirm `SHA256SUMS` covers the other 14 files, including all six archives, exactly once.
 
-- [ ] **.NET tool (`ServiceBusLite.0.1.0.nupkg`):** Install from a local feed, run `servicebus-lite`, and verify the README .NET SDK example.
-- [ ] **Aspire hosting library (`ServiceBusLite.Aspire.Hosting.0.1.0.nupkg`):** Restore `samples/Aspire` from a local feed across both target frameworks (`net10.0` and `net11.0`).
-- [ ] **Testing library (`ServiceBusLite.Testing.0.1.0.nupkg`):** Run `bash tests/embedded/run.sh /absolute/path/to/feed 0.1.0` with the candidate package.
-- [ ] **Linux image (`servicebus-lite:0.1.0`):** Confirm non-root user, OCI revision label, `/app` notices, and loopback startup.
+- [ ] **.NET tool (`ServiceBusLite.0.1.1.nupkg`):** Install from a local feed, run `servicebus-lite`, and verify the README .NET SDK example.
+- [ ] **Aspire hosting library (`ServiceBusLite.Aspire.Hosting.0.1.1.nupkg`):** Restore `samples/Aspire` from a local feed across both target frameworks (`net10.0` and `net11.0`).
+- [ ] **Testing library (`ServiceBusLite.Testing.0.1.1.nupkg`):** Run `bash tests/embedded/run.sh /absolute/path/to/feed 0.1.1` with the candidate package.
+- [ ] **Linux image (`servicebus-lite:0.1.1`):** Confirm non-root user, OCI revision label, `/app` notices, and loopback startup.
 
 ### Pre-promotion checks
 
@@ -67,7 +67,7 @@ Use **Release → recover** only for an interrupted upload of an unchanged, appr
 ### Standalone verification
 
 - [ ] **Test** workflow green (Release build, .NET conformance, installed-tool Python/JS/Java/Go/Rust checks).
-- [ ] **Native AOT** `main` push green for all four `0.1.0` broker RIDs (`linux-x64`, `linux-arm64`, `win-x64`, `win-arm64`).
+- [ ] **Native AOT** `main` push green for all five broker RIDs (`linux-x64`, `linux-arm64`, `win-x64`, `win-arm64`, `osx-arm64`).
 - [ ] **Integration → `browser`** green, including host/origin checks, manual accessibility ([explorer-accessibility.md](explorer-accessibility.md)), and opt-in backlog benchmark ([management-performance.md](management-performance.md)).
 - [ ] **Integration → `oci`** green (persistence, startup failures, negative version tests and headless broker checks).
 - [ ] Local API automation ([management-api.md](../management-api.md)) and Explorer recovery walkthrough ([management-ui.md](../management-ui.md)) verified.
