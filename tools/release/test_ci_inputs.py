@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -12,6 +13,36 @@ import ci_inputs as ci
 import downloads
 import multiarch
 import private_rehearsal as release
+
+
+class GitHubCliTests(unittest.TestCase):
+    def test_metadata_and_zip_use_gh_defaults(self):
+        env = {"GH_TOKEN": "test-token"}
+        data = b"PK\x03\x04\x00\xff\r\n"
+        responses = iter([b'{"total_count": 1}', data])
+
+        def run(args, **options):
+            self.assertEqual(args[:4], ["gh", "api", "--hostname", "github.com"])
+            self.assertEqual(len(args), 5)  # No custom Accept header on the redirect endpoint.
+            self.assertEqual(options["env"]["GH_TOKEN"], env["GH_TOKEN"])
+            self.assertTrue(options["check"])
+            options["stdout"].write(next(responses))
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(ci.subprocess, "run", side_effect=run) as cli:
+            self.assertEqual(ci.api_json("actions/runs", env=env), {"total_count": 1})
+            archive = Path(tmp) / "artifact.zip"
+            ci.api_download("actions/artifacts/123/zip", archive, env=env)
+            self.assertEqual(cli.call_args.args[0][-1], "repos/tombiddulph/servicebus-lite/actions/artifacts/123/zip")
+            self.assertEqual(archive.read_bytes(), data)
+            with self.assertRaises(FileExistsError):
+                ci.api_download("actions/artifacts/123/zip", archive, env=env)
+
+    def test_errors_keep_http_status_without_private_cli_output(self):
+        failure = subprocess.CalledProcessError(1, ["gh"], stderr=b"private diagnostic (HTTP 415)")
+        with patch.object(ci.subprocess, "run", side_effect=failure):
+            with self.assertRaisesRegex(ci.CheckError, "HTTP 415") as caught:
+                ci.api_json("actions/runs", env={"GH_TOKEN": "test-token"})
+        self.assertNotIn("private diagnostic", str(caught.exception))
 
 
 class CiInputsTests(unittest.TestCase):

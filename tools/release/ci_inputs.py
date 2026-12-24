@@ -11,19 +11,15 @@ and stages the verified inputs for the existing release helpers.
 from __future__ import annotations
 
 import argparse
-import http.client
 import json
 import os
 from pathlib import Path
 import re
 import shutil
-import ssl
 import stat
+import subprocess
 import sys
 import tempfile
-from urllib.error import HTTPError, URLError
-from urllib.parse import urljoin, urlsplit
-import urllib.request
 import zipfile
 import zlib
 
@@ -58,7 +54,6 @@ MAX_JSON_BYTES = 4 * 1024 * 1024
 MAX_ARCHIVE_BYTES = 2 * 1024 * 1024 * 1024
 MAX_EXTRACTED_BYTES = 4 * 1024 * 1024 * 1024
 MAX_EXTRACTED_ENTRIES = 20_000
-MAX_REDIRECTS = 5
 TIMEOUT_SECONDS = 60
 CHUNK_SIZE = 1024 * 1024
 
@@ -108,146 +103,34 @@ def resolve_version(repo: Path = release.ROOT) -> str:
     return version
 
 
-def _validate_https_url(url: str) -> None:
-    if not isinstance(url, str) or not url or url != url.strip():
-        raise CheckError("Invalid HTTPS URL")
-    if "\\" in url or any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in url):
-        raise CheckError("Invalid HTTPS URL")
+def _gh_api(path: str, output, *, env: dict[str, str]) -> None:
+    # Use GitHub CLI's API defaults and redirect handling for both JSON and ZIPs.
+    if not path.startswith("actions/") or ".." in path or "\\" in path:
+        raise CheckError("Invalid Actions API path")
+    endpoint = f"repos/{OWNER}/{REPO}/{path}"
     try:
-        parts = urlsplit(url)
-        _ = parts.port
-    except ValueError as error:
-        raise CheckError("Malformed HTTPS URL") from error
-    if parts.scheme != "https" or not parts.hostname or parts.username is not None or parts.password is not None:
-        raise CheckError("Only plain HTTPS URLs are allowed")
-
-
-def _https_opener() -> urllib.request.OpenerDirector:
-    opener = urllib.request.OpenerDirector()
-    opener.add_handler(urllib.request.ProxyHandler())
-    opener.add_handler(urllib.request.UnknownHandler())
-    opener.add_handler(urllib.request.HTTPSHandler(context=ssl.create_default_context()))
-    opener.add_handler(urllib.request.HTTPDefaultErrorHandler())
-    opener.add_handler(urllib.request.HTTPErrorProcessor())
-    return opener
-
-
-def _one_header(headers: object, name: str) -> list[str]:
-    get_all = getattr(headers, "get_all", None)
-    if callable(get_all):
-        values = get_all(name)
-        return list(values) if values else []
-    return []
-
-
-def _response_headers(response: object) -> object:
-    headers = getattr(response, "headers", None)
-    if headers is None and hasattr(response, "info"):
-        headers = response.info()
-    return headers
-
-
-def _http_request(
-    url: str,
-    *,
-    env: dict[str, str],
-    accept: str,
-    max_bytes: int,
-    destination: Path | None = None,
-) -> bytes | None:
-    _validate_https_url(url)
-    token = _token(env)
-    api_host = "api.github.com"
-    visited: set[str] = set()
-    current = url
-    opener = _https_opener()
-    for hop in range(MAX_REDIRECTS + 1):
-        if current in visited:
-            raise CheckError("Redirect loop while contacting GitHub")
-        visited.add(current)
-        parts = urlsplit(current)
-        headers = {"Accept": accept, "User-Agent": "servicebus-lite-ci-inputs/1.0"}
-        if parts.hostname == api_host:
-            headers["Authorization"] = f"Bearer {token}"
-            headers["X-GitHub-Api-Version"] = "2022-11-28"
-        request = urllib.request.Request(current, headers=headers, method="GET")
-        try:
-            with opener.open(request, timeout=TIMEOUT_SECONDS) as response:
-                status = getattr(response, "status", None)
-                if status is None:
-                    status = response.getcode()
-                if status != 200:
-                    raise CheckError(f"Unexpected HTTP {status} from GitHub")
-                response_headers = _response_headers(response)
-                content_types = _one_header(response_headers, "Content-Type")
-                if any(value.split(";", 1)[0].strip().lower() in ("text/html", "application/xhtml+xml")
-                       for value in content_types):
-                    raise CheckError("Unexpected HTML response from GitHub")
-                length_values = _one_header(response_headers, "Content-Length")
-                if length_values:
-                    stripped = [value.strip() for value in length_values]
-                    if len(set(stripped)) != 1 or not stripped[0].isdigit():
-                        raise CheckError("Invalid Content-Length from GitHub")
-                    if int(stripped[0]) > max_bytes:
-                        raise CheckError("GitHub response exceeds configured size limit")
-                if destination is None:
-                    chunks: list[bytes] = []
-                    total = 0
-                    while True:
-                        chunk = response.read(64 * 1024)
-                        if not chunk:
-                            break
-                        total += len(chunk)
-                        if total > max_bytes:
-                            raise CheckError("GitHub response exceeds configured size limit")
-                        chunks.append(chunk)
-                    return b"".join(chunks)
-                total = 0
-                with destination.open("xb") as output:
-                    while True:
-                        chunk = response.read(CHUNK_SIZE)
-                        if not chunk:
-                            break
-                        total += len(chunk)
-                        if total > max_bytes:
-                            raise CheckError("GitHub response exceeds configured size limit")
-                        output.write(chunk)
-                return None
-        except HTTPError as error:
-            code = error.code
-            error_headers = error.headers
-            try:
-                error.close()
-            except OSError:
-                pass
-            if code in (301, 302, 303, 307, 308):
-                if hop >= MAX_REDIRECTS:
-                    raise CheckError("Too many redirects from GitHub") from None
-                locations = _one_header(error_headers, "Location")
-                if len(locations) != 1 or not locations[0]:
-                    raise CheckError("GitHub redirect is missing a single Location header")
-                next_url = urljoin(current, locations[0])
-                _validate_https_url(next_url)
-                current = next_url
-                continue
-            raise CheckError(f"GitHub returned HTTP {code}") from None
-        except CheckError:
-            raise
-        except (URLError, TimeoutError, ssl.SSLError, http.client.HTTPException, OSError) as error:
-            raise CheckError(f"Request to GitHub failed: {type(error).__name__}") from error
-    raise CheckError("Too many redirects from GitHub")
+        subprocess.run(
+            ["gh", "api", "--hostname", "github.com", endpoint],
+            env={**env, "GH_TOKEN": _token(env), "GH_PROMPT_DISABLED": "1"},
+            stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.PIPE,
+            timeout=TIMEOUT_SECONDS, check=True,
+        )
+    except subprocess.CalledProcessError as error:
+        # Avoid printing credentials or signed redirect URLs from CLI diagnostics.
+        status = re.search(rb"HTTP [0-9]{3}", error.stderr or b"")
+        reason = status.group().decode() if status else f"exit {error.returncode}"
+        raise CheckError(f"gh api failed for {path} ({reason})") from None
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise CheckError(f"Cannot run gh api for {path}: {type(error).__name__}") from None
 
 
 def api_json(path: str, *, env: dict[str, str]) -> dict:
-    if path.startswith("/") or ".." in path.split("?")[0].split("/"):
-        raise CheckError("Invalid GitHub API path")
-    raw = _http_request(
-        API_ROOT + path,
-        env=env,
-        accept="application/vnd.github+json",
-        max_bytes=MAX_JSON_BYTES,
-    )
-    assert raw is not None
+    with tempfile.TemporaryFile() as output:
+        _gh_api(path, output, env=env)
+        if output.tell() > MAX_JSON_BYTES:
+            raise CheckError("GitHub API response exceeds configured size limit")
+        output.seek(0)
+        raw = output.read()
     try:
         doc = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as error:
@@ -258,15 +141,8 @@ def api_json(path: str, *, env: dict[str, str]) -> dict:
 
 
 def api_download(path: str, destination: Path, *, env: dict[str, str]) -> None:
-    if path.startswith("/") or ".." in path.split("?")[0].split("/"):
-        raise CheckError("Invalid GitHub API download path")
-    _http_request(
-        API_ROOT + path,
-        env=env,
-        accept="application/octet-stream",
-        max_bytes=MAX_ARCHIVE_BYTES,
-        destination=destination,
-    )
+    with destination.open("xb") as output:
+        _gh_api(path, output, env=env)
 
 
 def _list_field(doc: dict, field: str) -> list:
