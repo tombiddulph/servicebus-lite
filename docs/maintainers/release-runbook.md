@@ -52,10 +52,27 @@ If a handoff is missing or unverifiable, stop and investigate. A successful
 status alone cannot supply a binary. To exercise hosted fallback, leave
 standby off for the next eligible merge. The owner may retry **Test** or
 **Native AOT** before preparation. Each artifact must have been created
-during its successful producer job. A full Native AOT rerun uses hosted
-macOS. Keep the push runs fixed throughout preparation and promotion.
+during its successful producer job. Keep the push runs fixed throughout preparation and promotion.
 For expired inputs, produce fresh trusted builds and qualify the new
 candidate before promotion.
+
+### Retry macOS after a hosted queue timeout
+
+For a merged `main` commit that includes hybrid retry support, start the
+updated standby watcher and wait for its ready signal. Once the push run
+finishes, retry **Check macOS availability** and its dependent jobs. This
+preserves successful Linux and Windows builds. Retrying just the failed
+macOS job skips the routing decision.
+
+```sh
+gh run view <run-id> --json jobs --jq '.jobs[] | select(.name == "Check macOS availability") | .databaseId'
+gh run rerun <run-id> --job <databaseId>
+```
+
+The retry must be initiated by the repository owner on the current `main`
+push. Each attempt requires its own status and archive. A fresh hybrid
+test failure fails the job; missing readiness or an unclaimed attempt
+falls back to hosted macOS. Older commits retain their original workflow.
 
 ## Protected promotion
 

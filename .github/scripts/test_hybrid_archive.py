@@ -255,6 +255,8 @@ class HybridArchiveTests(unittest.TestCase):
             {"GITHUB_EVENT_NAME": "pull_request"},
             {"GITHUB_REF": "refs/heads/other"},
             {"GITHUB_RUN_ATTEMPT": "2"},
+            {"GITHUB_RUN_ATTEMPT": "2", "GITHUB_TRIGGERING_ACTOR": "other"},
+            {"GITHUB_RUN_ATTEMPT": "02", "GITHUB_TRIGGERING_ACTOR": "tombiddulph"},
             {"GITHUB_SHA": "A" * 40},
             {"GITHUB_SHA": "a" * 39},
             {"GITHUB_RUN_ID": "0"},
@@ -279,6 +281,28 @@ class HybridArchiveTests(unittest.TestCase):
         symlink_temp.symlink_to(self.temp)
         with self.assertRaises(HybridError):
             validate_env(make_env(symlink_temp))
+
+    def test_owner_retry_requires_fresh_approval_and_artifact(self):
+        env = make_env(self.temp, GITHUB_RUN_ATTEMPT="2", GITHUB_TRIGGERING_ACTOR="tombiddulph")
+        validate_env(env)
+        runs = {"total_count": 1, "workflow_runs": [make_run(id=81)]}
+        artifacts = {"total_count": 1, "artifacts": [make_artifact()]}
+        with patch("subprocess.run", return_value=mock_json_run(runs)):
+            with self.assertRaises(HybridError):
+                retrieve_and_verify(env)
+        runs["total_count"] = 2
+        runs["workflow_runs"].append(make_run(display_title=f"Approved macOS {PUBLIC_SHA} attempt 2"))
+        with patch("subprocess.run", side_effect=[mock_json_run(runs), mock_json_run(artifacts)]):
+            with self.assertRaises(HybridError):
+                retrieve_and_verify(env)
+        payload = make_native_tar()
+        zipped = make_zip([(ARCHIVE_NAME, payload, 0o100644 << 16, 0)])
+        artifacts["artifacts"] = [make_artifact(name=ARTIFACT_NAME + "-2", size=len(zipped),
+                                                sha256=hashlib.sha256(zipped).hexdigest())]
+        with patch("subprocess.run", side_effect=[mock_json_run(runs), mock_json_run(artifacts)]), \
+                patch("subprocess.Popen", return_value=mock_download_popen(zipped)):
+            target, _, _ = retrieve_and_verify(env)
+        self.assertEqual(target.read_bytes(), payload)
 
     def test_preexisting_output_dir_fails_closed(self):
         out = self.temp / "hybrid-native"

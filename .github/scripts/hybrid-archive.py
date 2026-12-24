@@ -83,6 +83,7 @@ def _gh_env(env: dict[str, str], token: str) -> dict[str, str]:
 
 
 def validate_env(env: dict[str, str]) -> tuple[str, str, str, str, Path]:
+    attempt = env.get("GITHUB_RUN_ATTEMPT", "")
     if not re.fullmatch(r"tombiddulph/[A-Za-z0-9][A-Za-z0-9_.-]*", PRIVATE_REPO):
         raise HybridError("Missing or invalid hybrid repository configuration")
     if (
@@ -90,7 +91,8 @@ def validate_env(env: dict[str, str]) -> tuple[str, str, str, str, Path]:
         or env.get("GITHUB_ACTOR_ID") != OWNER_ID_STR
         or env.get("GITHUB_EVENT_NAME") != "push"
         or env.get("GITHUB_REF") != "refs/heads/main"
-        or env.get("GITHUB_RUN_ATTEMPT") != "1"
+        or not RUN_ID_RE.fullmatch(attempt)
+        or (attempt != "1" and env.get("GITHUB_TRIGGERING_ACTOR") != "tombiddulph")
     ):
         raise HybridError("Invalid or untrusted workflow environment")
     public_sha = env.get("GITHUB_SHA", "")
@@ -196,9 +198,12 @@ def list_paginated(base_endpoint: str, items_key: str, gh_env: dict[str, str]) -
     raise HybridError("GitHub API listing exceeded page limit")
 
 
-def is_matching_run(run: dict, public_sha: str, hybrid_revision: str) -> bool:
+def is_matching_run(run: dict, public_sha: str, hybrid_revision: str, attempt: str) -> bool:
     run_id = run.get("id")
     triggering_actor = run.get("triggering_actor")
+    title = f"Approved macOS {public_sha}"
+    if attempt != "1":
+        title += f" attempt {attempt}"
     return (
         _is_exact_int(run_id)
         and run_id > 0
@@ -210,7 +215,7 @@ def is_matching_run(run: dict, public_sha: str, hybrid_revision: str) -> bool:
         and run.get("conclusion") == "success"
         and _is_exact_int(run.get("run_attempt"))
         and run["run_attempt"] == 1
-        and run.get("display_title") == f"Approved macOS {public_sha}"
+        and run.get("display_title") == title
         and _is_owner(run.get("actor"))
         and (triggering_actor is None or _is_owner(triggering_actor))
         and _is_private_repo(run.get("repository"))
@@ -218,13 +223,13 @@ def is_matching_run(run: dict, public_sha: str, hybrid_revision: str) -> bool:
     )
 
 
-def find_approved_run(public_sha: str, hybrid_revision: str, gh_env: dict[str, str]) -> int:
+def find_approved_run(public_sha: str, hybrid_revision: str, gh_env: dict[str, str], attempt: str = "1") -> int:
     endpoint = (
         f"repos/{PRIVATE_REPO}/actions/workflows/{APPROVE_WORKFLOW}/runs"
         f"?event=workflow_dispatch&branch=main&head_sha={hybrid_revision}&status=success"
     )
     runs = list_paginated(endpoint, "workflow_runs", gh_env)
-    matches = [run for run in runs if is_matching_run(run, public_sha, hybrid_revision)]
+    matches = [run for run in runs if is_matching_run(run, public_sha, hybrid_revision, attempt)]
     if len(matches) != 1:
         raise HybridError("Expected exactly one matching approved macOS run")
     return matches[0]["id"]
@@ -236,8 +241,11 @@ def find_hybrid_artifact(
     push_id: str,
     hybrid_revision: str,
     gh_env: dict[str, str],
+    attempt: str = "1",
 ) -> tuple[int, int, str]:
     expected_name = f"hybrid-{public_sha}-{push_id}"
+    if attempt != "1":
+        expected_name += f"-{attempt}"
     endpoint = f"repos/{PRIVATE_REPO}/actions/runs/{run_id}/artifacts"
     artifacts = list_paginated(endpoint, "artifacts", gh_env)
     matches = [artifact for artifact in artifacts if artifact.get("name") == expected_name]
@@ -386,9 +394,10 @@ def retrieve_and_verify(env: dict[str, str], csproj_path: Path = NATIVE_CSPROJ) 
     if output_dir.exists() or output_dir.is_symlink():
         raise HybridError("Output directory already exists")
     gh_env = _gh_env(env, token)
-    run_id = find_approved_run(public_sha, hybrid_revision, gh_env)
+    attempt = env["GITHUB_RUN_ATTEMPT"]
+    run_id = find_approved_run(public_sha, hybrid_revision, gh_env, attempt)
     artifact_id, expected_size, expected_sha256 = find_hybrid_artifact(
-        run_id, public_sha, push_id, hybrid_revision, gh_env
+        run_id, public_sha, push_id, hybrid_revision, gh_env, attempt
     )
     created_output = False
     try:

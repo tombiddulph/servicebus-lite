@@ -36,6 +36,21 @@ class Routing(unittest.TestCase):
             self.check(state, [json.dumps([dict(STATUS, state="pending")]),
                                json.dumps([dict(STATUS, state=state), dict(STATUS, state="pending")])])
 
+    def test_owner_retry_requires_current_attempt_status(self):
+        retry = dict(GITHUB_RUN_ATTEMPT="2", GITHUB_TRIGGERING_ACTOR="tombiddulph")
+        old = dict(STATUS, state="success")
+        current = dict(STATUS, description=STATUS["description"] + " attempt 2")
+        self.check("hosted", [json.dumps([old])], **retry)
+        self.check("hosted", [json.dumps([dict(current, state="success")])])
+        for state in ("success", "failure"):
+            self.check(state, [json.dumps([old, dict(current, state="pending")]),
+                               json.dumps([old, dict(current, state=state)])], **retry)
+
+    def test_retry_requires_owner_and_canonical_attempt(self):
+        self.check("hosted", [], GITHUB_RUN_ATTEMPT="2", GITHUB_TRIGGERING_ACTOR="other")
+        for attempt in ("", "0", "02", "-2", "two"):
+            self.check("hosted", [], GITHUB_RUN_ATTEMPT=attempt, GITHUB_TRIGGERING_ACTOR="tombiddulph")
+
     def test_infrastructure_error_and_timeout(self):
         self.check("hosted", [OSError()])
         self.check("hosted", [json.dumps([dict(STATUS, state="error")])])

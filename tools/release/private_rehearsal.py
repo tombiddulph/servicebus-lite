@@ -1952,7 +1952,7 @@ PROTECTED_WORKFLOW_SHA256 = {
     "artifact-retention.yml": "a3505043934bfc478444e5226d01c125b7beba6156e89d33590e5b1813229ebd",
     "docs.yml": "78d99d4fbceb2002aac411031c471025d3fa5a39879a5e4986d767592bd36966",
     "integration.yml": "721498e0ef4e3e6c769996e0d07fabac1799c6022e37bc42ca7595b012b0b53c",
-    "native-aot.yml": "ee0798e4b381f52321ee492d8a293d8d60fc71c8c38f6c5969f881ffb81a594d",
+    "native-aot.yml": "0c35cae009b7473c65539e3c8682a559334fbd4d51851576d4ba0a4f20cbc335",
     "nuget.yml": "9af7b0008022e83bacf82b1f9a471c04f496bc7e52a61ae03d6ba0a382b63fd4",
     "registries.yml": "fc3c94ca63d920c5010aaa6a7fddca5f36e024ca8505e4ece55be19c36035e28",
 }
