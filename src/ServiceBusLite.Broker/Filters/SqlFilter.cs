@@ -1,5 +1,6 @@
 using System.Collections.Frozen;
 using System.Globalization;
+using System.Numerics;
 
 namespace ServiceBusLite.Broker.Filters;
 
@@ -7,19 +8,26 @@ namespace ServiceBusLite.Broker.Filters;
 /// A parsed SQL filter expression, evaluated against a message's system and user properties.
 /// </summary>
 /// <remarks>
-/// Supported subset (keywords are case-insensitive; property names are case-sensitive):
+/// Supported subset (keywords are case-insensitive; unquoted property names are case-insensitive for lookup;
+/// reserved keywords must be quoted to be used as property names):
 /// <list type="bullet">
-/// <item>Comparisons: <c>=</c>, <c>&lt;&gt;</c>, <c>!=</c>, <c>&lt;</c>, <c>&lt;=</c>, <c>&gt;</c>, <c>&gt;=</c></item>
+/// <item>Comparisons: <c>=</c>, <c>&lt;&gt;</c>, <c>!=</c>, <c>&lt;</c>, <c>&lt;=</c>, <c>&gt;</c>, <c>&gt;=</c>
+///       over strings, booleans, numbers, <see cref="DateTime"/>/<see cref="DateTimeOffset"/>,
+///       <see cref="Guid"/>, <see cref="TimeSpan"/> and <see cref="Uri"/>.</item>
 /// <item>Logical: <c>AND</c>, <c>OR</c>, <c>NOT</c>, and parentheses. Three-valued (SQL) logic: an unknown
 ///       result is not a match.</item>
-/// <item>Predicates: <c>LIKE</c> (<c>%</c> matches any run, <c>_</c> matches one character, <c>\</c> escapes the
-///       next character), <c>[NOT] IN (...)</c>, <c>IS [NOT] NULL</c>, <c>EXISTS(property)</c>.</item>
-/// <item>Properties: <c>sys.*</c> reads system properties; <c>user.*</c> or a bare name reads user properties.</item>
-/// <item>Literals: single-quoted strings (<c>''</c> escapes a quote), integers, decimals, <c>TRUE</c>, <c>FALSE</c>,
-///       <c>NULL</c>. Numeric literals are <c>long</c> or <c>double</c>.</item>
+/// <item>Predicates: <c>LIKE</c> (<c>%</c> matches any run, <c>_</c> matches one character, with an optional
+///       <c>ESCAPE &lt;char&gt;</c>; without <c>ESCAPE</c> there is no escape character), <c>[NOT] IN (...)</c>,
+///       <c>IS [NOT] NULL</c>, <c>EXISTS(property)</c>.</item>
+/// <item>Properties: <c>sys.*</c> reads system properties; <c>user.*</c> or a bare name reads user properties.
+///       Names may be unquoted identifiers, double-quoted (<c>"..."</c>) or bracket-delimited (<c>[...]</c>);
+///       quoted names are never treated as keywords or literals.</item>
+/// <item>Literals: single-quoted strings (<c>''</c> escapes a quote), signed or unsigned integers and decimals
+///       (including leading-dot forms like <c>.5</c>), <c>TRUE</c>, <c>FALSE</c>, <c>NULL</c>. Numeric literals
+///       are <c>long</c> or <c>double</c>.</item>
 /// </list>
 /// Examples: <c>sys.Label = 'urgent'</c>, <c>user.Priority &gt;= 3 AND user.Region IN ('eu','us')</c>,
-/// <c>user.Name LIKE 'jo%' OR NOT EXISTS(user.Archived)</c>.
+/// <c>user.Name LIKE 'jo\%' ESCAPE '\' OR NOT EXISTS(user.Archived)</c>.
 /// Anything outside this subset (arithmetic, functions, etc.) throws <see cref="SqlParseException"/>.
 /// </remarks>
 public sealed class SqlFilter
@@ -228,9 +236,93 @@ public sealed class SqlFilter
                 bool negated = false;
                 if (AtKeyword("NOT")) { Advance(); negated = true; }
                 ExpectKeyword("LIKE");
-                string pattern = Expect(TokKind.String, "a string pattern after LIKE").Text;
-                ValidateLikePattern(pattern);
-                return (sys, usr) => Like(left.Resolve(sys, usr), pattern, negated);
+                Operand patternOperand = ParseOperand();
+                if (patternOperand.Source is null && patternOperand.Literal is not string and not null)
+                {
+                    throw new SqlParseException("Expected a string pattern after LIKE.", Cur.Pos);
+                }
+
+                Operand? escapeOperand = null;
+                if (AtKeyword("ESCAPE"))
+                {
+                    Advance();
+                    int escPos = Cur.Pos;
+                    escapeOperand = ParseOperand();
+                    if (escapeOperand.Source is null)
+                    {
+                        if (escapeOperand.Literal is string escLiteral)
+                        {
+                            if (escLiteral.Length != 1)
+                            {
+                                throw new SqlParseException("LIKE ESCAPE character must be a string of length 1.", escPos);
+                            }
+                        }
+                        else if (escapeOperand.Literal is not null)
+                        {
+                            throw new SqlParseException("Expected a single-character escape string after ESCAPE.", escPos);
+                        }
+                    }
+                }
+
+                if (patternOperand.Source is null && patternOperand.Literal is string patternText)
+                {
+                    if (escapeOperand is null)
+                    {
+                        return (sys, usr) => Like(left.Resolve(sys, usr), patternText, null, negated);
+                    }
+
+                    if (escapeOperand.Source is null && escapeOperand.Literal is string escapeText)
+                    {
+                        ValidateLikePattern(patternText, escapeText[0]);
+                        return (sys, usr) => Like(left.Resolve(sys, usr), patternText, escapeText[0], negated);
+                    }
+                }
+
+                return (sys, usr) =>
+                {
+                    Resolved resolvedLeft = left.Resolve(sys, usr);
+                    Resolved resolvedPattern = patternOperand.Resolve(sys, usr);
+                    if (!resolvedLeft.Exists || resolvedLeft.Value is null
+                        || !resolvedPattern.Exists || resolvedPattern.Value is null)
+                    {
+                        return null;
+                    }
+
+                    if (resolvedPattern.Value is not string pattern)
+                    {
+                        return null;
+                    }
+
+                    char? escapeChar = null;
+                    if (escapeOperand is not null)
+                    {
+                        Resolved resolvedEscape = escapeOperand.Resolve(sys, usr);
+                        if (!resolvedEscape.Exists || resolvedEscape.Value is null)
+                        {
+                            return null;
+                        }
+
+                        if (resolvedEscape.Value is not string escapeValue || escapeValue.Length != 1)
+                        {
+                            return null;
+                        }
+
+                        if (!IsValidLikePattern(pattern, escapeValue[0]))
+                        {
+                            return null;
+                        }
+
+                        escapeChar = escapeValue[0];
+                    }
+
+                    if (resolvedLeft.Value is not string text)
+                    {
+                        return negated;
+                    }
+
+                    bool match = MatchLike(text, pattern, escapeChar);
+                    return negated ? !match : match;
+                };
             }
 
             if (AtKeyword("IN") || AtKeyword("NOT") && AtKeyword(1, "IN"))
@@ -305,6 +397,11 @@ public sealed class SqlFilter
                 return ParsePropertyOperand();
             }
 
+            if (Cur.Kind == TokKind.QuotedIdentifier)
+            {
+                return ParsePropertyOperand();
+            }
+
             if (Cur.Kind == TokKind.String)
             {
                 Tok t = Advance();
@@ -317,23 +414,73 @@ public sealed class SqlFilter
                 return Operand.LiteralValue(t.Number);
             }
 
+            if (Cur.Kind == TokKind.Operator && Cur.Text is "+" or "-")
+            {
+                Tok sign = Advance();
+                if (Cur.Kind != TokKind.Number)
+                {
+                    throw new SqlParseException("Expected a numeric literal after unary sign.", Cur.Pos);
+                }
+
+                Tok num = Advance();
+                return Operand.LiteralValue(Lexer.ParseSignedNumber(sign.Text, num));
+            }
+
             throw new SqlParseException("Expected a property name or literal.", Cur.Pos);
         }
 
         private Operand ParsePropertyOperand()
         {
-            Tok first = Expect(TokKind.Identifier, "a property name");
-
-            if (Cur.Kind == TokKind.Dot
-                && (first.Text.Equals("sys", StringComparison.OrdinalIgnoreCase)
-                    || first.Text.Equals("user", StringComparison.OrdinalIgnoreCase)))
+            if (Cur.Kind == TokKind.QuotedIdentifier)
             {
-                Advance(); // '.'
-                Tok name = Expect(TokKind.Identifier, "a property name");
-                return Operand.Property(first.Text.ToLowerInvariant(), name.Text);
+                Tok quoted = Advance();
+                if (Cur.Kind == TokKind.Dot)
+                {
+                    throw new SqlParseException("Unexpected '.' after quoted identifier.", Cur.Pos);
+                }
+
+                return Operand.Property("user", quoted.Text);
             }
 
-            return Operand.Property("user", first.Text);
+            if (Cur.Kind == TokKind.Identifier)
+            {
+                Tok first = Advance();
+                if (Cur.Kind == TokKind.Dot)
+                {
+                    if (!first.Text.Equals("sys", StringComparison.OrdinalIgnoreCase)
+                        && !first.Text.Equals("user", StringComparison.OrdinalIgnoreCase))
+                    {
+                        throw new SqlParseException($"Unknown property scope '{first.Text}'; expected 'sys' or 'user'.", first.Pos);
+                    }
+
+                    Advance(); // '.'
+                    if (Cur.Kind == TokKind.QuotedIdentifier)
+                    {
+                        return Operand.Property(first.Text.ToLowerInvariant(), Advance().Text);
+                    }
+
+                    if (Cur.Kind == TokKind.Identifier)
+                    {
+                        if (Lexer.IsReservedKeyword(Cur.Text))
+                        {
+                            throw new SqlParseException($"Reserved keyword '{Cur.Text}' cannot be used as an unquoted property name.", Cur.Pos);
+                        }
+
+                        return Operand.Property(first.Text.ToLowerInvariant(), Advance().Text);
+                    }
+
+                    throw new SqlParseException("Expected a property name.", Cur.Pos);
+                }
+
+                if (Lexer.IsReservedKeyword(first.Text))
+                {
+                    throw new SqlParseException($"Reserved keyword '{first.Text}' cannot be used as an unquoted property name.", first.Pos);
+                }
+
+                return Operand.Property("user", first.Text);
+            }
+
+            throw new SqlParseException("Expected a property name.", Cur.Pos);
         }
 
         private static bool IsComparison(string op) =>
@@ -375,6 +522,26 @@ public sealed class SqlFilter
             equal = ba == bb;
             order = null;
         }
+        else if ((a is DateTime or DateTimeOffset) && (b is DateTime or DateTimeOffset))
+        {
+            order = UtcTicks(a).CompareTo(UtcTicks(b));
+            equal = order == 0;
+        }
+        else if (a is Guid ga && b is Guid gb)
+        {
+            order = ga.CompareTo(gb);
+            equal = order == 0;
+        }
+        else if (a is TimeSpan tsa && b is TimeSpan tsb)
+        {
+            order = tsa.CompareTo(tsb);
+            equal = order == 0;
+        }
+        else if (a is Uri ua && b is Uri ub)
+        {
+            equal = ua == ub;
+            order = null;
+        }
         else
         {
             equal = false; // incompatible types never compare equal
@@ -385,13 +552,18 @@ public sealed class SqlFilter
         {
             "=" => equal,
             "<>" or "!=" => !equal,
-            "<" => order < 0,
-            "<=" => order <= 0,
-            ">" => order > 0,
-            ">=" => order >= 0,
+            "<" => order is int c ? c < 0 : null,
+            "<=" => order is int c ? c <= 0 : null,
+            ">" => order is int c ? c > 0 : null,
+            ">=" => order is int c ? c >= 0 : null,
             _ => throw new SqlParseException($"Operator '{op}' is not supported."),
         };
     }
+
+    private static long UtcTicks(object value) =>
+        value is DateTime dt
+            ? (dt.Kind == DateTimeKind.Local ? dt.ToUniversalTime().Ticks : dt.Ticks)
+            : ((DateTimeOffset)value).UtcTicks;
 
     private static bool? In(
         Resolved operand,
@@ -448,7 +620,7 @@ public sealed class SqlFilter
         return negated;
     }
 
-    private static bool? Like(Resolved operand, string pattern, bool negated)
+    private static bool? Like(Resolved operand, string pattern, char? escapeChar, bool negated)
     {
         if (!operand.Exists || operand.Value is null)
         {
@@ -460,7 +632,7 @@ public sealed class SqlFilter
             return negated; // a non-string never matches LIKE
         }
 
-        bool match = MatchLike(s, pattern);
+        bool match = MatchLike(s, pattern, escapeChar);
         return negated ? !match : match;
     }
 
@@ -478,45 +650,237 @@ public sealed class SqlFilter
 
     private static int? CompareNumbers(object a, object b)
     {
+        if (IsNonFinite(a) || IsNonFinite(b))
+        {
+            return null;
+        }
+
         if (a is long leftLong && b is long rightLong)
         {
             return leftLong.CompareTo(rightLong);
         }
 
-        if (a is double leftDouble && b is double rightDouble && double.IsFinite(leftDouble) && double.IsFinite(rightDouble))
+        if (a is double leftDouble && b is double rightDouble)
         {
             return leftDouble.CompareTo(rightDouble);
         }
 
-        try
+        if (a is decimal leftDecimal && b is decimal rightDecimal)
         {
-            return Convert.ToDecimal(a, CultureInfo.InvariantCulture).CompareTo(Convert.ToDecimal(b, CultureInfo.InvariantCulture));
+            return leftDecimal.CompareTo(rightDecimal);
         }
-        catch (OverflowException)
+
+        if (IsFloatingPoint(a, out double floatA) && IsFloatingPoint(b, out double floatB))
         {
-            double da = Convert.ToDouble(a, CultureInfo.InvariantCulture);
-            double db = Convert.ToDouble(b, CultureInfo.InvariantCulture);
-            return double.IsFinite(da) && double.IsFinite(db) ? da.CompareTo(db) : null;
+            return floatA.CompareTo(floatB);
+        }
+
+        bool aExact = TryToExactDecimal(a, out decimal exactA);
+        bool bExact = TryToExactDecimal(b, out decimal exactB);
+        if (aExact && bExact)
+        {
+            return exactA.CompareTo(exactB);
+        }
+
+        if (aExact && IsFloatingPoint(b, out double bValue))
+        {
+            return CompareDecimalAndDouble(exactA, bValue);
+        }
+
+        if (bExact && IsFloatingPoint(a, out double aValue))
+        {
+            return -CompareDecimalAndDouble(exactB, aValue);
+        }
+
+        return null;
+    }
+
+    private static bool IsFloatingPoint(object value, out double result)
+    {
+        switch (value)
+        {
+            case double d:
+                result = d;
+                return true;
+            case float f:
+                result = f;
+                return true;
+            default:
+                result = 0.0;
+                return false;
         }
     }
 
-    private static void ValidateLikePattern(string pattern)
+    private static bool TryToExactDecimal(object value, out decimal result)
+    {
+        switch (value)
+        {
+            case byte v: result = v; return true;
+            case sbyte v: result = v; return true;
+            case short v: result = v; return true;
+            case ushort v: result = v; return true;
+            case int v: result = v; return true;
+            case uint v: result = v; return true;
+            case long v: result = v; return true;
+            case ulong v: result = v; return true;
+            case decimal v: result = v; return true;
+            case float f: return TryDoubleToExactDecimal(f, out result);
+            case double d: return TryDoubleToExactDecimal(d, out result);
+            default:
+                result = 0m;
+                return false;
+        }
+    }
+
+    private static bool TryDoubleToExactDecimal(double d, out decimal result)
+    {
+        if (!double.IsFinite(d))
+        {
+            result = 0m;
+            return false;
+        }
+
+        if (d == 0.0)
+        {
+            result = 0m;
+            return true;
+        }
+
+        ulong bits = BitConverter.DoubleToUInt64Bits(d);
+        bool neg = (bits >> 63) != 0;
+        int rawExp = (int)((bits >> 52) & 0x7FF);
+        ulong frac = bits & ((1UL << 52) - 1);
+        ulong mantissa = rawExp == 0 ? frac : (1UL << 52) | frac;
+        int exp2 = (rawExp == 0 ? 1 : rawExp) - 1023 - 52;
+        int tz = BitOperations.TrailingZeroCount(mantissa);
+        mantissa >>= tz;
+        exp2 += tz;
+
+        if (exp2 >= 0)
+        {
+            int bitLen = 64 - BitOperations.LeadingZeroCount(mantissa) + exp2;
+            if (bitLen > 96)
+            {
+                result = 0m;
+                return false;
+            }
+
+            UInt128 scaled = (UInt128)mantissa << exp2;
+            result = new decimal((int)scaled, (int)(scaled >> 32), (int)(scaled >> 64), neg, 0);
+            return true;
+        }
+
+        if (exp2 >= -28)
+        {
+            int scale = -exp2;
+            UInt128 scaled = mantissa;
+            for (int k = 0; k < scale; k++)
+            {
+                scaled *= (UInt128)5;
+            }
+
+            if ((scaled >> 96) != UInt128.Zero)
+            {
+                result = 0m;
+                return false;
+            }
+
+            result = new decimal((int)scaled, (int)(scaled >> 32), (int)(scaled >> 64), neg, (byte)scale);
+            return true;
+        }
+
+        result = 0m;
+        return false;
+    }
+
+    private static int CompareDecimalAndDouble(decimal dec, double dbl)
+    {
+        if (dec == 0m)
+        {
+            return dbl == 0.0 ? 0 : (dbl < 0.0 ? 1 : -1);
+        }
+
+        if (dbl == 0.0)
+        {
+            return dec < 0m ? -1 : 1;
+        }
+
+        int[] parts = decimal.GetBits(dec);
+        UInt128 unscaledDec = (UInt128)(uint)parts[0]
+            | ((UInt128)(uint)parts[1] << 32)
+            | ((UInt128)(uint)parts[2] << 64);
+        int decScale = (parts[3] >> 16) & 0xFF;
+        bool decNeg = (parts[3] & int.MinValue) != 0;
+        bool dblNeg = dbl < 0.0;
+
+        ulong bits = BitConverter.DoubleToUInt64Bits(dblNeg ? -dbl : dbl);
+        int rawExp = (int)((bits >> 52) & 0x7FF);
+        ulong frac = bits & ((1UL << 52) - 1);
+        ulong mantissa = rawExp == 0 ? frac : (1UL << 52) | frac;
+        int exp2 = (rawExp == 0 ? 1 : rawExp) - 1023 - 52;
+        int tz = BitOperations.TrailingZeroCount(mantissa);
+        mantissa >>= tz;
+        exp2 += tz;
+
+        int topPowerOf2 = 64 - BitOperations.LeadingZeroCount(mantissa) + exp2;
+        int magnitude;
+        if (topPowerOf2 >= 97)
+        {
+            magnitude = -1; // |dbl| >= 2^96 > decimal.MaxValue >= |dec|
+        }
+        else if (topPowerOf2 <= -94)
+        {
+            magnitude = 1; // |dbl| < 2^-94 < 10^-28 <= |dec|
+        }
+        else if (exp2 >= 0)
+        {
+            BigInteger left = unscaledDec;
+            BigInteger right = (new BigInteger(mantissa) << exp2) * BigInteger.Pow(10, decScale);
+            magnitude = left.CompareTo(right);
+        }
+        else
+        {
+            BigInteger left = unscaledDec;
+            left <<= -exp2;
+            BigInteger right = new BigInteger(mantissa) * BigInteger.Pow(10, decScale);
+            magnitude = left.CompareTo(right);
+        }
+
+        if (decNeg == dblNeg)
+        {
+            return decNeg ? -magnitude : magnitude;
+        }
+
+        return decNeg ? -1 : 1;
+    }
+
+    private static void ValidateLikePattern(string pattern, char escapeChar)
+    {
+        if (!IsValidLikePattern(pattern, escapeChar))
+        {
+            throw new SqlParseException("LIKE pattern ends with an escape character.");
+        }
+    }
+
+    private static bool IsValidLikePattern(ReadOnlySpan<char> pattern, char escapeChar)
     {
         for (int i = 0; i < pattern.Length; i++)
         {
-            if (pattern[i] == '\\')
+            if (pattern[i] == escapeChar)
             {
                 if (i + 1 == pattern.Length)
                 {
-                    throw new SqlParseException("LIKE pattern ends with an escape character.");
+                    return false;
                 }
 
                 i++;
             }
         }
+
+        return true;
     }
 
-    private static bool MatchLike(ReadOnlySpan<char> input, ReadOnlySpan<char> pattern)
+    private static bool MatchLike(ReadOnlySpan<char> input, ReadOnlySpan<char> pattern, char? escapeChar)
     {
         int inputIndex = 0;
         int patternIndex = 0;
@@ -535,7 +899,7 @@ public sealed class SqlFilter
                 }
 
                 bool wildcard = token == '_';
-                if (token == '\\')
+                if (escapeChar is char escape && token == escape)
                 {
                     patternIndex++;
                     token = pattern[patternIndex];
@@ -584,6 +948,14 @@ public sealed class SqlFilter
                 return CompareValues("=", x, y) == true;
             }
 
+            if ((x is DateTime or DateTimeOffset) && (y is DateTime or DateTimeOffset)
+                || x is Guid && y is Guid
+                || x is TimeSpan && y is TimeSpan
+                || x is Uri && y is Uri)
+            {
+                return CompareValues("=", x, y) == true;
+            }
+
             return false;
         }
 
@@ -601,14 +973,18 @@ public sealed class SqlFilter
 
             if (IsNumeric(obj))
             {
-                try
+                if (TryToExactDecimal(obj, out decimal exact))
                 {
-                    return Convert.ToDecimal(obj, CultureInfo.InvariantCulture).GetHashCode();
+                    return exact.GetHashCode();
                 }
-                catch (OverflowException)
-                {
-                    return Convert.ToDouble(obj, CultureInfo.InvariantCulture).GetHashCode();
-                }
+
+                double d = Convert.ToDouble(obj, CultureInfo.InvariantCulture);
+                return (d == 0.0 ? 0.0 : d).GetHashCode();
+            }
+
+            if (obj is DateTime or DateTimeOffset)
+            {
+                return UtcTicks(obj).GetHashCode();
             }
 
             return obj.GetHashCode();

@@ -141,6 +141,52 @@ public sealed class SubscriptionPreviewTests
     }
 
     [Fact]
+    public void Case_insensitive_quoted_identifiers_and_sequential_sets_preview_reads_and_in_place_updates()
+    {
+        var candidate = Subscriptions[0] with
+        {
+            Rules =
+            [
+                new("quoted",
+                    new SqlRuleFilter(
+                        """sys.subject = 'notice' AND user.REGION = 'west' AND "Order Type" = 'priority' AND [HR-EmployeeID] = 'E-123'"""),
+                    "SET region = 'north'; SET copy = region")
+            ]
+        };
+        var properties = new Dictionary<string, object?>
+        {
+            ["Region"] = "west",
+            ["Order Type"] = "priority",
+            ["HR-EmployeeID"] = "E-123"
+        };
+
+        var preview = PreviewAndCompare(candidate, properties);
+
+        var rule = Assert.Single(preview.Rules);
+        Assert.True(rule.Matched);
+        Assert.True(rule.HasAction);
+        Assert.Equal(
+            [
+                new FilterPropertyRead("sys.subject", true, "notice"),
+                new FilterPropertyRead("user.REGION", true, "west"),
+                new FilterPropertyRead("user.Order Type", true, "priority"),
+                new FilterPropertyRead("user.HR-EmployeeID", true, "E-123")
+            ],
+            rule.FilterReads);
+        Assert.Equal(
+            [
+                new ApplicationPropertyChange("Region", true, "west", "north"),
+                new ApplicationPropertyChange("copy", false, null, "north")
+            ],
+            rule.Changes);
+        var copy = Assert.Single(preview.Copies).ApplicationProperties;
+        Assert.Equal("north", copy["Region"]);
+        Assert.Equal("north", copy["copy"]);
+        Assert.False(copy.ContainsKey("region"));
+        Assert.Equal("west", properties["Region"]);
+    }
+
+    [Fact]
     public void Removing_the_last_rule_can_disable_the_default_without_editing_the_subscription()
     {
         var west = Subscriptions[1];

@@ -53,18 +53,20 @@ internal sealed class RuleManager(QueueMetadataStore store) : IRuleManager
         var application = new Dictionary<string, object?>();
         foreach (var (key, value) in sample)
         {
-            if (key.StartsWith("sys.", StringComparison.Ordinal))
+            if (key.StartsWith("sys.", StringComparison.OrdinalIgnoreCase))
             {
-                if (value.ValueKind != JsonValueKind.String || key[4..] is not ("Subject" or "MessageId" or
-                    "CorrelationId" or "ContentType" or "SessionId" or "ReplyTo" or "ReplyToSessionId" or "To"))
+                if (value.ValueKind != JsonValueKind.String ||
+                    !SystemPropertyNames.TryGetValue(key[4..], out string? name))
                 {
                     throw Invalid("Use a supported sys. name and a string value for system properties.");
                 }
 
-                system[key[4..]] = value.GetString();
-                if (key == "sys.Subject")
+                string? text = value.GetString();
+                system[name] = text;
+                if (name is "Subject" or "Label")
                 {
-                    system["Label"] = value.GetString();
+                    system["Subject"] = text;
+                    system["Label"] = text;
                 }
 
                 continue;
@@ -253,6 +255,21 @@ internal sealed class RuleManager(QueueMetadataStore store) : IRuleManager
         }
         throw Invalid("Use a string, boolean or finite number matching the selected property type.");
     }
+
+    private static readonly Dictionary<string, string> SystemPropertyNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["Subject"] = "Subject",
+        ["Label"] = "Label",
+        ["MessageId"] = "MessageId",
+        ["CorrelationId"] = "CorrelationId",
+        ["ContentType"] = "ContentType",
+        ["SessionId"] = "SessionId",
+        ["ReplyTo"] = "ReplyTo",
+        ["ReplyToSessionId"] = "ReplyToSessionId",
+        ["To"] = "To",
+        ["PartitionKey"] = "PartitionKey",
+        ["ViaPartitionKey"] = "ViaPartitionKey",
+    };
 
     private static ManagementException Invalid(string message) => new(ManagementError.InvalidRequest, message);
     private static ManagementException Missing() => new(ManagementError.NotFound, "Subscription or rule not found.");
