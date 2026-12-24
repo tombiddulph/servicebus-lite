@@ -412,6 +412,9 @@ internal sealed partial class NativeTransactions : NativeEndpointHook, IDisposab
 
     private static Error LockLostError() => new() { Condition = "com.microsoft:message-lock-lost" };
 
+    private static Error SessionLockLostError() =>
+        new() { Condition = "com.microsoft:session-lock-lost", Description = "The session lock was lost." };
+
     private static Error DisabledError() =>
         new() { Condition = "com.microsoft:entity-disabled", Description = "The messaging entity is disabled for this operation." };
 
@@ -442,7 +445,9 @@ internal sealed partial class NativeTransactions : NativeEndpointHook, IDisposab
         string LockToken,
         NativeTransactionSettlementKind Kind,
         string? Reason,
-        string? Description);
+        string? Description,
+        string? SessionId = null,
+        string? SessionOwner = null);
 
     private enum NativeTransactionSettlementKind
     {

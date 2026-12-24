@@ -158,9 +158,13 @@ delivery per `SessionId` (verified with `Azure.Messaging.ServiceBus` 7.21.0):
 - **Interactions:** duplicate detection is entity-wide across sessions.
   `SessionId` is preserved through transactional sends and local forwarding
   (including dead-letter forwarding); forwarding a message without a `SessionId`
-  to a session-enabled queue is rejected. Transactional settlement on session
-  receivers is rejected (leaving messages locked until close). Explorer send
-  does not expose `SessionId`.
+  to a session-enabled queue is rejected. Transactional `complete`, `abandon`,
+  `defer`, and `dead-letter` (including dead-letter forwarding) are supported on
+  session receivers and validated against the active session lock at both
+  staging and commit time; if the session lock expires or is lost before commit,
+  the commit fails and staged work is rolled back, while an explicit rollback
+  leaves messages locked by the active session until settled or the session
+  expires or closes. Explorer send does not expose `SessionId`.
 - **Long-running check:** routine CI uses a deterministic clock; the >5-minute
   real-time processor test is opt-in with
   `SERVICEBUSLITE_SESSION_LONG_RUNNING=YES`.

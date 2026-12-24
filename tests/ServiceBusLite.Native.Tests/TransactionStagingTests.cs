@@ -276,10 +276,8 @@ public sealed class TransactionStagingTests
         byte[] sessionTransaction = TxnId(await owner.DeclareAsync());
         AmqpException sessionSettlement = Assert.Throws<AmqpException>(() =>
             StageSettlement(fixture, handle, sessionTransaction, sessionQueue, "token", new Accepted()));
-        Assert.Equal("amqp:not-allowed", sessionSettlement.Error.Condition.ToString());
-        Assert.Equal(
-            "Transactional settlement is not supported for session receivers.",
-            sessionSettlement.Error.Description);
+        Assert.Equal("com.microsoft:session-lock-lost", sessionSettlement.Error.Condition.ToString());
+        Assert.Equal("The session lock was lost.", sessionSettlement.Error.Description);
 
         Assert.IsType<Accepted>(await owner.DischargeAsync(ownerTransaction, fail: true));
         Assert.IsType<Accepted>(await owner.DischargeAsync(staleTransaction, fail: true));

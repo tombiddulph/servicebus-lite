@@ -207,11 +207,15 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
                     if (state.IsSession)
                     {
                         NativeSessionSettlementResult result = _sessions!.Settle(
-                            state.Link, outstanding.LockToken, requested);
+                            state.Link, outstanding.LockToken, requested, Transactions);
                         error = result.Error;
                         sessionAcknowledgement = result.Acknowledgement;
                         closeLockLost = result.LockLost;
-                        retain = error is not null && !result.LockLost;
+                        // Keep the outstanding lock for transactional dispositions so a
+                        // rolled-back transaction can settle the same delivery again.
+                        retain = requested is TransactionalState
+                            ? !result.LockLost
+                            : error is not null && !result.LockLost;
                     }
                     else if (requested is TransactionalState transactional)
                     {
@@ -341,9 +345,10 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
                 }
 
                 DeliveryState acknowledgement = sessionAcknowledgement ?? SettlementAcknowledgement(requested, error);
+                bool settled = error is null && requested is not TransactionalState;
                 try
                 {
-                    link.SettleOutbound(delivery, acknowledgement, settled: error is null);
+                    link.SettleOutbound(delivery, acknowledgement, settled);
                 }
                 catch (Exception exception) when (exception is AmqpException or InvalidOperationException or ObjectDisposedException)
                 {
