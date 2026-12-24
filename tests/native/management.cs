@@ -94,8 +94,12 @@ async Task VerifyScheduleAndCancelAsync()
     }
 
     await sender.CancelScheduledMessageAsync(cancelled, token);
-    // The managed endpoint treats a repeated cancel as a successful no-op.
-    await sender.CancelScheduledMessageAsync(cancelled, token);
+    var repeated = await ExpectServiceBusExceptionAsync(() => sender.CancelScheduledMessageAsync(cancelled, token));
+    if (repeated.Reason != ServiceBusFailureReason.MessageNotFound || repeated.IsTransient)
+    {
+        throw new InvalidOperationException(
+            $"Repeated cancel mapped to {repeated.Reason} (transient={repeated.IsTransient}), expected non-transient MessageNotFound.");
+    }
 
     var due = DateTimeOffset.UtcNow.AddSeconds(2);
     var scheduled = await sender.ScheduleMessageAsync(

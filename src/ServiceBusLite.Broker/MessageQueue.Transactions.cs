@@ -8,6 +8,7 @@ public sealed partial class MessageQueue
     {
         internal sealed record EntryState(
             Entry Entry,
+            Message Message,
             MessageState State,
             int DeliveryCount,
             string? LockToken,
@@ -82,6 +83,7 @@ public sealed partial class MessageQueue
         {
             var entries = _orderedMessages.Select(entry => new TransactionCheckpoint.EntryState(
                 entry,
+                entry.Message,
                 entry.State,
                 entry.DeliveryCount,
                 entry.LockToken,
@@ -106,6 +108,7 @@ public sealed partial class MessageQueue
             foreach (var state in checkpoint.Entries)
             {
                 var entry = state.Entry;
+                entry.Message = state.Message;
                 entry.State = state.State;
                 entry.DeliveryCount = state.DeliveryCount;
                 entry.LockToken = state.LockToken;

@@ -113,6 +113,7 @@ internal sealed class SqliteQueueStore : IDisposable
     private readonly SqliteCommand _allocateSequence;
     private readonly SqliteCommand _insertRow;
     private readonly SqliteCommand _updateLifecycle;
+    private readonly SqliteCommand _updateLifecycleAndMessage;
     private readonly SqliteCommand _deleteRow;
     private readonly SqliteCommand _deleteAvailable;
     private readonly SqliteCommand _findDuplicate;
@@ -206,6 +207,23 @@ internal sealed class SqliteQueueStore : IDisposable
                 AddParameter(parameters, "$delivery_count", SqliteType.Integer);
                 AddParameter(parameters, "$lock_token", SqliteType.Text);
                 AddParameter(parameters, "$locked_until", SqliteType.Integer);
+                AddParameter(parameters, "$queue", SqliteType.Text);
+                AddParameter(parameters, "$sequence", SqliteType.Integer);
+            });
+            _updateLifecycleAndMessage = PrepareCommand("""
+                UPDATE queue_messages SET
+                    state = $state, delivery_count = $delivery_count,
+                    lock_token = $lock_token, locked_until = $locked_until,
+                    payload = $payload, user_properties = $user_properties
+                WHERE queue_name = $queue AND sequence_number = $sequence;
+                """, parameters =>
+            {
+                AddParameter(parameters, "$state", SqliteType.Integer);
+                AddParameter(parameters, "$delivery_count", SqliteType.Integer);
+                AddParameter(parameters, "$lock_token", SqliteType.Text);
+                AddParameter(parameters, "$locked_until", SqliteType.Integer);
+                AddParameter(parameters, "$payload", SqliteType.Blob);
+                AddParameter(parameters, "$user_properties", SqliteType.Text);
                 AddParameter(parameters, "$queue", SqliteType.Text);
                 AddParameter(parameters, "$sequence", SqliteType.Integer);
             });
@@ -555,6 +573,29 @@ internal sealed class SqliteQueueStore : IDisposable
                 command.Parameters[3].Value = lockedUntil is DateTimeOffset until ? until.UtcTicks : DBNull.Value;
                 command.Parameters[4].Value = queueName;
                 command.Parameters[5].Value = sequence;
+                command.ExecuteNonQuery();
+                return true;
+            });
+        }
+    }
+
+    public void UpdateLifecycleAndMessage(string queueName, long sequence, PersistedMessage message)
+    {
+        lock (_gate)
+        {
+            WithTransaction(transaction =>
+            {
+                var command = _updateLifecycleAndMessage;
+                command.Transaction = transaction;
+                var parameters = command.Parameters;
+                parameters[0].Value = (int)message.State;
+                parameters[1].Value = message.DeliveryCount;
+                parameters[2].Value = (object?)message.LockToken ?? DBNull.Value;
+                parameters[3].Value = message.LockedUntil is DateTimeOffset lockedUntil ? lockedUntil.UtcTicks : DBNull.Value;
+                parameters[4].Value = message.Payload;
+                parameters[5].Value = (object?)message.UserPropertiesJson ?? DBNull.Value;
+                parameters[6].Value = queueName;
+                parameters[7].Value = sequence;
                 command.ExecuteNonQuery();
                 return true;
             });

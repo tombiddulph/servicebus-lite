@@ -5,7 +5,9 @@ using Microsoft.Azure.Amqp.Framing;
 using Microsoft.Azure.Amqp.Transaction;
 using Microsoft.Data.Sqlite;
 using ServiceBusLite.Broker;
+using ServiceBusLite.Native.Codec;
 using ServiceBusLite.Native.Transport;
+using BrokerMessage = ServiceBusLite.Broker.Message;
 
 namespace ServiceBusLite.Native.Sessions;
 
@@ -332,15 +334,30 @@ internal sealed class NativeSessions : NativeSessionAttachHook, IDisposable
                 }
                 else
                 {
+                    Dictionary<string, object?>? propertiesToModify = outcome switch
+                    {
+                        Rejected rejected => SettlementProperties(rejected.Error?.Info),
+                        Modified modified => SettlementProperties(modified.MessageAnnotations),
+                        _ => null,
+                    };
+                    BrokerMessage? updatedMessage = null;
+                    if (propertiesToModify is not null &&
+                        lease.Queue.TryGetLockedMessage(lockToken, out BrokerMessage? locked) &&
+                        locked is not null)
+                    {
+                        updatedMessage = AmqpMessageCodec.WithModifiedProperties(locked, propertiesToModify);
+                    }
+
                     SettlementResult result = outcome switch
                     {
                         Accepted => lease.Queue.Complete(lockToken),
                         Rejected rejected => lease.Queue.DeadLetter(
                             lockToken,
                             DeadLetterInfo(rejected, "DeadLetterReason") ?? "DeadLettered",
-                            DeadLetterInfo(rejected, "DeadLetterErrorDescription")),
-                        Modified { UndeliverableHere: true } => lease.Queue.Defer(lockToken),
-                        _ => lease.Queue.Abandon(lockToken),
+                            DeadLetterInfo(rejected, "DeadLetterErrorDescription"),
+                            updatedMessage),
+                        Modified { UndeliverableHere: true } => lease.Queue.Defer(lockToken, updatedMessage),
+                        _ => lease.Queue.Abandon(lockToken, updatedMessage),
                     };
                     error = result switch
                     {
@@ -368,6 +385,14 @@ internal sealed class NativeSessions : NativeSessionAttachHook, IDisposable
             catch (SqliteException exception)
             {
                 error = StorageError(exception);
+            }
+            catch (InvalidDataException)
+            {
+                error = new Error
+                {
+                    Condition = AmqpErrorCode.InvalidField,
+                    Description = "The message properties cannot be modified.",
+                };
             }
         }
 
@@ -787,6 +812,37 @@ internal sealed class NativeSessions : NativeSessionAttachHook, IDisposable
         }
 
         return null;
+    }
+
+    private static Dictionary<string, object?>? SettlementProperties(Fields? fields)
+    {
+        if (fields is not { Count: > 0 })
+        {
+            return null;
+        }
+
+        Dictionary<string, object?>? properties = null;
+        foreach (KeyValuePair<MapKey, object> entry in fields)
+        {
+            string? key = entry.Key.Key switch
+            {
+                AmqpSymbol symbol => symbol.Value,
+                string text => text,
+                _ => null,
+            };
+            if (string.IsNullOrEmpty(key) ||
+                key.StartsWith("x-opt-", StringComparison.Ordinal) ||
+                string.Equals(key, "DeadLetterReason", StringComparison.Ordinal) ||
+                string.Equals(key, "DeadLetterErrorDescription", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            properties ??= [];
+            properties[key] = entry.Value;
+        }
+
+        return properties;
     }
 
     private static DeliveryState SettlementAcknowledgement(DeliveryState outcome, Error? error)

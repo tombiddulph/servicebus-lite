@@ -9,9 +9,14 @@ internal sealed record NativeEntityBinding(
     MessageQueue RootQueue,
     MessageQueue Queue,
     bool IsDeadLetter,
-    bool AllowSend)
+    bool AllowSend,
+    bool IsTransferDeadLetter = false)
 {
-    public string Address => IsDeadLetter ? $"{EntityName}/$deadletterqueue" : EntityName;
+    public string Address => IsTransferDeadLetter
+        ? $"{EntityName}/$transfer/$deadletterqueue"
+        : IsDeadLetter
+            ? $"{EntityName}/$deadletterqueue"
+            : EntityName;
 
     public bool CanSend =>
         !IsDeadLetter && AllowSend &&
@@ -42,7 +47,10 @@ internal sealed record NativeEntityChange(
 internal sealed class NativeEntityRegistry
 {
     internal Broker.Diagnostics.DiagnosticHistory? History { get; init; }
-    private sealed record Entry(NativeEntityBinding Binding, MessageQueue DeadLetterQueue);
+    private sealed record Entry(
+        NativeEntityBinding Binding,
+        MessageQueue DeadLetterQueue,
+        MessageQueue TransferDeadLetterQueue);
 
     private readonly object _gate = new();
     private readonly Dictionary<string, Entry> _entries = [with(StringComparer.OrdinalIgnoreCase)];
@@ -91,7 +99,14 @@ internal sealed class NativeEntityRegistry
 
             long generation = ++_nextGeneration;
             var binding = new NativeEntityBinding(normalized, generation, queue, queue, IsDeadLetter: false, allowSend);
-            var entry = new Entry(binding, deadLetter);
+            var transferDeadLetter = new MessageQueue(
+                $"{normalized}/$transfer/$deadletterqueue",
+                new QueueOptions { RequiresSession = queue.Options.RequiresSession },
+                queue.Clock)
+            {
+                History = queue.History ?? History
+            };
+            var entry = new Entry(binding, deadLetter, transferDeadLetter);
             _entries.Add(normalized, entry);
             change = new NativeEntityChange(
                 NativeEntityChangeKind.Added,
@@ -130,6 +145,10 @@ internal sealed class NativeEntityRegistry
 
             MessagingStatus previousStatus = entry.Binding.RootQueue.Options.Status;
             entry.Binding.RootQueue.UpdateOptions(options);
+            entry.TransferDeadLetterQueue.UpdateOptions(new QueueOptions
+            {
+                RequiresSession = options.RequiresSession
+            });
             MessagingStatus currentStatus = entry.Binding.RootQueue.Options.Status;
             change = new NativeEntityChange(
                 NativeEntityChangeKind.Updated,
@@ -192,7 +211,7 @@ internal sealed class NativeEntityRegistry
             return false;
         }
 
-        bool isDeadLetter = NativeAddress.TrySplitDeadLetter(normalized, out string parent);
+        bool isDeadLetter = NativeAddress.TrySplitDeadLetter(normalized, out string parent, out bool isTransferDeadLetter);
         string lookup = isDeadLetter ? parent : normalized;
         lock (_gate)
         {
@@ -204,8 +223,9 @@ internal sealed class NativeEntityRegistry
             binding = isDeadLetter
                 ? entry.Binding with
                 {
-                    Queue = entry.DeadLetterQueue,
+                    Queue = isTransferDeadLetter ? entry.TransferDeadLetterQueue : entry.DeadLetterQueue,
                     IsDeadLetter = true,
+                    IsTransferDeadLetter = isTransferDeadLetter,
                     AllowSend = false,
                 }
                 : entry.Binding;

@@ -74,29 +74,36 @@ internal sealed partial class NativeManagementEndpoint
 
         try
         {
-            lock (queue.SyncRoot)
+            if (IsRuleOperation(operation))
             {
-                responseBody = operation switch
+                responseBody = ProcessRuleRequest(registration.Binding, operation, body, properties);
+            }
+            else
+            {
+                lock (queue.SyncRoot)
                 {
-                    PeekOperation when !scheduleOnly => Peek(queue, body, properties, sessionOwner),
-                    ReceiveBySequenceOperation when !scheduleOnly =>
-                        queue.CanReceive ? ReceiveBySequenceNumber(queue, body, properties, sessionOwner) : Disabled(properties),
-                    ScheduleOperation when registration.Binding.AllowSend =>
-                        queue.CanSend ? Schedule(queue, body, scheduleOnly) : Disabled(properties),
-                    CancelOperation when registration.Binding.AllowSend =>
-                        queue.CanSend ? Cancel(queue, body) : Disabled(properties),
-                    RenewLockOperation when !scheduleOnly => RenewLock(queue, body, properties),
-                    UpdateDispositionOperation when !scheduleOnly =>
-                        UpdateDisposition(queue, body, properties, sessionOwner),
-                    RenewSessionLockOperation when !scheduleOnly =>
-                        RenewSessionLock(queue, body, properties, sessionOwner),
-                    GetSessionStateOperation when !scheduleOnly =>
-                        GetSessionState(queue, body, properties, sessionOwner),
-                    SetSessionStateOperation when !scheduleOnly =>
-                        SetSessionState(queue, body, properties, sessionOwner),
-                    GetMessageSessionsOperation when !scheduleOnly => GetMessageSessions(queue, body),
-                    _ => throw new ArgumentException("Unsupported management operation."),
-                };
+                    responseBody = operation switch
+                    {
+                        PeekOperation when !scheduleOnly => Peek(queue, body, properties, sessionOwner),
+                        ReceiveBySequenceOperation when !scheduleOnly =>
+                            queue.CanReceive ? ReceiveBySequenceNumber(queue, body, properties, sessionOwner) : Disabled(properties),
+                        ScheduleOperation when registration.Binding.AllowSend =>
+                            queue.CanSend ? Schedule(queue, body, scheduleOnly) : Disabled(properties),
+                        CancelOperation when registration.Binding.AllowSend =>
+                            queue.CanSend ? Cancel(queue, body, properties) : Disabled(properties),
+                        RenewLockOperation when !scheduleOnly => RenewLock(queue, body, properties),
+                        UpdateDispositionOperation when !scheduleOnly =>
+                            UpdateDisposition(queue, body, properties, sessionOwner),
+                        RenewSessionLockOperation when !scheduleOnly =>
+                            RenewSessionLock(queue, body, properties, sessionOwner),
+                        GetSessionStateOperation when !scheduleOnly =>
+                            GetSessionState(queue, body, properties, sessionOwner),
+                        SetSessionStateOperation when !scheduleOnly =>
+                            SetSessionState(queue, body, properties, sessionOwner),
+                        GetMessageSessionsOperation when !scheduleOnly => GetMessageSessions(queue, body),
+                        _ => throw new ArgumentException("Unsupported management operation."),
+                    };
+                }
             }
         }
         catch (ObjectDisposedException)
@@ -362,10 +369,19 @@ internal sealed partial class NativeManagementEndpoint
         };
     }
 
-    private static AmqpMap Cancel(MessageQueue queue, AmqpMap body)
+    private static AmqpMap Cancel(
+        MessageQueue queue,
+        AmqpMap body,
+        Dictionary<string, object?> properties)
     {
         long[] sequenceNumbers = ReadSequenceNumbers(body);
-        queue.CancelScheduledBatch(sequenceNumbers);
+        if (!queue.TryCancelScheduledBatch(sequenceNumbers))
+        {
+            properties["statusCode"] = 404;
+            properties["statusDescription"] = "The scheduled message was not found.";
+            properties["errorCondition"] = new AmqpSymbol(MessageNotFoundCondition);
+        }
+
         return EmptyMap();
     }
 
@@ -403,10 +419,7 @@ internal sealed partial class NativeManagementEndpoint
         Dictionary<string, object?> properties,
         string? owner)
     {
-        if (ContainsKey(body, "properties-to-modify"))
-        {
-            throw new ArgumentException("Modifying message properties during disposition is not supported.");
-        }
+        Dictionary<string, object?>? propertiesToModify = ReadPropertiesToModify(body);
 
         Guid[] lockTokens = ReadGuids(body, "lock-tokens");
         if (lockTokens.Length != 1)
@@ -434,14 +447,25 @@ internal sealed partial class NativeManagementEndpoint
             throw new ArgumentException("SessionId is only valid for session-enabled entities.");
         }
 
+        Broker.Message? updatedMessage = null;
+        if (propertiesToModify is { Count: > 0 } &&
+            disposition is "abandoned" or "suspended" or "defered" &&
+            queue.TryGetLockedMessage(lockToken, out Broker.Message? locked) &&
+            locked is not null)
+        {
+            updatedMessage = AmqpMessageCodec.WithModifiedProperties(locked, propertiesToModify);
+        }
+
         SettlementResult result = disposition switch
         {
             "completed" => queue.Complete(lockToken),
-            "abandoned" => queue.Abandon(lockToken),
+            "abandoned" => queue.Abandon(lockToken, updatedMessage),
+            "defered" => queue.Defer(lockToken, updatedMessage),
             "suspended" => queue.DeadLetter(
                 lockToken,
                 OptionalString(body, "deadletter-reason") ?? "DeadLettered",
-                OptionalString(body, "deadletter-description")),
+                OptionalString(body, "deadletter-description"),
+                updatedMessage),
             _ => throw new ArgumentException("Unsupported management disposition-status."),
         };
 
@@ -461,6 +485,47 @@ internal sealed partial class NativeManagementEndpoint
         }
 
         return EmptyMap();
+    }
+
+    private static Dictionary<string, object?>? ReadPropertiesToModify(AmqpMap body)
+    {
+        if (!TryGet(body, "properties-to-modify", out object? raw) || raw is null)
+        {
+            return null;
+        }
+
+        if (raw is not AmqpMap map)
+        {
+            throw new ArgumentException("Invalid properties-to-modify map.");
+        }
+
+        if (map.Count == 0)
+        {
+            return null;
+        }
+
+        var result = new Dictionary<string, object?>(map.Count, StringComparer.Ordinal);
+        foreach (KeyValuePair<MapKey, object> entry in map)
+        {
+            string? key = entry.Key.Key switch
+            {
+                string text => text,
+                AmqpSymbol symbol => symbol.Value,
+                _ => null,
+            };
+
+            if (string.IsNullOrEmpty(key) ||
+                key.StartsWith("x-opt-", StringComparison.OrdinalIgnoreCase) ||
+                key.Equals("DeadLetterReason", StringComparison.OrdinalIgnoreCase) ||
+                key.Equals("DeadLetterErrorDescription", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            result[key] = entry.Value;
+        }
+
+        return result.Count == 0 ? null : result;
     }
 
     private static AmqpMap RenewSessionLock(

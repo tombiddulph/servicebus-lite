@@ -202,7 +202,7 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
                 else
                 {
                     operation = StartSettlementOperation(state);
-                    operation?.StartTrace(outstanding.TraceProperties);
+                    operation?.StartTrace(outstanding.Message.UserProperties);
                     bool retain = false;
                     if (state.IsSession)
                     {
@@ -268,15 +268,26 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
                     {
                         try
                         {
+                            IReadOnlyDictionary<string, object?>? propertiesToModify = requested switch
+                            {
+                                Rejected rejected => SettlementProperties(rejected.Error?.Info),
+                                Modified modified => SettlementProperties(modified.MessageAnnotations),
+                                _ => null,
+                            };
+                            BrokerMessage? updatedMessage = propertiesToModify is null
+                                ? null
+                                : AmqpMessageCodec.WithModifiedProperties(outstanding.Message, propertiesToModify);
                             SettlementResult result = requested switch
                             {
                                 Accepted => outstanding.Queue.Complete(outstanding.LockToken),
                                 Rejected rejected => outstanding.Queue.DeadLetter(
                                     outstanding.LockToken,
                                     DeadLetterInfo(rejected, DeadLetterReasonName) ?? "DeadLettered",
-                                    DeadLetterInfo(rejected, DeadLetterDescriptionName)),
-                                Modified { UndeliverableHere: true } => outstanding.Queue.Defer(outstanding.LockToken),
-                                _ => outstanding.Queue.Abandon(outstanding.LockToken),
+                                    DeadLetterInfo(rejected, DeadLetterDescriptionName),
+                                    updatedMessage),
+                                Modified { UndeliverableHere: true } => outstanding.Queue.Defer(
+                                    outstanding.LockToken, updatedMessage),
+                                _ => outstanding.Queue.Abandon(outstanding.LockToken, updatedMessage),
                             };
                             error = result switch
                             {
@@ -305,6 +316,15 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
                             {
                                 Condition = AmqpErrorCode.InvalidField,
                                 Description = "The disposition is invalid.",
+                            };
+                            retain = true;
+                        }
+                        catch (InvalidDataException)
+                        {
+                            error = new Error
+                            {
+                                Condition = AmqpErrorCode.InvalidField,
+                                Description = "The message properties cannot be modified.",
                             };
                             retain = true;
                         }
@@ -692,7 +712,7 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
         string tagKey = TagKey(delivery.DeliveryTag);
         if (lockToken is not null)
         {
-            state.Outstanding.Add(tagKey, new Outstanding(state.Queue, lockToken, received.UserProperties));
+            state.Outstanding.Add(tagKey, new Outstanding(state.Queue, lockToken, received.Message));
         }
 
         bool sent;
@@ -931,6 +951,37 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
         return null;
     }
 
+    private static Dictionary<string, object?>? SettlementProperties(Fields? fields)
+    {
+        if (fields is not { Count: > 0 })
+        {
+            return null;
+        }
+
+        Dictionary<string, object?>? properties = null;
+        foreach (KeyValuePair<MapKey, object> entry in fields)
+        {
+            string? key = entry.Key.Key switch
+            {
+                AmqpSymbol symbol => symbol.Value,
+                string text => text,
+                _ => null,
+            };
+            if (string.IsNullOrEmpty(key) ||
+                key.StartsWith("x-opt-", StringComparison.Ordinal) ||
+                string.Equals(key, DeadLetterReasonName, StringComparison.Ordinal) ||
+                string.Equals(key, DeadLetterDescriptionName, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            properties ??= [];
+            properties[key] = entry.Value;
+        }
+
+        return properties;
+    }
+
     private static DeliveryState SettlementAcknowledgement(DeliveryState requested, Error? error)
     {
         if (error is not null)
@@ -994,5 +1045,5 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
     private sealed record Outstanding(
         MessageQueue Queue,
         string LockToken,
-        IReadOnlyDictionary<string, object?> TraceProperties);
+        BrokerMessage Message);
 }

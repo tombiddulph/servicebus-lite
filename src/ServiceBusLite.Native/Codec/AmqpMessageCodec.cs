@@ -159,6 +159,68 @@ public static class AmqpMessageCodec
     }
 
     /// <summary>
+    /// Merges modified application properties into an encoded message. Existing
+    /// keys are overwritten, new keys are added, and a <c>null</c> value removes
+    /// the key from the application-properties section.
+    /// </summary>
+    internal static byte[] WithModifiedProperties(
+        ReadOnlyMemory<byte> storedPayload,
+        IReadOnlyDictionary<string, object?> propertiesToModify)
+    {
+        ArgumentNullException.ThrowIfNull(propertiesToModify);
+        (byte[] payload, _) = ModifyApplicationProperties(storedPayload, propertiesToModify);
+        return payload;
+    }
+
+    internal static Message WithModifiedProperties(
+        Message message,
+        IReadOnlyDictionary<string, object?> propertiesToModify)
+    {
+        ArgumentNullException.ThrowIfNull(message);
+        ArgumentNullException.ThrowIfNull(propertiesToModify);
+        if (propertiesToModify.Count == 0)
+        {
+            return message;
+        }
+
+        byte[] payload = WithModifiedProperties(message.PayloadMemory, propertiesToModify);
+        AmqpEnvelope rewritten = Parse(payload);
+        return message.WithPayload(payload, rewritten.ApplicationProperties is null
+            ? []
+            : CloneUserProperties(rewritten.ApplicationProperties));
+    }
+
+    private static (byte[] Payload, Dictionary<string, object?> ApplicationProperties) ModifyApplicationProperties(
+        ReadOnlyMemory<byte> storedPayload,
+        IReadOnlyDictionary<string, object?> propertiesToModify)
+    {
+        AmqpEnvelope envelope = Parse(storedPayload);
+        var merged = new Dictionary<string, object?>(StringComparer.Ordinal);
+        if (envelope.ApplicationProperties is { } existing)
+        {
+            foreach (KeyValuePair<string, object?> pair in existing)
+            {
+                merged[pair.Key] = pair.Value;
+            }
+        }
+
+        foreach (KeyValuePair<string, object?> pair in propertiesToModify)
+        {
+            if (pair.Value is null)
+            {
+                merged.Remove(pair.Key);
+            }
+            else
+            {
+                merged[pair.Key] = pair.Value;
+            }
+        }
+
+        byte[] payload = RewriteApplicationProperties(storedPayload, merged);
+        return (payload, merged);
+    }
+
+    /// <summary>
     /// Returns a new canonical message with the application-properties section
     /// replaced. All untouched sections are copied byte-for-byte.
     /// </summary>
@@ -357,7 +419,10 @@ public static class AmqpMessageCodec
                 ContentType = envelope.Properties?.ContentType,
                 ContentEncoding = envelope.Properties?.ContentEncoding,
                 AbsoluteExpiryTime = received.ExpiresAt!.Value.UtcDateTime,
-                CreationTime = envelope.Properties?.CreationTime,
+                // Azure.Core reconstructs TimeToLive as AbsoluteExpiryTime - CreationTime
+                // when both are present. Pin CreationTime to the broker enqueue instant
+                // so the sender's original timestamp cannot add queue latency to TTL.
+                CreationTime = received.EnqueuedTime.UtcDateTime,
                 GroupId = envelope.Properties?.GroupId,
                 GroupSequence = envelope.Properties?.GroupSequence,
                 ReplyToGroupId = envelope.Properties?.ReplyToGroupId,

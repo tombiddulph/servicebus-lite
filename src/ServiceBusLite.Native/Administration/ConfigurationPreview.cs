@@ -120,7 +120,13 @@ internal sealed partial class ConfigurationPreview(QueueMetadataStore store) : I
                     "Exported a match-none rule (1=0) to preserve no delivery.");
                 rules = [new("match-none", new SqlRuleFilter("1=0"), null)];
             }
-            projected.Add(new(sub.Name, sub.Properties, [.. rules.Select(ProjectRule)]));
+            var exportedProperties = sub.Properties with
+            {
+                UserMetadata = null,
+                EnableBatchedOperations = null,
+                DeadLetteringOnFilterEvaluationExceptions = null,
+            };
+            projected.Add(new(sub.Name, exportedProperties, [.. rules.Select(ProjectRule)]));
         }
         return new(topic.Name, topic.Properties, projected);
     }

@@ -1,3 +1,5 @@
+using ServiceBusLite.Broker.Diagnostics;
+
 namespace ServiceBusLite.Broker;
 
 /// <summary>One exact selection for one live queue or dead-letter queue. Keep this object on the server.</summary>
@@ -71,6 +73,50 @@ public sealed partial class MessageQueue
                 }
             }
             return new(InstanceId, candidates, skipped, stale);
+        }
+    }
+
+    /// <summary>
+    /// Cancels every distinct requested scheduled message if all of them exist and are not yet due.
+    /// Returns <c>false</c> without changing anything when any sequence is missing or no longer scheduled.
+    /// </summary>
+    internal bool TryCancelScheduledBatch(IReadOnlyList<long> sequenceNumbers)
+    {
+        ArgumentNullException.ThrowIfNull(sequenceNumbers);
+        lock (_sync)
+        {
+            ThrowIfDisposed();
+            var now = _time.GetUtcNow();
+            var seen = new HashSet<long>();
+            var pending = new List<long>(sequenceNumbers.Count);
+            foreach (long sequence in sequenceNumbers)
+            {
+                if (!seen.Add(sequence))
+                {
+                    continue;
+                }
+
+                if (!_messages.TryGetValue(sequence, out Entry? entry) || entry.State != MessageState.Scheduled ||
+                    entry.ScheduledFor <= now)
+                {
+                    return false;
+                }
+
+                pending.Add(sequence);
+            }
+
+            if (pending.Count == 0)
+            {
+                return true;
+            }
+
+            _store?.DeleteBatch(_storageKey, pending);
+            foreach (long sequence in pending)
+            {
+                RemoveCommitted(sequence, DiagnosticEventKind.Cancelled);
+            }
+
+            return true;
         }
     }
 
