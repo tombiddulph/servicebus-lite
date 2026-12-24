@@ -224,7 +224,7 @@ internal sealed class NativeTopicPublisher
         IReadOnlyList<DuplicateCheck> checks = BuildChecks(null, check);
         string? messageId = AmqpMessageCodec.StringIdentifier(envelope.MessageId);
         string? correlationId = AmqpMessageCodec.StringIdentifier(envelope.CorrelationId);
-        if (ScheduledEnqueueTime(envelope) is { } due)
+        if (MessageQueue.EffectiveSchedule(ScheduledEnqueueTime(envelope), _scheduled.Clock.GetUtcNow()) is { } due)
         {
             prepared.Add((_scheduled, new Broker.Message
             {
@@ -320,7 +320,7 @@ internal sealed class NativeTopicPublisher
         }
     }
 
-    private static void PrepareRoutes(
+    private void PrepareRoutes(
         TopicState state,
         AmqpEnvelope envelope,
         ReadOnlyMemory<byte> encoded,
@@ -333,7 +333,7 @@ internal sealed class NativeTopicPublisher
     {
         if (readScheduledTime)
         {
-            scheduledFor = ScheduledEnqueueTime(envelope);
+            scheduledFor = MessageQueue.EffectiveSchedule(ScheduledEnqueueTime(envelope), _scheduled.Clock.GetUtcNow());
         }
 
         IReadOnlyList<DuplicateCheck> checks = BuildChecks(baseChecks, topicCheck);

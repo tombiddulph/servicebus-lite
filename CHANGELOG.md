@@ -5,6 +5,15 @@ Unreleased entries describe work merged on `main`; published releases follow
 
 ## [Unreleased]
 
+### Fixed
+
+- A message sent with an `x-opt-scheduled-enqueue-time` at or before the current time
+  (including `default(DateTimeOffset)` / `0001-01-01T00:00:00Z`) is now enqueued as active
+  instead of a scheduled entry whose expiry has already elapsed, so it is delivered
+  immediately. Past values are also forwarded and routed like a normal send, and
+  `ScheduleMessageAsync` with a past time clamps the enqueue time so the message activates
+  instead of expiring on arrival.
+
 ## [0.1.1] - Draft
 
 ### Added

@@ -47,7 +47,8 @@ internal sealed partial class NativeTransactions
                         "SessionId is required when sending to a session-enabled entity.");
                 }
 
-                pending.Add(new NativeTransactionSend(queue, message, ScheduledEnqueueTime(message)));
+                pending.Add(new NativeTransactionSend(queue, message,
+                    MessageQueue.EffectiveSchedule(ScheduledEnqueueTime(message), queue.Clock.GetUtcNow())));
             }
 
             RequireWithinLimits(transaction, 1, pending.Count, StagedBytes(pending));

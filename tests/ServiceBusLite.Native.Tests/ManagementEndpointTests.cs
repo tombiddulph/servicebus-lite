@@ -1058,6 +1058,53 @@ public sealed class ManagementEndpointTests
         }
     }
 
+    [Fact]
+    public async Task Schedule_with_a_past_timestamp_activates_immediately_without_expiring()
+    {
+        var clock = new FixedClock(Now);
+        var registry = new NativeEntityRegistry();
+        using var queue = new MessageQueue(
+            "orders", new QueueOptions { DefaultTimeToLive = TimeSpan.FromHours(1) }, clock);
+        registry.Register("orders", queue);
+        using var endpoint = new NativeManagementEndpoint(registry, (_, _, _) => true);
+        using var fixture = new ListenerFixture(endpoint, registry, clock);
+        var connection = await ConnectAsync(fixture.Port);
+        try
+        {
+            var session = await OpenSessionAsync(connection);
+            const string replyTo = "reply-past-schedule";
+            var responseLink = await OpenResponseLinkAsync(session, "orders/$management", replyTo, credit: 5);
+            var requestLink = await OpenRequestLinkAsync(session, "orders/$management");
+            byte[] wire = EncodeScheduledMessage("past", Now.AddHours(-2));
+            using var schedule = CreateRequest(
+                Map(("messages", new List<AmqpMap> { Map(("message", wire)) })),
+                "com.microsoft:schedule-message",
+                replyTo,
+                messageId: "past-schedule-id");
+            Assert.IsType<Accepted>(await SendRequestAsync(requestLink, schedule));
+            (AmqpEnvelope response, _) = await ReceiveResponseAsync(responseLink);
+            AssertStatus(response, 200);
+            long sequence = Convert.ToInt64(
+                Assert.Single(Values(response, "sequence-numbers")),
+                CultureInfo.InvariantCulture);
+            Assert.True(sequence > 0);
+
+            Assert.Equal(1, queue.Count);
+            Assert.Equal(0, queue.Inspect().Counts.Scheduled);
+            MessageSnapshot only = Assert.Single(queue.Inspect(MessageState.Active).Messages);
+            Assert.Equal(clock.GetUtcNow(), only.EnqueuedTime);
+            Assert.Equal(clock.GetUtcNow() + TimeSpan.FromHours(1), only.ExpiresAt);
+            Assert.Null(only.ScheduledFor);
+
+            await requestLink.CloseAsync(CallTimeout);
+            await responseLink.CloseAsync(CallTimeout);
+        }
+        finally
+        {
+            await CloseConnectionAsync(connection);
+        }
+    }
+
     private static byte[] EncodeScheduledMessage(
         string body,
         DateTimeOffset due,

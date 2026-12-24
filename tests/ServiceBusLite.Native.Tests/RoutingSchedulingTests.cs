@@ -201,6 +201,89 @@ public sealed class RoutingSchedulingTests
         Assert.Equal("timer", message.MessageId);
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-120)]
+    public void Past_or_default_scheduled_topic_publish_routes_immediately(int offsetMinutes)
+    {
+        using var fixture = new RoutingFixture("""
+            {"UserConfig":{"Namespaces":[{"Name":"local","Topics":[{"Name":"events",
+              "Subscriptions":[{"Name":"all"}]}]}]}}
+            """);
+        DateTimeOffset scheduled = offsetMinutes == 0
+            ? DateTimeOffset.MinValue
+            : RoutingFixture.Origin.AddMinutes(offsetMinutes);
+        fixture.Routing.Publish(
+            "events",
+            RoutingMessages.Encode(
+                messageId: "immediate",
+                scheduledEnqueueTime: scheduled,
+                body: "now"u8.ToArray()));
+
+        var topic = fixture.Routing.GetTopic("events");
+        Assert.Equal(0, topic.Scheduled.Inspect(MessageState.Scheduled).Counts.Scheduled);
+        Assert.Null(fixture.Routing.GetNextScheduledDue());
+        ReceivedMessage received = Assert.Single(RoutingMessages.Receive(topic.Subscriptions["all"], 1));
+        Assert.Equal("immediate", received.MessageId);
+        Assert.Equal("now"u8.ToArray(), AmqpMessageCodec.DecodeEnvelope(received.Payload).Body.DataBytes.ToArray());
+    }
+
+    [Fact]
+    public void Future_scheduled_topic_publish_is_preserved_until_due()
+    {
+        using var fixture = new RoutingFixture("""
+            {"UserConfig":{"Namespaces":[{"Name":"local","Topics":[{"Name":"events",
+              "Subscriptions":[{"Name":"all"}]}]}]}}
+            """);
+        DateTimeOffset due = RoutingFixture.Origin.AddMinutes(10);
+        fixture.Routing.Publish(
+            "events",
+            RoutingMessages.Encode(messageId: "later", scheduledEnqueueTime: due, body: "later"u8.ToArray()));
+
+        var topic = fixture.Routing.GetTopic("events");
+        Assert.Equal(1, topic.Scheduled.Inspect(MessageState.Scheduled).Counts.Scheduled);
+        Assert.Equal(due, fixture.Routing.GetNextScheduledDue());
+        Assert.Equal(0, topic.Subscriptions["all"].Count);
+
+        fixture.Clock.Advance(TimeSpan.FromMinutes(5));
+        fixture.Routing.PublishDue();
+        Assert.Equal(0, topic.Subscriptions["all"].Count);
+
+        fixture.Clock.Advance(TimeSpan.FromMinutes(5));
+        fixture.Routing.PublishDue();
+        ReceivedMessage received = Assert.Single(RoutingMessages.Receive(topic.Subscriptions["all"], 1));
+        Assert.Equal("later", received.MessageId);
+    }
+
+    [Fact]
+    public void Past_scheduled_topic_enqueue_clamps_enqueue_time_and_publishes_immediately()
+    {
+        using var fixture = new RoutingFixture("""
+            {"UserConfig":{"Namespaces":[{"Name":"local","Topics":[{"Name":"events",
+              "Subscriptions":[{"Name":"all"}]}]}]}}
+            """);
+        var topic = fixture.Routing.GetTopic("events");
+        byte[] wire = RoutingMessages.Encode(
+            messageId: "managed",
+            scheduledEnqueueTime: RoutingFixture.Origin.AddHours(-2),
+            body: "body"u8.ToArray());
+
+        long sequence = topic.Scheduled.Schedule(
+            new Broker.Message { Payload = wire },
+            RoutingFixture.Origin.AddHours(-2));
+        Assert.True(sequence > 0);
+
+        MessageSnapshot pending = Assert.Single(topic.Scheduled.Inspect(MessageState.Scheduled).Messages);
+        Assert.Equal(RoutingFixture.Origin, pending.EnqueuedTime);
+        Assert.Equal(RoutingFixture.Origin.AddHours(-2), pending.ScheduledFor);
+        Assert.Null(pending.ExpiresAt);
+
+        fixture.Routing.PublishDue();
+        Assert.Equal(0, topic.Scheduled.Inspect(MessageState.Scheduled).Counts.Scheduled);
+        ReceivedMessage received = Assert.Single(RoutingMessages.Receive(topic.Subscriptions["all"], 1));
+        Assert.Equal("managed", received.MessageId);
+    }
+
     private static long CountQueueRows(SqliteConnection connection, string queueName)
     {
         using SqliteCommand command = connection.CreateCommand();
