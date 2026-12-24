@@ -1,44 +1,59 @@
 """Check an owner dispatch and pass the same verified assets between Actions jobs."""
 
 import argparse
+import io
 import json
 import os
 import re
 from pathlib import Path
 import shutil
 import subprocess
+import zipfile
 
 import downloads
 import multiarch
 import private_rehearsal as release
 
 
+PREPARE_REQUIRED_JOBS = (
+    "preflight",
+    "Approve public candidate and registry pipeline",
+    "Qualify integration lanes",
+    "build",
+    "Verify full CI after preparation",
+)
+PUBLISH_REQUIRED_JOBS = (
+    "preflight",
+    "Approve public candidate and registry pipeline",
+    "build",
+)
+SOURCE_RECORD_NAME = "release-source.json"
+MAX_SOURCE_RECORD_BYTES = 4096
+
+
 def api(path):
     return json.loads(subprocess.check_output(["gh", "api", "repos/tombiddulph/servicebus-lite/" + path]))
 
 
-def native_matrix(version):
-    runners = {
-        "linux-x64": "ubuntu-24.04", "linux-arm64": "ubuntu-24.04-arm",
-        "win-x64": "windows-2025", "win-arm64": "windows-11-arm", "osx-arm64": "macos-26",
-    }
-    return {"include": [{"rid": rid, "runner": runners[rid]} for rid in downloads.release_rids(version)]}
+def api_bytes(path):
+    return subprocess.check_output(["gh", "api", "repos/tombiddulph/servicebus-lite/" + path])
 
 
-def check_ci(commit, version):
+def check_ci(commit, version, *, include_integration=True):
     if api("commits/main")["sha"] != commit:
         raise release.CheckError("Candidate is no longer main")
     required = {
         ("native-aot.yml", "push"): {f"Native AOT ({rid})" for rid in downloads.release_rids(version)},
         ("test.yml", "push"): {"dotnet", "Java SDK live suite", "Python SDK smoke",
                                "JavaScript SDK smoke", "Go SDK smoke", "Rust SDK smoke"},
-        ("integration.yml", "workflow_dispatch"): {
+    }
+    if include_integration:
+        required[("integration.yml", "workflow_dispatch")] = {
             f"{job} integration ({arch})"
             for arch, jobs in (("x64", ("oci", "browser", "aspire", "masstransit")),
                                ("arm64", ("oci", "browser", "aspire", "conformance")))
             for job in jobs
-        },
-    }
+        }
     for (workflow, event), expected in required.items():
         runs = api(f"actions/workflows/{workflow}/runs?branch=main&head_sha={commit}&event={event}&per_page=100")
         results = {}
@@ -71,39 +86,120 @@ def check_dispatch(env, inputs, version, commit, operation):
         raise release.CheckError("Expected a fresh owner dispatch from main")
     if not release.PUBLIC_VERSION_RE.fullmatch(version):
         raise release.CheckError("Expected 0.MINOR.PATCH or 0.MINOR.PATCH-preview.N")
-    recovery = inputs.get("mode") == "recover"
-    if recovery:
-        if (operation == "bundle" or not re.fullmatch("[1-9][0-9]{0,18}", inputs.get("original_run", ""))
+    mode = inputs.get("mode")
+    reuse = mode in ("publish", "recover")
+    if reuse:
+        if (operation not in ("preflight", "verify")
+                or not re.fullmatch("[1-9][0-9]{0,18}", inputs.get("original_run", ""))
                 or not re.fullmatch("[0-9a-f]{64}", inputs.get("checksum", ""))):
-            raise release.CheckError("Recovery requires the original publish run and SHA256SUMS digest")
+            label = "Recovery" if mode == "recover" else "Publication"
+            source = "original publish" if mode == "recover" else "prepare"
+            raise release.CheckError(f"{label} requires the {source} run and SHA256SUMS digest")
     elif inputs.get("original_run") or inputs.get("checksum"):
-        raise release.CheckError("Recovery inputs are only valid for recover")
-    if inputs.get("mode") == "rehearse" and operation in ("preflight", "bundle"):
+        raise release.CheckError("Run and checksum inputs are only valid for publish and recover")
+    if mode == "rehearse" and operation in ("preflight", "bundle"):
         return
-    if (inputs.get("mode") not in ("publish", "recover") or inputs.get("confirmed") != "true"
+    if mode == "prepare":
+        if operation not in ("preflight", "bundle", "recheck"):
+            raise release.CheckError("Prepare cannot verify or publish release assets")
+        if inputs.get("confirmed") != "true" or inputs.get("version") != version:
+            raise release.CheckError("Preparation requires exact version and explicit confirmation")
+        return
+    if (not reuse or inputs.get("confirmed") != "true"
             or inputs.get("version") != version):
         raise release.CheckError("Publication requires exact version and explicit confirmation")
 
 
-def recovery_artifact(run_id, version, commit):
-    """Only reuse an approved, completed build from a failed original publication."""
-    path = f"actions/runs/{run_id}"
-    run = api(path)
+def _check_run(run, commit, title, conclusions):
     if (run["head_sha"] != commit or run["head_branch"] != "main" or run["run_attempt"] != 1
             or run["head_repository"]["id"] != 1507281708 or run["actor"]["id"] != 16706554
             or run["event"] != "workflow_dispatch" or run["path"] != ".github/workflows/nuget.yml"
-            or run["display_title"] != f"publish / {version}" or run["status"] != "completed"
-            or run["conclusion"] not in ("failure", "cancelled", "timed_out")):
-        raise release.CheckError("Invalid original publish run")
+            or run["display_title"] != title or run["status"] != "completed"
+            or run["conclusion"] not in conclusions):
+        raise release.CheckError(f"Invalid source run for {title}")
+
+
+def _check_jobs(path, required, message):
     jobs = api(f"{path}/jobs?per_page=100")["jobs"]
-    for name in ("preflight", "Approve public candidate and registry pipeline", "build"):
+    for name in required:
         if [j["conclusion"] for j in jobs if j["name"] == name] != ["success"]:
-            raise release.CheckError("Original candidate approval or build missing")
-    artifacts = api(f"{path}/artifacts?per_page=100")["artifacts"]
-    matches = [a for a in artifacts if a["name"] == f"release-{commit}"]
+            raise release.CheckError(message)
+
+
+def _unique_live_artifact(artifacts, name, message):
+    matches = [a for a in artifacts if a["name"] == name]
     if len(matches) != 1 or matches[0]["expired"] or not isinstance(matches[0]["id"], int):
-        raise release.CheckError("Original artifact missing, ambiguous or expired")
-    return str(matches[0]["id"])
+        raise release.CheckError(message)
+    return matches[0]
+
+
+def _read_source_record(artifact):
+    if artifact.get("size_in_bytes", 0) > MAX_SOURCE_RECORD_BYTES:
+        raise release.CheckError("Original artifact source record is unexpectedly large")
+    raw = api_bytes(f"actions/artifacts/{artifact['id']}/zip")
+    if len(raw) > MAX_SOURCE_RECORD_BYTES:
+        raise release.CheckError("Original artifact source record is unexpectedly large")
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+            items = archive.infolist()
+            if (len(items) != 1 or items[0].filename != SOURCE_RECORD_NAME
+                    or items[0].is_dir() or items[0].file_size == 0
+                    or items[0].file_size > MAX_SOURCE_RECORD_BYTES
+                    or items[0].external_attr & 0x410
+                    or (items[0].external_attr >> 28) not in (0, 8)
+                    or archive.testzip() is not None):
+                raise release.CheckError("Invalid original artifact source record")
+            data = json.loads(archive.read(SOURCE_RECORD_NAME).decode("utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, zipfile.BadZipFile) as error:
+        raise release.CheckError("Invalid original artifact source record") from error
+    if (not isinstance(data, dict)
+            or set(data) != {"prepare_run", "artifact", "checksum"}
+            or not all(isinstance(v, str) for v in data.values())
+            or not re.fullmatch("[1-9][0-9]{0,18}", data["prepare_run"])
+            or not re.fullmatch("[1-9][0-9]{0,18}", data["artifact"])
+            or not re.fullmatch("[0-9a-f]{64}", data["checksum"])):
+        raise release.CheckError("Invalid original artifact source record")
+    return data
+
+
+def prepare_artifact(run_id, version, commit):
+    """Only reuse an approved, completed artifact from a successful prepare run."""
+    path = f"actions/runs/{run_id}"
+    run = api(path)
+    _check_run(run, commit, f"prepare / {version}", ("success",))
+    _check_jobs(path, PREPARE_REQUIRED_JOBS, "Prepare approval, integration, build or recheck missing")
+    artifacts = api(f"{path}/artifacts?per_page=100")["artifacts"]
+    artifact = _unique_live_artifact(artifacts, f"release-{commit}",
+                                     "Prepared artifact missing, ambiguous or expired")
+    return str(artifact["id"])
+
+
+def recovery_artifact(run_id, version, commit, expected_checksum=None):
+    """Only reuse an approved, completed artifact from a failed original publication."""
+    path = f"actions/runs/{run_id}"
+    run = api(path)
+    _check_run(run, commit, f"publish / {version}", ("failure", "cancelled", "timed_out"))
+    _check_jobs(path, PUBLISH_REQUIRED_JOBS, "Original candidate approval or build missing")
+    artifacts = api(f"{path}/artifacts?per_page=100")["artifacts"]
+    release_matches = [a for a in artifacts if a["name"] == f"release-{commit}"]
+    source_matches = [a for a in artifacts if a["name"] == f"release-source-{commit}"]
+    if release_matches and source_matches:
+        raise release.CheckError("Original artifact source is ambiguous")
+    if release_matches:
+        artifact = _unique_live_artifact(artifacts, f"release-{commit}",
+                                         "Original artifact missing, ambiguous or expired")
+        return str(artifact["id"]), str(run_id)
+    if source_matches:
+        record = _unique_live_artifact(artifacts, f"release-source-{commit}",
+                                       "Original artifact source missing, ambiguous or expired")
+        source = _read_source_record(record)
+        if expected_checksum is None or source["checksum"] != expected_checksum:
+            raise release.CheckError("Recovery checksum does not match the original publish run")
+        prepared = prepare_artifact(source["prepare_run"], version, commit)
+        if prepared != source["artifact"]:
+            raise release.CheckError("Original prepared artifact changed")
+        return prepared, source["prepare_run"]
+    raise release.CheckError("Original artifact missing, ambiguous or expired")
 
 
 def packages(version):
@@ -175,7 +271,7 @@ def bundle(temp, version, commit):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("operation", choices=["preflight", "bundle", "verify"])
+    parser.add_argument("operation", choices=["preflight", "bundle", "recheck", "verify"])
     operation = parser.parse_args().operation
     commit, _, clean = release.repo_state(release.ROOT)
     versions = release.read_versions(release.ROOT)
@@ -193,21 +289,26 @@ def main():
             print(f"## {version} at `{commit}`\n\nSHA256SUMS digest: `{digest}`\n\n"
                   f"```\n{(temp / 'assets/SHA256SUMS').read_text()}```", file=summary)
         return
-    check_ci(commit, version)
+    check_ci(commit, version, include_integration=not (operation == "preflight" and inputs["mode"] == "prepare"))
     tag = f"v{version}"
     if any(ref["ref"] == f"refs/tags/{tag}" for ref in api(f"git/matching-refs/tags/{tag}")):
         raise release.CheckError("Release tag already exists")
-    if operation == "preflight":
-        with open(os.environ["GITHUB_OUTPUT"], "a") as output:
-            print(f"matrix={json.dumps(native_matrix(version))}", file=output)
-    if inputs["mode"] == "recover":
-        artifact = recovery_artifact(inputs["original_run"], version, commit)
+    if operation == "recheck":
+        return
+    if inputs["mode"] in ("publish", "recover"):
+        if inputs["mode"] == "publish":
+            artifact = prepare_artifact(inputs["original_run"], version, commit)
+            artifact_run = inputs["original_run"]
+        else:
+            artifact, artifact_run = recovery_artifact(inputs["original_run"], version, commit, inputs["checksum"])
         if operation == "preflight":
             with open(os.environ["GITHUB_OUTPUT"], "a") as output:
                 print(f"artifact={artifact}", file=output)
+                print(f"artifact_run={artifact_run}", file=output)
         elif (artifact != os.environ["ORIGINAL_ARTIFACT"]
+              or artifact_run != os.environ["ORIGINAL_ARTIFACT_RUN"]
               or inputs["checksum"] != os.environ["EXPECTED_CHECKSUM"]):
-            raise release.CheckError("Recovery artifact or checksum changed")
+            raise release.CheckError("Approved artifact, source run or checksum changed")
     if operation == "verify":
         index = verify(temp / "assets", version, commit, os.environ["EXPECTED_CHECKSUM"])
         with open(os.environ["GITHUB_OUTPUT"], "a") as output:

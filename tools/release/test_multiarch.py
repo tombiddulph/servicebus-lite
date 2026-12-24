@@ -669,6 +669,23 @@ class CandidateAndAssemblyTests(MultiarchFixtureMixin, unittest.TestCase):
         with self.assertRaises(multiarch.release.CheckError):
             multiarch.verify(assets_oci, COMMIT, VERSION, repo=self.repo)
 
+    def test_rehearsal_checks_the_same_amd64_image(self):
+        source = self.root / "multi.oci.tar"
+        source.write_bytes(self.build_oci_archive_bytes(self.repo))
+        multiarch.verify(source, COMMIT, VERSION, repo=self.repo)
+        target = self.root / "rehearsal.tar"
+        multiarch.rehearsal_image(source, target)
+        with tarfile.open(source) as archive:
+            wrapper = json.load(archive.extractfile("index.json"))
+            index = json.loads(multiarch.blob(archive, wrapper["manifests"][0]))
+            amd64 = multiarch.platforms(index)["amd64"]
+        full = multiarch.release.inspect_image_tar(source, manifest_desc=amd64)
+        projected = multiarch.release.inspect_image_tar(target)
+        self.assertLess(len(projected.pop("archiveEntries")), len(full.pop("archiveEntries")))
+        self.assertEqual(full, projected)
+        with self.assertRaises(FileExistsError):
+            multiarch.rehearsal_image(source, target)
+
     def test_verify_rejects_layout_metadata_and_runtime_violations(self):
         out_dir = self.root / "negatives"
         out_dir.mkdir()

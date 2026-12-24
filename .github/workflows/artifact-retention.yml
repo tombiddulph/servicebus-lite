@@ -1,0 +1,58 @@
+name: Artifact retention
+
+on:
+  schedule:
+    - cron: '23 3 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Report eligible artifacts without deleting them
+        type: boolean
+        default: true
+
+permissions: {}
+
+concurrency:
+  group: artifact-retention
+  cancel-in-progress: false
+
+jobs:
+  cleanup:
+    if: >-
+      github.repository_id == '1507281708' &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'schedule' ||
+       (github.event_name == 'workflow_dispatch' && github.actor_id == '16706554'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: write
+    steps:
+      - name: Check out trusted default-branch scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - name: Test artifact retention
+        run: python3 -m unittest discover -s .github/scripts -p 'test_artifact_retention.py'
+      - name: Clean up superseded artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || false }}
+        run: |
+          set -euo pipefail
+          active=$(gh api 'repos/{owner}/{repo}/actions/workflows/nuget.yml/runs?branch=main&per_page=100' \
+            --jq '[.workflow_runs[] | select(.status != "completed")] | length')
+          if [[ "$active" != 0 ]]; then
+            echo 'Skipping cleanup while a release workflow is active.'
+            exit 0
+          fi
+          args=(--max-pages 20 --max-delete 100 --max-runs 500)
+          if [[ "$DRY_RUN" == "true" ]]; then
+            args+=(--dry-run)
+          else
+            args+=(--apply)
+          fi
+          python3 .github/scripts/artifact_retention.py "${args[@]}"

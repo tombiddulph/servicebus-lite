@@ -5,15 +5,27 @@ using System.Xml.Linq;
 using Azure.Messaging.ServiceBus;
 using Azure.Messaging.ServiceBus.Administration;
 
+if (args.Length is not (0 or 2))
+{
+    Console.Error.WriteLine("Usage: smoke.cs [<image> <version>]");
+    return 2;
+}
+
+var externalImage = args.Length == 2;
 var name = $"servicebus-lite-smoke-{Guid.NewGuid():N}";
-var version = XDocument.Load("src/ServiceBusLite.Tool/ServiceBusLite.Tool.csproj").Descendants("PackageVersion").Single().Value;
-var image = $"{name}:{version}";
+var version = externalImage ? args[1]
+    : XDocument.Load("src/ServiceBusLite.Tool/ServiceBusLite.Tool.csproj").Descendants("PackageVersion").Single().Value;
+var image = externalImage ? args[0] : $"{name}:{version}";
 using var configCopy = new TemporaryConfig("samples/Config.json");
 var config = configCopy.FileName;
 using var http = new HttpClient();
 DateTimeOffset? scheduledDue = null;
 
-Docker("build", "--quiet", "-t", image, ".");
+if (!externalImage)
+{
+    Docker("build", "--quiet", "-t", image, ".");
+}
+
 try
 {
     var platform = Docker("image", "inspect", "-f", "{{.Os}}/{{.Architecture}}", image);
@@ -50,8 +62,16 @@ try
     }
     finally { Docker("volume", "rm", name); }
 }
-finally { Docker("image", "rm", image); }
+finally
+{
+    if (!externalImage)
+    {
+        Docker("image", "rm", image);
+    }
+}
+
 Console.WriteLine("Docker smoke: OK");
+return 0;
 
 async Task Run(string mode, bool replacement = false)
 {

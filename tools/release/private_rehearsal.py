@@ -30,6 +30,12 @@ from urllib.parse import urlsplit
 import xml.etree.ElementTree as ET
 from xml.sax.saxutils import escape as xml_escape
 
+try:
+    import managed as managed_mod
+except ImportError:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import managed as managed_mod
+
 ROOT = Path(__file__).resolve().parents[2]
 TOOL_ID = "ServiceBusLite"
 ASPIRE_ID = "ServiceBusLite.Aspire.Hosting"
@@ -1440,7 +1446,13 @@ def create_new_staging_dir(staging: Path, repo: Path) -> Path:
     return staging
 
 
-def prepare(staging: Path, repo: Path, expected_commit: str | None = None) -> None:
+def prepare(
+    staging: Path,
+    repo: Path,
+    expected_commit: str | None = None,
+    managed: Path | None = None,
+    multi: Path | None = None,
+) -> None:
     repo = repo.resolve()
     staging = validate_new_staging_path(staging, repo)
     configure_network_isolation()
@@ -1458,6 +1470,11 @@ def prepare(staging: Path, repo: Path, expected_commit: str | None = None) -> No
     version = versions[0]
     if read_dockerfile(repo)[1] != REPO_URL:
         raise CheckError("Dockerfile org.opencontainers.image.source does not match the repository URL")
+    if managed is not None:
+        try:
+            managed_mod.validate_managed_dir(managed, version)
+        except managed_mod.ManagedError as error:
+            raise CheckError(f"invalid-managed: {error}") from error
 
     staging = create_new_staging_dir(staging, repo)
     (staging / "artifacts").mkdir(mode=0o700)
@@ -1484,23 +1501,34 @@ def prepare(staging: Path, repo: Path, expected_commit: str | None = None) -> No
     )
 
     def restore(project: str, artifacts: Path, *extra: str) -> None:
-        run(
-            [
-                dotnet,
-                "restore",
-                project,
-                "--configfile",
-                str(nuget_config),
-                "--no-http-cache",
-                "--artifacts-path",
-                str(artifacts),
-                "--disable-build-servers",
-                "-p:NuGetAudit=false",
-                "-v:minimal",
-                *extra,
-            ],
+        if extra:
+            run(
+                [
+                    dotnet,
+                    "restore",
+                    project,
+                    "--configfile",
+                    str(nuget_config),
+                    "--no-http-cache",
+                    "--artifacts-path",
+                    str(artifacts),
+                    "--disable-build-servers",
+                    "-p:NuGetAudit=false",
+                    "-v:minimal",
+                    *extra,
+                ],
+                repo,
+                env,
+            )
+            return
+        managed_mod.restore_project(
+            dotnet,
             repo,
-            env,
+            project,
+            artifacts_path=artifacts,
+            nuget_config=nuget_config,
+            env=env,
+            run_fn=run,
         )
 
     build_tool = staging / "build-tool"
@@ -1508,62 +1536,39 @@ def prepare(staging: Path, repo: Path, expected_commit: str | None = None) -> No
     build_notices = staging / "build-notices"
     restore(NATIVE_PROJECT, build_notices)
     notice_assets = build_notices / "obj" / Path(NATIVE_PROJECT).stem / "project.assets.json"
-    run(
-        [
-            dotnet,
-            "pack",
-            PROJECTS["tool"],
-            "--no-restore",
-            "-c",
-            "Release",
-            "-warnaserror",
-            "--artifacts-path",
-            str(build_tool),
-            "--disable-build-servers",
-            "-o",
-            str(staging / "artifacts"),
-            "-p:DebugType=None",
-            "-p:ContinuousIntegrationBuild=true",
-        ],
-        repo,
-        env,
-    )
-    for key in ("aspire", "testing"):
-        project = PROJECTS[key]
-        build = staging / f"build-{key}"
-        restore(project, build)
-        run([dotnet, "pack", project, "--no-restore", "-c", "Release", "-warnaserror",
-             "--artifacts-path", str(build), "--disable-build-servers", "-o", str(staging / "artifacts"),
-             "-p:DebugType=None", "-p:IncludeContentInPack=true", "-p:ContinuousIntegrationBuild=true"],
-            repo, env)
+    build_aspire = staging / "build-aspire"
+    restore(PROJECTS["aspire"], build_aspire)
+    build_testing = staging / "build-testing"
+    restore(PROJECTS["testing"], build_testing)
 
-    # Verify the separate managed Explorer host still publishes its offline
-    # assets without pulling broker or transport assemblies into the host.
+    # Restore the separate managed Explorer host assets for notice and boundary checks.
     build_explorer = staging / "build-explorer-host"
     explorer_publish = staging / "publish-explorer-host"
     restore(EXPLORER_HOST_PROJECT, build_explorer)
-    run(
-        [
+    if managed is not None:
+        try:
+            managed_mod.copy_managed_into_staging(managed, staging, version)
+        except managed_mod.ManagedError as error:
+            raise CheckError(f"invalid-managed: {error}") from error
+    else:
+        for key, build in (("tool", build_tool), ("aspire", build_aspire), ("testing", build_testing)):
+            managed_mod.pack_project(
+                dotnet,
+                repo,
+                key,
+                staging / "artifacts",
+                artifacts_path=build,
+                env=env,
+                run_fn=run,
+            )
+        managed_mod.publish_explorer_host(
             dotnet,
-            "publish",
-            EXPLORER_HOST_PROJECT,
-            "--no-restore",
-            "-c",
-            "Release",
-            "-warnaserror",
-            "--artifacts-path",
-            str(build_explorer),
-            "--disable-build-servers",
-            "-o",
-            str(explorer_publish),
-            "-p:UseAppHost=false",
-            "-p:IsTransformWebConfigDisabled=true",
-            "-p:DebugType=None",
-            "-p:ContinuousIntegrationBuild=true",
-        ],
-        repo,
-        env,
-    )
+            repo,
+            explorer_publish,
+            artifacts_path=build_explorer,
+            env=env,
+            run_fn=run,
+        )
     explorer_inventory, explorer_diagnostics = inspect_explorer_host_publish(explorer_publish, repo)
     if explorer_diagnostics:
         raise CheckError("; ".join(explorer_diagnostics))
@@ -1576,21 +1581,26 @@ def prepare(staging: Path, repo: Path, expected_commit: str | None = None) -> No
         repo, env,
     )
 
-    # Build the real candidate OCI image from the repository root Dockerfile,
-    # without pulling base images, then save it under a unique local tag.
-    docker = shutil.which("docker")
-    if not docker:
-        raise CheckError("docker CLI not found for OCI archive creation")
-    image_tag = f"servicebus-lite-private-rehearsal:{version}-{uuid.uuid4().hex[:12]}"
-    built = False
-    try:
+    oci_tar = staging / "artifacts" / format_version("oci", version)
+    if multi is not None:
+        import multiarch
+
+        source = multi / f"servicebus-lite-{version}.multi.oci.tar"
+        report = multiarch.verify(source, commit, version, repo=repo)
+        if json.loads((multi / "multiarch.json").read_text()) != report:
+            raise CheckError("Archive differs from recorded multi-platform build")
+        multiarch.rehearsal_image(source, oci_tar)
+    else:
+        # Keep the independent root Dockerfile check for offline rehearsals.
+        docker = shutil.which("docker")
+        if not docker:
+            raise CheckError("docker CLI not found for OCI archive creation")
+        image_tag = f"servicebus-lite-private-rehearsal:{version}-{uuid.uuid4().hex[:12]}"
         run([docker, "build", "--pull=false", "--quiet", "--label", f"{OCI_REVISION_LABEL}={commit}",
              "-t", image_tag, "."], repo, env)
-        built = True
-        oci_tar = staging / "artifacts" / format_version("oci", version)
-        run([docker, "save", "--output", str(oci_tar), image_tag], repo, env)
-    finally:
-        if built:
+        try:
+            run([docker, "save", "--output", str(oci_tar), image_tag], repo, env)
+        finally:
             try:
                 run([docker, "image", "rm", image_tag], repo, env)
             except CheckError:
@@ -1660,7 +1670,9 @@ def prepare(staging: Path, repo: Path, expected_commit: str | None = None) -> No
             "architecture": platform.machine(),
             "offlineNuGetSourcePath": "<local package cache>",
             "inputs": dict(sorted(inputs.items())),
-            "ociSource": "repository root Dockerfile via docker build --pull=false on cached base images; fails closed if unavailable",
+            "ociSource": ("verified linux/amd64 manifest from the candidate multi-platform OCI archive"
+                          if multi is not None else
+                          "repository root Dockerfile via docker build --pull=false on cached base images; fails closed if unavailable"),
             "ociLayout": "native AOT /app/ServiceBusLite.Native and libe_sqlite3.so with LICENSE and THIRD-PARTY-NOTICES.md in chiseled runtime-deps",
             "explorerHost": {
                 "project": EXPLORER_HOST_PROJECT,
@@ -1674,6 +1686,8 @@ def prepare(staging: Path, repo: Path, expected_commit: str | None = None) -> No
         "artifacts": artifacts,
         "notices": notice_report["artifacts"],
     }
+    if managed is not None:
+        provenance["build"]["managedArtifacts"] = "prebuilt"
     (staging / "provenance.json").write_text(json.dumps(provenance, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     write_release_notes(staging, repo, version, commit, artifacts, inventories, notice_report)
     write_checksums(staging)
@@ -1935,8 +1949,11 @@ def verify_staging(staging: Path, repo: Path, expected_commit: str | None = None
 # Registry access is manual. The separate Pages deployment is restricted to main.
 # Review action updates and other changes before refreshing these UTF-8 hashes.
 PROTECTED_WORKFLOW_SHA256 = {
+    "artifact-retention.yml": "a3505043934bfc478444e5226d01c125b7beba6156e89d33590e5b1813229ebd",
     "docs.yml": "78d99d4fbceb2002aac411031c471025d3fa5a39879a5e4986d767592bd36966",
-    "nuget.yml": "382c16dc4acadc6097864a54252b787d806352eb3751a9d177565ec7e660d9b3",
+    "integration.yml": "721498e0ef4e3e6c769996e0d07fabac1799c6022e37bc42ca7595b012b0b53c",
+    "native-aot.yml": "ee0798e4b381f52321ee492d8a293d8d60fc71c8c38f6c5969f881ffb81a594d",
+    "nuget.yml": "9af7b0008022e83bacf82b1f9a471c04f496bc7e52a61ae03d6ba0a382b63fd4",
     "registries.yml": "fc3c94ca63d920c5010aaa6a7fddca5f36e024ca8505e4ece55be19c36035e28",
 }
 
@@ -2587,7 +2604,13 @@ def run_negative_cases(staging: Path, repo: Path) -> list[dict]:
 
 def cmd_prepare(args: argparse.Namespace) -> int:
     try:
-        prepare(Path(args.staging), Path(args.repo), args.commit)
+        prepare(
+            Path(args.staging),
+            Path(args.repo),
+            args.commit,
+            Path(args.managed) if args.managed else None,
+            args.multi,
+        )
     except CheckError as error:
         print(f"ERROR {error}", file=sys.stderr)
         return 1
@@ -2693,6 +2716,8 @@ def main(argv: list[str] | None = None) -> int:
     prepare_p = sub.add_parser("prepare", help="Build local offline artifacts into private staging")
     prepare_p.add_argument("--staging", required=True)
     prepare_p.add_argument("--commit")
+    prepare_p.add_argument("--managed", help="Directory containing prebuilt feed/ and explorer/ managed artifacts")
+    prepare_p.add_argument("--multi", type=Path, help="Directory containing the assembled OCI archive and report")
     prepare_p.set_defaults(func=cmd_prepare)
 
     verify_p = sub.add_parser("verify", help="Verify one staged candidate offline")

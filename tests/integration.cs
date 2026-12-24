@@ -16,6 +16,15 @@ if (lane is not ("browser" or "oci" or "aspire" or "masstransit"))
     return 2;
 }
 
+var prebuiltValue = GetEnvironmentVariable("SERVICEBUSLITE_CI_INPUTS");
+var prebuiltRoot = string.IsNullOrWhiteSpace(prebuiltValue) ? null : Path.GetFullPath(prebuiltValue);
+var reuse = prebuiltRoot is not null;
+if (reuse && lane is not ("oci" or "aspire"))
+{
+    Console.Error.WriteLine("SERVICEBUSLITE_CI_INPUTS is only supported for the oci and aspire lanes.");
+    return 2;
+}
+
 const string tool = "ServiceBusLite";
 const string hosting = "ServiceBusLite.Aspire.Hosting";
 const string testing = "ServiceBusLite.Testing";
@@ -48,6 +57,23 @@ try
     }
 
     Report($"{lane}: {GetEnvironmentVariable("GITHUB_SHA")} {RuntimeInformation.RuntimeIdentifier}, SDK {sdk}, .NET {Environment.Version}");
+    if (reuse)
+    {
+        stage = "prebuilt inputs";
+        if (!Directory.Exists(Path.Combine(prebuiltRoot!, "managed", "feed")))
+        {
+            throw new DirectoryNotFoundException("Missing managed/feed in prebuilt candidate inputs.");
+        }
+
+        if (lane == "oci" && !Directory.Exists(Path.Combine(prebuiltRoot!, "managed", "explorer")))
+        {
+            throw new DirectoryNotFoundException("Missing managed/explorer in prebuilt candidate inputs.");
+        }
+
+        Report("Using verified prebuilt managed candidate inputs.");
+        stage = "prerequisites";
+    }
+
     ArchitectureGuard("--no-docker");
     if (lane == "masstransit")
     {
@@ -105,25 +131,27 @@ try
 
     if (lane == "oci")
     {
-        var smoke = Run("Docker smoke", "dotnet", "run", "--file", "tests/docker/smoke.cs", "-c", "Release",
-            "--artifacts-path", Path.Combine(work, "docker"));
-        if (!smoke.EndsWith("Docker smoke: OK", StringComparison.Ordinal))
-        {
-            throw new InvalidDataException();
-        }
-
-        Report("Docker smoke: OK");
         Run("build artifact probe", "dotnet", "build", "tests/artifacts/smoke.cs", "-c", "Release", "-p:TreatWarningsAsErrors=true",
             "--artifacts-path", Path.Combine(work, "check"), "-o", Path.Combine(work, "probe"));
         Run("publish broker", "dotnet", "publish", "src/ServiceBusLite.Native/ServiceBusLite.Native.csproj",
             "-c", "Release", "-warnaserror", "--artifacts-path", build, "--disable-build-servers",
             "-p:DebugType=None", "-p:PublishAot=false", "-o", Path.Combine(work, "published"));
-        Run("publish explorer host", "dotnet", "publish", "src/ServiceBusLite.Explorer.Host/ServiceBusLite.Explorer.Host.csproj",
-            "-c", "Release", "-warnaserror", "--artifacts-path", build, "--disable-build-servers",
-            "-p:DebugType=None", "-o", Path.Combine(work, "explorer-host"));
-        Pack(tool, feed, build);
+        if (reuse)
+        {
+            StagePackage(tool, version, feed);
+            StagePackage(testing, version, feed);
+            CopyPrebuiltExplorer();
+        }
+        else
+        {
+            Run("publish explorer host", "dotnet", "publish", "src/ServiceBusLite.Explorer.Host/ServiceBusLite.Explorer.Host.csproj",
+                "-c", "Release", "-warnaserror", "--artifacts-path", build, "--disable-build-servers",
+                "-p:DebugType=None", "-o", Path.Combine(work, "explorer-host"));
+            Pack(tool, feed, build);
+            Pack(testing, feed, build);
+        }
+
         Inspect(tool, version);
-        Pack(testing, feed, build);
         Inspect(testing, version);
         Run("embedded package consumer", "bash", "tests/embedded/run.sh", feed, version);
         Report("Embedded package consumer: OK");
@@ -131,9 +159,19 @@ try
     else
     {
         File.Copy("samples/Aspire/NuGet.Config", Path.Combine(work, "NuGet.Config"));
-        Pack(hosting, feed, build);
-        Inspect(hosting, version);
-        Pack(tool, Path.Combine(work, "tools"), Path.Combine(work, "tool-build"));
+        if (reuse)
+        {
+            StagePackage(hosting, version, feed);
+            StagePackage(tool, version, Path.Combine(work, "tools"));
+            Inspect(hosting, version);
+        }
+        else
+        {
+            Pack(hosting, feed, build);
+            Inspect(hosting, version);
+            Pack(tool, Path.Combine(work, "tools"), Path.Combine(work, "tool-build"));
+        }
+
         // Aspire validates the extracted layout via discovery, even with an explicit install path.
         SetEnvironmentVariable("ASPIRE_LAYOUT_PATH", Path.Combine(work, "aspire"));
         Run("Aspire 17 setup", "dotnet", "tool", "exec", "--yes", "Aspire.Cli@17.0.2", "--", "setup",
@@ -152,6 +190,14 @@ try
         ArchitectureGuard("--image", image);
         if (lane == "oci")
         {
+            var smoke = Run("Docker smoke", "dotnet", "run", "--file", "tests/docker/smoke.cs", "-c", "Release",
+                "--artifacts-path", Path.Combine(work, "docker"), "--", image, version);
+            if (!smoke.EndsWith("Docker smoke: OK", StringComparison.Ordinal))
+            {
+                throw new InvalidDataException();
+            }
+
+            Report("Docker smoke: OK");
             Artifacts(version);
         }
         else
@@ -205,6 +251,65 @@ static bool Compatible(string version, string hostingVersion, string testingVers
 void Pack(string id, string output, string artifacts) =>
     Run($"pack {id}", "dotnet", "pack", Project(id), "-c", "Release", "-warnaserror", "--disable-build-servers",
         "--artifacts-path", artifacts, "-o", output, "-p:DebugType=None");
+
+void StagePackage(string id, string version, string output)
+{
+    var previous = stage;
+    stage = $"stage {id}";
+    var source = Path.Combine(prebuiltRoot!, "managed", "feed", $"{id}.{version}.nupkg");
+    if (!File.Exists(source))
+    {
+        throw new FileNotFoundException($"Missing prebuilt package {id}.{version}.nupkg.", source);
+    }
+
+    Directory.CreateDirectory(output);
+    File.Copy(source, Path.Combine(output, $"{id}.{version}.nupkg"), overwrite: true);
+    stage = previous;
+}
+
+void CopyPrebuiltExplorer()
+{
+    var previous = stage;
+    stage = "stage explorer host";
+    var source = Path.Combine(prebuiltRoot!, "managed", "explorer");
+    string[] required =
+    [
+        "ServiceBusLite.Explorer.Host.dll",
+        "ServiceBusLite.Explorer.Host.runtimeconfig.json",
+        "ServiceBusLite.Explorer.Host.deps.json",
+        "ServiceBusLite.Explorer.dll",
+        "ServiceBusLite.Management.dll",
+        Path.Combine("wwwroot", "_framework", "blazor.web.js"),
+        Path.Combine("wwwroot", "_framework", "blazor.server.js"),
+        Path.Combine("wwwroot", "_content", "ServiceBusLite.Explorer", "json-editor.js"),
+    ];
+    foreach (var file in required)
+    {
+        if (!File.Exists(Path.Combine(source, file)))
+        {
+            throw new InvalidDataException($"Prebuilt Explorer input is missing {file}.");
+        }
+    }
+
+    var destination = Path.Combine(work, "explorer-host");
+    Directory.CreateDirectory(destination);
+    foreach (var directory in Directory.EnumerateDirectories(source, "*", SearchOption.AllDirectories))
+    {
+        Directory.CreateDirectory(Path.Combine(destination, Path.GetRelativePath(source, directory)));
+    }
+
+    foreach (var file in Directory.EnumerateFiles(source, "*", SearchOption.AllDirectories))
+    {
+        var target = Path.Combine(destination, Path.GetRelativePath(source, file));
+        File.Copy(file, target, overwrite: true);
+        if (!OperatingSystem.IsWindows())
+        {
+            File.SetUnixFileMode(target, File.GetUnixFileMode(file));
+        }
+    }
+
+    stage = previous;
+}
 
 void Test(string project, params string[] options)
 {
@@ -337,6 +442,7 @@ void Artifacts(string version)
     SetEnvironmentVariable("DOTNET_CLI_HOME", work);
     SetEnvironmentVariable("DOTNET_GENERATE_ASPNET_CERTIFICATE", "false");
     SetEnvironmentVariable("DOTNET_CLI_TELEMETRY_OPTOUT", "1");
+    SetEnvironmentVariable("SERVICEBUSLITE_ARTIFACT_EXPLORER_DOTNET", reuse ? "true" : "");
     try
     {
         SetEnvironmentVariable("NUGET_PACKAGES", Path.Combine(work, "packages-tool"));
@@ -479,7 +585,14 @@ void Inspect(string id, string version)
 
     Report($"Artifact package: {id} {version}, {zip.Entries.Count} entries, license {(meta.Element(ns + "license") == null ? "undeclared" : "declared")}.");
     var projectName = Path.GetFileNameWithoutExtension(Project(id));
-    using var assets = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(build, "obj", projectName, "project.assets.json")));
+    var assetsPath = Path.Combine(build, "obj", projectName, "project.assets.json");
+    if (!File.Exists(assetsPath))
+    {
+        Run($"restore {id} assets", "dotnet", "restore", Project(id), "-warnaserror", "--disable-build-servers",
+            "--artifacts-path", build);
+    }
+
+    using var assets = JsonDocument.Parse(File.ReadAllBytes(assetsPath));
     var packages = assets.RootElement.GetProperty("project").GetProperty("restore").GetProperty("packagesPath").GetString()!;
     foreach (var item in assets.RootElement.GetProperty("libraries").EnumerateObject())
     {

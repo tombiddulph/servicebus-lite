@@ -169,12 +169,20 @@ async Task LaunchBroker(string name, string executable, bool localManagement, bo
     portListener.Start();
     var port = ((IPEndPoint)portListener.LocalEndpoint).Port;
     portListener.Stop();
-    var start = new ProcessStartInfo(Path.GetFullPath("explorer-host/ServiceBusLite.Explorer.Host" + extension))
+    var appHost = "explorer-host/ServiceBusLite.Explorer.Host" + extension;
+    var useDotnet = Environment.GetEnvironmentVariable("SERVICEBUSLITE_ARTIFACT_EXPLORER_DOTNET") == "true"
+        || !File.Exists(appHost);
+    var start = new ProcessStartInfo(useDotnet ? "dotnet" : Path.GetFullPath(appHost))
     {
         RedirectStandardOutput = true,
         RedirectStandardError = true,
         WorkingDirectory = Directory.CreateDirectory("explorer-host-data").FullName
     };
+    if (useDotnet)
+    {
+        start.ArgumentList.Add(Path.GetFullPath("explorer-host/ServiceBusLite.Explorer.Host.dll"));
+    }
+
     foreach (var key in start.Environment.Keys.Where(k => k.StartsWith("SERVICEBUSLITE_", StringComparison.OrdinalIgnoreCase)).ToArray())
     {
         start.Environment.Remove(key);
