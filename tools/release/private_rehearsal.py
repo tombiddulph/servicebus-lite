@@ -1991,11 +1991,11 @@ def check_workflows(repo: Path) -> list[str]:
                     diagnostics.append(diagnostic("workflow-permission", f"{path.name} has unparsed permission entry {entry!r}"))
                     continue
                 permission, level = pair.groups()
-                # The Linux qualification job reads previous main-run metrics.
-                metrics = (path.name == "native-aot.yml" and indent == "    "
-                           and permission == "actions"
-                           and re.findall(r"(?m)^  ([\w-]+):", text[:match.start()])[-1:] == ["native-aot"])
-                if level != "read" or (permission != "contents" and not metrics):
+                # The two Native AOT jobs read metrics and commit statuses respectively.
+                jobs = re.findall(r"(?m)^  ([\w-]+):", text[:match.start()])
+                extra_read = (path.name == "native-aot.yml" and indent == "    " and jobs
+                              and (jobs[-1], permission) in {("native-aot", "actions"), ("macos-route", "statuses")})
+                if level != "read" or (permission != "contents" and not extra_read):
                     diagnostics.append(
                         diagnostic(
                             "workflow-permission",

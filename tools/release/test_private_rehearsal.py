@@ -47,6 +47,8 @@ class LoginWorkflowTests(unittest.TestCase):
             path.write_text(raw)
             self.assertEqual([], rehearsal.check_workflows(repo))
             for changed in (raw.replace("actions: read", "actions: write"),
+                            raw.replace("statuses: read", "statuses: write"),
+                            raw.replace("  macos-route:", "  other:"),
                             raw.replace("  native-aot:", "  other:"),
                             raw.replace("permissions:\n  contents: read", "permissions: read-all")):
                 path.write_text(changed)
