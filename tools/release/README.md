@@ -33,15 +33,17 @@ python3 tools/release/private_rehearsal.py gate --staging "$staging" \
 
 ## Release workflow
 
-Stable `0.1.0` adds six downloads to the published preview.2 inventory:
+Stable `0.1.0` adds five downloads to the published preview.2 inventory:
 
 - `servicebus-lite-{version}-{rid}.zip` for `win-x64` and `win-arm64`.
-- `servicebus-lite-{version}-{rid}.tar.gz` for `osx-arm64`, `linux-x64` and `linux-arm64`.
+- `servicebus-lite-{version}-{rid}.tar.gz` for `linux-x64` and `linux-arm64`.
 - `servicebus-lite-{version}-explorer.zip` for the portable managed host.
 
 Each native archive contains `ServiceBusLite.Native` (`.exe` on Windows) and the matching SQLite library. Run the extracted Explorer separately with `dotnet ServiceBusLite.Explorer.Host.dll` on ASP.NET Core 11.
 
-The [Release workflow](../../.github/workflows/nuget.yml) uploads temporary native Actions artifacts in both `rehearse` and `publish` (one-day retention). Only `publish` stages the complete seven-day Actions artifact, promotes to NuGet.org, GitHub Packages, Docker Hub and GHCR, and creates the GitHub Release after approvals. The six new downloads go only to the GitHub Release. Its `SHA256SUMS` covers all 14 other assets (15 total). Release preflight (`promotion.py preflight`) and every registry `verify` step require a successful `main` push run of the [Native AOT workflow](../../.github/workflows/native-aot.yml) with all five RID jobs (`linux-x64`, `linux-arm64`, `osx-arm64`, `win-x64`, `win-arm64`) at the candidate SHA, in addition to the existing Test and manual Integration requirements.
+The [Release workflow](../../.github/workflows/nuget.yml) uploads temporary native Actions artifacts in both `rehearse` and `publish` (one-day retention). Only `publish` stages the complete seven-day Actions artifact. The five new downloads go only to the GitHub Release. Its `SHA256SUMS` covers all 13 other assets (14 total).
+
+`downloads.release_rids(version)` controls the release matrix, required Native AOT jobs and archive inventory. For `0.1.0` only, the four Linux and Windows jobs must pass in a single `main` push at the candidate SHA; the macOS CI job can remain queued. Other versions require all five platforms. Test and manual Integration requirements are unchanged.
 
 `recover` can finish an interrupted publication using only the original approved artifact at the same `main` SHA. It requires a fresh owner dispatch and separate approvals; see [interrupted registry publication](../../docs/maintainers/release-runbook.md#interrupted-registry-publication).
 

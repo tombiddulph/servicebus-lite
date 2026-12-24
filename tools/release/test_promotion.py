@@ -80,7 +80,8 @@ class PromotionTests(unittest.TestCase):
             sums.write_text(p.checksums(root, VERSION))
             digest = p.release.sha256_file(sums)
             assets, _ = github_release.inspect_directory(root, VERSION)
-            self.assertEqual(len(assets), 15)
+            self.assertEqual(len(assets), 14)
+            self.assertNotIn(f"servicebus-lite-{VERSION}-osx-arm64.tar.gz", assets)
             self.assertIn(f"servicebus-lite-{VERSION}-explorer.zip", assets)
             self.assertIn(f"servicebus-lite-{VERSION}-win-arm64.zip", assets)
             self.assertIn(f"ServiceBusLite.Testing.{VERSION}.nupkg", assets)
@@ -95,6 +96,18 @@ class PromotionTests(unittest.TestCase):
             with self.assertRaisesRegex(p.release.CheckError, "checksums"):
                 p.verify(root, VERSION, COMMIT, digest)
 
+    def test_only_first_stable_release_defers_macos(self):
+        for version in ("0.1.0", "0.1.0-preview.2", "0.1.1", "0.2.0-preview.1"):
+            with self.subTest(version=version):
+                rids = {"linux-x64", "linux-arm64", "win-x64", "win-arm64"}
+                if version != "0.1.0":
+                    rids.add("osx-arm64")
+                matrix = p.native_matrix(version)["include"]
+                self.assertCountEqual([job["rid"] for job in matrix], rids)
+                self.assertEqual(len(p.filenames(version)), len(rids) + 9)
+                self.assertEqual(f"servicebus-lite-{version}-osx-arm64.tar.gz" in p.filenames(version),
+                                 "osx-arm64" in rids)
+
     def test_ci_requires_every_lane_on_current_commit(self):
         jobs = {
             1: ["dotnet", "Java SDK live suite", "Python SDK smoke", "JavaScript SDK smoke", "Go SDK smoke", "Rust SDK smoke"],
@@ -102,6 +115,8 @@ class PromotionTests(unittest.TestCase):
             3: [f"{job} integration (arm64)" for job in ["oci", "browser", "aspire", "conformance"]],
             4: [f"Native AOT ({rid})" for rid in ("linux-x64", "linux-arm64", "osx-arm64", "win-x64", "win-arm64")],
         }
+
+        conclusions = {}
 
         def api(path):
             if path.endswith("commits/main"):
@@ -113,25 +128,39 @@ class PromotionTests(unittest.TestCase):
                 else:
                     ids = [1] if "test.yml" in path else [2, 3]
                 return {"workflow_runs": [
-                    {"id": i, "head_repository": {"id": 1507281708}, "head_sha": COMMIT, "conclusion": "success"}
+                    {"id": i, "head_repository": {"id": 1507281708}, "head_sha": COMMIT,
+                     "conclusion": conclusions.get(i, "success")}
                     for i in ids]}
-            return {"jobs": [{"name": j, "conclusion": "success"} for j in jobs[int(path.split("/")[-2])]]}
+            return {"jobs": [{"name": j, "conclusion": conclusions.get(j, "success")}
+                             for j in jobs[int(path.split("/")[-2])]]}
 
         with patch.object(p, "api", side_effect=api):
-            p.check_ci(COMMIT)
+            p.check_ci(COMMIT, VERSION)
+            mac = "Native AOT (osx-arm64)"
+            for status in (None, "failure", "cancelled"):
+                conclusions[4] = conclusions[mac] = status
+                p.check_ci(COMMIT, VERSION)
+                with self.assertRaisesRegex(p.release.CheckError, "native-aot"):
+                    p.check_ci(COMMIT, "0.1.1")
+                for name in set(jobs[4]) - {mac}:
+                    conclusions[name] = status
+                    with self.assertRaisesRegex(p.release.CheckError, "native-aot"):
+                        p.check_ci(COMMIT, VERSION)
+                    del conclusions[name]
+            conclusions.clear()
             # A missing platform cannot be supplied by a different push run.
             jobs[5] = jobs[4].copy()
             for name in jobs[5]:
                 jobs[4].remove(name)
                 with self.subTest(name=name), self.assertRaisesRegex(p.release.CheckError, "native-aot"):
-                    p.check_ci(COMMIT)
+                    p.check_ci(COMMIT, "0.1.1" if name == mac else VERSION)
                 jobs[4].append(name)
             rust = jobs[1].pop()
             with self.assertRaises(p.release.CheckError):
-                p.check_ci(COMMIT)
+                p.check_ci(COMMIT, VERSION)
             jobs[1].append(rust)
             jobs[3].pop()
             with self.assertRaises(p.release.CheckError):
-                p.check_ci(COMMIT)
+                p.check_ci(COMMIT, VERSION)
             with self.assertRaises(p.release.CheckError):
-                p.check_ci("a" * 40)
+                p.check_ci("a" * 40, VERSION)

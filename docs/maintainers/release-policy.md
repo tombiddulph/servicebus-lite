@@ -11,11 +11,11 @@ The four registry artefacts and all GitHub Release downloads share one Semantic 
 - Embedded host NuGet package `ServiceBusLite.Testing` (`PackageVersion`)
 - Headless Native AOT OCI image `servicebus-lite` (`org.opencontainers.image.version` label)
 
-Stable `0.1.0` adds six GitHub Release downloads to the published
+Stable `0.1.0` adds five GitHub Release downloads to the published
 preview.2 inventory without changing registry destinations:
 
 - `servicebus-lite-{version}-{rid}.zip` for `win-x64` and `win-arm64`.
-- `servicebus-lite-{version}-{rid}.tar.gz` for `osx-arm64`, `linux-x64` and `linux-arm64`.
+- `servicebus-lite-{version}-{rid}.tar.gz` for `linux-x64` and `linux-arm64`.
 - `servicebus-lite-{version}-explorer.zip` for the portable managed host.
 
 Each native archive pairs `ServiceBusLite.Native` (`.exe` on Windows) with its
@@ -34,14 +34,14 @@ Releases are event-driven with no promised calendar dates. A release candidate i
 
 1. **Clean candidate:** Built from one clean commit with matching versions across registry artefacts and downloads.
 2. **Test workflow green:** Release build (`-warnaserror`), .NET unit and conformance suites, and Python, JavaScript, Java, Go and Rust SDK checks pass.
-3. **Integration and Native AOT green:** Browser safety, manual accessibility, OCI persistence and negative version checks, Aspire isolated AppHosts, and native ARM64 checks pass for the candidate SHA (with any skips recorded explicitly), and the five-RID Native AOT `main` push run (`linux-x64`, `linux-arm64`, `osx-arm64`, `win-x64`, `win-arm64`) is successful for the same SHA.
+3. **Integration and Native AOT green:** Browser safety, manual accessibility, OCI persistence and negative version checks, Aspire isolated AppHosts, and native ARM64 checks pass for the candidate SHA (with any skips recorded explicitly). All distributed broker platforms must pass in one Native AOT `main` push run on that SHA. Only `0.1.0` defers `osx-arm64` due to hosted runner capacity. Its macOS CI job remains advisory. Other versions require all five platforms and a successful run.
 4. **Offline rehearsal verified:** `private_rehearsal.py verify` and its negative cases pass (rejecting version mismatches, checksum tampering, missing notices, invalid approval config, failing tests, and unsafe workflow changes).
 5. **Licensing and notices approved:** Licence expressions (`Apache-2.0`), bundled `LICENSE` / `THIRD-PARTY-NOTICES.md` / `README.md`, base-image terms, and package contents have recorded owner review.
 6. **Separate registry approvals:** NuGet.org and GitHub Packages each require one approval covering the .NET tool, Aspire and Testing packages. Docker Hub and GHCR each require a separate image approval. The final GitHub release requires its own approval after all four registry jobs succeed.
 
 ## Artefact, notice, and workflow invariants
 
-- **Checksums and inventories:** Local `checksums.sha256` covers staged artefacts, inventories, notices, provenance and release notes. GitHub Release `SHA256SUMS` covers the other 14 assets, including the six additional downloads (15 assets total). Verify exact inventories and reject runtime data, unintended build outputs and prerelease dependencies.
+- **Checksums and inventories:** Local `checksums.sha256` covers staged artefacts, inventories, notices, provenance and release notes. For `0.1.0`, GitHub Release `SHA256SUMS` covers the other 13 assets, including the five additional downloads (14 assets total). Verify exact inventories and reject runtime data, unintended build outputs and prerelease dependencies.
 - **Licences and notices:** All three NuGet packages declare `Apache-2.0` and ship root `README.md`, `LICENSE`, and `THIRD-PARTY-NOTICES.md`. The OCI image carries matching `LICENSE` and `THIRD-PARTY-NOTICES.md` under `/app` plus the candidate `org.opencontainers.image.revision` label.
 - **Provenance:** Local `provenance.json` records commit, tree, versions, SDK, input/artefact hashes, and `publicationAuthorized: false`. It is local evidence, not a hosted attestation.
 - **Workflow safety:** Pull requests use read-only permissions. Only manually dispatched promotion and registry-check workflows may access registry credentials. The reviewed Pages workflow can deploy documentation from `main` to the `github-pages` environment. Changes to these three workflows require review and updated hashes in `private_rehearsal.py`.

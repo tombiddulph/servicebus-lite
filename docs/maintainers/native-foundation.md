@@ -193,7 +193,7 @@ dispatch, so macOS ARM64 qualification no longer depends on a separate lane.
 
 The original handoff below predates the `0.1.0` inventory.
 See the [release runbook](release-runbook.md#release-verification-checklist)
-for the five native archives and portable Explorer ZIP. These are GitHub
+for the four native archives and portable Explorer ZIP. These are GitHub
 Release downloads; the four registry destinations remain unchanged.
 
 Proposed handoff for [#66](https://github.com/tombiddulph/servicebus-lite/issues/66);

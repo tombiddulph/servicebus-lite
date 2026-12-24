@@ -26,7 +26,7 @@ Unreleased entries describe work merged on `main`; published releases follow
   (`AddInProcessServiceBusLite` with companion Explorer,
   `AdvanceServiceBusTime`, and `ResetServiceBusAsync`).
 - Planned GitHub downloads include standalone brokers for Windows and Linux
-  (x64 and Arm64), macOS (Arm64), and a separate Explorer archive.
+  (x64 and Arm64) and a separate Explorer archive. On macOS, use the .NET tool or Docker.
   See the [draft release notes](docs/release-notes/0.1.0.md).
 
 ### Changed
