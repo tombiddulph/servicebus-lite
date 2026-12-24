@@ -7,7 +7,7 @@
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <EnableAspireIntegrationAnalyzers>true</EnableAspireIntegrationAnalyzers>
     <IsPackable>false</IsPackable>
-    <Version>0.1.0</Version>
+    <Version>0.1.1</Version>
     <Authors>Tom Biddulph</Authors>
     <Description>Run a local ServiceBus Lite container behind Aspire.Hosting.Azure.ServiceBus resources.</Description>
     <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>

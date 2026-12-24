@@ -11,12 +11,12 @@ Add the package to your AppHost project only, from NuGet.org (or a trusted
 local feed):
 
 ```sh
-dotnet add package ServiceBusLite.Aspire.Hosting --version 0.1.0
+dotnet add package ServiceBusLite.Aspire.Hosting --version 0.1.1
 ```
 
 Register the broker using the published headless native image
-(`ghcr.io/tombiddulph/servicebus-lite:0.1.0`, or Docker
-Hub as `tombiddulph/servicebus-lite:0.1.0`) and wait for readiness:
+(`ghcr.io/tombiddulph/servicebus-lite:0.1.1`, or Docker
+Hub as `tombiddulph/servicebus-lite:0.1.1`) and wait for readiness:
 
 ```csharp
 using Aspire.Hosting;
@@ -34,7 +34,7 @@ builder.Build().Run();
 - `AddServiceBusLite` registers a local-only headless native broker container and
   rejects publishing; guard local registrations with
   `builder.ExecutionContext.IsRunMode` in deployable AppHosts.
-- By default `AddServiceBusLite` pulls `ghcr.io/tombiddulph/servicebus-lite:0.1.0`
+- By default `AddServiceBusLite` pulls `ghcr.io/tombiddulph/servicebus-lite:0.1.1`
   with `ImagePullPolicy.Missing`. Chain `.WithLocalImage()` (or `.WithLocalImage(tag)`)
   to run a locally built `servicebus-lite:local` (`servicebus-lite:<tag>`) image with
   `ImagePullPolicy.Never` instead (replace earlier `.WithImageTag(tag)` calls so

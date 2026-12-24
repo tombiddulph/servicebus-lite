@@ -42,7 +42,7 @@ builder.Build().Run();
 
 ## Features
 
-- **No SQL Server dependency:** Runs a single headless `ghcr.io/tombiddulph/servicebus-lite:0.1.0` container (`ImagePullPolicy.Missing`) in Aspire run mode. Explorer is separate and cannot connect across the container boundary; see [Aspire hosting](../../docs/aspire.md).
+- **No SQL Server dependency:** Runs a single headless `ghcr.io/tombiddulph/servicebus-lite:0.1.1` container (`ImagePullPolicy.Missing`) in Aspire run mode. Explorer is separate and cannot connect across the container boundary; see [Aspire hosting](../../docs/aspire.md).
 - **Zero publish impact:** In publish mode (`!IsRunMode`), `RunAsServiceBusLite()` is a no-op and never mutates annotations or invokes `configureContainer`.
 - **Automatic `Config.json` export:** Exports queues, topics, subscriptions, Aspire correlation rules, and `WithServiceBusLiteSqlRule(...)` rules to `/app/Config.json` at startup.
 - **Container helpers:**

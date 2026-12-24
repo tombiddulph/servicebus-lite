@@ -24,7 +24,7 @@ public class ServiceBusLiteResourceTests
         var builder = DistributedApplication.CreateBuilder();
         var bus = builder.AddServiceBusLite("messaging").Resource;
         Assert.True(bus.TryGetContainerImageName(out var image));
-        Assert.Equal("ghcr.io/tombiddulph/servicebus-lite:0.1.0", image);
+        Assert.Equal("ghcr.io/tombiddulph/servicebus-lite:0.1.1", image);
         var policy = Assert.Single(bus.Annotations.OfType<ContainerImagePullPolicyAnnotation>());
         Assert.Equal(ImagePullPolicy.Missing, policy.ImagePullPolicy);
         Assert.Single(bus.Annotations.OfType<ResourceIconAnnotation>());

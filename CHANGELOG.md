@@ -5,6 +5,31 @@ Unreleased entries describe work merged on `main`; published releases follow
 
 ## [Unreleased]
 
+## [0.1.1] - Draft
+
+### Added
+
+- Standalone macOS broker for Apple Silicon (`osx-arm64`).
+  Download `servicebus-lite-0.1.1-osx-arm64.tar.gz` and keep the bundled
+  SQLite library beside the executable. See the
+  [draft release notes](docs/release-notes/0.1.1.md).
+
+### Changed
+
+- `AddServiceBusLite` defaults to `ghcr.io/tombiddulph/servicebus-lite:0.1.1`,
+  and `AddServiceBusLiteTool` resolves `ServiceBusLite@0.1.1`.
+
+### Compatibility
+
+- On Intel Macs, continue to use the .NET tool or Docker.
+
+### Upgrade notes
+
+- Update the .NET tool, Aspire package and Explorer together so the default image
+  tag and management channel match.
+- Stop the broker and back up SQLite files with their WAL sidecars before
+  upgrading; the broker needs to create a `.lock` file beside the database.
+
 ## [0.1.0](https://github.com/tombiddulph/servicebus-lite/releases/tag/v0.1.0) - 2026-12-24
 
 ### Added
