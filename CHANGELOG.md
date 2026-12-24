@@ -7,12 +7,13 @@ Unreleased entries describe work merged on `main`; published releases follow
 
 ### Fixed
 
-- A message sent with an `x-opt-scheduled-enqueue-time` at or before the current time
-  (including `default(DateTimeOffset)` / `0001-01-01T00:00:00Z`) is now enqueued as active
-  instead of a scheduled entry whose expiry has already elapsed, so it is delivered
-  immediately. Past values are also forwarded and routed like a normal send, and
-  `ScheduleMessageAsync` with a past time clamps the enqueue time so the message activates
-  instead of expiring on arrival.
+- Sends with a past or default `ScheduledEnqueueTime` now route and forward
+  immediately. For these sends and past `ScheduleMessageAsync` requests,
+  TTL starts when the broker accepts the message.
+- `AddServiceBusLiteTool` with `.WithManagementUi(true)` starts on macOS and Linux:
+  the broker no longer redirects the Unix domain socket temp root into its deep
+  per-run directory, so the local management pipe binds within the macOS
+  `sockaddr_un.sun_path` limit and stays reachable from Explorer and other host clients.
 
 ## [0.1.1] - Draft
 
