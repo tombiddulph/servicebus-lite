@@ -20,6 +20,8 @@ public sealed partial class QueueMetadataStore : IDisposable
     internal Broker.SqliteSynchronousMode SqliteSynchronous { get; }
     internal string? DatabasePath { get; }
     internal Lock QueueSync { get; } = new();
+    internal TimeProvider Clock { get; set; } = TimeProvider.System;
+    internal Action<string, string?, DateTimeOffset>? EntityTouched { get; set; }
     internal string NamespaceName { get; private set; } = "local";
     internal Func<string, RuntimeCounts>? ReadCounts { get; set; }
     private readonly Dictionary<string, TopicMetadata> _topics = [with(StringComparer.OrdinalIgnoreCase)];
@@ -99,13 +101,15 @@ public sealed partial class QueueMetadataStore : IDisposable
                 CREATE TABLE IF NOT EXISTS queue_metadata (
                     normalized_name TEXT PRIMARY KEY,
                     name TEXT NOT NULL,
-                    description_xml TEXT NOT NULL
+                    description_xml TEXT NOT NULL,
+                    last_activity_at INTEGER
                 ) WITHOUT ROWID;
 
                 CREATE TABLE IF NOT EXISTS admin_topic_metadata (
                     normalized_name TEXT PRIMARY KEY,
                     name TEXT NOT NULL,
-                    description_xml TEXT NOT NULL
+                    description_xml TEXT NOT NULL,
+                    last_activity_at INTEGER
                 ) WITHOUT ROWID;
 
                 CREATE TABLE IF NOT EXISTS admin_subscription_metadata (
@@ -115,6 +119,7 @@ public sealed partial class QueueMetadataStore : IDisposable
                     description_xml TEXT NOT NULL,
                     create_default_rule_when_empty INTEGER NOT NULL,
                     ordinal INTEGER NOT NULL,
+                    last_activity_at INTEGER,
                     PRIMARY KEY (topic_key, normalized_name)
                 ) WITHOUT ROWID;
 
@@ -129,6 +134,9 @@ public sealed partial class QueueMetadataStore : IDisposable
                 ) WITHOUT ROWID;
                 """;
             command.ExecuteNonQuery();
+            EnsureActivityColumn(_connection, "queue_metadata");
+            EnsureActivityColumn(_connection, "admin_topic_metadata");
+            EnsureActivityColumn(_connection, "admin_subscription_metadata");
             if (DatabasePath is not null)
             {
                 Broker.SqliteQueueStore.EnsureSchema(_connection);
@@ -155,10 +163,11 @@ public sealed partial class QueueMetadataStore : IDisposable
             ValidateForwardingWith(queue: queue);
             using var command = _connection.CreateCommand();
             command.CommandText = """
-                INSERT INTO queue_metadata (normalized_name, name, description_xml)
-                VALUES ($key, $name, $description) ON CONFLICT(normalized_name) DO NOTHING;
+                INSERT INTO queue_metadata (normalized_name, name, description_xml, last_activity_at)
+                VALUES ($key, $name, $description, $activity) ON CONFLICT(normalized_name) DO NOTHING;
                 """;
             AddParameters(command, queue);
+            command.Parameters.AddWithValue("$activity", Clock.GetUtcNow().UtcTicks);
             if (command.ExecuteNonQuery() == 0)
             {
                 return false;
@@ -275,12 +284,14 @@ public sealed partial class QueueMetadataStore : IDisposable
                 using var insert = _connection.CreateCommand();
                 insert.Transaction = transaction;
                 insert.CommandText = """
-                    INSERT INTO queue_metadata (normalized_name, name, description_xml)
-                    VALUES ($key, $name, $description);
+                    INSERT INTO queue_metadata (normalized_name, name, description_xml, last_activity_at)
+                    VALUES ($key, $name, $description, $activity);
                     """;
                 var insertKey = insert.Parameters.Add("$key", SqliteType.Text);
                 var insertName = insert.Parameters.Add("$name", SqliteType.Text);
                 var insertDescription = insert.Parameters.Add("$description", SqliteType.Text);
+                var insertActivity = insert.Parameters.Add("$activity", SqliteType.Integer);
+                var seededAt = Clock.GetUtcNow().UtcTicks;
 
                 foreach (var queue in queues)
                 {
@@ -303,6 +314,7 @@ public sealed partial class QueueMetadataStore : IDisposable
                     insertKey.Value = Normalize(queue.Name);
                     insertName.Value = queue.Name;
                     insertDescription.Value = queue.DescriptionXml;
+                    insertActivity.Value = seededAt;
                     insert.ExecuteNonQuery();
                 }
 
@@ -382,7 +394,7 @@ public sealed partial class QueueMetadataStore : IDisposable
             {
                 Subscriptions = [.. configuration.Subscriptions, subscription]
             });
-        });
+        }, touchedSubscription: subscription.Name);
 
     internal TopicMutationResult TryUpdateSubscription(string topicName, SubscriptionConfiguration subscription) =>
         MutateAdminTopic(topicName, configuration =>
@@ -399,9 +411,15 @@ public sealed partial class QueueMetadataStore : IDisposable
             {
                 Subscriptions = Replace(configuration.Subscriptions, index, updated)
             });
-        });
+        }, touchedSubscription: subscription.Name);
 
     internal TopicMutationResult TryRemoveSubscription(string topicName, string subscriptionName) =>
+        TryRemoveSubscription(topicName, subscriptionName, touchTopicActivity: true);
+
+    internal TopicMutationResult TryRemoveSubscription(
+        string topicName,
+        string subscriptionName,
+        bool touchTopicActivity) =>
         MutateAdminTopic(topicName, configuration =>
         {
             var index = IndexOf(configuration.Subscriptions, subscriptionName, item => item.Name);
@@ -411,7 +429,7 @@ public sealed partial class QueueMetadataStore : IDisposable
                 {
                     Subscriptions = [.. configuration.Subscriptions.Where((_, itemIndex) => itemIndex != index)]
                 });
-        });
+        }, touchTopicActivity: touchTopicActivity);
 
     internal TopicMutationResult TryAddRule(string topicName, string subscriptionName, RuleConfiguration rule) =>
         MutateAdminTopic(topicName, configuration => ChangeSubscription(configuration, subscriptionName, subscription =>
@@ -423,7 +441,7 @@ public sealed partial class QueueMetadataStore : IDisposable
             }
 
             return (TopicMutationResult.Success, subscription with { Rules = [.. subscription.Rules, rule] });
-        }));
+        }), touchedSubscription: subscriptionName);
 
     internal TopicMutationResult TryUpdateRule(string topicName, string subscriptionName, RuleConfiguration rule) =>
         MutateAdminTopic(topicName, configuration => ChangeSubscription(configuration, subscriptionName, subscription =>
@@ -435,7 +453,7 @@ public sealed partial class QueueMetadataStore : IDisposable
                 {
                     Rules = Replace(subscription.Rules, index, rule)
                 });
-        }));
+        }), touchedSubscription: subscriptionName);
 
     internal TopicMutationResult TryRemoveRule(string topicName, string subscriptionName, string ruleName) =>
         MutateAdminTopic(topicName, configuration => ChangeSubscription(configuration, subscriptionName, subscription =>
@@ -452,7 +470,7 @@ public sealed partial class QueueMetadataStore : IDisposable
                 Rules = rules,
                 CreateDefaultRuleWhenEmpty = rules.Length == 0 ? false : subscription.CreateDefaultRuleWhenEmpty
             });
-        }));
+        }), touchedSubscription: subscriptionName);
 
     internal TopicMutationResult TryAddTopic(TopicMetadata topic)
     {
@@ -472,7 +490,7 @@ public sealed partial class QueueMetadataStore : IDisposable
                     using var transaction = BeginMetadataTransaction();
                     if (transaction is not null)
                     {
-                        SaveTopology(transaction, topic);
+                        SaveTopology(transaction, topic, Clock.GetUtcNow().UtcTicks, touchTopicActivity: true);
                     }
 
                     transaction?.Commit();
@@ -549,11 +567,13 @@ public sealed partial class QueueMetadataStore : IDisposable
 
                 ValidateForwardingWith(queue: queue);
             using var command = _connection.CreateCommand();
+            var now = Clock.GetUtcNow();
             command.CommandText = """
-                UPDATE queue_metadata SET name = $name, description_xml = $description
+                UPDATE queue_metadata SET name = $name, description_xml = $description, last_activity_at = $activity
                 WHERE normalized_name = $key;
                 """;
             AddParameters(command, queue);
+            command.Parameters.AddWithValue("$activity", now.UtcTicks);
             if (command.ExecuteNonQuery() == 0)
                 {
                     return false;
@@ -561,6 +581,7 @@ public sealed partial class QueueMetadataStore : IDisposable
 
                 _versions.Remove(queue.Name);
             Updated?.Invoke(queue);
+            EntityTouched?.Invoke(queue.Name, null, now);
             return true;
         }
     }
@@ -671,6 +692,7 @@ public sealed partial class QueueMetadataStore : IDisposable
         AddDuration(elements, "DefaultMessageTimeToLive", properties.DefaultMessageTimeToLive);
         AddBoolean(elements, "DeadLetteringOnMessageExpiration", properties.DeadLetteringOnMessageExpiration);
         AddDuration(elements, "DuplicateDetectionHistoryTimeWindow", properties.DuplicateDetectionHistoryTimeWindow);
+        AddDuration(elements, "AutoDeleteOnIdle", properties.AutoDeleteOnIdle);
         if (properties.MaxDeliveryCount is { } maxDeliveryCount)
         {
             elements.Add(new XElement(ServiceBusNamespace + "MaxDeliveryCount", XmlConvert.ToString(maxDeliveryCount)));
@@ -792,21 +814,53 @@ public sealed partial class QueueMetadataStore : IDisposable
     private SqliteTransaction? BeginMetadataTransaction() =>
         DatabasePath is null ? null : _connection.BeginTransaction();
 
-    private static void SaveTopology(SqliteTransaction transaction, TopicMetadata topic)
+    private static void SaveTopology(
+        SqliteTransaction transaction,
+        TopicMetadata topic,
+        long nowTicks,
+        bool touchTopicActivity = true,
+        string? touchedSubscription = null)
     {
         var topicKey = Normalize(topic.Name);
+        var existingSubscriptionActivity = new Dictionary<string, long?>(StringComparer.Ordinal);
+        using (var readSubActivity = transaction.Connection!.CreateCommand())
+        {
+            readSubActivity.Transaction = transaction;
+            readSubActivity.CommandText = """
+                SELECT normalized_name, last_activity_at
+                FROM admin_subscription_metadata WHERE topic_key = $topic;
+                """;
+            readSubActivity.Parameters.AddWithValue("$topic", topicKey);
+            using var reader = readSubActivity.ExecuteReader();
+            while (reader.Read())
+            {
+                existingSubscriptionActivity[reader.GetString(0)] = reader.IsDBNull(1) ? null : reader.GetInt64(1);
+            }
+        }
+
         using (var saveTopic = transaction.Connection!.CreateCommand())
         {
             saveTopic.Transaction = transaction;
-            saveTopic.CommandText = """
-                INSERT INTO admin_topic_metadata (normalized_name, name, description_xml)
-                VALUES ($key, $name, $description)
-                ON CONFLICT(normalized_name) DO UPDATE SET
-                    name = excluded.name, description_xml = excluded.description_xml;
-                """;
+            saveTopic.CommandText = touchTopicActivity
+                ? """
+                    INSERT INTO admin_topic_metadata (normalized_name, name, description_xml, last_activity_at)
+                    VALUES ($key, $name, $description, $activity)
+                    ON CONFLICT(normalized_name) DO UPDATE SET
+                        name = excluded.name,
+                        description_xml = excluded.description_xml,
+                        last_activity_at = excluded.last_activity_at;
+                    """
+                : """
+                    INSERT INTO admin_topic_metadata (normalized_name, name, description_xml, last_activity_at)
+                    VALUES ($key, $name, $description, $activity)
+                    ON CONFLICT(normalized_name) DO UPDATE SET
+                        name = excluded.name,
+                        description_xml = excluded.description_xml;
+                    """;
             saveTopic.Parameters.AddWithValue("$key", topicKey);
             saveTopic.Parameters.AddWithValue("$name", topic.Name);
             saveTopic.Parameters.AddWithValue("$description", topic.DescriptionXml);
+            saveTopic.Parameters.AddWithValue("$activity", nowTicks);
             saveTopic.ExecuteNonQuery();
         }
 
@@ -821,17 +875,32 @@ public sealed partial class QueueMetadataStore : IDisposable
             clearChildren.ExecuteNonQuery();
         }
 
+        var touchedKey = touchedSubscription is null ? null : Normalize(touchedSubscription);
         for (var subscriptionIndex = 0; subscriptionIndex < topic.Configuration.Subscriptions.Count; subscriptionIndex++)
         {
             var subscription = topic.Configuration.Subscriptions[subscriptionIndex];
             var subscriptionKey = Normalize(subscription.Name);
+            long activityTicks;
+            if (touchedKey is not null && string.Equals(subscriptionKey, touchedKey, StringComparison.Ordinal))
+            {
+                activityTicks = nowTicks;
+            }
+            else if (existingSubscriptionActivity.TryGetValue(subscriptionKey, out var existing) && existing.HasValue)
+            {
+                activityTicks = existing.Value;
+            }
+            else
+            {
+                activityTicks = nowTicks;
+            }
+
             using (var saveSubscription = transaction.Connection!.CreateCommand())
             {
                 saveSubscription.Transaction = transaction;
                 saveSubscription.CommandText = """
                     INSERT INTO admin_subscription_metadata (
-                        topic_key, normalized_name, name, description_xml, create_default_rule_when_empty, ordinal)
-                    VALUES ($topic, $key, $name, $description, $default, $ordinal);
+                        topic_key, normalized_name, name, description_xml, create_default_rule_when_empty, ordinal, last_activity_at)
+                    VALUES ($topic, $key, $name, $description, $default, $ordinal, $activity);
                     """;
                 saveSubscription.Parameters.AddWithValue("$topic", topicKey);
                 saveSubscription.Parameters.AddWithValue("$key", subscriptionKey);
@@ -839,6 +908,7 @@ public sealed partial class QueueMetadataStore : IDisposable
                 saveSubscription.Parameters.AddWithValue("$description", SubscriptionRuleAdministration.SerializeSubscription(subscription));
                 saveSubscription.Parameters.AddWithValue("$default", subscription.CreateDefaultRuleWhenEmpty ? 1 : 0);
                 saveSubscription.Parameters.AddWithValue("$ordinal", subscriptionIndex);
+                saveSubscription.Parameters.AddWithValue("$activity", activityTicks);
                 saveSubscription.ExecuteNonQuery();
             }
 
@@ -911,7 +981,9 @@ public sealed partial class QueueMetadataStore : IDisposable
     private TopicMutationResult MutateAdminTopic(
         string topicName,
         Func<TopicConfiguration, (TopicMutationResult Result, TopicConfiguration? Configuration)> change,
-        string? descriptionXml = null)
+        string? descriptionXml = null,
+        bool touchTopicActivity = true,
+        string? touchedSubscription = null)
     {
         lock (_gate)
             lock (QueueSync)
@@ -938,6 +1010,7 @@ public sealed partial class QueueMetadataStore : IDisposable
                     DescriptionXml = descriptionXml ?? existing.DescriptionXml
                 };
                 ValidateForwardingWith(topic: updated);
+                var now = Clock.GetUtcNow();
 
                 if (UpdateLiveTopic is { } update)
                 {
@@ -951,6 +1024,16 @@ public sealed partial class QueueMetadataStore : IDisposable
                 _topics[topicName] = updated;
                 // A topic delete also deletes its children, and topic TTL can affect every subscription.
                 _versions.Remove(topicName);
+                if (touchTopicActivity)
+                {
+                    EntityTouched?.Invoke(topicName, null, now);
+                }
+
+                if (touchedSubscription is not null)
+                {
+                    EntityTouched?.Invoke(topicName, touchedSubscription, now);
+                }
+
                 return TopicMutationResult.Success;
 
                 void Commit()
@@ -958,13 +1041,160 @@ public sealed partial class QueueMetadataStore : IDisposable
                     using var transaction = BeginMetadataTransaction();
                     if (transaction is not null)
                     {
-                        SaveTopology(transaction, updated);
+                        SaveTopology(transaction, updated, now.UtcTicks, touchTopicActivity, touchedSubscription);
                         DeleteChangedSubscriptionRows(transaction, existing, updated);
                     }
 
                     transaction?.Commit();
                 }
             }
+    }
+
+    private static void EnsureActivityColumn(SqliteConnection connection, string table)
+    {
+        using (var pragma = connection.CreateCommand())
+        {
+            pragma.CommandText = $"PRAGMA table_info({table});";
+            using var reader = pragma.ExecuteReader();
+            while (reader.Read())
+            {
+                if (string.Equals(reader.GetString(1), "last_activity_at", StringComparison.OrdinalIgnoreCase))
+                {
+                    return;
+                }
+            }
+        }
+
+        using var alter = connection.CreateCommand();
+        alter.CommandText = $"ALTER TABLE {table} ADD COLUMN last_activity_at INTEGER;";
+        alter.ExecuteNonQuery();
+    }
+
+    internal DateTimeOffset? GetQueueLastActivity(string name)
+    {
+        lock (_gate)
+        {
+            return ReadNullableTimestamp(
+                "SELECT last_activity_at FROM queue_metadata WHERE normalized_name = $key;",
+                ("$key", Normalize(name)));
+        }
+    }
+
+    internal DateTimeOffset? GetTopicLastActivity(string name)
+    {
+        lock (_gate)
+        {
+            return ReadNullableTimestamp(
+                "SELECT last_activity_at FROM admin_topic_metadata WHERE normalized_name = $key;",
+                ("$key", Normalize(name)));
+        }
+    }
+
+    internal DateTimeOffset? GetSubscriptionLastActivity(string topicName, string subscriptionName)
+    {
+        lock (_gate)
+        {
+            return ReadNullableTimestamp(
+                "SELECT last_activity_at FROM admin_subscription_metadata WHERE topic_key = $topic AND normalized_name = $key;",
+                ("$topic", Normalize(topicName)),
+                ("$key", Normalize(subscriptionName)));
+        }
+    }
+
+    internal void SetQueueLastActivity(string name, DateTimeOffset timestamp)
+    {
+        lock (_gate)
+        {
+            ExecuteMonotonicTimestampUpdate(
+                """
+                UPDATE queue_metadata
+                SET last_activity_at = $activity
+                WHERE normalized_name = $key AND (last_activity_at IS NULL OR last_activity_at < $activity);
+                """,
+                timestamp.ToUniversalTime().UtcTicks,
+                ("$key", Normalize(name)));
+        }
+    }
+
+    internal void SetTopicLastActivity(string name, DateTimeOffset timestamp)
+    {
+        lock (_gate)
+        {
+            ExecuteMonotonicTimestampUpdate(
+                """
+                UPDATE admin_topic_metadata
+                SET last_activity_at = $activity
+                WHERE normalized_name = $key AND (last_activity_at IS NULL OR last_activity_at < $activity);
+                """,
+                timestamp.ToUniversalTime().UtcTicks,
+                ("$key", Normalize(name)));
+        }
+    }
+
+    internal void SetSubscriptionLastActivity(string topicName, string subscriptionName, DateTimeOffset timestamp)
+    {
+        lock (_gate)
+        {
+            ExecuteMonotonicTimestampUpdate(
+                """
+                UPDATE admin_subscription_metadata
+                SET last_activity_at = $activity
+                WHERE topic_key = $topic AND normalized_name = $key
+                  AND (last_activity_at IS NULL OR last_activity_at < $activity);
+                """,
+                timestamp.ToUniversalTime().UtcTicks,
+                ("$topic", Normalize(topicName)),
+                ("$key", Normalize(subscriptionName)));
+        }
+    }
+
+    internal void TouchQueue(string name)
+    {
+        var now = Clock.GetUtcNow();
+        SetQueueLastActivity(name, now);
+        EntityTouched?.Invoke(name, null, now);
+    }
+
+    internal void TouchTopic(string name)
+    {
+        var now = Clock.GetUtcNow();
+        SetTopicLastActivity(name, now);
+        EntityTouched?.Invoke(name, null, now);
+    }
+
+    internal void TouchSubscription(string topicName, string subscriptionName)
+    {
+        var now = Clock.GetUtcNow();
+        SetSubscriptionLastActivity(topicName, subscriptionName, now);
+        SetTopicLastActivity(topicName, now);
+        EntityTouched?.Invoke(topicName, subscriptionName, now);
+        EntityTouched?.Invoke(topicName, null, now);
+    }
+
+    private DateTimeOffset? ReadNullableTimestamp(string sql, params (string Name, string Value)[] parameters)
+    {
+        using var command = _connection.CreateCommand();
+        command.CommandText = sql;
+        foreach (var (name, value) in parameters)
+        {
+            command.Parameters.AddWithValue(name, value);
+        }
+
+        var scalar = command.ExecuteScalar();
+        return scalar is long ticks ? new DateTimeOffset(ticks, TimeSpan.Zero) : null;
+    }
+
+    private void ExecuteMonotonicTimestampUpdate(string sql, long ticks, params (string Name, string Value)[] parameters)
+    {
+        using var command = _connection.CreateCommand();
+        command.CommandText = sql;
+        command.Parameters.AddWithValue("$activity", ticks);
+        foreach (var (name, value) in parameters)
+        {
+            command.Parameters.AddWithValue(name, value);
+        }
+
+        command.ExecuteNonQuery();
     }
 
     private static (TopicMutationResult Result, TopicConfiguration? Configuration) ChangeSubscription(

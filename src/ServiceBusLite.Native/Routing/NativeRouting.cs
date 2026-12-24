@@ -169,6 +169,10 @@ internal sealed partial class NativeRouting : IDisposable
                     queueName,
                     GetSubscriptionQueueOptions(configuration, subscription),
                     loadFromStore: true);
+                if (_metadata.GetSubscriptionLastActivity(configuration.Name, subscription.Name) is { } subActivity)
+                {
+                    queue.SeedLastActivity(subActivity);
+                }
                 subscriptions.Add(subscription.Name, queue);
                 registeredQueues.Add(queueName);
                 _registry.Register(queueName, queue, allowSend: false);
@@ -179,6 +183,10 @@ internal sealed partial class NativeRouting : IDisposable
                 GetTopicScheduledOptions(configuration),
                 loadFromStore: true,
                 topicName: configuration.Name);
+            if (_metadata.GetTopicLastActivity(configuration.Name) is { } topicActivity)
+            {
+                scheduled.SeedLastActivity(topicActivity);
+            }
             scheduled.ScheduleChanged = RescheduleTopicScheduler;
             _registry.Register(configuration.Name, scheduled, allowSend: true);
 
@@ -432,7 +440,8 @@ internal sealed partial class NativeRouting : IDisposable
             Status = GetTopicBindingStatus(topic.Properties.Status),
             RequiresDuplicateDetection = topic.Properties.RequiresDuplicateDetection == true,
             DuplicateDetectionHistoryTimeWindow =
-                topic.Properties.DuplicateDetectionHistoryTimeWindow ?? TimeSpan.FromMinutes(10)
+                topic.Properties.DuplicateDetectionHistoryTimeWindow ?? TimeSpan.FromMinutes(10),
+            AutoDeleteOnIdle = topic.Properties.AutoDeleteOnIdle ?? TimeSpan.MaxValue
         };
     }
 
@@ -466,7 +475,8 @@ internal sealed partial class NativeRouting : IDisposable
             DeadLetterOnExpiration = subscription.Properties.DeadLetteringOnMessageExpiration ?? false,
             RequiresSession = subscription.Properties.RequiresSession ?? false,
             ForwardTo = subscription.Properties.ForwardTo,
-            ForwardDeadLetteredMessagesTo = subscription.Properties.ForwardDeadLetteredMessagesTo
+            ForwardDeadLetteredMessagesTo = subscription.Properties.ForwardDeadLetteredMessagesTo,
+            AutoDeleteOnIdle = subscription.Properties.AutoDeleteOnIdle ?? TimeSpan.MaxValue
         };
     }
 

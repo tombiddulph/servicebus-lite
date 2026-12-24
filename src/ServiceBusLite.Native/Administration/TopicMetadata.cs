@@ -46,11 +46,17 @@ internal static class TopicMetadataOptionsMapper
             Duration(description, "DefaultMessageTimeToLive"),
             Duration(description, "DuplicateDetectionHistoryTimeWindow"),
             Boolean(description, "RequiresDuplicateDetection"),
-            Status(description));
+            Status(description),
+            Duration(description, "AutoDeleteOnIdle"));
         if (properties.DefaultMessageTimeToLive is { } ttl && ttl <= TimeSpan.Zero ||
             properties.DuplicateDetectionHistoryTimeWindow is { } window && window <= TimeSpan.Zero)
         {
             throw new FormatException("Topic durations must be positive.");
+        }
+
+        if (properties.AutoDeleteOnIdle is { } idle && !AutoDeleteOnIdlePolicy.IsValid(idle))
+        {
+            throw new FormatException("AutoDeleteOnIdle must be at least 5 minutes or TimeSpan.MaxValue.");
         }
 
         return new TopicMetadata(
@@ -76,6 +82,11 @@ internal static class TopicMetadataOptionsMapper
         if (properties.DuplicateDetectionHistoryTimeWindow is { } window)
         {
             elements.Add(new XElement(ServiceBusNamespace + "DuplicateDetectionHistoryTimeWindow", XmlConvert.ToString(window)));
+        }
+
+        if (properties.AutoDeleteOnIdle is { } idle)
+        {
+            elements.Add(new XElement(ServiceBusNamespace + "AutoDeleteOnIdle", XmlConvert.ToString(idle)));
         }
 
         elements.Add(new XElement(ServiceBusNamespace + "Status", properties.Status));

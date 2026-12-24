@@ -127,9 +127,9 @@ public sealed class SubscriptionRuleXmlWireTests
     }
 
     [Fact]
-    public void Rejects_subscription_features_not_representable_in_the_broker_model()
+    public void Parses_subscription_auto_delete_on_idle_and_rejects_short_windows_and_unsupported_features()
     {
-        const string atom = """
+        const string valid = """
             <entry xmlns="http://www.w3.org/2005/Atom">
               <content type="application/xml">
                 <SubscriptionDescription xmlns="http://schemas.microsoft.com/netservices/2010/10/servicebus/connect">
@@ -139,7 +139,32 @@ public sealed class SubscriptionRuleXmlWireTests
             </entry>
             """;
 
-        Assert.Throws<NotSupportedException>(() => SubscriptionRuleXmlParser.ParseSubscription("updates", atom));
+        var parsed = SubscriptionRuleXmlParser.ParseSubscription("updates", valid);
+        Assert.Equal(TimeSpan.FromHours(1), parsed.Properties.AutoDeleteOnIdle);
+
+        const string tooShort = """
+            <entry xmlns="http://www.w3.org/2005/Atom">
+              <content type="application/xml">
+                <SubscriptionDescription xmlns="http://schemas.microsoft.com/netservices/2010/10/servicebus/connect">
+                  <AutoDeleteOnIdle>PT4M59S</AutoDeleteOnIdle>
+                </SubscriptionDescription>
+              </content>
+            </entry>
+            """;
+
+        Assert.Throws<ConfigurationParseException>(() => SubscriptionRuleXmlParser.ParseSubscription("updates", tooShort));
+
+        const string unsupported = """
+            <entry xmlns="http://www.w3.org/2005/Atom">
+              <content type="application/xml">
+                <SubscriptionDescription xmlns="http://schemas.microsoft.com/netservices/2010/10/servicebus/connect">
+                  <EnablePartitioning>true</EnablePartitioning>
+                </SubscriptionDescription>
+              </content>
+            </entry>
+            """;
+
+        Assert.Throws<NotSupportedException>(() => SubscriptionRuleXmlParser.ParseSubscription("updates", unsupported));
     }
 
     private sealed class WireReceiver : IAsyncDisposable

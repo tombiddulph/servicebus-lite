@@ -61,6 +61,8 @@ internal sealed partial class NativeManagementEndpoint
                 EncodeReplyWithoutRequest(Status(404));
         }
 
+        registration.Binding.RootQueue.RecordActivity();
+
         if (request.Body.Kind != AmqpBodyKind.AmqpValue || request.Body.Value is not AmqpMap body)
         {
             return Reply(requestPayload, Status(400, "Invalid or unsupported management request."), EmptyMap());

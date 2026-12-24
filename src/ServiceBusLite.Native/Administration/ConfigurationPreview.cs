@@ -82,7 +82,8 @@ internal sealed partial class ConfigurationPreview(QueueMetadataStore store) : I
                 Field("LockDuration") is null ? null : options.LockDuration,
                 Field("MaxDeliveryCount") is null ? null : options.MaxDeliveryCount,
                 (bool?)Field("RequiresDuplicateDetection"), (bool?)Field("RequiresSession"),
-                options.ForwardDeadLetteredMessagesTo, options.ForwardTo, options.Status));
+                options.ForwardDeadLetteredMessagesTo, options.ForwardTo, options.Status,
+                Field("AutoDeleteOnIdle") is null ? null : options.AutoDeleteOnIdle));
         }
         catch (Exception ex) when (ex is XmlException or FormatException or OverflowException)
         {

@@ -45,7 +45,10 @@ public sealed class ServiceBusLiteHost : IAsyncDisposable
         var options = new ServiceBusLiteOptions();
         configure?.Invoke(options);
         TimeProvider clock = options.InitialTime is { } start ? new ManualClock(start) : TimeProvider.System;
-        var store = new QueueMetadataStore(options.DatabasePath);
+        var store = new QueueMetadataStore(options.DatabasePath)
+        {
+            Clock = clock
+        };
         try
         {
             if (options.ConfigurationPath is { } path)

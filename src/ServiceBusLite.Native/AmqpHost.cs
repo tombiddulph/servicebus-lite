@@ -138,6 +138,7 @@ public sealed class AmqpHost : IDisposable
     {
         _listener.Start();
         Routing.Start();
+        _queues.StartAutoDelete();
     }
 
     internal void AdvanceTime()
@@ -148,6 +149,7 @@ public sealed class AmqpHost : IDisposable
             using var scope = Routing.LockForwardingClosure(binding.RootQueue);
             binding.RootQueue.ProcessTimeChange();
         }
+        _queues.RunAutoDeleteSweep();
     }
 
     public void Dispose()

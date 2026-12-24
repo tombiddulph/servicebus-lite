@@ -44,6 +44,7 @@ internal static class TopicAdministration
         switch (context.Request.Method)
         {
             case "GET" when existing is not null:
+                topics.TouchTopic(existing.Name);
                 await WriteEntryAsync(context, topics, existing);
                 return true;
             case "DELETE" when existing is not null:
@@ -170,6 +171,10 @@ internal static class TopicAdministration
         description.SetElementValue(ns + "SubscriptionCount", subscriptions.Count);
         description.SetElementValue(ns + "SqlFilterCount", rules.Count(rule => rule.Filter is SqlRuleFilter));
         description.SetElementValue(ns + "CorrelationFilterCount", rules.Count(rule => rule.Filter is CorrelationRuleFilter));
+        if (description.Element(ns + "AutoDeleteOnIdle") is null)
+        {
+            description.Add(new XElement(ns + "AutoDeleteOnIdle", TimeSpan.MaxValue));
+        }
         return new XElement(XName.Get("entry", AtomNamespace),
             new XElement(XName.Get("title", AtomNamespace), topic.Name),
             new XElement(XName.Get("content", AtomNamespace),
