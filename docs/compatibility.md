@@ -108,7 +108,7 @@ Explorer has its own HTTPS switch on port `5301`.
 | [Diagnostics](telemetry.md) | Tested: [operation logs](../tests/ServiceBusLite.Conformance/OperationLogTests.cs) and [Prometheus scraping](../tests/ServiceBusLite.Conformance/PrometheusMetricsTests.cs) (opt-in, independent of OTLP). |
 | Linux x64 / ARM64 | [Native broker tarballs](native-binaries.md) include `libe_sqlite3.so`. The [published image](docker.md) uses the same broker and SQLite binaries for `linux/amd64` and `linux/arm64` and runs as non-root UID 1654. |
 | Windows x64 / ARM64 | [Native broker ZIPs](native-binaries.md) include `e_sqlite3.dll`. Container images are Linux only. See [Explorer accessibility checks](maintainers/explorer-accessibility.md). |
-| Apple Silicon (macOS ARM64 host) | Use the [.NET tool](dotnet-tool.md) and separate [Explorer host](management-ui.md). Version `0.1.0` has no standalone macOS binary. Container images require a Linux VM. See [VoiceOver checks](maintainers/explorer-accessibility.md). |
+| Apple Silicon (macOS ARM64 host) | [Native broker tarball](native-binaries.md) includes `libe_sqlite3.dylib`; the [.NET tool](dotnet-tool.md) and separate [Explorer host](management-ui.md) also run. Intel macOS has no native archive. Container images require a Linux VM. See [VoiceOver checks](maintainers/explorer-accessibility.md). |
 | Docker Desktop on Apple Silicon (`linux/arm64` VM) | Partial: targets the Linux `arm64` image, separate from native macOS execution. Explorer on the host cannot connect to a containerised broker across the private local channel boundary. The [Azure Functions Docker probe](../tests/functions/README.md) remains `linux/amd64`-only because its pinned Functions image publishes no `linux/arm64` image. |
 
 ## Differences from Azure
@@ -117,7 +117,7 @@ Explorer has its own HTTPS switch on port `5301`.
   (see [SECURITY.md](../SECURITY.md)).
 - Unsupported: AMQP over WebSockets, partitioned entities, JMS, Entra ID / RBAC,
   and ARM management. See [scope](scope.md).
-- Packaging: the headless broker uses Native AOT on Linux and `Microsoft.Azure.Amqp`;
+- Packaging: the headless broker uses Native AOT on Windows, Linux and macOS and `Microsoft.Azure.Amqp`;
   the broker and `.NET` tool ship no AMQPNetLite dependency. Explorer is a
   separate managed process, not part of the broker image or tool.
 - `Config.json` seeds missing queues; configured topics, subscriptions, and

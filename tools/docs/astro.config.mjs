@@ -106,6 +106,11 @@ export default defineConfig({
             {
               label: 'Release notes',
               items: [
+                { label: '0.1.1', slug: 'release-notes/0.1.1' },
+                {
+                  label: '0.1.1 (GitHub)',
+                  slug: 'release-notes/0.1.1.github',
+                },
                 { label: '0.1.0', slug: 'release-notes/0.1.0' },
                 {
                   label: '0.1.0 (GitHub)',

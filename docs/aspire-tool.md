@@ -6,7 +6,7 @@ the packaged headless `.NET` tool on the host without Docker. The tool is packed
 from `src/ServiceBusLite.Tool` and runs the same broker host as the native
 container, without Explorer assets or a browser API.
 
-Register the tool; it resolves `ServiceBusLite@0.1.0` from configured NuGet
+Register the tool; it resolves `ServiceBusLite@0.1.1` from configured NuGet
 feeds (NuGet.org by default):
 
 ```csharp
@@ -22,7 +22,7 @@ builder.Build().Run();
 ```
 
 To run an unpublished local build instead, pack the tool from the repository
-root (or copy `ServiceBusLite.0.1.0.nupkg` into a trusted local folder) and
+root (or copy `ServiceBusLite.0.1.1.nupkg` into a trusted local folder) and
 pass the feed path — an absolute path or one relative to the AppHost directory:
 
 ```sh
@@ -33,7 +33,7 @@ dotnet pack src/ServiceBusLite.Tool/ServiceBusLite.Tool.csproj -c Release -o "./
 var bus = builder.AddServiceBusLiteTool("messaging", "../local feed");
 ```
 
-Use only a trusted feed containing `ServiceBusLite.0.1.0.nupkg` (the
+Use only a trusted feed containing `ServiceBusLite.0.1.1.nupkg` (the
 tool runs under your user account), and guard local registrations with
 `builder.ExecutionContext.IsRunMode` in deployable AppHosts. See
 [SECURITY.md](../SECURITY.md).
@@ -47,7 +47,7 @@ tool runs under your user account), and guard local registrations with
   `/health` check as the
   [container resource](../src/ServiceBusLite.Aspire.Hosting/README.md). Omit
   `packageSource` (`builder.AddServiceBusLiteTool("messaging")`) to resolve
-  `ServiceBusLite@0.1.0` from configured NuGet feeds (NuGet.org by default), or
+  `ServiceBusLite@0.1.1` from configured NuGet feeds (NuGet.org by default), or
   pass a trusted local folder path. Tool resources support `AddQueue`, `AddTopic`,
   `WithConfigFile`, `WithDataPath`, `WithDiagnostics`, `WithOperationLogs`, and
   `WithManagementUi(enabled: true, explorerHostProjectOrExecutable: ...)`.

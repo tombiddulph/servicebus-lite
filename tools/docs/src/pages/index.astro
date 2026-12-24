@@ -10,9 +10,9 @@ const base = import.meta.env.BASE_URL.endsWith('/')
 const href = (path: string) => `${base}${path.replace(/^\/+/, '')}`;
 const repoUrl = 'https://github.com/tombiddulph/servicebus-lite';
 
-const toolRun = 'dnx ServiceBusLite@0.1.0';
+const toolRun = 'dnx ServiceBusLite@0.1.1';
 const toolInstall = [
-  'dotnet tool install -g ServiceBusLite --version 0.1.0',
+  'dotnet tool install -g ServiceBusLite --version 0.1.1',
   'servicebus-lite',
 ].join('\n');
 const dotnetHealth = 'curl -fsS http://127.0.0.1:5300/health';
@@ -20,7 +20,7 @@ const dockerRun = [
   'docker run --rm --name servicebus-lite \\',
   '  -e SERVICEBUSLITE_CONTAINER_BIND=true \\',
   '  -p 127.0.0.1:5672:5672 -p 127.0.0.1:5300:5300 \\',
-  '  ghcr.io/tombiddulph/servicebus-lite:0.1.0',
+  '  ghcr.io/tombiddulph/servicebus-lite:0.1.1',
 ].join('\n');
 const sourceStart = [
   'git clone https://github.com/tombiddulph/servicebus-lite.git',
@@ -73,7 +73,7 @@ const features = [
     icon: 'rocket',
     title: 'Host it your way',
     description:
-      'Use the container, install the .NET tool, wire it into Aspire, or run isolated in-process brokers with ServiceBusLite.Testing.',
+      'Download the native broker, use the container, install the .NET tool, wire it into Aspire, or run isolated in-process brokers with ServiceBusLite.Testing.',
     linkLabel: 'Testing & hosting',
     href: 'testing/',
   },
@@ -166,8 +166,8 @@ const moreGuides = [
             <p class="eyebrow">Quick start</p>
             <h2 id="quick-start-title">Up and running in seconds.</h2>
             <p class="section-lede">
-              Run <a href={href('release-notes/0.1.0/')}>Service Bus Lite 0.1.0</a> as a .NET tool,
-              in Docker, or from source. For Windows and Linux,
+              Run <a href={href('release-notes/0.1.1/')}>Service Bus Lite 0.1.1</a> as a .NET tool,
+              in Docker, or from source. For Windows, Linux and Apple Silicon macOS,
               <a href={href('native-binaries/')}>download the standalone broker</a>
               for x64 or Arm64. No .NET installation required for the native broker.
             </p>
@@ -194,7 +194,7 @@ const moreGuides = [
                 <TabItem label="Docker" icon="seti:docker">
                   <p class="tab-note">
                     Available for Linux AMD64 and ARM64 on GHCR and Docker Hub
-                    (<code>tombiddulph/servicebus-lite:0.1.0</code>). The container runs the headless broker.
+                    (<code>tombiddulph/servicebus-lite:0.1.1</code>). The container runs the headless broker.
                   </p>
                   <p class="step-label"><span class="step-num">1</span>Run the container</p>
                   <Code code={dockerRun} lang="sh" />
