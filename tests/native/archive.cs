@@ -113,6 +113,8 @@ try
                 "-p:TreatWarningsAsErrors=true", "-p:IlcTreatWarningsAsErrors=true",
                 "-p:TrimmerSingleWarn=false", "-p:EnableTrimAnalyzer=true", "-p:EnableAotAnalyzer=true",
                 "-p:SuppressTrimAnalysisWarnings=false",
+                // Native AOT can still generate a macOS dSYM when managed symbols are disabled.
+                "-p:CopyOutputSymbolsToPublishDirectory=false",
                 "-p:DebugType=None", "-p:DebugSymbols=false", "-p:ContinuousIntegrationBuild=true",
                 "-warnaserror"]);
             if (Environment.GetEnvironmentVariable("SBL_VERIFY_NATIVE_NOTICES") == "true")
@@ -532,6 +534,11 @@ static void SelfTest()
         ExpectInvalidData("debug symbol in release build", () =>
             VerifyPublishDirectory(publishDir.FullName, "win-x64", expectNoDebugSymbols: true));
         File.Delete(pdbPath);
+
+        var dsym = publishDir.CreateSubdirectory("ServiceBusLite.Native.dSYM");
+        ExpectInvalidData("macOS symbol bundle in release build", () =>
+            VerifyPublishDirectory(publishDir.FullName, "osx-arm64", expectNoDebugSymbols: true));
+        dsym.Delete();
 
         var managedDll = Path.Combine(publishDir.FullName, "ServiceBusLite.Broker.dll");
         File.WriteAllBytes(managedDll, [1]);
