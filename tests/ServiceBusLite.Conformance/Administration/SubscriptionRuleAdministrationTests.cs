@@ -301,6 +301,59 @@ public sealed class SubscriptionRuleAdministrationTests
     }
 
     [Fact]
+    public async Task Sql_rule_with_quoted_identifiers_escaped_like_and_sequential_action_round_trips_over_atom_and_routes()
+    {
+        using var store = new QueueMetadataStore();
+        int amqpPort = GetFreeLoopbackPort();
+        using var host = new AmqpHost(amqpPort, store);
+        host.Start();
+        await using var http = await QueueAdministrationServer.StartAsync(store);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        CancellationToken ct = timeout.Token;
+        var admin = CreateAdminClient(http.Port);
+        await using var client = CreateClient(amqpPort);
+        string topicName = $"sub-sql-rule-{Guid.NewGuid():N}";
+        const string subscriptionName = "workers";
+        const string ruleName = "escalate";
+        // The SDK drops an empty ContentType on the wire, so the case-insensitive sys.contenttype
+        // lookup is matched with IS NULL (the broker sees no content-type field at all).
+        const string filter = """
+            "Contoso ""&"" Northwind" = 'partner' AND user.[HR-EmployeeID] = 'E-42' AND sys.label = 'urgent' AND sys.partitionkey = 'pk-1' AND sys.contenttype IS NULL AND delta <= -5 AND user.percent LIKE '%!%%' ESCAPE '!'
+            """;
+        const string action = """
+            SET [x-route] = 'handled'; SET "x-copy" = [x-route]; SET delta = -10
+            """;
+
+        await admin.CreateTopicAsync(new CreateTopicOptions(topicName), ct);
+        await admin.CreateSubscriptionAsync(new CreateSubscriptionOptions(topicName, subscriptionName), ct);
+        await admin.DeleteRuleAsync(topicName, subscriptionName, RuleProperties.DefaultRuleName, ct);
+        await admin.CreateRuleAsync(topicName, subscriptionName, new CreateRuleOptions(
+            ruleName, new AdminSqlRuleFilter(filter))
+        {
+            Action = new SqlRuleAction(action)
+        }, ct);
+
+        var stored = (await admin.GetRuleAsync(topicName, subscriptionName, ruleName, ct)).Value;
+        Assert.Equal(filter, Assert.IsType<AdminSqlRuleFilter>(stored.Filter).SqlExpression);
+        Assert.Equal(action, Assert.IsType<SqlRuleAction>(stored.Action).SqlExpression);
+
+        await using var sender = client.CreateSender(topicName);
+        await using var receiver = client.CreateReceiver(topicName, subscriptionName);
+        await sender.SendMessageAsync(NonMatchingSqlRuleMessage(), ct);
+        await sender.SendMessageAsync(MatchingSqlRuleMessage(), ct);
+
+        var received = await receiver.ReceiveMessageAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.NotNull(received);
+        Assert.Equal("match", received.Body.ToString());
+        Assert.Equal(-10L, received.ApplicationProperties["Delta"]);
+        Assert.False(received.ApplicationProperties.ContainsKey("delta"));
+        Assert.Equal("handled", received.ApplicationProperties["x-route"]);
+        Assert.Equal("handled", received.ApplicationProperties["x-copy"]);
+        await receiver.CompleteMessageAsync(received, ct);
+        Assert.Null(await receiver.ReceiveMessageAsync(TimeSpan.FromMilliseconds(500), ct));
+    }
+
+    [Fact]
     public async Task Configured_topics_and_subscriptions_are_read_only_to_the_admin_api()
     {
         var config = Broker.Configuration.ConfigJsonParser.Parse(
@@ -601,6 +654,34 @@ public sealed class SubscriptionRuleAdministrationTests
     {
         var message = new ServiceBusMessage(body);
         message.ApplicationProperties["Priority"] = priority;
+        return message;
+    }
+
+    private static ServiceBusMessage MatchingSqlRuleMessage()
+    {
+        var message = SqlRuleMessage("match");
+        message.ApplicationProperties["percent"] = "100%";
+        return message;
+    }
+
+    private static ServiceBusMessage NonMatchingSqlRuleMessage()
+    {
+        var message = SqlRuleMessage("no-match");
+        message.ApplicationProperties["percent"] = 100;
+        return message;
+    }
+
+    private static ServiceBusMessage SqlRuleMessage(string body)
+    {
+        var message = new ServiceBusMessage(body)
+        {
+            Subject = "urgent",
+            PartitionKey = "pk-1",
+            ContentType = ""
+        };
+        message.ApplicationProperties["Contoso \"&\" Northwind"] = "partner";
+        message.ApplicationProperties["HR-EmployeeID"] = "E-42";
+        message.ApplicationProperties["Delta"] = -7;
         return message;
     }
 

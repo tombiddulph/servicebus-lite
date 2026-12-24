@@ -387,24 +387,45 @@ public sealed class AmqpEnvelope
     public IReadOnlyDictionary<string, object?> GetRoutingSystemProperties()
     {
         var fields = new Dictionary<string, object?>(StringComparer.Ordinal);
-        if (Properties is not { } properties)
+        if (Properties is { } properties)
         {
-            return fields;
+            AddNonEmpty(fields, "MessageId", AmqpMessageCodec.StringIdentifier(properties.MessageId));
+            AddNonEmpty(fields, "To", properties.To);
+            AddNonEmpty(fields, "ReplyTo", properties.ReplyTo);
+            AddNonEmpty(fields, "CorrelationId", AmqpMessageCodec.StringIdentifier(properties.CorrelationId));
+            if (properties.ContentType is { Value: { } contentType })
+            {
+                fields["ContentType"] = contentType;
+            }
+
+            AddNonEmpty(fields, "Subject", properties.Subject);
+            AddNonEmpty(fields, "Label", properties.Subject);
+            AddNonEmpty(fields, "SessionId", properties.GroupId);
+            AddNonEmpty(fields, "ReplyToSessionId", properties.ReplyToGroupId);
         }
 
-        AddNonEmpty(fields, "MessageId", AmqpMessageCodec.StringIdentifier(properties.MessageId));
-        AddNonEmpty(fields, "To", properties.To);
-        AddNonEmpty(fields, "ReplyTo", properties.ReplyTo);
-        AddNonEmpty(fields, "CorrelationId", AmqpMessageCodec.StringIdentifier(properties.CorrelationId));
-        if (!string.IsNullOrEmpty(properties.ContentType?.Value))
+        AddNonEmpty(fields, "PartitionKey", PartitionKey);
+        if (MessageAnnotations is { } annotations)
         {
-            fields["ContentType"] = properties.ContentType.Value.Value;
+            if (annotations.TryGetValue("x-opt-via-partition-key", out object? viaValue) &&
+                viaValue is string viaPartitionKey)
+            {
+                AddNonEmpty(fields, "ViaPartitionKey", viaPartitionKey);
+            }
+
+            if (annotations.TryGetValue("x-opt-scheduled-enqueue-time", out object? scheduledValue) &&
+                scheduledValue is not null)
+            {
+                DateTime scheduledEnqueueTimeUtc = scheduledValue switch
+                {
+                    DateTime dateTime => new DateTimeOffset(dateTime).UtcDateTime,
+                    DateTimeOffset dateTimeOffset => dateTimeOffset.UtcDateTime,
+                    _ => throw new InvalidDataException("Invalid scheduled enqueue time.")
+                };
+                fields["ScheduledEnqueueTimeUtc"] = scheduledEnqueueTimeUtc;
+            }
         }
 
-        AddNonEmpty(fields, "Subject", properties.Subject);
-        AddNonEmpty(fields, "Label", properties.Subject);
-        AddNonEmpty(fields, "SessionId", properties.GroupId);
-        AddNonEmpty(fields, "ReplyToSessionId", properties.ReplyToGroupId);
         return fields;
     }
 

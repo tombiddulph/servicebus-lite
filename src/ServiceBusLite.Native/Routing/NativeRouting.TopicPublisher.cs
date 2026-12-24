@@ -434,16 +434,25 @@ internal sealed class NativeTopicPublisher
             Add(system, "To", properties.To);
             Add(system, "ReplyTo", properties.ReplyTo);
             Add(system, "CorrelationId", AmqpMessageCodec.StringIdentifier(properties.CorrelationId));
-            string? contentType = properties.ContentType?.Value;
-            if (!string.IsNullOrEmpty(contentType))
-            {
-                system["ContentType"] = contentType;
-            }
+            Add(system, "ContentType", properties.ContentType?.Value);
 
             Add(system, "Subject", properties.Subject);
             Add(system, "Label", properties.Subject);
             Add(system, "SessionId", properties.GroupId);
             Add(system, "ReplyToSessionId", properties.ReplyToGroupId);
+        }
+
+        Add(system, "PartitionKey", envelope.PartitionKey);
+        if (envelope.MessageAnnotations is { } annotations &&
+            annotations.TryGetValue("x-opt-via-partition-key", out object? viaValue) &&
+            viaValue is string viaPartitionKey)
+        {
+            Add(system, "ViaPartitionKey", viaPartitionKey);
+        }
+
+        if (ScheduledEnqueueTime(envelope) is { } scheduledEnqueueTime)
+        {
+            Add(system, "ScheduledEnqueueTimeUtc", scheduledEnqueueTime.UtcDateTime);
         }
 
         var application = new Dictionary<string, object?>(StringComparer.Ordinal);

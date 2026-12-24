@@ -22,31 +22,52 @@ correlation rules.
 
 ## SQL filter subset
 
-Keywords are case-insensitive; property names are case-sensitive. `sys.Name`
-reads system properties; `user.Name` and bare `Name` read application
-properties.
+Keywords are case-insensitive, and so are property names: `sys.Label` and
+`sys.label` (or `user.Name`, `Name`, and `NAME`) read the same property. String
+*values* stay case-sensitive. `sys.*` reads system properties; `user.*` and bare
+names read application properties.
+
+Property names may be unquoted (Unicode letters, digits, and `_`, not starting
+with a digit), double-quoted (`"Order Type"`, with `""` for a literal quote), or
+bracket-delimited (`[Order Type]`, with `]]` for a literal `]`). Quoting is
+required for names that are reserved keywords, contain spaces or punctuation, or
+are otherwise not regular identifiers.
 
 Supported predicates:
 
-- Comparisons: `=`, `<>`, `!=`, `<`, `<=`, `>`, `>=`
-- `AND`, `OR`, `NOT`, and parentheses, using SQL three-valued logic (`UNKNOWN`
-  does not match)
-- `LIKE` and `NOT LIKE`: `%` matches any sequence, `_` matches one character,
-  and `\` escapes the next character
-- `[NOT] IN (...)`, `IS [NOT] NULL`, and `EXISTS(property)`
-- String, finite numeric, boolean, and `NULL` literals
+- Comparisons: `=`, `<>`, `!=`, `<`, `<=`, `>`, `>=`, using SQL three-valued
+  logic (`UNKNOWN` does not match). Ordering on incompatible types or on
+  booleans is `UNKNOWN`.
+- `AND`, `OR`, `NOT`, and parentheses.
+- `LIKE` and `NOT LIKE`: `%` matches any sequence and `_` matches one character.
+  An optional `ESCAPE '<char>'` makes the following character literal, so `\_`
+  matches a literal underscore; without `ESCAPE`, `\` is an ordinary character.
+- `[NOT] IN (...)`, `IS [NOT] NULL`, and `EXISTS(property)`.
+- Literals: single-quoted strings (`''` escapes a quote), finite numeric values
+  with an optional unary `+`/`-` sign (including leading-dot decimals such as
+  `.5`), `TRUE`, `FALSE`, and `NULL`.
+
+Equality compares strings, numbers (exactly, without lossy rounding), booleans,
+`DateTime`/`DateTimeOffset`, `Guid`, `TimeSpan`, and `Uri` values; ordering
+applies to strings, numbers, `DateTime`/`DateTimeOffset`, `Guid`, and `TimeSpan`.
 
 Arithmetic, functions, subqueries, and other SQL syntax fail with a parse error.
 
 ## SQL action subset
 
 Actions support one or more `SET property = value` clauses separated by
-semicolons. Targets must be user properties (`user.Name` or bare `Name`). Values
-may be string, finite numeric, boolean, or `NULL` literals, or a system/user
-property reference (missing references set the target to `null`).
+semicolons. Targets must be user properties (`user.Name` or bare `Name`); the
+same identifier rules apply, including quoted and bracket-delimited names.
+Values may be string, signed finite numeric, boolean, or `NULL` literals, or a
+system/user property reference (missing references set the target to `null`).
+
+Clauses are evaluated in order, so later clauses observe values written by
+earlier ones. Property names on both sides match case-insensitively: a `SET`
+updates an existing property in place instead of adding a second key.
 
 ```sql
 SET user.Priority = 1; SET user.Reason = 'retry'
+SET "Order Type" = user.priority; SET Retry = -1
 ```
 
 ## SQL parser limits

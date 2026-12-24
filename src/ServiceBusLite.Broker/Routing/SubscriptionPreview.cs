@@ -88,6 +88,19 @@ public sealed partial class SubscriptionRouter
         public bool TryGetValue(string key, out object? value)
         {
             bool exists = properties.TryGetValue(key, out value);
+            if (!exists)
+            {
+                foreach (KeyValuePair<string, object?> pair in properties)
+                {
+                    if (string.Equals(pair.Key, key, StringComparison.OrdinalIgnoreCase))
+                    {
+                        exists = true;
+                        value = pair.Value;
+                        break;
+                    }
+                }
+            }
+
             reads.Add(new($"{scope}.{key}", exists, value is byte[] bytes ? bytes.ToArray() : value));
             return exists;
         }
