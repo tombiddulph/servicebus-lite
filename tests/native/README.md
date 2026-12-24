@@ -61,6 +61,9 @@ dotnet run --file tests/native/driver.cs -c Release -- --foundation /absolute/pa
 
 The self-test starts the driver itself as a fixture, exercising normal
 shutdown, crash, readiness timeout, ignored SIGTERM and client failure.
+If another process takes the fixture's reserved HTTP port before it binds,
+the self-test selects fresh ports up to twice. Other failures and real broker
+launches are never retried. Unexpected exits report the phase and exit code.
 `--foundation` expects initialization only. `--listener` expects a broker
 started with `--listener-smoke` and a preconfigured `native-smoke` queue.
 
