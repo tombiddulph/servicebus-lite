@@ -19,6 +19,9 @@ namespace ServiceBusLite.Broker.Filters;
 /// <item>Predicates: <c>LIKE</c> (<c>%</c> matches any run, <c>_</c> matches one character, with an optional
 ///       <c>ESCAPE &lt;char&gt;</c>; without <c>ESCAPE</c> there is no escape character), <c>[NOT] IN (...)</c>,
 ///       <c>IS [NOT] NULL</c>, <c>EXISTS(property)</c>.</item>
+/// <item>Arithmetic: unary <c>+</c>/<c>-</c>, binary <c>*</c>, <c>/</c>, <c>%</c>, <c>+</c>, <c>-</c>,
+///       string concatenation with <c>+</c>, null propagation, and safe division/modulo by zero.</item>
+/// <item>Functions: <c>newid()</c> and <c>property(name)</c> (or <c>p(name)</c>).</item>
 /// <item>Properties: <c>sys.*</c> reads system properties; <c>user.*</c> or a bare name reads user properties.
 ///       Names may be unquoted identifiers, double-quoted (<c>"..."</c>) or bracket-delimited (<c>[...]</c>);
 ///       quoted names are never treated as keywords or literals.</item>
@@ -26,9 +29,9 @@ namespace ServiceBusLite.Broker.Filters;
 ///       (including leading-dot forms like <c>.5</c>), <c>TRUE</c>, <c>FALSE</c>, <c>NULL</c>. Numeric literals
 ///       are <c>long</c> or <c>double</c>.</item>
 /// </list>
-/// Examples: <c>sys.Label = 'urgent'</c>, <c>user.Priority &gt;= 3 AND user.Region IN ('eu','us')</c>,
-/// <c>user.Name LIKE 'jo\%' ESCAPE '\' OR NOT EXISTS(user.Archived)</c>.
-/// Anything outside this subset (arithmetic, functions, etc.) throws <see cref="SqlParseException"/>.
+/// Examples: <c>sys.Label = 'urgent'</c>, <c>(user.Priority + 1) * 2 &gt;= 6 AND user.Region IN ('eu','us')</c>,
+/// <c>property('my-prop') LIKE 'jo\%' ESCAPE '\' OR NOT EXISTS(user.Archived)</c>.
+/// Anything outside this subset throws <see cref="SqlParseException"/>.
 /// </remarks>
 public sealed class SqlFilter
 {
@@ -56,7 +59,7 @@ public sealed class SqlFilter
         }
 
         var parser = new Parser(Lexer.Lex(expression), options);
-        Pred pred = parser.ParseOr();
+        Pred pred = parser.ParseRoot();
         parser.ExpectEnd();
         return new SqlFilter(pred);
     }
@@ -134,36 +137,68 @@ public sealed class SqlFilter
             }
         }
 
-        public Pred ParseOr()
+        private readonly struct Expr
         {
-            Pred left = ParseAnd();
+            public readonly Pred? Pred;
+            public readonly Operand? Value;
+            public readonly int Pos;
+
+            public bool IsPredicate => Pred is not null;
+
+            private Expr(Pred? pred, Operand? value, int pos)
+            {
+                Pred = pred;
+                Value = value;
+                Pos = pos;
+            }
+
+            public static Expr FromPred(Pred pred, int pos) => new(pred, null, pos);
+            public static Expr FromValue(Operand value, int pos) => new(null, value, pos);
+        }
+
+        public Pred ParseRoot()
+        {
+            Expr expr = ParseOr();
+            return RequirePredicate(expr);
+        }
+
+        private static Pred RequirePredicate(Expr expr) =>
+            expr.Pred ?? throw new SqlParseException("Unsupported or malformed expression.", expr.Pos);
+
+        private static Operand RequireValue(Expr expr) =>
+            expr.Value ?? throw new SqlParseException("Expected a value expression.", expr.Pos);
+
+        private Expr ParseOr()
+        {
+            Expr left = ParseAnd();
             while (AtKeyword("OR"))
             {
+                Pred l = RequirePredicate(left);
                 Advance();
                 Count();
-                Pred right = ParseAnd();
-                Pred l = left, r = right;
-                left = (sys, usr) => l(sys, usr) | r(sys, usr); // nullable | is SQL OR
+                Pred r = RequirePredicate(ParseAnd());
+                left = Expr.FromPred((sys, usr) => l(sys, usr) | r(sys, usr), left.Pos); // nullable | is SQL OR
             }
             return left;
         }
 
-        public Pred ParseAnd()
+        private Expr ParseAnd()
         {
-            Pred left = ParseNot();
+            Expr left = ParseNot();
             while (AtKeyword("AND"))
             {
+                Pred l = RequirePredicate(left);
                 Advance();
                 Count();
-                Pred right = ParseNot();
-                Pred l = left, r = right;
-                left = (sys, usr) => l(sys, usr) & r(sys, usr); // nullable & is SQL AND
+                Pred r = RequirePredicate(ParseNot());
+                left = Expr.FromPred((sys, usr) => l(sys, usr) & r(sys, usr), left.Pos); // nullable & is SQL AND
             }
             return left;
         }
 
-        public Pred ParseNot()
+        private Expr ParseNot()
         {
+            int startPos = Cur.Pos;
             int count = 0;
             while (AtKeyword("NOT"))
             {
@@ -171,75 +206,52 @@ public sealed class SqlFilter
                 Count();
                 count++;
             }
-            Pred result = ParsePrimary();
+
+            Expr innerExpr = ParseComparison();
+            if (count == 0)
+            {
+                return innerExpr;
+            }
+
+            Pred result = RequirePredicate(innerExpr);
             while (count-- > 0)
             {
                 Pred inner = result;
                 result = (sys, usr) => !inner(sys, usr); // nullable ! is SQL NOT
             }
-            return result;
+            return Expr.FromPred(result, startPos);
         }
 
-        public Pred ParsePrimary()
+        private Expr ParseComparison()
         {
-            if (Cur.Kind == TokKind.LParen)
+            Expr leftExpr = ParseAdditive();
+            if (leftExpr.IsPredicate)
             {
-                if (++_nesting > MaximumNesting)
-                {
-                    throw new SqlParseException($"Parenthesis nesting exceeds the supported limit of {MaximumNesting}.", Cur.Pos);
-                }
-
-                Advance();
-                try
-                {
-                    Pred inner = ParseOr();
-                    Expect(TokKind.RParen, "')'");
-                    return inner;
-                }
-                finally
-                {
-                    _nesting--;
-                }
-            }
-            return ParsePredicate();
-        }
-
-        private Pred ParsePredicate()
-        {
-            Count();
-
-            if (AtKeyword("EXISTS"))
-            {
-                Advance();
-                Expect(TokKind.LParen, "'(' after EXISTS");
-                Operand operand = ParsePropertyOperand();
-                Expect(TokKind.RParen, "')'");
-                return (sys, usr) => operand.Resolve(sys, usr).Exists;
+                return leftExpr;
             }
 
-            Operand left = ParseOperand();
+            Operand left = leftExpr.Value!;
+            int startPos = leftExpr.Pos;
 
-            if (Cur.Kind == TokKind.Operator)
+            if (Cur.Kind == TokKind.Operator && IsComparison(Cur.Text))
             {
+                Count();
                 string op = Advance().Text;
-                if (!IsComparison(op))
-                {
-                    throw new SqlParseException($"Operator '{op}' is not supported.", Cur.Pos);
-                }
-
-                Operand right = ParseOperand();
-                return (sys, usr) => Compare(op, left.Resolve(sys, usr), right.Resolve(sys, usr));
+                Operand right = ParseValue();
+                return Expr.FromPred((sys, usr) => Compare(op, left.Resolve(sys, usr), right.Resolve(sys, usr)), startPos);
             }
 
             if (AtKeyword("LIKE") || AtKeyword("NOT") && AtKeyword(1, "LIKE"))
             {
+                Count();
                 bool negated = false;
                 if (AtKeyword("NOT")) { Advance(); negated = true; }
                 ExpectKeyword("LIKE");
-                Operand patternOperand = ParseOperand();
-                if (patternOperand.Source is null && patternOperand.Literal is not string and not null)
+                int patternPos = Cur.Pos;
+                Operand patternOperand = ParseValue();
+                if (patternOperand.IsLiteral && patternOperand.Literal is not string and not null)
                 {
-                    throw new SqlParseException("Expected a string pattern after LIKE.", Cur.Pos);
+                    throw new SqlParseException("Expected a string pattern after LIKE.", patternPos);
                 }
 
                 Operand? escapeOperand = null;
@@ -247,8 +259,8 @@ public sealed class SqlFilter
                 {
                     Advance();
                     int escPos = Cur.Pos;
-                    escapeOperand = ParseOperand();
-                    if (escapeOperand.Source is null)
+                    escapeOperand = ParseValue();
+                    if (escapeOperand.IsLiteral)
                     {
                         if (escapeOperand.Literal is string escLiteral)
                         {
@@ -264,21 +276,21 @@ public sealed class SqlFilter
                     }
                 }
 
-                if (patternOperand.Source is null && patternOperand.Literal is string patternText)
+                if (patternOperand.IsLiteral && patternOperand.Literal is string patternText)
                 {
                     if (escapeOperand is null)
                     {
-                        return (sys, usr) => Like(left.Resolve(sys, usr), patternText, null, negated);
+                        return Expr.FromPred((sys, usr) => Like(left.Resolve(sys, usr), patternText, null, negated), startPos);
                     }
 
-                    if (escapeOperand.Source is null && escapeOperand.Literal is string escapeText)
+                    if (escapeOperand.IsLiteral && escapeOperand.Literal is string escapeText)
                     {
                         ValidateLikePattern(patternText, escapeText[0]);
-                        return (sys, usr) => Like(left.Resolve(sys, usr), patternText, escapeText[0], negated);
+                        return Expr.FromPred((sys, usr) => Like(left.Resolve(sys, usr), patternText, escapeText[0], negated), startPos);
                     }
                 }
 
-                return (sys, usr) =>
+                return Expr.FromPred((sys, usr) =>
                 {
                     Resolved resolvedLeft = left.Resolve(sys, usr);
                     Resolved resolvedPattern = patternOperand.Resolve(sys, usr);
@@ -322,11 +334,12 @@ public sealed class SqlFilter
 
                     bool match = MatchLike(text, pattern, escapeChar);
                     return negated ? !match : match;
-                };
+                }, startPos);
             }
 
             if (AtKeyword("IN") || AtKeyword("NOT") && AtKeyword(1, "IN"))
             {
+                Count();
                 bool negated = false;
                 if (AtKeyword("NOT")) { Advance(); negated = true; }
                 ExpectKeyword("IN");
@@ -335,7 +348,7 @@ public sealed class SqlFilter
                 var list = new List<Operand>();
                 while (true)
                 {
-                    list.Add(ParseOperand());
+                    list.Add(ParseValue());
                     if (Cur.Kind != TokKind.Comma)
                     {
                         break;
@@ -345,7 +358,7 @@ public sealed class SqlFilter
                 }
 
                 Expect(TokKind.RParen, "')'");
-                if (list.All(item => item.Source is null))
+                if (list.All(item => item.IsLiteral))
                 {
                     var values = new List<object>(list.Count);
                     bool hasNull = false;
@@ -358,7 +371,7 @@ public sealed class SqlFilter
                             continue;
                         }
 
-                        if (IsNumeric(item.Literal))
+                        if (SqlExpressions.IsNumeric(item.Literal))
                         {
                             hasNumeric = true;
                         }
@@ -367,63 +380,160 @@ public sealed class SqlFilter
                     }
 
                     var literals = values.ToFrozenSet(SqlLiteralComparer.Instance);
-                    return (sys, usr) =>
-                        InLiterals(left.Resolve(sys, usr), literals, hasNull, hasNumeric, negated);
+                    return Expr.FromPred((sys, usr) =>
+                        InLiterals(left.Resolve(sys, usr), literals, hasNull, hasNumeric, negated), startPos);
                 }
 
-                return (sys, usr) => In(left.Resolve(sys, usr), list, negated, sys, usr);
+                return Expr.FromPred((sys, usr) => In(left.Resolve(sys, usr), list, negated, sys, usr), startPos);
             }
 
             if (AtKeyword("IS"))
             {
+                Count();
                 Advance();
                 bool negated = false;
                 if (AtKeyword("NOT")) { Advance(); negated = true; }
                 ExpectKeyword("NULL");
-                return (sys, usr) => IsNull(left.Resolve(sys, usr), negated);
+                return Expr.FromPred((sys, usr) => IsNull(left.Resolve(sys, usr), negated), startPos);
             }
 
-            throw new SqlParseException("Unsupported or malformed expression.", Cur.Pos);
+            return leftExpr;
         }
 
-        private Operand ParseOperand()
+        private Operand ParseValue() => RequireValue(ParseAdditive());
+
+        private Expr ParseAdditive()
         {
+            Expr left = ParseMultiplicative();
+            while (Cur.Kind == TokKind.Operator && Cur.Text is "+" or "-")
+            {
+                Operand l = RequireValue(left);
+                string op = Advance().Text;
+                Count();
+                Operand r = RequireValue(ParseMultiplicative());
+                left = Expr.FromValue(
+                    Operand.Computed((sys, usr) => SqlExpressions.Binary(op, l.Resolve(sys, usr), r.Resolve(sys, usr))),
+                    left.Pos);
+            }
+            return left;
+        }
+
+        private Expr ParseMultiplicative()
+        {
+            Expr left = ParseUnary();
+            while (Cur.Kind == TokKind.Operator && Cur.Text is "*" or "/" or "%")
+            {
+                Operand l = RequireValue(left);
+                string op = Advance().Text;
+                Count();
+                Operand r = RequireValue(ParseUnary());
+                left = Expr.FromValue(
+                    Operand.Computed((sys, usr) => SqlExpressions.Binary(op, l.Resolve(sys, usr), r.Resolve(sys, usr))),
+                    left.Pos);
+            }
+            return left;
+        }
+
+        private Expr ParseUnary()
+        {
+            if (Cur.Kind == TokKind.Operator && Cur.Text is "+" or "-")
+            {
+                Tok sign = Advance();
+                if (Cur.Kind == TokKind.Number)
+                {
+                    Tok num = Advance();
+                    return Expr.FromValue(Operand.LiteralValue(Lexer.ParseSignedNumber(sign.Text, num)), sign.Pos);
+                }
+
+                if (Cur.Kind == TokKind.Operator && Cur.Text is "+" or "-")
+                {
+                    throw new SqlParseException("Expected an expression after unary sign.", Cur.Pos);
+                }
+
+                Operand inner = RequireValue(ParsePrimary());
+                return Expr.FromValue(
+                    Operand.Computed((sys, usr) => SqlExpressions.Unary(sign.Text, inner.Resolve(sys, usr))),
+                    sign.Pos);
+            }
+
+            return ParsePrimary();
+        }
+
+        private Expr ParsePrimary()
+        {
+            if (Cur.Kind == TokKind.LParen)
+            {
+                int parenPos = Cur.Pos;
+                if (++_nesting > MaximumNesting)
+                {
+                    throw new SqlParseException($"Parenthesis nesting exceeds the supported limit of {MaximumNesting}.", parenPos);
+                }
+
+                Advance();
+                try
+                {
+                    Expr inner = ParseOr();
+                    Expect(TokKind.RParen, "')'");
+                    return inner;
+                }
+                finally
+                {
+                    _nesting--;
+                }
+            }
+
+            if (AtKeyword("EXISTS"))
+            {
+                int pos = Cur.Pos;
+                Count();
+                Advance();
+                Expect(TokKind.LParen, "'(' after EXISTS");
+                Operand operand = ParsePropertyOperand();
+                Expect(TokKind.RParen, "')'");
+                return Expr.FromPred((sys, usr) => operand.Resolve(sys, usr).Exists, pos);
+            }
+
             if (Cur.Kind == TokKind.Identifier)
             {
+                int pos = Cur.Pos;
                 string text = Cur.Text;
-                if (text.Equals("NULL", StringComparison.OrdinalIgnoreCase)) { Advance(); return Operand.LiteralValue(null); }
-                if (text.Equals("TRUE", StringComparison.OrdinalIgnoreCase)) { Advance(); return Operand.LiteralValue(true); }
-                if (text.Equals("FALSE", StringComparison.OrdinalIgnoreCase)) { Advance(); return Operand.LiteralValue(false); }
-                return ParsePropertyOperand();
+                if (text.Equals("NULL", StringComparison.OrdinalIgnoreCase)) { Advance(); return Expr.FromValue(Operand.LiteralValue(null), pos); }
+                if (text.Equals("TRUE", StringComparison.OrdinalIgnoreCase)) { Advance(); return Expr.FromValue(Operand.LiteralValue(true), pos); }
+                if (text.Equals("FALSE", StringComparison.OrdinalIgnoreCase)) { Advance(); return Expr.FromValue(Operand.LiteralValue(false), pos); }
+
+                if (_index + 1 < _tokens.Count && _tokens[_index + 1].Kind == TokKind.LParen)
+                {
+                    Tok fn = Advance();
+                    return Expr.FromValue(
+                        SqlExpressions.ParseFunctionCall(
+                            fn.Text,
+                            fn.Pos,
+                            ParseValue,
+                            Expect,
+                            () => Cur.Kind,
+                            Count),
+                        fn.Pos);
+                }
+
+                return Expr.FromValue(ParsePropertyOperand(), pos);
             }
 
             if (Cur.Kind == TokKind.QuotedIdentifier)
             {
-                return ParsePropertyOperand();
+                int pos = Cur.Pos;
+                return Expr.FromValue(ParsePropertyOperand(), pos);
             }
 
             if (Cur.Kind == TokKind.String)
             {
                 Tok t = Advance();
-                return Operand.LiteralValue(t.Text);
+                return Expr.FromValue(Operand.LiteralValue(t.Text), t.Pos);
             }
 
             if (Cur.Kind == TokKind.Number)
             {
                 Tok t = Advance();
-                return Operand.LiteralValue(t.Number);
-            }
-
-            if (Cur.Kind == TokKind.Operator && Cur.Text is "+" or "-")
-            {
-                Tok sign = Advance();
-                if (Cur.Kind != TokKind.Number)
-                {
-                    throw new SqlParseException("Expected a numeric literal after unary sign.", Cur.Pos);
-                }
-
-                Tok num = Advance();
-                return Operand.LiteralValue(Lexer.ParseSignedNumber(sign.Text, num));
+                return Expr.FromValue(Operand.LiteralValue(t.Number), t.Pos);
             }
 
             throw new SqlParseException("Expected a property name or literal.", Cur.Pos);
@@ -502,7 +612,7 @@ public sealed class SqlFilter
         bool equal;
         int? order;
 
-        if (IsNumeric(a) && IsNumeric(b))
+        if (SqlExpressions.IsNumeric(a) && SqlExpressions.IsNumeric(b))
         {
             order = CompareNumbers(a, b);
             if (order is null)
@@ -612,7 +722,7 @@ public sealed class SqlFilter
             return !negated;
         }
 
-        if (hasNull || hasNumeric && IsNonFinite(operand.Value))
+        if (hasNull || hasNumeric && SqlExpressions.IsNonFinite(operand.Value))
         {
             return null;
         }
@@ -642,15 +752,9 @@ public sealed class SqlFilter
         return negated ? !isNull : isNull;
     }
 
-    private static bool IsNumeric(object value) =>
-        value is byte or sbyte or short or ushort or int or uint or long or ulong or float or double or decimal;
-
-    private static bool IsNonFinite(object value) =>
-        value is double d && !double.IsFinite(d) || value is float f && !float.IsFinite(f);
-
     private static int? CompareNumbers(object a, object b)
     {
-        if (IsNonFinite(a) || IsNonFinite(b))
+        if (SqlExpressions.IsNonFinite(a) || SqlExpressions.IsNonFinite(b))
         {
             return null;
         }
@@ -943,7 +1047,7 @@ public sealed class SqlFilter
                 return x is null && y is null;
             }
 
-            if (x is string && y is string || x is bool && y is bool || IsNumeric(x) && IsNumeric(y))
+            if (x is string && y is string || x is bool && y is bool || SqlExpressions.IsNumeric(x) && SqlExpressions.IsNumeric(y))
             {
                 return CompareValues("=", x, y) == true;
             }
@@ -971,7 +1075,7 @@ public sealed class SqlFilter
                 return boolean.GetHashCode();
             }
 
-            if (IsNumeric(obj))
+            if (SqlExpressions.IsNumeric(obj))
             {
                 if (TryToExactDecimal(obj, out decimal exact))
                 {

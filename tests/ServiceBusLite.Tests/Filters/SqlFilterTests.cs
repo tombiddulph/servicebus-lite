@@ -605,17 +605,146 @@ public class SqlFilterTests
     public void Unsupported_or_invalid_throws(string expression)
         => Assert.Throws<SqlParseException>(() => SqlFilter.Parse(expression));
 
+    [Fact]
+    public void Invalid_numeric_or_unary_syntax_throws_and_arithmetic_works()
+    {
+        Assert.Throws<SqlParseException>(() => SqlFilter.Parse("user.Value = 1e"));
+        Assert.Throws<SqlParseException>(() => SqlFilter.Parse("user.Value = 1e+"));
+        Assert.Throws<SqlParseException>(() => SqlFilter.Parse("user.Value = 1e-"));
+        Assert.Throws<SqlParseException>(() => SqlFilter.Parse("user.Value = --5"));
+        Assert.Throws<SqlParseException>(() => SqlFilter.Parse("user.Value = ++5"));
+        Assert.Throws<SqlParseException>(() => SqlFilter.Parse("user.Value = +"));
+        Assert.Throws<SqlParseException>(() => SqlFilter.Parse("user.Value = -"));
+        Assert.Throws<SqlParseException>(() => SqlFilter.Parse("user.Age + = 2"));
+        Assert.Throws<SqlParseException>(() => SqlFilter.Parse("user.Age * = 2"));
+        Assert.Throws<SqlParseException>(() => SqlFilter.Parse("(user.Age = 1) + 2 = 3"));
+        Assert.Throws<SqlParseException>(() => SqlFilter.Parse("user.Age + 1"));
+        Assert.Throws<SqlParseException>(() => SqlFilter.Parse("user.Age = 1 AND user.Age"));
+        Assert.Throws<SqlParseException>(() => SqlFilter.Parse("NOT user.Age"));
+        Assert.Throws<SqlParseException>(() => SqlFilter.Parse("newid(1) = 'x'"));
+        Assert.Throws<SqlParseException>(() => SqlFilter.Parse("property() = 'x'"));
+        Assert.Throws<SqlParseException>(() => SqlFilter.Parse("property('a', 'b') = 'x'"));
+        Assert.Throws<SqlParseException>(() => SqlFilter.Parse("unknownfn(1) = 1"));
+        Assert.Throws<SqlParseException>(() => SqlFilter.Parse(new string('(', 65) + "1" + new string(')', 65) + " = 1"));
+    }
+
+    // --- arithmetic ---
+
     [Theory]
-    [InlineData("user.Value = 1e")]                 // malformed exponent
-    [InlineData("user.Value = 1e+")]                // malformed exponent
-    [InlineData("user.Value = 1e-")]                // malformed exponent
-    [InlineData("user.Value = --5")]                // double sign
-    [InlineData("user.Value = ++5")]                // double sign
-    [InlineData("user.Value = -user.Age")]          // sign on a property
-    [InlineData("user.Value = +")]                  // dangling sign
-    [InlineData("user.Value = -")]                  // dangling sign
-    [InlineData("user.Age + 1 = 2")]                // binary arithmetic
-    [InlineData("user.Age - 1 = 2")]                // binary arithmetic
-    public void Invalid_numeric_or_arithmetic_throws(string expression)
-        => Assert.Throws<SqlParseException>(() => SqlFilter.Parse(expression));
+    [InlineData("user.Age + 5 = 35")]
+    [InlineData("user.Age - 5 = 25")]
+    [InlineData("user.Age * 2 = 60")]
+    [InlineData("user.Age / 4 = 7")]
+    [InlineData("user.Age / 4.0 = 7.5")]
+    [InlineData("user.Age % 4 = 2")]
+    [InlineData("2 + 3 * 4 = 14")]
+    [InlineData("(2 + 3) * 4 = 20")]
+    [InlineData("10 - 3 - 2 = 5")]
+    [InlineData("20 / 4 / 2 = 2")]
+    [InlineData("10 + -5 = 5")]
+    [InlineData("10 - -5 = 15")]
+    [InlineData("-user.Age = -30")]
+    [InlineData("+user.Age = 30")]
+    [InlineData("-(user.Age + 5) = -35")]
+    [InlineData("-(-5) = 5")]
+    [InlineData("user.Age * -2 = -60")]
+    [InlineData("user.Score + 0.5 = 88.0")]
+    [InlineData("user.Age + 0.5 = 30.5")]
+    [InlineData("user.Name + '!' = 'John!'")]
+    [InlineData("'Hello ' + user.Name = 'Hello John'")]
+    [InlineData("'Age=' + user.Age = 'Age=30'")]
+    [InlineData("user.Age + 'y' = '30y'")]
+    [InlineData("user.Name + '!' LIKE 'Jo%'")]
+    [InlineData("user.Age + 5 IN (30, 35, 40)")]
+    [InlineData("user.Name LIKE 'Jo' + '%'")]
+    [InlineData("sys.SequenceNumber * 2 = 84")]
+    [InlineData("(user.Age + 10) / 2 = 20")]
+    public void Arithmetic_and_string_concatenation_match(string expression)
+        => Assert.True(Match(expression));
+
+    [Theory]
+    [InlineData("user.Missing + 1 = 2")]
+    [InlineData("user.Empty + 1 = 2")]
+    [InlineData("user.Name + user.Missing = 'John'")]
+    [InlineData("user.Name + user.Empty = 'John'")]
+    [InlineData("user.Age / 0 = 0")]
+    [InlineData("user.Age % 0 = 0")]
+    [InlineData("user.Score / 0.0 = 0")]
+    [InlineData("user.Score % 0.0 = 0")]
+    [InlineData("NOT (user.Age / 0 = 0)")]
+    [InlineData("NOT (user.Missing + 1 = 2)")]
+    [InlineData("user.Name - 1 = 2")]
+    [InlineData("user.Name * 2 = 4")]
+    [InlineData("-user.Name = 0")]
+    [InlineData("user.Name + 1 = 2")]
+    public void Arithmetic_null_propagation_division_by_zero_and_type_mismatch_evaluate_safely(string expression)
+        => Assert.False(Match(expression));
+
+    [Theory]
+    [InlineData("user.Missing + 1 IS NULL")]
+    [InlineData("user.Empty * 2 IS NULL")]
+    [InlineData("user.Age / 0 IS NULL")]
+    [InlineData("user.Age % 0 IS NULL")]
+    [InlineData("user.Score / 0.0 IS NULL")]
+    [InlineData("user.Name + user.Missing IS NULL")]
+    public void Arithmetic_null_and_div_by_zero_are_null(string expression)
+        => Assert.True(Match(expression));
+
+    [Fact]
+    public void Arithmetic_handles_long_overflow_and_decimal_promotion()
+    {
+        var user = new Dictionary<string, object?>
+        {
+            ["Max"] = long.MaxValue,
+            ["Min"] = long.MinValue,
+            ["Price"] = 10.25m,
+            ["Qty"] = 4,
+        };
+        Assert.True(Match("user.Max + 1 > user.Max", user));
+        Assert.True(Match("user.Min / -1 > 0", user));
+        Assert.True(Match("user.Min % -1 = 0", user));
+        Assert.True(Match("-user.Min > 0", user));
+        Assert.True(Match("user.Price * user.Qty = 41.0", user));
+    }
+
+    [Fact]
+    public void Arithmetic_operators_count_toward_max_expressions()
+    {
+        var options = new SqlOptions { MaxExpressions = 2 };
+        Assert.NotNull(SqlFilter.Parse("a + 1 = 2", options));
+        Assert.Throws<SqlParseException>(() => SqlFilter.Parse("a + 1 + 2 = 3", options));
+    }
+
+    // --- functions ---
+
+    [Fact]
+    public void Newid_returns_valid_guid_string()
+    {
+        Assert.True(Match("newid() IS NOT NULL"));
+        Assert.True(Match("NEWID() <> NEWID()"));
+        Assert.True(Match("newid() LIKE '________-____-____-____-____________'"));
+    }
+
+    [Fact]
+    public void Property_function_resolves_user_sys_and_dynamic_names()
+    {
+        var user = new Dictionary<string, object?>
+        {
+            ["my-prop"] = "alpha",
+            ["x"] = 42,
+            ["KeyName"] = "my-prop",
+            ["Name"] = "John",
+        };
+        Assert.True(Match("property('my-prop') = 'alpha'", user));
+        Assert.True(Match("PROPERTY('user.x') = 42", user));
+        Assert.True(Match("property('user.x') + 8 = 50", user));
+        Assert.True(Match("property('sys.Label') = 'hello'", user));
+        Assert.True(Match("property(user.KeyName) = 'alpha'", user));
+        Assert.True(Match("property('my-' + 'prop') = 'alpha'", user));
+        Assert.True(Match("p('my-prop') = 'alpha'", user));
+        Assert.True(Match("property('does-not-exist') IS NULL", user));
+        Assert.True(Match("property(user.MissingKey) IS NULL", user));
+        Assert.True(Match("property(123) IS NULL", user));
+        Assert.False(Match("property('user.x') = 99", user));
+    }
 }

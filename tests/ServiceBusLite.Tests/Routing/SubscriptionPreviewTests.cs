@@ -187,6 +187,25 @@ public sealed class SubscriptionPreviewTests
     }
 
     [Fact]
+    public void Remove_clause_is_reported_in_preview_changes()
+    {
+        var candidate = Subscriptions[0] with
+        {
+            Rules = [new("clean", new SqlRuleFilter("1=1"), "SET added = 1; REMOVE region")]
+        };
+        var properties = new Dictionary<string, object?> { ["region"] = "west", ["keep"] = "yes" };
+
+        var preview = PreviewAndCompare(candidate, properties);
+        var rule = Assert.Single(preview.Rules);
+        Assert.Contains(new ApplicationPropertyChange("added", false, null, 1L), rule.Changes);
+        Assert.Contains(new ApplicationPropertyChange("region", true, "west", null), rule.Changes);
+        var copy = Assert.Single(preview.Copies).ApplicationProperties;
+        Assert.False(copy.ContainsKey("region"));
+        Assert.Equal("yes", copy["keep"]);
+        Assert.Equal(1L, copy["added"]);
+    }
+
+    [Fact]
     public void Removing_the_last_rule_can_disable_the_default_without_editing_the_subscription()
     {
         var west = Subscriptions[1];
@@ -201,7 +220,8 @@ public sealed class SubscriptionPreviewTests
     [Theory]
     [InlineData("a=1 AND b=2", null)]
     [InlineData("1=1", "SET a=1; SET b=2")]
-    [InlineData("1=1", "SET sys.Subject = 'invalid'")]
+    [InlineData("1=1", "SET sys.SequenceNumber = 1")]
+    [InlineData("1=1", "REMOVE sys.Subject")]
     public void Invalid_candidate_uses_runtime_parser_and_limits(string expression, string? action)
     {
         var options = new SqlOptions { MaxExpressions = 1 };

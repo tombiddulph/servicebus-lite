@@ -357,8 +357,22 @@ internal sealed class NativeTopicPublisher
                         "SessionId is required for a session-enabled subscription.");
                 }
 
+                string? copyPartitionKey = routed.SystemPropertiesModified
+                    ? StringProperty(routed.SystemProperties, "PartitionKey")
+                    : partitionKey;
+                TimeSpan? copyTimeToLive = routed.SystemPropertiesModified
+                    ? TimeSpanProperty(routed.SystemProperties, "TimeToLive")
+                    : timeToLive;
+
                 ReadOnlyMemory<byte> payload = encoded;
-                if (routed.HasAction)
+                if (routed.SystemPropertiesModified)
+                {
+                    payload = AmqpMessageCodec.RewriteMessage(
+                        encoded,
+                        routed.ApplicationProperties,
+                        routed.SystemProperties);
+                }
+                else if (routed.HasAction)
                 {
                     payload = AmqpMessageCodec.RewriteApplicationProperties(
                         encoded,
@@ -375,9 +389,9 @@ internal sealed class NativeTopicPublisher
                     ContentType = StringProperty(routed.SystemProperties, "ContentType"),
                     CorrelationId = StringProperty(routed.SystemProperties, "CorrelationId"),
                     Subject = StringProperty(routed.SystemProperties, "Subject"),
-                    PartitionKey = partitionKey,
+                    PartitionKey = copyPartitionKey,
                     SessionId = sessionId,
-                    TimeToLive = timeToLive,
+                    TimeToLive = copyTimeToLive,
                     DuplicateChecks = checks,
                     UserProperties = CloneProperties(routed.ApplicationProperties)
                 }, scheduledFor));
@@ -455,6 +469,11 @@ internal sealed class NativeTopicPublisher
             Add(system, "ScheduledEnqueueTimeUtc", scheduledEnqueueTime.UtcDateTime);
         }
 
+        if (envelope.TimeToLive is { } timeToLive)
+        {
+            Add(system, "TimeToLive", timeToLive);
+        }
+
         var application = new Dictionary<string, object?>(StringComparer.Ordinal);
         if (envelope.ApplicationProperties is { } map)
         {
@@ -486,6 +505,9 @@ internal sealed class NativeTopicPublisher
 
     private static string? StringProperty(Dictionary<string, object?> properties, string name) =>
         properties.TryGetValue(name, out object? value) ? value as string : null;
+
+    private static TimeSpan? TimeSpanProperty(Dictionary<string, object?> properties, string name) =>
+        properties.TryGetValue(name, out object? value) && value is TimeSpan ts && ts > TimeSpan.Zero ? ts : null;
 
     private static Dictionary<string, object?> CloneProperties(Dictionary<string, object?> properties)
     {

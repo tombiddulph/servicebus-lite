@@ -63,7 +63,7 @@ public sealed partial class SubscriptionRouter
         return new SubscriptionPreview(subscription.Name, rules, copies);
     }
 
-    // Configured actions support SET only, including SET to null.
+    // Reports added, updated (including SET to null), and removed application properties.
     private static List<ApplicationPropertyChange> Changes(
         Dictionary<string, object?> before, Dictionary<string, object?> after)
     {
@@ -78,6 +78,15 @@ public sealed partial class SubscriptionRouter
 
             changes.Add(new(name, existed, original is byte[] bytes ? bytes.ToArray() : original, value));
         }
+
+        foreach (var (name, original) in before)
+        {
+            if (!after.ContainsKey(name))
+            {
+                changes.Add(new(name, true, original is byte[] bytes ? bytes.ToArray() : original, null));
+            }
+        }
+
         return changes;
     }
 
