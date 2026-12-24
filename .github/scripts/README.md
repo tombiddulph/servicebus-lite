@@ -2,7 +2,12 @@
 
 **Test** runs automatically on PRs and pushes to `main` across fresh `ubuntu-24.04` VMs. On PRs, `ci_changes.py` compares the tested merge tree with the base commit. Ordinary documentation and pure `tools/docs` site changes (covered by **Docs**) run only change detection and its tests. `docs/testing.md` and `CHANGELOG.md` also run the .NET checks. SDK test changes select the affected SDKs, and isolated .NET test changes (`ServiceBusLite.Tests`, `ServiceBusLite.Native.Tests`, `ServiceBusLite.Management.Tests`, `ServiceBusLite.Explorer.Host.Tests`, `ServiceBusLite.Aspire.Hosting.Tests`, `ServiceBusLite.Aspire.Hosting.Azure.Tests`, `ServiceBusLite.Aspire.Hosting.InProcess.Tests`, `ServiceBusLite.Conformance`, `identity` and `architecture`) select the Release build, solution tests and isolated Docker identity probe. Shared or unknown paths and every push to `main` run all checks.
 
-`pack` emits the package version once alongside a one-day workflow artefact so the selected SDK jobs install the same broker package without repeating MSBuild property queries. Java, Python, JavaScript and Go use ports `5672`/`5300`; Rust uses `5671`/`15302`. Same-repository runs cache Maven and Cargo dependencies and Rust build outputs. Release publishing builds its own reviewed assets separately.
+`pack` shares the tool package across SDK jobs. PRs keep the tool for one day.
+On `main`, `managed` contains the three release packages in `feed/` and the
+published Explorer in `explorer/`. Integration can use these files with
+`reuse` enabled. Java, Python, JavaScript and Go use ports `5672`/`5300`; Rust
+uses `5671`/`15302`. Same-repository runs cache Maven and Cargo dependencies
+and Rust build outputs.
 
 ### .NET checks
 
@@ -29,7 +34,22 @@ All lanes use synthetic fixtures, loopback ports and per-run storage, clean up c
 
 Each Linux job publishes and launches the strict executable natively on `ubuntu-24.04` (`linux-x64`) or `ubuntu-24.04-arm` (`linux-arm64`) with SDK `11.0.101`, `clang` and `zlib1g-dev`, and validates the ELF executable and `libe_sqlite3.so`. The desktop jobs on `macos-26`, `windows-2025` and `windows-11-arm` first run [`check-desktop-toolchain.ps1`](check-desktop-toolchain.ps1), a read-only check that the pinned SDK resolves, the host and process architectures are native, and the Xcode/macOS SDK or MSVC/Windows SDK toolset is native for the RID, before publishing, packaging and testing the archive on the native host.
 
-Review archives (`broker-<rid>`) upload only on manual dispatch. `main` pushes and manual runs also print an advisory Linux startup, RSS and payload summary.
+Manual dispatch produces review archives (`broker-<rid>`). Successful `main`
+jobs upload `native-<rid>` for candidate assembly. Only the `main` push
+artifacts qualify for release. Both modes print an advisory Linux startup,
+RSS and payload summary.
+
+The macOS job on `main` can use the tested archive from the disposable Mac.
+The hosted Linux job verifies the private approval run and its archive before
+uploading the public copy. Hosted macOS remains the fallback when the private
+route is unavailable. See the [release runbook](../../docs/maintainers/release-runbook.md)
+for trust configuration and retention.
+
+**Artifact retention** runs daily and supports a manual dry run. It skips
+cleanup during an active release. It targets completed closed-PR tool
+artifacts and superseded `main` inputs after a newer complete set succeeds.
+The current commit, release bundles, manual review archives and metrics are
+excluded. The configured expiry still applies to all retained artifacts.
 
 Run the strict gate locally on a native runner:
 

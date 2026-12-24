@@ -1118,6 +1118,29 @@ def verify(
     }
 
 
+def rehearsal_image(source: Path, target: Path) -> None:
+    """Project the verified Buildx archive to a single-image OCI layout for offline checks."""
+    with tarfile.open(source) as archive:
+        wrapper = json.load(archive.extractfile("index.json"))
+        index = json.loads(blob(archive, wrapper["manifests"][0]))
+        descriptor = platforms(index)["amd64"]
+        manifest = json.loads(blob(archive, descriptor))
+        with tarfile.open(target, "x") as out:
+            def write(name, payload):
+                info = tarfile.TarInfo(name)
+                info.size = len(payload)
+                out.addfile(info, io.BytesIO(payload))
+
+            write("oci-layout", archive.extractfile("oci-layout").read())
+            write("index.json", json.dumps({"schemaVersion": 2, "manifests": [descriptor]}).encode())
+            seen = set()
+            for item in [descriptor, manifest["config"], *manifest["layers"]]:
+                data = blob(archive, item)
+                if item["digest"] not in seen:
+                    write("blobs/sha256/" + item["digest"][7:], data)
+                    seen.add(item["digest"])
+
+
 def build(
     directory: Path,
     candidates: Path | str | dict[str, Path | str] | dict[str, CandidatePayload],

@@ -7,20 +7,20 @@ on:
       mode:
         type: choice
         required: true
-        options: [rehearse, login, publish, recover]
+        options: [rehearse, prepare, login, publish, recover]
         default: rehearse
       version:
-        description: Exact stable or preview version without v (required to publish)
+        description: Exact stable or preview version without v (required to prepare, publish or recover)
         type: string
       confirmed:
         description: I confirmed redistribution rights, manual checks and immutable releases
         type: boolean
         default: false
       original_run:
-        description: Recovery only – failed original publish run ID
+        description: Publish or recovery – successful prepare run ID (or failed publish run ID for recover)
         type: string
       checksum:
-        description: Recovery only – SHA256SUMS digest from the original build summary
+        description: Publish or recovery – SHA256SUMS digest from the prepare or original build summary
         type: string
 
 permissions: {}
@@ -44,7 +44,7 @@ jobs:
   preflight:
     outputs:
       artifact: ${{ steps.check.outputs.artifact }}
-      matrix: ${{ steps.check.outputs.matrix }}
+      artifact_run: ${{ steps.check.outputs.artifact_run }}
     if: inputs.mode != 'login' && github.repository_id == '1507281708' && github.ref == 'refs/heads/main' && github.actor_id == '16706554' && github.run_attempt == '1'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -62,7 +62,7 @@ jobs:
 
   authorize:
     needs: preflight
-    if: (inputs.mode == 'publish' || inputs.mode == 'recover') && inputs.confirmed
+    if: (inputs.mode == 'prepare' || inputs.mode == 'publish' || inputs.mode == 'recover') && inputs.confirmed
     name: Approve public candidate and registry pipeline
     environment: release-candidate
     runs-on: ubuntu-24.04
@@ -72,108 +72,116 @@ jobs:
         env:
           MODE: ${{ inputs.mode }}
 
-  native:
-    needs: [preflight, authorize]
-    if: >-
-      !cancelled() && needs.preflight.result == 'success' &&
-      (inputs.mode == 'rehearse' || (inputs.mode == 'publish' && needs.authorize.result == 'success'))
+  integration:
+    name: Qualify integration lanes
+    needs: preflight
+    if: inputs.mode == 'prepare' && inputs.confirmed && needs.preflight.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
     permissions:
       contents: read
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJSON(needs.preflight.outputs.matrix) }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 45
+      actions: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+      - name: Trigger and wait for x64 and arm64 integration lanes
         env:
-          DOTNET_INSTALL_DIR: ${{ runner.temp }}/dotnet
-        with:
-          dotnet-version: 11.0.101
-      - if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clang zlib1g-dev
-      - name: Verify desktop toolchain
-        if: runner.os != 'Linux'
-        shell: pwsh
-        run: ./.github/scripts/check-desktop-toolchain.ps1 -Rid ${{ matrix.rid }}
-      - run: dotnet run --file tests/native/archive.cs -c Release -- --release ${{ matrix.rid }} bin/candidate
-        env:
-          SBL_VERIFY_NATIVE_NOTICES: 'true'
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: candidate-${{ matrix.rid }}
-          path: bin/candidate/servicebus-lite-*
-          if-no-files-found: error
-          retention-days: 1
-          compression-level: 0
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/release/qualify.py
 
   build:
-    needs: [preflight, native, authorize]
+    needs: [preflight, authorize]
     if: >-
       !cancelled() && needs.preflight.result == 'success' &&
-      ((needs.native.result == 'success' &&
-        (inputs.mode == 'rehearse' || (inputs.mode == 'publish' && needs.authorize.result == 'success'))) ||
-       (inputs.mode == 'recover' && needs.authorize.result == 'success' && needs.preflight.outputs.artifact != ''))
+      (inputs.mode == 'rehearse' ||
+       (inputs.mode == 'prepare' && inputs.confirmed && needs.authorize.result == 'success') ||
+       ((inputs.mode == 'publish' || inputs.mode == 'recover') && inputs.confirmed &&
+        needs.authorize.result == 'success' && needs.preflight.outputs.artifact != '' &&
+        needs.preflight.outputs.artifact_run != ''))
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
       contents: read
+      actions: read
     outputs:
       artifact: ${{ steps.stage.outputs.artifact-id || needs.preflight.outputs.artifact }}
+      artifact_run: ${{ inputs.mode == 'prepare' && github.run_id || needs.preflight.outputs.artifact_run }}
       checksum: ${{ steps.bundle.outputs.checksum || inputs.checksum }}
     steps:
-      - if: inputs.mode == 'recover'
-        run: echo "Reuse approved artifact $ARTIFACT with SHA256SUMS digest $DIGEST" >> "$GITHUB_STEP_SUMMARY"
+      - if: inputs.mode == 'publish' || inputs.mode == 'recover'
+        run: echo "Reuse approved artifact $ARTIFACT from run $ARTIFACT_RUN with SHA256SUMS digest $DIGEST" >> "$GITHUB_STEP_SUMMARY"
         env:
           ARTIFACT: ${{ needs.preflight.outputs.artifact }}
+          ARTIFACT_RUN: ${{ needs.preflight.outputs.artifact_run }}
           DIGEST: ${{ inputs.checksum }}
+      - name: Record approved prepare artifact for recovery
+        if: inputs.mode == 'publish' && needs.authorize.result == 'success'
+        env:
+          PREPARE_RUN: ${{ needs.preflight.outputs.artifact_run }}
+          ARTIFACT_ID: ${{ needs.preflight.outputs.artifact }}
+          CHECKSUM: ${{ inputs.checksum }}
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib
+          data = {
+              "prepare_run": os.environ["PREPARE_RUN"],
+              "artifact": os.environ["ARTIFACT_ID"],
+              "checksum": os.environ["CHECKSUM"],
+          }
+          path = pathlib.Path(os.environ["RUNNER_TEMP"]) / "release-source.json"
+          path.write_text(json.dumps(data, sort_keys=True) + "\n", encoding="utf-8")
+          PY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: inputs.mode == 'publish' && needs.authorize.result == 'success'
+        with:
+          name: release-source-${{ github.sha }}
+          path: ${{ runner.temp }}/release-source.json
+          retention-days: 7
+          if-no-files-found: error
+          compression-level: 0
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: inputs.mode != 'recover'
+        if: inputs.mode == 'rehearse' || inputs.mode == 'prepare'
         with:
           persist-credentials: false
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
-        if: inputs.mode != 'recover'
+        if: inputs.mode == 'rehearse' || inputs.mode == 'prepare'
         env:
           DOTNET_INSTALL_DIR: ${{ runner.temp }}/dotnet
         with:
           dotnet-version: 11.0.101
-      - name: Restore release dependencies and warm the Docker cache
-        if: inputs.mode != 'recover'
+      - name: Collect verified CI native and managed inputs
+        if: inputs.mode == 'rehearse' || inputs.mode == 'prepare'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/release/ci_inputs.py --output "$RUNNER_TEMP"
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        if: inputs.mode == 'rehearse' || inputs.mode == 'prepare'
+        with:
+          cache-binary: false
+      - name: Assemble both OCI platforms from the tested Linux archives
+        if: inputs.mode == 'rehearse' || inputs.mode == 'prepare'
+        run: python3 tools/release/multiarch.py build "$RUNNER_TEMP/multi" --candidates "$RUNNER_TEMP/native"
+      - name: Restore dependencies for inventory and notice checks
+        if: inputs.mode == 'rehearse' || inputs.mode == 'prepare'
         run: |
           dotnet restore src/ServiceBusLite.Tool/ServiceBusLite.Tool.csproj
           dotnet restore src/ServiceBusLite.Aspire.Hosting/ServiceBusLite.Aspire.Hosting.csproj
           dotnet restore src/ServiceBusLite.Testing/ServiceBusLite.Testing.csproj
           dotnet restore src/ServiceBusLite.Native/ServiceBusLite.Native.csproj
           dotnet restore src/ServiceBusLite.Explorer.Host/ServiceBusLite.Explorer.Host.csproj
-          docker build --quiet .
       - name: Verify packages, image, notices and negative cases
-        if: inputs.mode != 'recover'
+        if: inputs.mode == 'rehearse' || inputs.mode == 'prepare'
         run: |
-          for command in prepare verify self-test; do
-            python3 tools/release/private_rehearsal.py "$command" --staging "$RUNNER_TEMP/rehearsal"
-          done
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-        if: inputs.mode != 'recover'
-        with:
-          cache-binary: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: inputs.mode != 'recover'
-        with:
-          pattern: candidate-*
-          path: ${{ runner.temp }}/native
-      - name: Assemble OCI images from the tested Linux archives and stage approved assets
-        if: inputs.mode != 'recover'
+          python3 tools/release/private_rehearsal.py prepare --staging "$RUNNER_TEMP/rehearsal" --managed "$RUNNER_TEMP/managed" --multi "$RUNNER_TEMP/multi"
+          python3 tools/release/private_rehearsal.py verify --staging "$RUNNER_TEMP/rehearsal"
+          python3 tools/release/private_rehearsal.py self-test --staging "$RUNNER_TEMP/rehearsal"
+      - name: Stage the verified distribution
+        if: inputs.mode == 'rehearse' || inputs.mode == 'prepare'
         id: bundle
-        run: |
-          python3 tools/release/multiarch.py build "$RUNNER_TEMP/multi" --candidates "$RUNNER_TEMP/native"
-          python3 tools/release/promotion.py bundle
+        run: python3 tools/release/promotion.py bundle
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: inputs.mode == 'publish' && needs.authorize.result == 'success'
+        if: inputs.mode == 'prepare' && needs.authorize.result == 'success'
         id: stage
         with:
           name: release-${{ github.sha }}
@@ -182,11 +190,46 @@ jobs:
           if-no-files-found: error
           compression-level: 0
 
+  recheck:
+    name: Verify full CI after preparation
+    needs: [build, integration]
+    if: >-
+      !cancelled() && inputs.mode == 'prepare' && inputs.confirmed &&
+      needs.build.result == 'success' && needs.integration.result == 'success' &&
+      needs.build.outputs.artifact != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 tools/release/promotion.py recheck
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Summarize prepared release candidate
+        env:
+          VERSION: ${{ inputs.version }}
+          PREPARE_RUN: ${{ github.run_id }}
+          ARTIFACT_ID: ${{ needs.build.outputs.artifact }}
+          DIGEST: ${{ needs.build.outputs.checksum }}
+        run: |
+          {
+            echo "## Prepared $VERSION at \`$GITHUB_SHA\`"
+            echo ""
+            echo "- Prepare run ID (\`original_run\`): \`$PREPARE_RUN\`"
+            echo "- Artifact ID: \`$ARTIFACT_ID\`"
+            echo "- SHA256SUMS digest (\`checksum\`): \`$DIGEST\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
   nuget:
     needs: [build, ghcr]
     if: &packages-ready >-
       !cancelled() && needs.build.result == 'success' && needs.ghcr.result == 'success' &&
-      (inputs.mode == 'publish' || inputs.mode == 'recover') && needs.build.outputs.artifact != ''
+      (inputs.mode == 'publish' || inputs.mode == 'recover') &&
+      needs.build.outputs.artifact != '' && needs.build.outputs.artifact_run != ''
     environment: nuget
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -204,7 +247,7 @@ jobs:
         with:
           artifact-ids: ${{ needs.build.outputs.artifact }}
           github-token: ${{ github.token }}
-          run-id: ${{ inputs.original_run || github.run_id }}
+          run-id: ${{ needs.build.outputs.artifact_run }}
           merge-multiple: true
           path: ${{ runner.temp }}/assets
       - &verify-release
@@ -214,6 +257,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           EXPECTED_CHECKSUM: ${{ needs.build.outputs.checksum }}
           ORIGINAL_ARTIFACT: ${{ needs.build.outputs.artifact }}
+          ORIGINAL_ARTIFACT_RUN: ${{ needs.build.outputs.artifact_run }}
       - &package-sdk
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         env:
@@ -257,7 +301,8 @@ jobs:
     needs: build
     if: &image-ready >-
       !cancelled() && needs.build.result == 'success' &&
-      (inputs.mode == 'publish' || inputs.mode == 'recover') && needs.build.outputs.artifact != ''
+      (inputs.mode == 'publish' || inputs.mode == 'recover') &&
+      needs.build.outputs.artifact != '' && needs.build.outputs.artifact_run != ''
     environment: ghcr
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -324,7 +369,7 @@ jobs:
       !cancelled() && needs.build.result == 'success' && needs.nuget.result == 'success' &&
       needs.github-packages.result == 'success' && needs.ghcr.result == 'success' &&
       needs.dockerhub.result == 'success' && (inputs.mode == 'publish' || inputs.mode == 'recover') &&
-      inputs.confirmed && needs.build.outputs.artifact != ''
+      inputs.confirmed && needs.build.outputs.artifact != '' && needs.build.outputs.artifact_run != ''
     environment: github-release
     runs-on: ubuntu-24.04
     timeout-minutes: 15

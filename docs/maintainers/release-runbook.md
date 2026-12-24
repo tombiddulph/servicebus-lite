@@ -23,13 +23,47 @@ Run **Verify registry access** ([`registries.yml`](../../.github/workflows/regis
 
 For personal Docker Hub accounts, use a short-lived read/write token (no delete scope) entered directly in GitHub environment settings; for Team/Business organisations, evaluate Docker [OIDC connections](https://docs.docker.com/security/authentication/oidc-connections/). Each mirror requires separate approval and recorded namespace, ID/digest, and visibility before enabling uploads.
 
+## Hybrid archive setup
+
+The private coordinator and public Native AOT workflow must agree on the
+handoff before enabling the disposable Mac for release builds.
+
+1. Review and merge the private archive workflow first. Record its full
+   `main` commit SHA. Confirm that the disposable builder is trusted for
+   release binaries and that the Mac is running the reviewed coordinator.
+2. Create the `hybrid-reader` environment in the public repository. Restrict
+   it to the `main` branch, excluding tags. Configure three environment
+   secrets: `HYBRID_REPOSITORY` (owner/repository), `HYBRID_REVISION` (the
+   reviewed private commit) and `HYBRID_ACTIONS_READ` (a short-lived
+   credential scoped to Actions read on the private repository only).
+   Keep the credential in the environment, outside the repository and Mac.
+3. Verify the first owner merge on `main`. The Linux reader must find one
+   archive tied to the exact public SHA and Native AOT push run. Check the
+   archive digest and the `native-osx-arm64` upload. Rotate the revision pin
+   after reviewing any private workflow update.
+
+The private archive expires after one day. The public `main` push retains
+`managed` and the five `native-<rid>` artifacts for three days. These files
+are publicly downloadable CI outputs. The protected candidate contains the
+complete distribution, including the image and checksums, for seven days.
+Do not put credentials or test data in any of these files.
+
+If a handoff is missing or unverifiable, stop and investigate. A successful
+status alone cannot supply a binary. To exercise hosted fallback, leave
+standby off for the next eligible merge. The owner may retry **Test** or
+**Native AOT** before preparation. Each artifact must have been created
+during its successful producer job. A full Native AOT rerun uses hosted
+macOS. Keep the push runs fixed throughout preparation and promotion.
+For expired inputs, produce fresh trusted builds and qualify the new
+candidate before promotion.
+
 ## Protected promotion
 
 The owner dispatches [Release](../../.github/workflows/nuget.yml) from `main`. PRs and ordinary pushes cannot publish; GitHub Environment approvals govern public promotion.
 
-1. **Confirm CI on the merged SHA:** Wait for **Test** to pass, then run **Integration** with `all` and `arm64` on the same SHA. For `0.1.1`, preflight and each registry `verify` check 19 named jobs: six Test push jobs, eight manual Integration jobs and five Native AOT jobs from one `main` push. They also check `main` HEAD and the absence of the version tag. Only `0.1.0` excludes `osx-arm64` from publication and qualification.
-2. **Dispatch `rehearse` (default mode):** Both `rehearse` and `publish` upload the selected native archives as temporary Actions artifacts (one-day retention) for the build job. Verify the three NuGet packages, OCI image and two-platform index, native archives, Explorer ZIP, notices, checksums and release notes. Rehearsal creates no tag, registry publication or GitHub Release.
-3. **Review and dispatch `publish`:** Complete the checklist below, verify `docs/release-notes/<version>.github.md`, and confirm immutable releases remain enabled in repository settings (Actions cannot inspect this admin setting). Dispatch `publish` with the exact version (without `v`). Approving `release-candidate` allows the build to stage a **publicly downloadable** 7-day Actions artifact containing only the release files (15 for `0.1.1`).
+1. **Confirm CI on the merged SHA:** Wait for **Test** and **Native AOT** to pass. Keep `main` fixed until publication finishes. Verify `docs/release-notes/<version>.github.md`, review distribution rights and confirm immutable releases are enabled in repository settings.
+2. **Dispatch `prepare`:** Use the exact version without `v`. Approving `release-candidate` permits a **publicly downloadable** seven-day Actions artifact (15 files for `0.1.1`). Integration `all` and `arm64` run alongside assembly and verification. Record the preparation run ID, artifact ID and `SHA256SUMS` digest. A failed preparation is ineligible even if an artifact exists. For a separate dry run, use `rehearse`; it cannot publish a release.
+3. **Review and dispatch `publish`:** Complete the checklist below and verify the three packages, OCI index and image, native archives, Explorer ZIP, notices, checksums and notes. Supply the approved preparation and checksum with the exact version. Publication uses those files without recompiling. Qualification and registry verification check the candidate SHA, the absence of the version tag and the required jobs for this version.
 4. **Approve each registry once:** Pause merges to `main` and external pushes until the release finishes. Record the run ID, artifact ID and `SHA256SUMS` digest from the build. Approve `dockerhub` and `ghcr` separately. The package jobs wait for the default Aspire image index to be anonymously readable at the approved GHCR digest. Review the build SHA and checksums before approving `nuget` and `github-packages` separately. Each job pushes the tool, Aspire and Testing in that order. All four jobs verify the same artifact without rebuilding. After indexing, smoke-test an AppHost with the default image and tool versions, without local overrides.
 5. **Publish GitHub release:** After all uploads succeed, verify registry visibility and consumer installs, confirm immutable releases are still enabled, and approve `github-release`. This creates `v<version>` at the tested SHA, uploads three packages, the multi-platform archive, index report, licence, notices, release notes, selected native archives, Explorer ZIP and `SHA256SUMS`, verifies GitHub asset digests, and checks the `immutable` flag. A stable `0.MINOR.PATCH` release publishes with `prerelease: false` and `make_latest: true`; a `0.MINOR.PATCH-preview.N` release stays a non-latest prerelease.
 6. **Handle failures conservatively:** Never auto-retry or overwrite published versions. Inspect destinations, tags, and drafts, preserve evidence, and cut a new version for fixes.
@@ -39,7 +73,7 @@ The owner dispatches [Release](../../.github/workflows/nuget.yml) from `main`. P
 Use **Release → recover** only for an interrupted upload of an unchanged, approved candidate. This mode **can publish**. Do not use GitHub's re-run button.
 
 1. Confirm the original `publish` run has finished unsuccessfully, its build succeeded, `main` still points to the candidate, and no tag or draft exists. Resolve ambiguous responses and wait for registry indexing before proceeding. Keep merges and competing uploads paused.
-2. Independently compare the original build summary and the seven-day `release-<sha>` artifact (`sha256sum SHA256SUMS` and `sha256sum -c SHA256SUMS`). Record existing registry versions and digests. Stop if the artifact expired, a destination differs, or any evidence is uncertain.
+2. Read `release-source-<sha>` on the interrupted publish run to locate the approved preparation. Independently compare the preparation summary and its seven-day `release-<sha>` artifact (`sha256sum SHA256SUMS` and `sha256sum -c SHA256SUMS`). Publication does not reset the preparation's expiry. For older publications without a source record, the artifact is attached directly to the publish run. Record existing registry versions and digests. Stop if the artifact expired, a destination differs, or any evidence is uncertain.
 3. Dispatch a fresh `recover` from `main` with the same version, explicit confirmation, `original_run` set to the original **publish** run ID and `checksum` set to its 64-character `SHA256SUMS` digest. Repeat candidate, registry and final approvals. Recovery uses the original artifact ID throughout. It skips matching OCI indexes and packages, allowing NuGet.org's repository signature, and uploads missing items only. An error stops the affected job.
 4. Recheck all destinations and consumer installs before approving `github-release`. If a tag or draft already exists, stop for manual review. Recovery never edits a partial GitHub Release or moves a tag.
 

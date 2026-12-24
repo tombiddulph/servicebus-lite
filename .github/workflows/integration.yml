@@ -8,6 +8,10 @@ on:
         required: true
         type: choice
         options: [browser, oci, aspire, masstransit, rust, identity, all, arm64]
+      reuse:
+        description: Reuse verified prebuilt managed candidate inputs from trusted main (oci and aspire lanes)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -15,6 +19,9 @@ permissions:
 jobs:
   integration:
     name: ${{ matrix.lane }} integration (${{ inputs.lane == 'arm64' && 'arm64' || 'x64' }})
+    permissions:
+      contents: read
+      actions: read
     strategy:
       fail-fast: false
       matrix:
@@ -26,6 +33,20 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Reject reused inputs outside trusted main
+        if: >-
+          inputs.reuse && (matrix.lane == 'oci' || matrix.lane == 'aspire') &&
+          (github.ref != 'refs/heads/main' || github.repository_id != '1507281708')
+        run: |
+          echo "::error::Reused candidate inputs require a trusted main dispatch."
+          exit 1
+      - name: Fetch verified managed candidate inputs
+        if: >-
+          inputs.reuse && github.ref == 'refs/heads/main' && github.repository_id == '1507281708' &&
+          (matrix.lane == 'oci' || matrix.lane == 'aspire')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/release/ci_inputs.py --output "$RUNNER_TEMP/inputs" --managed-only
       - name: Install .NET 11
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         env:
@@ -87,4 +108,5 @@ jobs:
           NUGET_PACKAGES: ${{ runner.temp }}/packages
           NUGET_HTTP_CACHE_PATH: ${{ runner.temp }}/http-cache
           PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/browsers
+          SERVICEBUSLITE_CI_INPUTS: ${{ inputs.reuse && (matrix.lane == 'oci' || matrix.lane == 'aspire') && format('{0}/inputs', runner.temp) || '' }}
         run: dotnet run --file tests/integration.cs -c Release
