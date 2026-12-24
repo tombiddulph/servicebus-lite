@@ -304,16 +304,21 @@ public sealed class SessionTests
         var cross = await Assert.ThrowsAsync<ServiceBusException>(() =>
             beta.ReceiveDeferredMessageAsync(alphaFirst.SequenceNumber, ct));
         Assert.Equal(ServiceBusFailureReason.MessageNotFound, cross.Reason);
-        Assert.Null(await beta.PeekMessageAsync(cancellationToken: ct));
+        var betaPeek = await beta.PeekMessageAsync(cancellationToken: ct);
+        Assert.NotNull(betaPeek);
+        Assert.Equal(betaFirst.SequenceNumber, betaPeek.SequenceNumber);
+        Assert.Equal(ServiceBusMessageState.Deferred, betaPeek.State);
 
         var betaDeferred = await beta.ReceiveDeferredMessageAsync(betaFirst.SequenceNumber, ct);
         Assert.NotNull(betaDeferred);
         Assert.Equal("b1", betaDeferred.Body.ToString());
+        Assert.Equal(ServiceBusMessageState.Deferred, betaDeferred.State);
         await beta.CompleteMessageAsync(betaDeferred, ct);
 
         var alphaDeferred = await alpha.ReceiveDeferredMessageAsync(alphaFirst.SequenceNumber, ct);
         Assert.NotNull(alphaDeferred);
         Assert.Equal("a1", alphaDeferred.Body.ToString());
+        Assert.Equal(ServiceBusMessageState.Deferred, alphaDeferred.State);
         await alpha.CompleteMessageAsync(alphaDeferred, ct);
         var alphaSecond = await alpha.ReceiveMessageAsync(CallTimeout, ct);
         Assert.NotNull(alphaSecond);

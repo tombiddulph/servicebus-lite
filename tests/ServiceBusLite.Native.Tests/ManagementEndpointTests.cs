@@ -77,6 +77,7 @@ public sealed class ManagementEndpointTests
             Assert.Equal("stored-1", peekedEnvelope.MessageId);
             Assert.NotNull(peekedEnvelope.MessageAnnotations);
             Assert.True(peekedEnvelope.MessageAnnotations!.ContainsKey("x-opt-sequence-number"));
+            Assert.Equal(0, Assert.IsType<int>(peekedEnvelope.MessageAnnotations["x-opt-message-state"]));
 
             var binaryId = new byte[] { 0, 1, 2, 255 };
             using var binaryPeek = CreateRequest(
@@ -106,6 +107,18 @@ public sealed class ManagementEndpointTests
             Assert.Equal(1, queue.Inspect().Counts.Scheduled);
             MessageSnapshot scheduledSnapshot = Assert.Single(queue.Inspect(MessageState.Scheduled).Messages);
             Assert.Equal(due, scheduledSnapshot.ScheduledFor);
+
+            using var peekScheduled = CreateRequest(
+                Map(("from-sequence-number", scheduledSequence), ("message-count", 1)),
+                "com.microsoft:peek-message",
+                replyTo,
+                messageId: "peek-scheduled-id");
+            Assert.IsType<Accepted>(await SendRequestAsync(requestLink, peekScheduled));
+            (AmqpEnvelope peekScheduledResponse, _) = await ReceiveResponseAsync(responseLink);
+            AssertStatus(peekScheduledResponse, 200);
+            AmqpEnvelope peekScheduledEnvelope = AmqpMessageCodec.DecodeEnvelope(
+                MessageBytes(Assert.Single(Messages(peekScheduledResponse))));
+            Assert.Equal(2, Assert.IsType<int>(peekScheduledEnvelope.MessageAnnotations!["x-opt-message-state"]));
 
             using var cancel = CreateRequest(
                 Map(("sequence-numbers", new List<long> { scheduledSequence })),
@@ -141,6 +154,7 @@ public sealed class ManagementEndpointTests
             AmqpMap deferredEntry = Assert.Single(Messages(deferredResponse));
             AmqpEnvelope deferredEnvelope = AmqpMessageCodec.DecodeEnvelope(MessageBytes(deferredEntry));
             Assert.Equal("deferred", deferredEnvelope.Body.Value);
+            Assert.Equal(1, Assert.IsType<int>(deferredEnvelope.MessageAnnotations!["x-opt-message-state"]));
             Assert.True(TryGetMapValue(deferredEntry, "lock-token", out object? rawLockToken));
             Guid lockToken = Assert.IsType<Guid>(rawLockToken);
             Assert.True(TryGetMapValue(deferredEntry, "lock-token", out _));
@@ -172,6 +186,36 @@ public sealed class ManagementEndpointTests
             Assert.Equal("com.microsoft:message-not-found",
                 Assert.IsType<AmqpSymbol>(missingResponse.ApplicationProperties["errorCondition"]).Value);
             Assert.Empty(Messages(missingResponse));
+
+            long radDeferredSequence = Enqueue(queue, "deferred-rad", messageId: "deferred-rad-1");
+            ReceivedMessage heldRad = queue.Receive(ReceiveMode.PeekLock)!;
+            Assert.Equal(radDeferredSequence, heldRad.SequenceNumber);
+            Assert.Equal(SettlementResult.Success, queue.Defer(heldRad.LockToken!));
+            using var peekDeferred = CreateRequest(
+                Map(("from-sequence-number", radDeferredSequence), ("message-count", 1)),
+                "com.microsoft:peek-message",
+                replyTo,
+                messageId: "peek-deferred-id");
+            Assert.IsType<Accepted>(await SendRequestAsync(requestLink, peekDeferred));
+            (AmqpEnvelope peekDeferredResponse, _) = await ReceiveResponseAsync(responseLink);
+            AssertStatus(peekDeferredResponse, 200);
+            AmqpEnvelope peekDeferredEnvelope = AmqpMessageCodec.DecodeEnvelope(
+                MessageBytes(Assert.Single(Messages(peekDeferredResponse))));
+            Assert.Equal(1, Assert.IsType<int>(peekDeferredEnvelope.MessageAnnotations!["x-opt-message-state"]));
+
+            using var receiveDeferredRad = CreateRequest(
+                Map(("sequence-numbers", new List<long> { radDeferredSequence }), ("receiver-settle-mode", 0u)),
+                "com.microsoft:receive-by-sequence-number",
+                replyTo,
+                messageId: "deferred-rad-req");
+            Assert.IsType<Accepted>(await SendRequestAsync(requestLink, receiveDeferredRad));
+            (AmqpEnvelope deferredRadResponse, _) = await ReceiveResponseAsync(responseLink);
+            AssertStatus(deferredRadResponse, 200);
+            AmqpMap deferredRadEntry = Assert.Single(Messages(deferredRadResponse));
+            AmqpEnvelope deferredRadEnvelope = AmqpMessageCodec.DecodeEnvelope(MessageBytes(deferredRadEntry));
+            Assert.Equal("deferred-rad", deferredRadEnvelope.Body.Value);
+            Assert.Equal(1, Assert.IsType<int>(deferredRadEnvelope.MessageAnnotations!["x-opt-message-state"]));
+            Assert.False(TryGetMapValue(deferredRadEntry, "lock-token", out _));
 
             Enqueue(queue, "renew", messageId: "renew-1");
             ReceivedMessage locked = queue.Receive(ReceiveMode.PeekLock)!;

@@ -265,15 +265,19 @@ internal sealed partial class NativeManagementEndpoint
         var messages = new List<AmqpMap>(receivedMessages.Count);
         foreach (ReceivedMessage received in receivedMessages)
         {
-            messages.Add(MessageEntry(received, peek: false, includeLockToken: true));
+            messages.Add(MessageEntry(received, peek: false, includeLockToken: true, stateOverride: MessageState.Deferred));
         }
 
         return MapOf(new KeyValuePair<string, object?>("messages", messages));
     }
 
-    private static AmqpMap MessageEntry(ReceivedMessage received, bool peek, bool includeLockToken)
+    private static AmqpMap MessageEntry(
+        ReceivedMessage received,
+        bool peek,
+        bool includeLockToken,
+        MessageState? stateOverride = null)
     {
-        byte[] payload = EncodeDelivery(received, peek);
+        byte[] payload = EncodeDelivery(received, peek, stateOverride);
         var map = new AmqpMap { [new MapKey("message")] = payload };
         if (includeLockToken && received.LockToken is { } token)
         {
@@ -283,9 +287,12 @@ internal sealed partial class NativeManagementEndpoint
         return map;
     }
 
-    private static byte[] EncodeDelivery(ReceivedMessage received, bool peek)
+    private static byte[] EncodeDelivery(ReceivedMessage received, bool peek, MessageState? stateOverride = null)
     {
-        using AmqpMessage wireMessage = AmqpMessageCodec.CreateDelivery(received, peek);
+        using AmqpMessage wireMessage = AmqpMessageCodec.CreateDelivery(
+            received,
+            peek,
+            stateOverride ?? received.State);
         wireMessage.Deserialize(SectionFlag.All);
         return AmqpMessageCodec.Encode(wireMessage);
     }

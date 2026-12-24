@@ -1483,32 +1483,39 @@ public sealed partial class MessageQueue : IDisposable
 
     /// <summary>Reads up to <paramref name="maxMessages"/> active messages without locking them.</summary>
     public IReadOnlyList<ReceivedMessage> Peek(int maxMessages = 100, long fromSequenceNumber = 0, string? sessionId = null) =>
-        PeekCore(maxMessages, fromSequenceNumber, sessionId, clonePayload: true);
+        PeekCore(maxMessages, fromSequenceNumber, sessionId, activeOnly: true, clonePayload: true);
 
     internal IReadOnlyList<ReceivedMessage> PeekForDelivery(int maxMessages = 100, long fromSequenceNumber = 0,
         string? sessionId = null) =>
-        PeekCore(maxMessages, fromSequenceNumber, sessionId, clonePayload: false);
+        PeekCore(maxMessages, fromSequenceNumber, sessionId, activeOnly: false, clonePayload: false);
 
     private List<ReceivedMessage> PeekCore(int maxMessages, long fromSequenceNumber, string? sessionId,
-        bool clonePayload)
+        bool activeOnly, bool clonePayload)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxMessages);
         lock (_sync)
         {
             ProcessDue();
             IEnumerable<Entry> candidates;
-            if (sessionId is not null && !string.IsNullOrWhiteSpace(sessionId))
+            if (activeOnly)
             {
-                if (!_activeBySession.TryGetValue(sessionId, out var sessionEntries))
+                if (sessionId is not null && !string.IsNullOrWhiteSpace(sessionId))
                 {
-                    return [];
-                }
+                    if (!_activeBySession.TryGetValue(sessionId, out var sessionEntries))
+                    {
+                        return [];
+                    }
 
-                candidates = sessionEntries.GetViewBetween(SequenceBound(fromSequenceNumber), SequenceBound(long.MaxValue));
+                    candidates = sessionEntries.GetViewBetween(SequenceBound(fromSequenceNumber), SequenceBound(long.MaxValue));
+                }
+                else
+                {
+                    candidates = _activeMessages.GetViewBetween(SequenceBound(fromSequenceNumber), SequenceBound(long.MaxValue));
+                }
             }
             else
             {
-                candidates = _activeMessages.GetViewBetween(SequenceBound(fromSequenceNumber), SequenceBound(long.MaxValue));
+                candidates = _orderedMessages.GetViewBetween(SequenceBound(fromSequenceNumber), SequenceBound(long.MaxValue));
             }
 
             var result = new List<ReceivedMessage>(maxMessages);
@@ -1519,7 +1526,7 @@ public sealed partial class MessageQueue : IDisposable
                     continue;
                 }
 
-                result.Add(ToReceived(entry, MessageState.Active, null, null, clonePayload));
+                result.Add(ToReceived(entry, activeOnly ? MessageState.Active : entry.State, null, null, clonePayload));
                 if (result.Count == maxMessages)
                 {
                     break;

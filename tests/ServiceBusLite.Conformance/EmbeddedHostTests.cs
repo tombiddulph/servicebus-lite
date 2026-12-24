@@ -60,7 +60,9 @@ public sealed class EmbeddedHostTests
             await using var sender = client.CreateSender("orders");
             await using var receiver = client.CreateReceiver("orders");
             await sender.ScheduleMessageAsync(new ServiceBusMessage("later"), host.UtcNow.AddHours(2));
-            Assert.Null(await receiver.PeekMessageAsync());
+            var scheduled = await receiver.PeekMessageAsync();
+            Assert.NotNull(scheduled);
+            Assert.Equal(ServiceBusMessageState.Scheduled, scheduled.State);
             host.AdvanceTime(TimeSpan.FromHours(2));
             var locked = await receiver.ReceiveMessageAsync(Wait);
             Assert.Equal("later", locked.Body.ToString());

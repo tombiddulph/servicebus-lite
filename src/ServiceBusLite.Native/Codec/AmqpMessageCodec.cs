@@ -25,6 +25,7 @@ public static class AmqpMessageCodec
     private const string SequenceNumberKey = "x-opt-sequence-number";
     private const string EnqueuedTimeKey = "x-opt-enqueued-time";
     private const string LockedUntilKey = "x-opt-locked-until";
+    private const string MessageStateKey = "x-opt-message-state";
 
     /// <summary>
     /// Decodes a single message (format 0) or a Service Bus batch message
@@ -365,6 +366,17 @@ public static class AmqpMessageCodec
     public static AmqpMessage CreateDelivery(ReceivedMessage received, bool peek = false)
     {
         ArgumentNullException.ThrowIfNull(received);
+        return CreateDelivery(received, peek, received.State);
+    }
+
+    /// <summary>
+    /// Creates an owned AMQP delivery message from a broker delivery using an
+    /// explicit <see cref="MessageState"/> for <c>x-opt-message-state</c>.
+    /// </summary>
+    public static AmqpMessage CreateDelivery(ReceivedMessage received, bool peek, MessageState state)
+    {
+        ArgumentNullException.ThrowIfNull(received);
+        int wireState = WireMessageState(state);
         ReadOnlyMemory<byte> stored = received.PayloadMemory;
         AmqpEnvelope envelope = Parse(stored);
 
@@ -385,7 +397,7 @@ public static class AmqpMessageCodec
             foreach (KeyValuePair<object?, object?> entry in existingAnnotations.Entries)
             {
                 string key = AmqpAnnotationCollection.FormatKey(entry.Key);
-                if (key is SequenceNumberKey or EnqueuedTimeKey or LockedUntilKey)
+                if (key is SequenceNumberKey or EnqueuedTimeKey or LockedUntilKey or MessageStateKey)
                 {
                     continue;
                 }
@@ -400,6 +412,8 @@ public static class AmqpMessageCodec
         {
             annotations.Add(new(new AmqpSymbol(LockedUntilKey), lockedUntil.UtcDateTime));
         }
+
+        annotations.Add(new(new AmqpSymbol(MessageStateKey), wireState));
 
         byte[] annotationBytes = EncodeMapSection(0x72, annotations);
 
@@ -679,6 +693,14 @@ public static class AmqpMessageCodec
 
         return null;
     }
+
+    private static int WireMessageState(MessageState state) => state switch
+    {
+        MessageState.Active or MessageState.Locked => 0,
+        MessageState.Deferred => 1,
+        MessageState.Scheduled => 2,
+        _ => throw new ArgumentOutOfRangeException(nameof(state), state, "Unknown message state."),
+    };
 
     private static int Rank(AmqpSectionKind kind) => kind switch
     {
