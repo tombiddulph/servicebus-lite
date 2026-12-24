@@ -21,7 +21,7 @@ preview.2 inventory without changing registry destinations:
 Each native archive pairs `ServiceBusLite.Native` (`.exe` on Windows) with its
 platform SQLite library. Keep Explorer separate from every broker distribution.
 
-Do not version these artefacts independently. Pre-1.0 releases use `0.MINOR.PATCH` (the stable candidate is `0.1.0`) and previews use `0.MINOR.PATCH-preview.N` (starting at `0.1.0-preview.1`); previews remain supported. Breaking changes may increment `MINOR` with an explicit **Upgrade notes** entry; patches carry compatible fixes; new candidates increment the preview number. Build metadata is never used to distinguish published artefacts. A stable `0.MINOR.PATCH` GitHub Release publishes with `prerelease: false` and `make_latest: true` and stays immutable; previews remain non-latest prereleases. Docker images always use the exact version tag and omit `:latest`. Promoting to a stable release requires a separate recorded release-owner decision.
+Do not version these artefacts independently. Pre-1.0 releases use `0.MINOR.PATCH` (starting at `0.1.0`) and previews use `0.MINOR.PATCH-preview.N` (starting at `0.1.0-preview.1`); previews remain supported. Breaking changes may increment `MINOR` with an explicit **Upgrade notes** entry; patches carry compatible fixes; new candidates increment the preview number. Build metadata is never used to distinguish published artefacts. A stable `0.MINOR.PATCH` GitHub Release publishes with `prerelease: false` and `make_latest: true` and stays immutable; previews remain non-latest prereleases. Docker images always use the exact version tag and omit `:latest`. Promoting to a stable release requires a separate recorded release-owner decision.
 
 ## Changelog and release notes
 

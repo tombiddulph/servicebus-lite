@@ -6,26 +6,31 @@ the packaged headless `.NET` tool on the host without Docker. The tool is packed
 from `src/ServiceBusLite.Tool` and runs the same broker host as the native
 container, without Explorer assets or a browser API.
 
-Pack the tool from the repository root (or copy
-`ServiceBusLite.0.1.0.nupkg` into a trusted local folder):
-
-```sh
-dotnet pack src/ServiceBusLite.Tool/ServiceBusLite.Tool.csproj -c Release -o "./local feed"
-```
-
-Register the tool with an absolute feed path or one relative to the AppHost
-directory:
+Register the tool; it resolves `ServiceBusLite@0.1.0` from configured NuGet
+feeds (NuGet.org by default):
 
 ```csharp
 using Aspire.Hosting;
 using Aspire.Hosting.ApplicationModel;
 
 var builder = DistributedApplication.CreateBuilder(args);
-var bus = builder.AddServiceBusLiteTool("messaging", "../local feed");
+var bus = builder.AddServiceBusLiteTool("messaging");
 builder.AddDotnetProject("worker", "../Worker/Worker.csproj")
     .WithReference(bus)
     .WaitFor(bus, WaitBehavior.StopOnResourceUnavailable);
 builder.Build().Run();
+```
+
+To run an unpublished local build instead, pack the tool from the repository
+root (or copy `ServiceBusLite.0.1.0.nupkg` into a trusted local folder) and
+pass the feed path — an absolute path or one relative to the AppHost directory:
+
+```sh
+dotnet pack src/ServiceBusLite.Tool/ServiceBusLite.Tool.csproj -c Release -o "./local feed"
+```
+
+```csharp
+var bus = builder.AddServiceBusLiteTool("messaging", "../local feed");
 ```
 
 Use only a trusted feed containing `ServiceBusLite.0.1.0.nupkg` (the
@@ -42,8 +47,8 @@ tool runs under your user account), and guard local registrations with
   `/health` check as the
   [container resource](../src/ServiceBusLite.Aspire.Hosting/README.md). Omit
   `packageSource` (`builder.AddServiceBusLiteTool("messaging")`) to resolve
-  `ServiceBusLite@0.1.0` from configured NuGet feeds after publication, or pass
-  a trusted local folder path. Tool resources support `AddQueue`, `AddTopic`,
+  `ServiceBusLite@0.1.0` from configured NuGet feeds (NuGet.org by default), or
+  pass a trusted local folder path. Tool resources support `AddQueue`, `AddTopic`,
   `WithConfigFile`, `WithDataPath`, `WithDiagnostics`, `WithOperationLogs`, and
   `WithManagementUi(enabled: true, explorerHostProjectOrExecutable: ...)`.
 - **Instance-scoped management and companion Explorer**: `WithManagementUi`
