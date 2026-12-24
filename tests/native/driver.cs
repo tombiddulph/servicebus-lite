@@ -7,6 +7,8 @@ using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 
+const int fixturePortInUse = 48;
+
 if (args is ["--fixture", var behavior])
 {
     return await FixtureAsync(behavior);
@@ -26,7 +28,20 @@ if (args is ["--self-test"])
         };
         try
         {
-            await RunAsync(Environment.ProcessPath!, "--foundation", [], scenario);
+            // The parent must release the port before HttpListener can bind it.
+            // Only retry a confirmed fixture bind collision, with fresh ports.
+            for (var attempt = 1; ; attempt++)
+            {
+                try
+                {
+                    await RunAsync(Environment.ProcessPath!, "--foundation", [], scenario);
+                    break;
+                }
+                catch (FixturePortInUseException) when (attempt < 3)
+                {
+                    Console.WriteLine($"Fixture {scenario}: port in use, selecting fresh ports.");
+                }
+            }
             if (expected is not null)
             {
                 throw new InvalidOperationException($"Fixture {scenario} unexpectedly succeeded.");
@@ -105,7 +120,7 @@ static async Task RunAsync(string executable, string mode, string[] probe, strin
         {
             try
             {
-                await ReadyAsync(http, broker, mode, fixture == "silent" ? 2 : 15);
+                await ReadyAsync(http, broker, mode, fixture);
                 if (fixture == "probe-error")
                 {
                     throw new InvalidOperationException("client failed");
@@ -138,7 +153,7 @@ static async Task RunAsync(string executable, string mode, string[] probe, strin
                 }
                 if (broker.HasExited)
                 {
-                    throw new InvalidOperationException("early exit");
+                    throw new InvalidOperationException($"{fixture ?? "Broker"} exited after readiness (code {broker.ExitCode}).");
                 }
                 try
                 {
@@ -191,12 +206,21 @@ static async Task ReapAsync(Process child)
     await child.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
 }
 
-static async Task ReadyAsync(HttpClient http, Process broker, string mode, int seconds)
+static async Task ReadyAsync(HttpClient http, Process broker, string mode, string? fixture)
 {
+    var seconds = fixture == "silent" ? 2 : 15;
     var timer = Stopwatch.StartNew();
     while (timer.Elapsed < TimeSpan.FromSeconds(seconds))
     {
-        if (broker.HasExited) { throw new InvalidOperationException("early exit"); }
+        if (broker.HasExited)
+        {
+            if (fixture == "crash" && broker.ExitCode == 3) { throw new InvalidOperationException("early exit"); }
+            if (fixture is not null && broker.ExitCode == fixturePortInUse)
+            {
+                throw new FixturePortInUseException(fixture);
+            }
+            throw new InvalidOperationException($"{fixture ?? "Broker"} exited before readiness (code {broker.ExitCode}).");
+        }
         try
         {
             using var response = await http.GetAsync("health");
@@ -231,10 +255,18 @@ static async Task<int> FixtureAsync(string behavior)
     if (behavior != "silent")
     {
         listener.Prefixes.Add($"http://127.0.0.1:{port}/");
-        listener.Start();
+        try { listener.Start(); }
+        catch (HttpListenerException ex) when (
+            ex.NativeErrorCode == new SocketException((int)SocketError.AddressAlreadyInUse).NativeErrorCode)
+        {
+            return fixturePortInUse;
+        }
         var request = await listener.GetContextAsync();
         request.Response.Close("""{"status":"foundation"}"""u8.ToArray(), false);
     }
     await stopped.Task;
     return 0;
 }
+
+internal sealed class FixturePortInUseException(string scenario)
+    : Exception($"Fixture {scenario} could not bind its loopback port.");
