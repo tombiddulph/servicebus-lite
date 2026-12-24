@@ -11,11 +11,13 @@ Blazor, shell, package manager, or `dotnet`. The administration port serves
 
 ## Run the image
 
-Before publication, build `servicebus-lite:local` from source and substitute it
-in the examples below. Planned tags for `linux/amd64` and `linux/arm64`:
+Pull the published image for `linux/amd64` and `linux/arm64`:
 
 - GHCR: `ghcr.io/tombiddulph/servicebus-lite:0.1.0`
 - Docker Hub: `tombiddulph/servicebus-lite:0.1.0`
+
+To build `servicebus-lite:local` from source and substitute it in the examples
+below instead, see [Build from source](#build-from-source).
 
 Listeners bind to loopback by default. Set `SERVICEBUSLITE_CONTAINER_BIND=true`
 inside a container to bind AMQP (`5672`) and HTTP administration (`5300`) to

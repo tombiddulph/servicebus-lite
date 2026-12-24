@@ -1,13 +1,12 @@
 # servicebus-lite
 
-> **`0.1.0` (first stable release):** Not yet published. Published
-> `0.1.0-preview.2` predates the broker and Explorer split. Until `0.1.0` ships,
-> use the source commands below.
+> **[0.1.0 is the first stable release](https://github.com/tombiddulph/servicebus-lite/releases/tag/v0.1.0).**
+> [Download the native broker](docs/native-binaries.md) for Windows or Linux, or read the [release and upgrade notes](docs/release-notes/0.1.0.md).
 
 [![Test](https://github.com/tombiddulph/servicebus-lite/actions/workflows/test.yml/badge.svg)](https://github.com/tombiddulph/servicebus-lite/actions/workflows/test.yml)
 [![Docs](https://github.com/tombiddulph/servicebus-lite/actions/workflows/docs.yml/badge.svg)](https://github.com/tombiddulph/servicebus-lite/actions/workflows/docs.yml)
-[![Release](https://img.shields.io/github/v/release/tombiddulph/servicebus-lite?include_prereleases&label=release)](https://github.com/tombiddulph/servicebus-lite/releases)
-[![NuGet](https://img.shields.io/nuget/vpre/ServiceBusLite?label=nuget)](https://www.nuget.org/packages/ServiceBusLite)
+[![Release](https://img.shields.io/github/v/release/tombiddulph/servicebus-lite?label=release)](https://github.com/tombiddulph/servicebus-lite/releases/latest)
+[![NuGet](https://img.shields.io/nuget/v/ServiceBusLite?label=nuget)](https://www.nuget.org/packages/ServiceBusLite)
 [![Docker Hub](https://img.shields.io/docker/v/tombiddulph/servicebus-lite?sort=semver&label=docker)](https://hub.docker.com/r/tombiddulph/servicebus-lite)
 [![License](https://img.shields.io/github/license/tombiddulph/servicebus-lite)](LICENSE)
 
@@ -25,7 +24,7 @@ A lightweight, clean-room Azure Service Bus emulator for local development and t
 
 ## Quick start
 
-The package, image and download examples target `0.1.0` once published.
+Choose one way to run the `0.1.0` broker. To skip installing Docker or .NET, go straight to the [native downloads](docs/native-binaries.md).
 
 ### 1. Start the broker
 
@@ -57,16 +56,14 @@ Also mirrored on Docker Hub as `tombiddulph/servicebus-lite:0.1.0`. The image co
 
 **Option C — Native download (no .NET runtime required):**
 
-From [GitHub Releases](https://github.com/tombiddulph/servicebus-lite/releases), choose the archive for your machine, replacing `{version}` with `0.1.0` and `{rid}` with one of the following:
-
-| Platform | RID | Archive | Run after extraction |
+| Platform | x64 | Arm64 | Run after extraction |
 |---|---|---|---|
-| Windows | `win-x64`, `win-arm64` | `servicebus-lite-{version}-{rid}.zip` | `.\ServiceBusLite.Native.exe` |
-| Linux | `linux-x64`, `linux-arm64` | `servicebus-lite-{version}-{rid}.tar.gz` | `./ServiceBusLite.Native` |
+| Windows | [ZIP](https://github.com/tombiddulph/servicebus-lite/releases/download/v0.1.0/servicebus-lite-0.1.0-win-x64.zip) | [ZIP](https://github.com/tombiddulph/servicebus-lite/releases/download/v0.1.0/servicebus-lite-0.1.0-win-arm64.zip) | `.\ServiceBusLite.Native.exe` |
+| Linux | [tar.gz](https://github.com/tombiddulph/servicebus-lite/releases/download/v0.1.0/servicebus-lite-0.1.0-linux-x64.tar.gz) | [tar.gz](https://github.com/tombiddulph/servicebus-lite/releases/download/v0.1.0/servicebus-lite-0.1.0-linux-arm64.tar.gz) | `./ServiceBusLite.Native` |
 
 On macOS, use the .NET tool or Docker. Version `0.1.0` has no standalone macOS archive.
 
-Compare the archive's SHA-256 digest (`Get-FileHash` on Windows, `shasum -a 256` on macOS or `sha256sum` on Linux) with `SHA256SUMS` from the same release. Extract the entire archive into a fresh directory and run from there. Keep the bundled SQLite library beside the executable, even for in-memory use.
+Verify the archive against [SHA256SUMS](https://github.com/tombiddulph/servicebus-lite/releases/download/v0.1.0/SHA256SUMS) and extract it into a fresh directory. Keep the SQLite library beside the executable. See the [PowerShell and Bash instructions](docs/native-binaries.md).
 
 **Upgrading from preview.2:** Stop the broker and back up the SQLite database with its WAL sidecars. Remove `SERVICEBUSLITE_UI_ENABLED=true`. Install the new archive, update your image tag, or run `dotnet tool update -g ServiceBusLite --version 0.1.0`. For the UI or JSON API, start the matching Explorer separately on port `5301`.
 
@@ -88,7 +85,7 @@ curl -fsS http://127.0.0.1:5300/health
 
 Connect an SDK client, or start the separate offline Explorer below. Press `Ctrl+C` to stop (in-memory state is discarded on shutdown).
 
-To use Explorer, set `SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED=true` before starting the loopback broker as your OS user. In another terminal, run `dotnet ServiceBusLite.Explorer.Host.dll` from the extracted `servicebus-lite-{version}-explorer.zip` (portable, requires the ASP.NET Core 11 runtime), or run from the repository root:
+To use Explorer, set `SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED=true` before starting the loopback broker as your OS user. In another terminal, run `dotnet ServiceBusLite.Explorer.Host.dll` from the extracted [Explorer 0.1.0 ZIP](https://github.com/tombiddulph/servicebus-lite/releases/download/v0.1.0/servicebus-lite-0.1.0-explorer.zip) (requires the ASP.NET Core 11 runtime), or run from the repository root:
 
 ```sh
 dotnet run --project src/ServiceBusLite.Explorer.Host
@@ -148,7 +145,7 @@ The same connection string works across all [tested SDKs](docs/compatibility.md#
 |---|---|---|---|
 | **.NET tool** | `ServiceBusLite` on NuGet.org (`dnx ServiceBusLite@0.1.0`) | Headless broker without Docker | [.NET tool guide](docs/dotnet-tool.md) |
 | **Docker container** | `ghcr.io/tombiddulph/servicebus-lite:0.1.0` · `tombiddulph/servicebus-lite:0.1.0` | Headless Native AOT broker on Linux AMD64/ARM64 | [Docker guide](docs/docker.md) |
-| **Native broker** | Platform archive from GitHub Releases | Headless broker without Docker or .NET | [Quick start](#quick-start) |
+| **Native broker** | Windows and Linux x64/Arm64 archives | Headless broker without Docker or .NET | [Native downloads](docs/native-binaries.md) |
 | **Explorer host** | Portable Explorer ZIP or source | Separate offline Blazor UI over the per-user local management channel | [Explorer guide](docs/management-ui.md) |
 | **In-process test host** | `ServiceBusLite.Testing` on NuGet.org | Fast, isolated .NET integration tests with dynamic ports and virtual time | [ServiceBusLite.Testing](docs/testing.md) |
 | **Aspire hosting** | `ServiceBusLite.Aspire.Hosting` on NuGet.org | Headless broker in a local Aspire AppHost | [Aspire hosting](src/ServiceBusLite.Aspire.Hosting/README.md) · [Orders sample](samples/Aspire/README.md) |

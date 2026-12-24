@@ -1,7 +1,8 @@
 # What's next
 
-`servicebus-lite` is in development preview, preparing its first stable release
-(`0.1.0`). Core messaging, sessions, local
+[0.1.0](release-notes/0.1.0.md) is the first stable release of `servicebus-lite`.
+It includes [standalone brokers for Windows and Linux](native-binaries.md).
+Core messaging, sessions, local
 transactions, duplicate detection, auto-forwarding, SQLite persistence, the
 headless Native AOT broker, the separate managed offline Explorer host, and
 Aspire 17 integration are implemented. See [scope](scope.md) for the full
@@ -18,7 +19,7 @@ platforms.
   (native Linux runners and Docker Desktop Linux VMs; see
   [ARM64 notes](maintainers/arm64.md)).
 
-## Open release-readiness checks
+## Checks for future releases
 
 - **Explorer accessibility:** manual screen-reader, native contrast theme, and
   browser zoom checks ([explorer-accessibility.md](maintainers/explorer-accessibility.md)).

@@ -1,7 +1,6 @@
 # Run as a .NET tool
 
-Run the `ServiceBusLite` .NET tool without Docker. Before `0.1.0`
-reaches NuGet.org, use the local build instructions below.
+Run the `ServiceBusLite` .NET tool without Docker.
 The tool is packed from `src/ServiceBusLite.Tool` and runs the same headless
 broker host as the Docker image and `src/ServiceBusLite.Native`, as a
 framework-dependent .NET application. It requires the .NET 11 SDK (which

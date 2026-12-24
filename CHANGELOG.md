@@ -5,7 +5,7 @@ Unreleased entries describe work merged on `main`; published releases follow
 
 ## [Unreleased]
 
-## [0.1.0] - Draft
+## [0.1.0](https://github.com/tombiddulph/servicebus-lite/releases/tag/v0.1.0) - 2026-12-24
 
 ### Added
 
@@ -25,9 +25,9 @@ Unreleased entries describe work merged on `main`; published releases follow
   adapter for `AddAzureServiceBus`) and `ServiceBusLite.Aspire.Hosting.InProcess`
   (`AddInProcessServiceBusLite` with companion Explorer,
   `AdvanceServiceBusTime`, and `ResetServiceBusAsync`).
-- Planned GitHub downloads include standalone brokers for Windows and Linux
+- [Native downloads](docs/native-binaries.md) include standalone brokers for Windows and Linux
   (x64 and Arm64) and a separate Explorer archive. On macOS, use the .NET tool or Docker.
-  See the [draft release notes](docs/release-notes/0.1.0.md).
+  See the [release notes](docs/release-notes/0.1.0.md).
 
 ### Changed
 

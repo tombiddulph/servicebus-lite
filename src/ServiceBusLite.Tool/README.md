@@ -6,7 +6,8 @@ SQLite storage and supports a separate offline Explorer, with no Azure subscript
 SQL Server required. This independent project is not affiliated with or endorsed
 by Microsoft.
 
-**Version:** `0.1.0`. Use a local feed until NuGet publication.
+**Version:** [0.1.0 on NuGet.org](https://www.nuget.org/packages/ServiceBusLite/0.1.0).
+For Windows or Linux without .NET, see the [native downloads](https://github.com/tombiddulph/servicebus-lite/releases/tag/v0.1.0).
 
 ## Install and quick start
 

@@ -35,9 +35,9 @@ broker always returns `404` for `/$explorer` and rejects
 
 ## Ways to run
 
-The examples target `0.1.0`. Use source builds until the packages
-and images are published. For standalone broker and Explorer archives, see
-the [draft release notes](release-notes/0.1.0.md).
+The examples use [0.1.0](release-notes/0.1.0.md). For a standalone broker on
+Windows or Linux, see [native downloads](native-binaries.md). The optional
+[Explorer](management-ui.md) runs separately.
 
 To run alongside Microsoft’s emulator during migration, override host ports with
 `SERVICEBUSLITE_AMQP_PORT=15672` and `SERVICEBUSLITE_ADMIN_PORT=15300` (or

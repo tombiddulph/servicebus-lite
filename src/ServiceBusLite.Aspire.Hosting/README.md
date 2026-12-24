@@ -7,14 +7,14 @@ Run a local headless Service Bus Lite broker from a .NET 11 Aspire 17.0.2 AppHos
 
 ## Quick start
 
-Add the package to your AppHost project only, using a local feed or NuGet.org
-after publication:
+Add the package to your AppHost project only, from NuGet.org (or a trusted
+local feed):
 
 ```sh
 dotnet add package ServiceBusLite.Aspire.Hosting --version 0.1.0
 ```
 
-After publication, register the broker using the headless native image
+Register the broker using the published headless native image
 (`ghcr.io/tombiddulph/servicebus-lite:0.1.0`, or Docker
 Hub as `tombiddulph/servicebus-lite:0.1.0`) and wait for readiness:
 

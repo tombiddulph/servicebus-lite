@@ -56,6 +56,7 @@ export default defineConfig({
           label: 'Hosting',
           items: [
             { label: 'In-process testing', slug: 'testing' },
+            { label: 'Native downloads', slug: 'native-binaries' },
             { label: '.NET tool', slug: 'dotnet-tool' },
             { label: 'Docker', slug: 'docker' },
             { label: 'Azure Functions', slug: 'functions' },
@@ -105,9 +106,9 @@ export default defineConfig({
             {
               label: 'Release notes',
               items: [
-                { label: '0.1.0 (draft)', slug: 'release-notes/0.1.0' },
+                { label: '0.1.0', slug: 'release-notes/0.1.0' },
                 {
-                  label: '0.1.0 (GitHub draft)',
+                  label: '0.1.0 (GitHub)',
                   slug: 'release-notes/0.1.0.github',
                 },
                 { label: '0.1.0-preview.2', slug: 'release-notes/0.1.0-preview.2' },

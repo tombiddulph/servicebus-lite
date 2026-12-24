@@ -1,5 +1,8 @@
 # ReadyToRun packaging and Native AOT feasibility
 
+> Historical report. The [0.1.0 release](../release-notes/0.1.0.md) ships
+> [Native AOT binaries](../native-binaries.md) and a [native Linux container](../docker.md).
+
 This report covers the packaging benchmark and feasibility spike for issue #45. It records Part A against `45f14d9` (before #37) and Part B first against the pre-#37 tree and then re-run against #37 commit `b3cdc890604656dac392d6b2714a413258218931`.
 
 ## Part A — ReadyToRun container image
