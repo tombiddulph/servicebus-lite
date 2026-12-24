@@ -50,6 +50,5 @@ if grep -q '^Native AOT artifact:' "$log"; then
   exit 1
 fi
 
-echo "Strict Native AOT negative fixture failed as expected with:"
-printf '%s\n' "$diagnostics" | sed -n '1,8p'
-echo "Native AOT negative gate check passed."
+# Only print raw compiler diagnostics on failure: GitHub annotates them as errors.
+echo "PASS: strict Native AOT publish rejected AotIncompatible with IL2026 and IL3050 as expected."
