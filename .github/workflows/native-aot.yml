@@ -193,12 +193,14 @@ jobs:
       result: ${{ steps.route.outputs.result }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: vars.SBL_MACOS_READY != '' && github.run_attempt == '1'
+        if: &check-standby >-
+          vars.SBL_MACOS_READY != '' &&
+          (github.run_attempt == '1' || github.triggering_actor == github.repository_owner)
         with:
           persist-credentials: false
           sparse-checkout: .github/scripts
       - id: route
-        if: vars.SBL_MACOS_READY != '' && github.run_attempt == '1'
+        if: *check-standby
         env:
           GH_TOKEN: ${{ github.token }}
           READY_AT: ${{ vars.SBL_MACOS_READY }}
@@ -213,7 +215,7 @@ jobs:
       github.actor_id == '16706554' &&
       github.event_name == 'push' &&
       github.ref == 'refs/heads/main' &&
-      github.run_attempt == '1' &&
+      (github.run_attempt == '1' || github.triggering_actor == github.repository_owner) &&
       needs.macos-route.outputs.result == 'success'
     environment: hybrid-reader
     runs-on: ubuntu-24.04
@@ -235,6 +237,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-osx-arm64
+          overwrite: true
           path: ${{ runner.temp }}/hybrid-native/servicebus-lite-*-osx-arm64.tar.gz
           if-no-files-found: error
           retention-days: 3
