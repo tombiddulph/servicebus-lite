@@ -19,12 +19,27 @@ Unreleased entries describe work merged on `main`; published releases follow
 - `AddServiceBusLite` defaults to `ghcr.io/tombiddulph/servicebus-lite:0.1.1`,
   and `AddServiceBusLiteTool` resolves `ServiceBusLite@0.1.1`.
 
+### Fixed
+
+- SQL filters and actions match property names case-insensitively and accept
+  quoted identifiers and signed numbers. Numeric comparisons preserve precision,
+  `LIKE` supports `ESCAPE`, and successive `SET` clauses see earlier updates.
+- Sends with a past or default `ScheduledEnqueueTime` now route and forward
+  immediately. For these sends and past `ScheduleMessageAsync` requests,
+  TTL starts when the broker accepts the message.
+- `AddServiceBusLiteTool` with `.WithManagementUi(true)` starts on macOS and Linux:
+  the broker no longer redirects the Unix domain socket temp root into its deep
+  per-run directory, so the local management pipe binds within the macOS
+  `sockaddr_un.sun_path` limit and stays reachable from Explorer and other host clients.
+
 ### Compatibility
 
 - On Intel Macs, continue to use the .NET tool or Docker.
 
 ### Upgrade notes
 
+- Review [SQL rules](docs/filters.md) for reserved property names that now
+  require quoting and `LIKE` patterns that rely on implicit backslash escaping.
 - Update the .NET tool, Aspire package and Explorer together so the default image
   tag and management channel match.
 - Stop the broker and back up SQLite files with their WAL sidecars before

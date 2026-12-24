@@ -670,7 +670,10 @@ public sealed partial class MessageQueue : IDisposable
         {
             ThrowIfDisposed();
             var now = _time.GetUtcNow();
-            var entry = NewEntry(message, scheduledFor, scheduledFor, clonePayload);
+            // A schedule at or before now is already due: keep the requested time as the
+            // activation deadline, but never let the message be enqueued with an expired
+            // timestamp that a receiver could never observe.
+            var entry = NewEntry(message, EffectiveSchedule(scheduledFor, now) ?? now, scheduledFor, clonePayload);
             entry.State = MessageState.Scheduled;
             if (!TryAllocateSequence(entry, message, now, out var sequence))
             {
@@ -683,6 +686,14 @@ public sealed partial class MessageQueue : IDisposable
             return entry.SequenceNumber;
         }
     }
+
+    /// <summary>
+    /// Ignores a scheduled enqueue time at or before <paramref name="now"/>. Send paths use this so a
+    /// past (or <see cref="DateTimeOffset.MinValue"/>) annotation is routed and forwarded as an
+    /// immediate send rather than a scheduled one.
+    /// </summary>
+    internal static DateTimeOffset? EffectiveSchedule(DateTimeOffset? scheduledFor, DateTimeOffset now) =>
+        scheduledFor is { } schedule && schedule > now ? schedule : null;
 
     // Deterministic total order for multi-entity operations: (LockKey, LockId), parent and DLQ
     // share one lock. Callers must not acquire topology, topic or transaction locks afterwards.
@@ -880,7 +891,8 @@ public sealed partial class MessageQueue : IDisposable
             if (message.PublishTopic is null)
             {
                 var now = queue._time.GetUtcNow();
-                var entry = queue.NewEntry(message, scheduledFor ?? now, scheduledFor, clonePayload: false);
+                var entry = queue.NewEntry(message, EffectiveSchedule(scheduledFor, now) ?? now,
+                    scheduledFor, clonePayload: false);
                 entry.State = scheduledFor.HasValue ? MessageState.Scheduled : MessageState.Active;
                 entries[index] = entry;
                 count++;
@@ -2705,7 +2717,8 @@ public sealed partial class MessageQueue : IDisposable
             }
 
             queue.ThrowIfDisposed();
-            var entry = queue.NewEntry(message, scheduledFor ?? now, scheduledFor, clonePayload: false);
+            var entry = queue.NewEntry(message, EffectiveSchedule(scheduledFor, now) ?? now,
+                scheduledFor, clonePayload: false);
             entry.State = scheduledFor.HasValue ? MessageState.Scheduled : MessageState.Active;
             if (deadLetter)
             {

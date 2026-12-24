@@ -217,6 +217,8 @@ normalised to the local entity; empty clears the setting).
   (including dead-letter edges), cross-namespace/non-loopback URIs, subscription
   targets, and deleting an entity still referenced by another entity.
 - **Limits & interactions:** scheduling on a forwarding queue is rejected.
+  A normal send with `ScheduledEnqueueTime` at or before the broker's current
+  time forwards immediately. Its TTL starts when the broker accepts the message.
   Explorer edits preserve existing forwarding settings without exposing separate
   fields. See [duplicate detection](duplicate-detection.md#auto-forwarding) for
   hop-by-hop duplicate checks.

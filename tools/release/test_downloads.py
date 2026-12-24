@@ -41,10 +41,11 @@ class DownloadTests(unittest.TestCase):
         self.assets = self.temp / "assets"
         self.assets.mkdir()
 
-    def native(self, rid, extra=None, attributes=0x20, crlf_notices=False, notice_override=None):
+    def native(self, rid, extra=None, attributes=0x20, crlf_notices=False, notice_override=None,
+               version=VERSION):
         source = self.temp / "native" / f"candidate-{rid}"
         source.mkdir(parents=True, exist_ok=True)
-        path = source / d.native_name(VERSION, rid)
+        path = source / d.native_name(version, rid)
         files = {}
         for name in d.NOTICES:
             raw = (d.release.ROOT / name).read_bytes()
@@ -53,7 +54,7 @@ class DownloadTests(unittest.TestCase):
             files[name] = raw
         if notice_override:
             files.update(notice_override)
-        files["README.txt"] = f"Service Bus Lite {VERSION} ({rid})\n".encode()
+        files["README.txt"] = f"Service Bus Lite {version} ({rid})\n".encode()
         if extra:
             files[extra] = b"unexpected"
         if rid.startswith("win-"):
@@ -77,7 +78,8 @@ class DownloadTests(unittest.TestCase):
         (source / (path.name + ".sha256")).write_text(f"{d.release.sha256_file(path)}  {path.name}\n")
         return path
 
-    def explorer(self, *, extra_restore_pkg=None, license_expr="MIT", notice_bytes=None):
+    def explorer(self, *, extra_restore_pkg=None, license_expr="MIT", notice_bytes=None,
+                 version=VERSION):
         rehearsal_dir = self.temp / "rehearsal"
         packages = rehearsal_dir / "packages"
         pkg_dir = packages / "microsoft.aspnetcore.app.internal.assets" / "11.0.1"
@@ -143,13 +145,13 @@ class DownloadTests(unittest.TestCase):
                         {
                             "targets": {
                                 ".NETCoreApp,Version=v11.0": {
-                                    f"{d.HOST}/{VERSION}": {},
+                                    f"{d.HOST}/{version}": {},
                                     "ServiceBusLite.Explorer/1.0.0": {},
                                     "ServiceBusLite.Management/1.0.0": {},
                                 }
                             },
                             "libraries": {
-                                f"{d.HOST}/{VERSION}": {"type": "project"},
+                                f"{d.HOST}/{version}": {"type": "project"},
                                 "ServiceBusLite.Explorer/1.0.0": {"type": "project"},
                                 "ServiceBusLite.Management/1.0.0": {"type": "project"},
                             },
@@ -181,10 +183,48 @@ class DownloadTests(unittest.TestCase):
             d.stage(self.temp, self.assets, VERSION)
             run.assert_called_once()
         self.assertEqual(set(d.names(VERSION)), {p.name for p in self.assets.iterdir()})
+        self.assertNotIn(f"servicebus-lite-{VERSION}-osx-arm64.tar.gz", d.names(VERSION))
         explorer_zip = self.assets / d.names(VERSION)[-1]
         d.check_explorer(explorer_zip, VERSION)
         with zipfile.ZipFile(explorer_zip) as archive:
             self.assertTrue(set(d.NOTICES).issubset(archive.namelist()))
+
+    def test_five_broker_downloads_include_macos_for_0_1_1(self):
+        version = "0.1.1"
+        rids = ("linux-x64", "linux-arm64", "win-x64", "win-arm64", "osx-arm64")
+        self.assertEqual(set(d.release_rids(version)), set(rids))
+        for rid in rids:
+            self.native(rid, crlf_notices=rid.startswith("win-"), version=version)
+        self.explorer(version=version)
+
+        def smoke(command, cwd, check):
+            self.assertTrue(check)
+            for path in command[-2:]:
+                self.assertTrue(path.is_file())
+
+        with patch.object(d.subprocess, "run", side_effect=smoke) as run:
+            d.stage(self.temp, self.assets, version)
+            run.assert_called_once()
+        expected = set(d.names(version))
+        self.assertEqual(expected, {p.name for p in self.assets.iterdir()})
+        macos_name = f"servicebus-lite-{version}-osx-arm64.tar.gz"
+        self.assertIn(macos_name, expected)
+        macos_archive = self.assets / macos_name
+        d.check_native(macos_archive, version, "osx-arm64")
+        with tarfile.open(macos_archive, "r:gz") as archive:
+            self.assertEqual(
+                set(archive.getnames()),
+                {
+                    "ServiceBusLite.Native",
+                    "libe_sqlite3.dylib",
+                    "README.txt",
+                    "LICENSE",
+                    "THIRD-PARTY-NOTICES.md",
+                },
+            )
+        explorer_zip = self.assets / d.names(version)[-1]
+        self.assertEqual(explorer_zip.name, f"servicebus-lite-{version}-explorer.zip")
+        d.check_explorer(explorer_zip, version)
 
     def test_reject_windows_directory_and_reparse_point(self):
         for rid, attributes in (("win-x64", 0x10), ("win-arm64", 0x420)):

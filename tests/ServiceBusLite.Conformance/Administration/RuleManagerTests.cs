@@ -99,6 +99,45 @@ public sealed class RuleManagerTests
     }
 
     [Fact]
+    public async Task Simulate_matches_case_insensitive_system_names_quoted_identifiers_and_escaped_like()
+    {
+        using var store = new QueueMetadataStore();
+        var manager = await CreateAsync(store);
+        var rule = new RuleDefinition(
+            "quoted",
+            """
+            sys.label = 'urgent' AND sys.SUBJECT = 'urgent' AND sys.partitionkey = 'pk-1' AND "Order Type" = 'priority' AND [HR-EmployeeID] LIKE 'E!_42' ESCAPE '!'
+            """,
+            """
+            SET region = 'north'; SET copy = region
+            """);
+        var sample = new Dictionary<string, JsonElement>
+        {
+            ["sys.label"] = JsonElement.Parse("\"urgent\""),
+            ["sys.SUBJECT"] = JsonElement.Parse("\"urgent\""),
+            ["sys.partitionkey"] = JsonElement.Parse("\"pk-1\""),
+            ["Order Type"] = JsonElement.Parse("\"priority\""),
+            ["HR-EmployeeID"] = JsonElement.Parse("\"E_42\""),
+            ["Region"] = JsonElement.Parse("\"west\"")
+        };
+
+        var trial = manager.Simulate(rule, sample);
+
+        Assert.True(trial.Matched);
+        Assert.Equal(new PropertyValue("string", "north"), trial.Changes["Region"]);
+        Assert.Equal(new PropertyValue("string", "north"), trial.Changes["copy"]);
+        Assert.False(manager.Simulate(rule, new Dictionary<string, JsonElement>
+        {
+            ["sys.label"] = JsonElement.Parse("\"routine\""),
+            ["sys.SUBJECT"] = JsonElement.Parse("\"routine\""),
+            ["sys.partitionkey"] = JsonElement.Parse("\"pk-1\""),
+            ["Order Type"] = JsonElement.Parse("\"priority\""),
+            ["HR-EmployeeID"] = JsonElement.Parse("\"E_42\""),
+            ["Region"] = JsonElement.Parse("\"west\"")
+        }).Matched);
+    }
+
+    [Fact]
     public async Task Invalid_rules_limits_and_failed_preconditions_leave_the_original_version_untouched()
     {
         using var store = new QueueMetadataStore(sqlOptions: new() { MaxLength = 20, MaxExpressions = 1 });

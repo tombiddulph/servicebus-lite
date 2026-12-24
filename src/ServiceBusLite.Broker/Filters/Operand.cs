@@ -44,8 +44,19 @@ internal sealed class Operand
         }
 
         IReadOnlyDictionary<string, object?> target = Source == "sys" ? system : user;
-        return target.TryGetValue(Name!, out var value)
-            ? new Resolved(true, value)
-            : new Resolved(false, null);
+        if (target.TryGetValue(Name!, out var value))
+        {
+            return new Resolved(true, value);
+        }
+
+        foreach (KeyValuePair<string, object?> pair in target)
+        {
+            if (string.Equals(pair.Key, Name, StringComparison.OrdinalIgnoreCase))
+            {
+                return new Resolved(true, pair.Value);
+            }
+        }
+
+        return new Resolved(false, null);
     }
 }

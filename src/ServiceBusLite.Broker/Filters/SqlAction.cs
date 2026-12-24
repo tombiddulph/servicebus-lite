@@ -4,12 +4,15 @@ namespace ServiceBusLite.Broker.Filters;
 /// A parsed SQL rule action: one or more <c>SET userProperty = value</c> clauses separated by <c>;</c>.
 /// </summary>
 /// <remarks>
-/// Supported subset (keywords are case-insensitive; property names are case-sensitive):
+/// Supported subset (keywords are case-insensitive; property names are case-insensitive for lookup;
+/// reserved keywords must be quoted to be used as property names):
 /// <list type="bullet">
 /// <item>One or more <c>SET</c> clauses separated by <c>;</c> (a trailing <c>;</c> is allowed).</item>
-/// <item>Targets are user properties only: a bare name or <c>user.*</c>. Setting <c>sys.*</c> is rejected.</item>
-/// <item>Values are literals (string, number, <c>TRUE</c>, <c>FALSE</c>, <c>NULL</c>) or a property reference
-///       (<c>sys.*</c>, <c>user.*</c>, or bare). A missing referenced property sets <c>null</c>.</item>
+/// <item>Targets are user properties only: a bare name, a quoted name (<c>"..."</c> or <c>[...]</c>) or
+///       <c>user.*</c>. Setting <c>sys.*</c> is rejected.</item>
+/// <item>Values are literals (string, signed or unsigned number, <c>TRUE</c>, <c>FALSE</c>, <c>NULL</c>) or a
+///       property reference (<c>sys.*</c>, <c>user.*</c>, or bare). A missing referenced property sets <c>null</c>.</item>
+/// <item>Assignments run in order, so a later <c>SET</c> clause observes an earlier one.</item>
 /// </list>
 /// Example: <c>SET user.Priority = 1; SET user.Reason = 'retry'</c>.
 /// </remarks>
@@ -96,29 +99,59 @@ public sealed class SqlAction
         IReadOnlyDictionary<string, object?> system,
         IReadOnlyDictionary<string, object?> user)
     {
-        var result = new Dictionary<string, object?>(user);
+        var result = new Dictionary<string, object?>(user.Count, StringComparer.Ordinal);
+        foreach (var pair in user)
+        {
+            result[pair.Key] = pair.Value;
+        }
+
         foreach (Assignment a in _assignments)
         {
-            Resolved resolved = a.Value.Resolve(system, user);
-            result[a.Target] = resolved.Value; // missing referenced property sets null
+            Resolved resolved = a.Value.Resolve(system, result);
+
+            string? existingKey = null;
+            if (!result.ContainsKey(a.Target))
+            {
+                foreach (string key in result.Keys)
+                {
+                    if (string.Equals(key, a.Target, StringComparison.OrdinalIgnoreCase))
+                    {
+                        existingKey = key;
+                        break;
+                    }
+                }
+            }
+
+            result[existingKey ?? a.Target] = resolved.Value; // missing referenced property sets null
         }
+
         return result;
     }
 
     private static string ParseTarget(List<Tok> tokens, ref int i)
     {
-        if (tokens[i].Kind != TokKind.Identifier)
+        Tok first = tokens[i];
+
+        if (first.Kind == TokKind.QuotedIdentifier)
         {
-            throw new SqlParseException("Expected a property name.", tokens[i].Pos);
+            i++;
+            if (i < tokens.Count && tokens[i].Kind == TokKind.Dot)
+            {
+                throw new SqlParseException("Unexpected '.' after quoted identifier.", tokens[i].Pos);
+            }
+
+            return first.Text;
         }
 
-        Tok first = tokens[i++];
-
-        if (i < tokens.Count && tokens[i].Kind == TokKind.Dot
-            && (first.Text.Equals("sys", StringComparison.OrdinalIgnoreCase)
-                || first.Text.Equals("user", StringComparison.OrdinalIgnoreCase)))
+        if (first.Kind != TokKind.Identifier)
         {
-            i++; // '.'
+            throw new SqlParseException("Expected a property name.", first.Pos);
+        }
+
+        i++;
+
+        if (i < tokens.Count && tokens[i].Kind == TokKind.Dot)
+        {
             if (first.Text.Equals("sys", StringComparison.OrdinalIgnoreCase))
             {
                 throw new SqlParseException(
@@ -126,12 +159,30 @@ public sealed class SqlAction
                     first.Pos);
             }
 
-            if (i >= tokens.Count || tokens[i].Kind != TokKind.Identifier)
+            if (!first.Text.Equals("user", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new SqlParseException($"Unknown property scope '{first.Text}'; expected 'user'.", first.Pos);
+            }
+
+            i++; // '.'
+            if (i >= tokens.Count || tokens[i].Kind is not (TokKind.QuotedIdentifier or TokKind.Identifier))
             {
                 throw new SqlParseException("Expected a property name after 'user.'.", first.Pos);
             }
 
-            return tokens[i++].Text;
+            Tok name = tokens[i];
+            if (name.Kind == TokKind.Identifier && Lexer.IsReservedKeyword(name.Text))
+            {
+                throw new SqlParseException($"Reserved keyword '{name.Text}' cannot be used as an unquoted property name.", name.Pos);
+            }
+
+            i++;
+            return name.Text;
+        }
+
+        if (Lexer.IsReservedKeyword(first.Text))
+        {
+            throw new SqlParseException($"Reserved keyword '{first.Text}' cannot be used as an unquoted property name.", first.Pos);
         }
 
         return first.Text;
@@ -141,12 +192,30 @@ public sealed class SqlAction
     {
         Tok t = tokens[i++];
 
+        if (t.Kind == TokKind.Operator && t.Text is "+" or "-")
+        {
+            if (i >= tokens.Count || tokens[i].Kind != TokKind.Number)
+            {
+                throw new SqlParseException("Expected a numeric literal after unary sign.", t.Pos);
+            }
+
+            Tok num = tokens[i++];
+            return Operand.LiteralValue(Lexer.ParseSignedNumber(t.Text, num));
+        }
+
         switch (t.Kind)
         {
             case TokKind.String:
                 return Operand.LiteralValue(t.Text);
             case TokKind.Number:
                 return Operand.LiteralValue(t.Number);
+            case TokKind.QuotedIdentifier:
+                if (i < tokens.Count && tokens[i].Kind == TokKind.Dot)
+                {
+                    throw new SqlParseException("Unexpected '.' after quoted identifier.", tokens[i].Pos);
+                }
+
+                return Operand.Property("user", t.Text);
             case TokKind.Identifier:
                 if (t.Text.Equals("NULL", StringComparison.OrdinalIgnoreCase))
                 {
@@ -163,17 +232,33 @@ public sealed class SqlAction
                     return Operand.LiteralValue(false);
                 }
 
-                if (i < tokens.Count && tokens[i].Kind == TokKind.Dot
-                    && (t.Text.Equals("sys", StringComparison.OrdinalIgnoreCase)
-                        || t.Text.Equals("user", StringComparison.OrdinalIgnoreCase)))
+                if (i < tokens.Count && tokens[i].Kind == TokKind.Dot)
                 {
+                    if (!t.Text.Equals("sys", StringComparison.OrdinalIgnoreCase)
+                        && !t.Text.Equals("user", StringComparison.OrdinalIgnoreCase))
+                    {
+                        throw new SqlParseException($"Unknown property scope '{t.Text}'; expected 'sys' or 'user'.", t.Pos);
+                    }
+
                     i++; // '.'
-                    if (i >= tokens.Count || tokens[i].Kind != TokKind.Identifier)
+                    if (i >= tokens.Count || tokens[i].Kind is not (TokKind.QuotedIdentifier or TokKind.Identifier))
                     {
                         throw new SqlParseException("Expected a property name.", t.Pos);
                     }
 
-                    return Operand.Property(t.Text.ToLowerInvariant(), tokens[i++].Text);
+                    Tok name = tokens[i];
+                    if (name.Kind == TokKind.Identifier && Lexer.IsReservedKeyword(name.Text))
+                    {
+                        throw new SqlParseException($"Reserved keyword '{name.Text}' cannot be used as an unquoted property name.", name.Pos);
+                    }
+
+                    i++;
+                    return Operand.Property(t.Text.ToLowerInvariant(), name.Text);
+                }
+
+                if (Lexer.IsReservedKeyword(t.Text))
+                {
+                    throw new SqlParseException($"Reserved keyword '{t.Text}' cannot be used as an unquoted property name.", t.Pos);
                 }
 
                 return Operand.Property("user", t.Text);

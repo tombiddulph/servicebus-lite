@@ -64,7 +64,7 @@ jobs:
           dotnet-version: 11.0.101
       - &native-cache
         name: Cache native NuGet dependencies
-        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        if: (matrix.rid != 'osx-arm64' || runner.os == 'macOS') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.nuget/packages
@@ -85,6 +85,12 @@ jobs:
             --require-arch "${{ matrix.arch }}" --no-docker --require-toolchain
       - name: Test architecture guard
         run: bash .github/scripts/test-architecture-guard.sh
+      - name: Test macOS routing
+        if: matrix.rid == 'linux-x64'
+        run: python3 .github/scripts/test-macos-route.py
+      - name: Test hybrid archive verification
+        if: matrix.rid == 'linux-x64'
+        run: python3 .github/scripts/test_hybrid_archive.py
       - name: Test process readiness, timeout and cleanup handling
         run: dotnet "$RUNNER_TEMP/native-probes/driver/driver.dll" --self-test
       - name: Verify reference wire bytes and SQLite recovery
@@ -132,6 +138,21 @@ jobs:
             --probes "$RUNNER_TEMP/native-probes" \
             "${{ matrix.rid }}" \
             "$RUNNER_TEMP/native-aot/${{ matrix.rid }}" "$RUNNER_TEMP/package"
+      - name: Retain tested native archive on trusted main pushes
+        if: >-
+          github.repository_id == '1507281708' &&
+          github.actor_id == '16706554' &&
+          github.event_name == 'push' &&
+          github.ref == 'refs/heads/main' &&
+          (github.run_attempt == '1' || github.triggering_actor == github.repository_owner)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-${{ matrix.rid }}
+          path: ${{ runner.temp }}/package/servicebus-lite-*-${{ matrix.rid }}.tar.gz
+          overwrite: true
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
       - name: Retain local review archives on manual runs
         if: github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -158,6 +179,70 @@ jobs:
           overwrite: true
           if-no-files-found: warn
 
+  macos-route:
+    name: Check macOS availability
+    if: github.event_name == 'push'
+    # Only a confirmed result can replace hosted validation.
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      statuses: read
+    outputs:
+      result: ${{ steps.route.outputs.result }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: &check-standby >-
+          vars.SBL_MACOS_READY != '' &&
+          (github.run_attempt == '1' || github.triggering_actor == github.repository_owner)
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - id: route
+        if: *check-standby
+        env:
+          GH_TOKEN: ${{ github.token }}
+          READY_AT: ${{ vars.SBL_MACOS_READY }}
+        run: python3 -I .github/scripts/macos-route.py
+
+  macos-hybrid:
+    name: Retrieve hybrid macOS archive
+    needs: macos-route
+    if: >-
+      !cancelled() &&
+      github.repository_id == '1507281708' &&
+      github.actor_id == '16706554' &&
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/main' &&
+      (github.run_attempt == '1' || github.triggering_actor == github.repository_owner) &&
+      needs.macos-route.outputs.result == 'success'
+    environment: hybrid-reader
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Check out verifier
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Retrieve and verify hybrid macOS archive
+        env:
+          GH_TOKEN: ${{ secrets.HYBRID_ACTIONS_READ }}
+          HYBRID_REPOSITORY: ${{ secrets.HYBRID_REPOSITORY }}
+          HYBRID_REVISION: ${{ secrets.HYBRID_REVISION }}
+        run: python3 -I .github/scripts/hybrid-archive.py
+      - name: Upload verified hybrid macOS archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-osx-arm64
+          overwrite: true
+          path: ${{ runner.temp }}/hybrid-native/servicebus-lite-*-osx-arm64.tar.gz
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
+
   desktop:
     name: Native AOT (${{ matrix.rid }})
     if: github.event_name != 'pull_request'
@@ -165,29 +250,53 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - rid: osx-arm64
-            runner: macos-26
           - rid: win-x64
             runner: windows-2025
           - rid: win-arm64
             runner: windows-11-arm
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
-    steps:
+    steps: &desktop-steps
+      - name: Report hybrid macOS result
+        if: runner.os == 'Linux'
+        run: |
+          echo "macOS / hybrid for $GITHUB_SHA: $HYBRID_RESULT" >> "$GITHUB_STEP_SUMMARY"
+          test "$HYBRID_RESULT" = success
+          test "$HYBRID_ARCHIVE_RESULT" = success
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: runner.os != 'Linux'
         with:
           persist-credentials: false
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        if: runner.os != 'Linux'
         with:
           dotnet-version: 11.0.101
       - *native-cache
       - name: Verify desktop toolchain
+        if: runner.os != 'Linux'
         shell: pwsh
         run: ./.github/scripts/check-desktop-toolchain.ps1 -Rid ${{ matrix.rid }}
       - name: Publish, package and test on the native host
+        if: runner.os != 'Linux'
         env:
           SBL_VERIFY_NATIVE_NOTICES: 'true'
         run: dotnet run --file tests/native/archive.cs -c Release -- --release ${{ matrix.rid }} bin/candidate
+      - name: Retain tested native archive on trusted main pushes
+        if: >-
+          runner.os != 'Linux' &&
+          github.repository_id == '1507281708' &&
+          github.actor_id == '16706554' &&
+          github.event_name == 'push' &&
+          github.ref == 'refs/heads/main' &&
+          (github.run_attempt == '1' || github.triggering_actor == github.repository_owner)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-${{ matrix.rid }}
+          path: bin/candidate/servicebus-lite-*-${{ matrix.rid }}.${{ startsWith(matrix.rid, 'win-') && 'zip' || 'tar.gz' }}
+          overwrite: true
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: github.event_name == 'workflow_dispatch'
         with:
@@ -195,3 +304,17 @@ jobs:
           path: bin/candidate/servicebus-lite-*
           if-no-files-found: error
           retention-days: 7
+
+  macos:
+    name: Native AOT (${{ matrix.rid }})
+    needs: [macos-route, macos-hybrid]
+    if: ${{ !cancelled() && github.event_name != 'pull_request' }}
+    strategy:
+      matrix:
+        rid: [osx-arm64]
+    env:
+      HYBRID_RESULT: ${{ needs.macos-route.outputs.result }}
+      HYBRID_ARCHIVE_RESULT: ${{ needs.macos-hybrid.result }}
+    runs-on: ${{ (needs.macos-route.outputs.result == 'success' || needs.macos-route.outputs.result == 'failure') && 'ubuntu-latest' || 'macos-26' }}
+    timeout-minutes: 45
+    steps: *desktop-steps

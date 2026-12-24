@@ -29,7 +29,7 @@ python3 tools/release/private_rehearsal.py gate --staging "$staging" \
   --approval-record-config /path/to/private/approval-records.json
 ```
 
-`self-test` verifies rejection of unsafe staging paths, version/commit/checksum mismatches, missing notices, invalid approvals/config, URL mismatches, failing tests, and unsafe workflow changes. After reviewing edits to [`docs.yml`](../../.github/workflows/docs.yml), [`nuget.yml`](../../.github/workflows/nuget.yml), or [`registries.yml`](../../.github/workflows/registries.yml), refresh the workflow’s UTF-8 LF hash in `PROTECTED_WORKFLOW_SHA256` inside `private_rehearsal.py`.
+`self-test` verifies rejection of unsafe staging paths, version/commit/checksum mismatches, missing notices, invalid approvals/config, URL mismatches, failing tests, and unsafe workflow changes. After reviewing edits to any workflow listed in `PROTECTED_WORKFLOW_SHA256` in `private_rehearsal.py`, refresh its UTF-8 LF hash there.
 
 ## Release workflow
 
@@ -41,9 +41,22 @@ The `0.1.1` candidate includes six standalone downloads:
 
 Each native archive contains `ServiceBusLite.Native` (`.exe` on Windows) and the matching SQLite library. Run the extracted Explorer separately with `dotnet ServiceBusLite.Explorer.Host.dll` on ASP.NET Core 11.
 
-The [Release workflow](../../.github/workflows/nuget.yml) uploads temporary native Actions artifacts in both `rehearse` and `publish` (one-day retention). Only `publish` stages the complete seven-day Actions artifact. The six standalone downloads go only to the GitHub Release. Its `SHA256SUMS` covers all 14 other assets (15 total).
+The [Release workflow](../../.github/workflows/nuget.yml) uses `ci_inputs.py`
+to collect the managed output and native archives from trusted `main` pushes.
+`prepare` runs `qualify.py` to dispatch and follow both Integration suites in
+parallel with candidate assembly. After candidate approval, the seven-day
+release artifact is publicly downloadable. `publish` consumes that prepared
+artifact. `rehearse` remains a dry run. `SHA256SUMS` covers all 14 other
+assets (15 total). See the [runbook](../../docs/maintainers/release-runbook.md)
+for approval and expiry rules.
 
-`downloads.release_rids(version)` controls the release matrix, required Native AOT jobs and archive inventory. For `0.1.0` only, the four Linux and Windows jobs must pass in a single `main` push at the candidate SHA; the macOS CI job can remain queued. Other versions require all five platforms. Test and manual Integration requirements are unchanged.
+`downloads.release_rids(version)` controls the required Native AOT jobs and archive inventory. For `0.1.0` only, the four Linux and Windows jobs must pass in a single `main` push at the candidate SHA; the macOS CI job can remain queued. Other versions require all five platforms.
+
+On Actions, `private_rehearsal.py prepare --managed <directory> --multi <directory>`
+uses the downloaded package feed, Explorer publish tree and the AMD64 manifest
+from the candidate index. It checks the same layers, configuration and notices
+as the release image. Keep the independent root Dockerfile build in the OCI
+integration lane and in the default offline command above.
 
 `recover` can finish an interrupted publication using only the original approved artifact at the same `main` SHA. It requires a fresh owner dispatch and separate approvals; see [interrupted registry publication](../../docs/maintainers/release-runbook.md#interrupted-registry-publication).
 

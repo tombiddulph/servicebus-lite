@@ -9,6 +9,8 @@ using Azure.Messaging.ServiceBus;
 using Azure.Messaging.ServiceBus.Administration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
+using ServiceBusLite.Management;
+using ServiceBusLite.Management.Local;
 using Xunit;
 
 namespace ServiceBusLite.Aspire.Hosting.Tests;
@@ -28,6 +30,37 @@ public partial class ServiceBusLiteToolResourceTests
         var error = Assert.Throws<FileNotFoundException>(() => builder.AddServiceBusLiteTool("bus", empty.Path));
         Assert.Contains("ServiceBusLite.0.1.1.nupkg", error.FileName);
         Assert.DoesNotContain(builder.Resources, r => r is ServiceBusLiteToolResource);
+    }
+
+    [Fact]
+    public async Task Tool_isolates_cli_and_packages_but_leaves_host_temp_on_unix()
+    {
+        var builder = CreateBuilder();
+        var bus = builder.AddServiceBusLiteTool("messaging");
+        var path = Path.Combine(builder.AppHostDirectory, "isolated-run");
+        ServiceBusLiteToolResourceBuilderExtensions.ApplyToolEnvironment(bus, path);
+        Allocate(bus.Resource.AmqpEndpoint, 32174);
+        Allocate(bus.Resource.HttpEndpoint, 32175);
+
+        Assert.Equal(path, bus.Resource.WorkingDirectory);
+        var env = await EnvironmentFor(bus.Resource);
+        Assert.Equal(path, env["DOTNET_CLI_HOME"]);
+        Assert.Equal(Path.Combine(path, "packages"), env["NUGET_PACKAGES"]);
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.Equal(path, env["TEMP"]);
+            Assert.Equal(path, env["TMP"]);
+            Assert.Equal(path, env["TMPDIR"]);
+        }
+        else
+        {
+            // Named pipes are Unix domain sockets bound under "<TMPDIR>/CoreFxPipe_<pipeName>".
+            // Redirecting the temp root would push the macOS socket past sockaddr_un.sun_path
+            // (104 bytes) and would hide the pipe from host clients such as the Explorer.
+            Assert.False(env.ContainsKey("TEMP"));
+            Assert.False(env.ContainsKey("TMP"));
+            Assert.False(env.ContainsKey("TMPDIR"));
+        }
     }
 
     [Fact]
@@ -258,6 +291,43 @@ public partial class ServiceBusLiteToolResourceTests
             .WaitForResourceHealthyAsync("messaging", WaitBehavior.StopOnResourceUnavailable, ct);
     }
 
+    [UnixLocalToolFact]
+    public async Task Management_ui_pipe_is_reachable_from_the_host_on_unix()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+        var ct = deadline.Token;
+        var builder = CreateBuilder();
+        var bus = builder.AddServiceBusLiteTool("messaging", Feed!).WithManagementUi(enabled: true);
+        await using var app = builder.Build();
+        await app.StartAsync(ct);
+        await app.ResourceNotifications.WaitForResourceHealthyAsync("messaging",
+            WaitBehavior.StopOnResourceUnavailable, ct);
+
+        var env = await EnvironmentFor(bus.Resource);
+        Assert.Equal("true", env["SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED"]);
+        var instanceId = env["SERVICEBUSLITE_LOCAL_MANAGEMENT_INSTANCE"];
+        Assert.Matches(ValidInstanceIdRegex(), instanceId);
+
+        var descriptorPath = LocalManagementChannel.GetDescriptorPath(instanceId);
+        using (var wait = CancellationTokenSource.CreateLinkedTokenSource(ct))
+        {
+            wait.CancelAfter(TimeSpan.FromSeconds(30));
+            while (!File.Exists(descriptorPath))
+            {
+                await Task.Delay(100, wait.Token);
+            }
+        }
+
+        await using var client = await LocalManagementClient.ConnectAsync(
+            new LocalManagementClientOptions { Instance = instanceId }, ct);
+        Assert.True(client.IsConnected);
+        var broker = await client.GetBrokerAsync(ct);
+        Assert.True(broker.Ready);
+        Assert.Equal("SQLite", broker.StorageMode);
+        var entities = await client.ListEntitiesAsync(new EntityQuery(EntityKind.Queue, Limit: 100), ct);
+        Assert.Contains(entities.Items, entity => entity.Id.Name == "orders");
+    }
+
     [LocalToolFact]
     public async Task Missing_sdk_reports_the_required_version_and_blocks_the_consumer()
     {
@@ -370,6 +440,21 @@ public partial class ServiceBusLiteToolResourceTests
         public LocalToolFactAttribute()
         {
             if (string.IsNullOrWhiteSpace(Feed))
+            {
+                Skip = "Set SERVICEBUSLITE_TEST_TOOL_FEED to a local folder containing the packed ServiceBusLite tool.";
+            }
+        }
+    }
+
+    private sealed class UnixLocalToolFactAttribute : FactAttribute
+    {
+        public UnixLocalToolFactAttribute()
+        {
+            if (OperatingSystem.IsWindows())
+            {
+                Skip = "The local management channel is a Unix domain socket on macOS and Linux.";
+            }
+            else if (string.IsNullOrWhiteSpace(Feed))
             {
                 Skip = "Set SERVICEBUSLITE_TEST_TOOL_FEED to a local folder containing the packed ServiceBusLite tool.";
             }

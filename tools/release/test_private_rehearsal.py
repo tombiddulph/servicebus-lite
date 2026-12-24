@@ -38,6 +38,21 @@ class AspireVersionTests(unittest.TestCase):
 
 
 class LoginWorkflowTests(unittest.TestCase):
+    def test_new_privileged_workflow_changes_require_review(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            workflows = repo / ".github/workflows"
+            workflows.mkdir(parents=True)
+            for name in ("artifact-retention.yml", "native-aot.yml", "integration.yml"):
+                with self.subTest(name=name):
+                    path = workflows / name
+                    source = (rehearsal.ROOT / ".github/workflows" / name).read_text()
+                    path.write_text(source)
+                    self.assertEqual([], rehearsal.check_workflows(repo))
+                    path.write_text(source + "\n# changed\n")
+                    self.assertTrue(rehearsal.has_diagnostic(rehearsal.check_workflows(repo), "workflow-unreviewed"))
+                    path.unlink()
+
     def test_actions_read_is_scoped_to_native_metrics(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp)
@@ -47,6 +62,8 @@ class LoginWorkflowTests(unittest.TestCase):
             path.write_text(raw)
             self.assertEqual([], rehearsal.check_workflows(repo))
             for changed in (raw.replace("actions: read", "actions: write"),
+                            raw.replace("statuses: read", "statuses: write"),
+                            raw.replace("  macos-route:", "  other:"),
                             raw.replace("  native-aot:", "  other:"),
                             raw.replace("permissions:\n  contents: read", "permissions: read-all")):
                 path.write_text(changed)
@@ -978,6 +995,204 @@ class ExplorerHostPublishTests(unittest.TestCase):
         published.write_bytes(b"changed")
         _inv, diagnostics = self.inspect(publish)
         self.assertTrue(rehearsal.has_diagnostic(diagnostics, "explorer-host-invalid"), diagnostics)
+
+
+class ManagedReusePrepareTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._temp = tempfile.TemporaryDirectory()
+        self.root = Path(self._temp.name)
+        self.repo = rehearsal.ROOT
+        self.version = rehearsal.read_versions(self.repo)[0]
+        self.commit = "c" * 40
+        self.tree = "d" * 40
+        self.nuget_source = self.root / "nuget-source"
+        self.nuget_source.mkdir()
+
+    def tearDown(self) -> None:
+        self._temp.cleanup()
+
+    def make_managed_dir(self) -> Path:
+        managed_dir = self.root / "managed"
+        feed = managed_dir / "feed"
+        explorer = managed_dir / "explorer"
+        feed.mkdir(parents=True)
+        explorer.mkdir(parents=True)
+        for key in rehearsal.PACKAGE_KEYS:
+            (feed / rehearsal.format_version(key, self.version)).write_bytes(f"pkg-{key}".encode("utf-8"))
+        (explorer / "ServiceBusLite.Explorer.Host.dll").write_bytes(b"host")
+        return managed_dir
+
+    def _run_prepare(self, staging: Path, managed_dir: Path | None) -> list[list[str]]:
+        commands: list[list[str]] = []
+
+        def fake_run(cmd: list[str], cwd: Path, env: dict[str, str] | None = None) -> str:
+            commands.append(cmd)
+            if cmd[1:2] == ["--version"]:
+                return "11.0.101"
+            if cmd[1:2] == ["restore"]:
+                artifacts = Path(cmd[cmd.index("--artifacts-path") + 1])
+                project = Path(cmd[2]).stem
+                assets_path = artifacts / "obj" / project / "project.assets.json"
+                assets_path.parent.mkdir(parents=True, exist_ok=True)
+                assets_path.write_text(
+                    json.dumps(
+                        {
+                            "project": {"restore": {"packagesPath": str(staging / "packages")}},
+                            "libraries": {},
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+            elif cmd[1:2] == ["pack"]:
+                feed = Path(cmd[cmd.index("-o") + 1])
+                project = cmd[2]
+                key = next(k for k, v in rehearsal.PROJECTS.items() if v == project)
+                (feed / rehearsal.format_version(key, self.version)).write_bytes(f"rebuilt-{key}".encode("utf-8"))
+            elif cmd[1:2] == ["publish"]:
+                explorer = Path(cmd[cmd.index("-o") + 1])
+                explorer.mkdir(parents=True, exist_ok=True)
+                (explorer / "ServiceBusLite.Explorer.Host.dll").write_bytes(b"rebuilt-host")
+            elif cmd[1:2] == ["save"]:
+                oci_tar = Path(cmd[cmd.index("--output") + 1])
+                oci_tar.write_bytes(b"oci-tar")
+            return ""
+
+        def fake_inspect_package(path: Path, key: str, version: str, assets: Path, commit: str, repo: Path):
+            return (
+                {
+                    "format": "servicebus-lite-artifact-inventory/v1",
+                    "artifact": {
+                        "id": rehearsal.ARTIFACTS[key]["id"],
+                        "kind": rehearsal.ARTIFACTS[key]["kind"],
+                        "destination": rehearsal.ARTIFACTS[key]["destination"],
+                        "version": version,
+                        "filename": path.name,
+                        "size": path.stat().st_size,
+                        "sha256": rehearsal.sha256_file(path),
+                    },
+                    "package": {
+                        "metadata": {
+                            "id": rehearsal.ARTIFACTS[key]["id"],
+                            "version": version,
+                            "license": {"type": "expression", "value": "Apache-2.0"},
+                        },
+                        "entries": [{"path": name} for name in rehearsal.PACKAGE_REQUIRED_ROOT_FILES],
+                        "noticePaths": list(rehearsal.NOTICE_CONTENT_FILES),
+                    },
+                    "dependencies": [],
+                },
+                [],
+            )
+
+        def fake_inspect_image(path: Path, version: str, repo: Path):
+            return (
+                {
+                    "format": "servicebus-lite-artifact-inventory/v1",
+                    "artifact": {
+                        "id": rehearsal.ARTIFACTS["oci"]["id"],
+                        "kind": rehearsal.ARTIFACTS["oci"]["kind"],
+                        "destination": rehearsal.ARTIFACTS["oci"]["destination"],
+                        "version": version,
+                        "filename": path.name,
+                        "size": path.stat().st_size,
+                        "sha256": rehearsal.sha256_file(path),
+                    },
+                    "image": {
+                        "format": "docker-save",
+                        "os": "linux",
+                        "architecture": "amd64",
+                        "labels": {
+                            rehearsal.OCI_LICENSE_LABEL: "Apache-2.0",
+                            rehearsal.OCI_REVISION_LABEL: self.commit,
+                        },
+                        "appNoticePaths": ["app/LICENSE", "app/THIRD-PARTY-NOTICES.md"],
+                        "appNoticeFiles": {
+                            "app/LICENSE": {},
+                            "app/THIRD-PARTY-NOTICES.md": {},
+                        },
+                    },
+                },
+                [],
+            )
+
+        env = {"SBL_OFFLINE_NUGET_SOURCE": str(self.nuget_source)}
+        with (
+            mock.patch.dict(os.environ, env, clear=False),
+            mock.patch.object(rehearsal, "configure_network_isolation"),
+            mock.patch.object(rehearsal, "repo_state", return_value=(self.commit, self.tree, True)),
+            mock.patch.object(rehearsal, "run", side_effect=fake_run),
+            mock.patch.object(rehearsal.shutil, "which", side_effect=lambda name: f"/fake/{name}"),
+            mock.patch.object(rehearsal, "inspect_explorer_host_publish", return_value=({"entries": [{"path": "ServiceBusLite.Explorer.Host.dll"}]}, [])),
+            mock.patch.object(rehearsal, "inspect_package", side_effect=fake_inspect_package),
+            mock.patch.object(rehearsal, "inspect_image", side_effect=fake_inspect_image),
+        ):
+            rehearsal.prepare(staging, self.repo, expected_commit=self.commit, managed=managed_dir)
+        return commands
+
+    def test_prepare_with_managed_skips_pack_and_publish_and_keeps_checks(self) -> None:
+        managed_dir = self.make_managed_dir()
+        staging = self.root / "staging-managed"
+        commands = self._run_prepare(staging, managed_dir)
+
+        verbs = [cmd[1] for cmd in commands if cmd[0] == "/fake/dotnet"]
+        self.assertEqual(verbs.count("restore"), 5)
+        self.assertEqual(verbs.count("pack"), 0)
+        self.assertEqual(verbs.count("publish"), 0)
+        self.assertTrue(any(cmd[0] == "/fake/docker" and cmd[1] == "build" and "--pull=false" in cmd for cmd in commands))
+        notice_cmds = [cmd for cmd in commands if len(cmd) > 1 and cmd[1].endswith("generate_notices.py")]
+        self.assertEqual(len(notice_cmds), 1)
+        self.assertIn("--check", notice_cmds[0])
+        self.assertIn("--explorer-publish", notice_cmds[0])
+        self.assertIn(str(staging / "publish-explorer-host"), notice_cmds[0])
+        self.assertIn("--explorer-assets", notice_cmds[0])
+        self.assertEqual(
+            (staging / "artifacts" / rehearsal.format_version("tool", self.version)).read_bytes(),
+            b"pkg-tool",
+        )
+        self.assertEqual(
+            (staging / "publish-explorer-host" / "ServiceBusLite.Explorer.Host.dll").read_bytes(),
+            b"host",
+        )
+        provenance = json.loads((staging / "provenance.json").read_text(encoding="utf-8"))
+        self.assertEqual(provenance["build"]["managedArtifacts"], "prebuilt")
+        self.assertNotIn(str(managed_dir), json.dumps(provenance))
+
+    def test_prepare_without_managed_keeps_local_build_default(self) -> None:
+        staging = self.root / "staging-local"
+        commands = self._run_prepare(staging, None)
+
+        verbs = [cmd[1] for cmd in commands if cmd[0] == "/fake/dotnet"]
+        self.assertEqual(verbs.count("restore"), 5)
+        self.assertEqual(verbs.count("pack"), 3)
+        self.assertEqual(verbs.count("publish"), 1)
+        self.assertEqual(
+            (staging / "artifacts" / rehearsal.format_version("tool", self.version)).read_bytes(),
+            b"rebuilt-tool",
+        )
+        self.assertEqual(
+            (staging / "publish-explorer-host" / "ServiceBusLite.Explorer.Host.dll").read_bytes(),
+            b"rebuilt-host",
+        )
+        provenance = json.loads((staging / "provenance.json").read_text(encoding="utf-8"))
+        self.assertNotIn("managedArtifacts", provenance["build"])
+
+    def test_prepare_with_invalid_managed_fails_before_creating_staging(self) -> None:
+        staging = self.root / "staging-bad"
+        with (
+            mock.patch.object(rehearsal, "configure_network_isolation"),
+            mock.patch.object(rehearsal, "repo_state", return_value=(self.commit, self.tree, True)),
+        ):
+            with self.assertRaisesRegex(rehearsal.CheckError, "invalid-managed"):
+                rehearsal.prepare(staging, self.repo, expected_commit=self.commit, managed=self.root / "missing")
+        self.assertFalse(staging.exists())
+
+    def test_cli_prepare_passes_managed_flag(self) -> None:
+        with mock.patch.object(rehearsal, "prepare") as mocked:
+            code = rehearsal.main(
+                ["--repo", str(self.repo), "prepare", "--staging", "/tmp/x", "--managed", "/tmp/m", "--multi", "/tmp/i"]
+            )
+        self.assertEqual(code, 0)
+        mocked.assert_called_once_with(Path("/tmp/x"), self.repo, None, Path("/tmp/m"), Path("/tmp/i"))
 
 
 if __name__ == "__main__":

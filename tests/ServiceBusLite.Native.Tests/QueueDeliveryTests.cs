@@ -594,6 +594,153 @@ public sealed class QueueDeliveryTests
         }
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-120)]
+    public async Task Past_or_default_scheduled_send_annotation_enqueues_active_immediately(int offsetMinutes)
+    {
+        var clock = new FixedTimeProvider(new DateTimeOffset(2026, 3, 2, 12, 0, 0, TimeSpan.Zero));
+        using var queue = new MessageQueue(
+            "orders", new QueueOptions { DefaultTimeToLive = TimeSpan.FromHours(1) }, clock);
+        using var fixture = QueueDeliveryFixture.Start(
+            registry => registry.Register("orders", queue),
+            timeProvider: clock);
+        var connection = await ConnectAsync(fixture.Port);
+        try
+        {
+            var session = await OpenSessionAsync(connection);
+            var sender = (SendingAmqpLink)await OpenLinkAsync(session, SenderSettings("orders"));
+            DateTime scheduled = offsetMinutes == 0
+                ? default // 0001-01-01T00:00:00Z
+                : clock.GetUtcNow().UtcDateTime.AddMinutes(offsetMinutes);
+            Outcome outcome = await SendAsync(
+                sender,
+                EncodeMessage("active", "now", scheduledEnqueueTime: scheduled));
+            Assert.Equal(Accepted.Code, outcome.DescriptorCode);
+            Assert.Equal(1, queue.Count);
+            MessageSnapshot only = Assert.Single(queue.Inspect().Messages);
+            Assert.Equal(MessageState.Active, only.State);
+            Assert.Equal(clock.GetUtcNow(), only.EnqueuedTime);
+            Assert.Null(only.ScheduledFor);
+            Assert.Equal(clock.GetUtcNow() + TimeSpan.FromHours(1), only.ExpiresAt);
+            Assert.Equal("active", Assert.Single(queue.Peek(10)).MessageId);
+            await sender.CloseAsync(TimeSpan.FromSeconds(5));
+        }
+        finally
+        {
+            await connection.CloseAsync(TimeSpan.FromSeconds(5));
+        }
+    }
+
+    [Fact]
+    public async Task Future_scheduled_send_remains_scheduled_while_a_past_send_activates()
+    {
+        var clock = new FixedTimeProvider(new DateTimeOffset(2026, 3, 2, 12, 0, 0, TimeSpan.Zero));
+        using var queue = new MessageQueue(
+            "orders", new QueueOptions { DefaultTimeToLive = TimeSpan.FromHours(1) }, clock);
+        using var fixture = QueueDeliveryFixture.Start(
+            registry => registry.Register("orders", queue),
+            timeProvider: clock);
+        var connection = await ConnectAsync(fixture.Port);
+        try
+        {
+            var session = await OpenSessionAsync(connection);
+            var sender = (SendingAmqpLink)await OpenLinkAsync(session, SenderSettings("orders"));
+            DateTimeOffset due = clock.GetUtcNow().AddMinutes(5);
+            Assert.Equal(Accepted.Code, (await SendAsync(
+                sender,
+                EncodeMessage("future", "later", scheduledEnqueueTime: due.UtcDateTime))).DescriptorCode);
+            Assert.Equal(Accepted.Code, (await SendAsync(
+                sender,
+                EncodeMessage("past", "now", scheduledEnqueueTime: clock.GetUtcNow().AddHours(-2).UtcDateTime))).DescriptorCode);
+
+            QueueCounts counts = queue.Inspect().Counts;
+            Assert.Equal(1, counts.Active);
+            Assert.Equal(1, counts.Scheduled);
+            MessageSnapshot future = Assert.Single(queue.Inspect(MessageState.Scheduled).Messages);
+            Assert.Equal("future", future.MessageId);
+            Assert.Equal(due, future.ScheduledFor);
+            Assert.Equal("past", Assert.Single(queue.Inspect(MessageState.Active).Messages).MessageId);
+
+            clock.Advance(TimeSpan.FromMinutes(5));
+            Assert.Equal(2, queue.Count);
+            await sender.CloseAsync(TimeSpan.FromSeconds(5));
+        }
+        finally
+        {
+            await connection.CloseAsync(TimeSpan.FromSeconds(5));
+        }
+    }
+
+    [Fact]
+    public async Task Past_scheduled_send_to_a_forwarding_queue_is_routed_as_immediate()
+    {
+        using var routing = new RoutingFixture("""
+            {"UserConfig":{"Namespaces":[{"Name":"local","Queues":[
+              {"Name":"source","Properties":{"ForwardTo":"sink"}},
+              {"Name":"sink"}]}]}}
+            """);
+        MessageQueue source = routing.Queue("source");
+        using var fixture = QueueDeliveryFixture.Start(
+            registry => registry.Register("source", source),
+            timeProvider: new FixedTimeProvider(RoutingFixture.Origin));
+        var connection = await ConnectAsync(fixture.Port);
+        try
+        {
+            var session = await OpenSessionAsync(connection);
+            var sender = (SendingAmqpLink)await OpenLinkAsync(session, SenderSettings("source"));
+            Outcome outcome = await SendAsync(
+                sender,
+                EncodeMessage(
+                    "forwarded",
+                    "body",
+                    scheduledEnqueueTime: RoutingFixture.Origin.AddHours(-2).UtcDateTime));
+            Assert.Equal(Accepted.Code, outcome.DescriptorCode);
+            Assert.Equal(0, source.Count);
+            Assert.Equal("forwarded", Assert.Single(routing.Queue("sink").Peek(10)).MessageId);
+            await sender.CloseAsync(TimeSpan.FromSeconds(5));
+        }
+        finally
+        {
+            await connection.CloseAsync(TimeSpan.FromSeconds(5));
+        }
+    }
+
+    [Fact]
+    public async Task Future_scheduled_send_to_a_forwarding_queue_is_still_rejected()
+    {
+        using var routing = new RoutingFixture("""
+            {"UserConfig":{"Namespaces":[{"Name":"local","Queues":[
+              {"Name":"source","Properties":{"ForwardTo":"sink"}},
+              {"Name":"sink"}]}]}}
+            """);
+        MessageQueue source = routing.Queue("source");
+        using var fixture = QueueDeliveryFixture.Start(
+            registry => registry.Register("source", source),
+            timeProvider: new FixedTimeProvider(RoutingFixture.Origin));
+        var connection = await ConnectAsync(fixture.Port);
+        try
+        {
+            var session = await OpenSessionAsync(connection);
+            var sender = (SendingAmqpLink)await OpenLinkAsync(session, SenderSettings("source"));
+            Outcome outcome = await SendAsync(
+                sender,
+                EncodeMessage(
+                    "future",
+                    "body",
+                    scheduledEnqueueTime: RoutingFixture.Origin.AddMinutes(5).UtcDateTime));
+            Rejected rejected = Assert.IsType<Rejected>(outcome);
+            Assert.Equal(AmqpErrorCode.NotAllowed.ToString(), rejected.Error!.Condition.ToString());
+            Assert.Equal(0, source.Count);
+            Assert.Equal(0, routing.Queue("sink").Count);
+            await sender.CloseAsync(TimeSpan.FromSeconds(5));
+        }
+        finally
+        {
+            await connection.CloseAsync(TimeSpan.FromSeconds(5));
+        }
+    }
+
     [Fact]
     public async Task Failing_durable_send_and_settlement_are_not_acknowledged_as_success()
     {
