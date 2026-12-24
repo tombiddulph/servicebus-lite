@@ -7,6 +7,9 @@ Unreleased entries describe work merged on `main`; published releases follow
 
 ### Fixed
 
+- Sends with a past or default `ScheduledEnqueueTime` now route and forward
+  immediately. For these sends and past `ScheduleMessageAsync` requests,
+  TTL starts when the broker accepts the message.
 - `AddServiceBusLiteTool` with `.WithManagementUi(true)` starts on macOS and Linux:
   the broker no longer redirects the Unix domain socket temp root into its deep
   per-run directory, so the local management pipe binds within the macOS

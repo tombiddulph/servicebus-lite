@@ -496,7 +496,7 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
                 }));
             }
 
-            DateTimeOffset? scheduledFor = ScheduledEnqueueTime(item);
+            DateTimeOffset? scheduledFor = MessageQueue.EffectiveSchedule(ScheduledEnqueueTime(item), queue.Clock.GetUtcNow());
             if (scheduledFor.HasValue && !string.IsNullOrEmpty(queue.Options.ForwardTo))
             {
                 return NativeInboundResult.Reject(new AmqpException(new Error

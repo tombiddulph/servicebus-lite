@@ -12,6 +12,43 @@ public sealed class AutoForwardingTests
     private static readonly TimeSpan CallTimeout = TimeSpan.FromSeconds(10);
 
     [Fact]
+    public async Task Default_and_past_send_times_route_immediately_through_forwarding_queues_and_topics()
+    {
+        var port = GetFreeLoopbackPort();
+        using var store = new QueueMetadataStore();
+        using var host = new AmqpHost(port, store);
+        host.Start();
+        await using var server = await QueueAdministrationServer.StartAsync(store, isReady: () => host.IsReady);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var ct = timeout.Token;
+        var admin = CreateAdminClient(server.Port);
+        await using var client = CreateClient(port);
+        await admin.CreateTopicAsync("events", ct);
+        await admin.CreateSubscriptionAsync("events", "sink", ct);
+        await admin.CreateQueueAsync(new CreateQueueOptions("source") { ForwardTo = "events" }, ct);
+        await using var receiver = client.CreateReceiver("events", "sink");
+
+        foreach (var entity in new[] { "source", "events" })
+        {
+            await using var sender = client.CreateSender(entity);
+            foreach (var due in new[] { DateTimeOffset.MinValue, DateTimeOffset.UtcNow.AddHours(-2) })
+            {
+                var message = new ServiceBusMessage(entity)
+                {
+                    ScheduledEnqueueTime = due,
+                    TimeToLive = TimeSpan.FromHours(1)
+                };
+                await sender.SendMessageAsync(message, ct);
+                var received = await receiver.ReceiveMessageAsync(CallTimeout, ct);
+                Assert.NotNull(received);
+                Assert.Equal(entity, received.Body.ToString());
+                Assert.Equal(ServiceBusMessageState.Active, received.State);
+                await receiver.CompleteMessageAsync(received, ct);
+            }
+        }
+    }
+
+    [Fact]
     public async Task Queue_forwarding_preserves_batch_order_and_reports_the_local_target()
     {
         var port = GetFreeLoopbackPort();

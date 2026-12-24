@@ -55,6 +55,42 @@ public sealed class AmqpQueueManagementTests
     }
 
     [Fact]
+    public async Task OfficialSdkPastAndDefaultScheduledEnqueueTimesArriveAsActiveMessages()
+    {
+        var port = GetFreeLoopbackPort();
+        using var host = new AmqpHost(port);
+        host.Start();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var ct = timeout.Token;
+        await using var client = CreateClient(port);
+        await using var sender = client.CreateSender("orders");
+        await using var receiver = client.CreateReceiver("orders");
+
+        await sender.SendMessageAsync(new ServiceBusMessage("default") { ScheduledEnqueueTime = default }, ct);
+        await sender.SendMessageAsync(
+            new ServiceBusMessage("past") { ScheduledEnqueueTime = DateTimeOffset.UtcNow.AddHours(-2) }, ct);
+
+        var first = await receiver.ReceiveMessageAsync(TimeSpan.FromSeconds(10), ct);
+        Assert.NotNull(first);
+        Assert.Equal("default", first.Body.ToString());
+        await receiver.CompleteMessageAsync(first, ct);
+
+        var second = await receiver.ReceiveMessageAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.NotNull(second);
+        Assert.Equal("past", second.Body.ToString());
+        await receiver.CompleteMessageAsync(second, ct);
+
+        long scheduled = await sender.ScheduleMessageAsync(
+            new ServiceBusMessage("scheduled-past"), DateTimeOffset.UtcNow.AddHours(-2), ct);
+        Assert.True(scheduled > 0);
+        var third = await receiver.ReceiveMessageAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.NotNull(third);
+        Assert.Equal("scheduled-past", third.Body.ToString());
+        Assert.Equal(scheduled, third.SequenceNumber);
+        await receiver.CompleteMessageAsync(third, ct);
+    }
+
+    [Fact]
     public async Task OfficialSdkRenewsAMessageLock()
     {
         var port = GetFreeLoopbackPort();
