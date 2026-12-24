@@ -118,6 +118,7 @@ public sealed class AmqpHost : IDisposable
                 "com.microsoft:renew-lock" or "com.microsoft:update-disposition" or
                 "com.microsoft:renew-session-lock" or "com.microsoft:get-session-state" or
                 "com.microsoft:set-session-state" or "com.microsoft:get-message-sessions" or
+                "com.microsoft:batch-delete-messages" or
                 "com.microsoft:enumerate-rules" or "com.microsoft:add-rule" or
                 "com.microsoft:remove-rule" => SasRights.Listen,
             _ => SasRights.Manage

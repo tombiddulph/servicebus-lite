@@ -1149,6 +1149,246 @@ public sealed class ManagementEndpointTests
         }
     }
 
+    [Fact]
+    public async Task Batch_delete_messages_honours_cutoff_cap_states_dlq_status_and_validation()
+    {
+        var clock = new FixedClock(Now);
+        var operations = new ConcurrentQueue<string>();
+        var registry = new NativeEntityRegistry();
+        using var queue = new MessageQueue("orders", new QueueOptions(), clock);
+        registry.Register("orders", queue);
+        using var endpoint = new NativeManagementEndpoint(
+            registry,
+            (_, _, operation) =>
+            {
+                operations.Enqueue(operation);
+                return true;
+            });
+        using var fixture = new ListenerFixture(endpoint, registry, clock);
+        var connection = await ConnectAsync(fixture.Port);
+        try
+        {
+            var session = await OpenSessionAsync(connection);
+            const string replyTo = "reply-delete";
+            var responseLink = await OpenResponseLinkAsync(session, "orders/$management", replyTo, credit: 20);
+            var requestLink = await OpenRequestLinkAsync(session, "orders/$management");
+
+            // Empty queue returns 204 with message-count 0.
+            using var emptyDelete = CreateRequest(
+                Map(("message-count", 10), ("enqueued-time-utc", Now.AddSeconds(1).UtcDateTime)),
+                "com.microsoft:batch-delete-messages",
+                replyTo,
+                messageId: "delete-empty");
+            Assert.IsType<Accepted>(await SendRequestAsync(requestLink, emptyDelete));
+            (AmqpEnvelope emptyResponse, _) = await ReceiveResponseAsync(responseLink);
+            AssertStatus(emptyResponse, 204);
+            Assert.Equal(0, GetMapValue(Body(emptyResponse), "message-count"));
+            Assert.Contains("com.microsoft:batch-delete-messages", operations);
+
+            // Seed deferred, locked, scheduled, two active before cutoff, one at cutoff.
+            long deferredSeq = Enqueue(queue, "deferred");
+            Assert.Equal(SettlementResult.Success, queue.Defer(queue.Receive(ReceiveMode.PeekLock)!.LockToken!));
+            Enqueue(queue, "locked");
+            ReceivedMessage held = queue.Receive(ReceiveMode.PeekLock)!;
+            queue.Schedule(AmqpMessageCodec.DecodeSingle(EncodeScheduledMessage("scheduled", Now.AddMinutes(5))), Now.AddMinutes(5));
+            Enqueue(queue, "active-1");
+            clock.Advance(TimeSpan.FromSeconds(1));
+            Enqueue(queue, "active-2");
+            clock.Advance(TimeSpan.FromSeconds(1));
+            DateTimeOffset cutoff = clock.GetUtcNow();
+            Enqueue(queue, "at-cutoff");
+
+            // Cap at 1 deletes earliest active message.
+            using var deleteOne = CreateRequest(
+                Map(("message-count", 1), ("enqueued-time-utc", cutoff.UtcDateTime)),
+                "com.microsoft:batch-delete-messages",
+                replyTo,
+                messageId: "delete-one");
+            Assert.IsType<Accepted>(await SendRequestAsync(requestLink, deleteOne));
+            (AmqpEnvelope oneResponse, _) = await ReceiveResponseAsync(responseLink);
+            AssertStatus(oneResponse, 200);
+            Assert.Equal(1, GetMapValue(Body(oneResponse), "message-count"));
+
+            // Second call deletes only active-2 (at-cutoff is preserved).
+            using var deleteRest = CreateRequest(
+                Map(("message-count", 10), ("enqueued-time-utc", cutoff.UtcDateTime)),
+                "com.microsoft:batch-delete-messages",
+                replyTo,
+                messageId: "delete-rest");
+            Assert.IsType<Accepted>(await SendRequestAsync(requestLink, deleteRest));
+            (AmqpEnvelope restResponse, _) = await ReceiveResponseAsync(responseLink);
+            AssertStatus(restResponse, 200);
+            Assert.Equal(1, GetMapValue(Body(restResponse), "message-count"));
+            Assert.Equal(1, queue.Count);
+            Assert.Equal(1, queue.Inspect(MessageState.Locked).Counts.Locked);
+            Assert.Equal(1, queue.Inspect(MessageState.Deferred).Counts.Deferred);
+            Assert.Equal(1, queue.Inspect(MessageState.Scheduled).Counts.Scheduled);
+
+            // Validation errors.
+            foreach (int badCount in new[] { 0, -1, NativeManagementEndpoint.MaxDeleteMessages + 1 })
+            {
+                using var bad = CreateRequest(
+                    Map(("message-count", badCount), ("enqueued-time-utc", cutoff.UtcDateTime)),
+                    "com.microsoft:batch-delete-messages",
+                    replyTo,
+                    messageId: $"bad-{badCount}");
+                Assert.IsType<Accepted>(await SendRequestAsync(requestLink, bad));
+                (AmqpEnvelope badResponse, _) = await ReceiveResponseAsync(responseLink);
+                AssertStatus(badResponse, 400);
+            }
+
+            using var missingTime = CreateRequest(
+                Map(("message-count", 1)),
+                "com.microsoft:batch-delete-messages",
+                replyTo,
+                messageId: "missing-time");
+            Assert.IsType<Accepted>(await SendRequestAsync(requestLink, missingTime));
+            (AmqpEnvelope missingTimeResponse, _) = await ReceiveResponseAsync(responseLink);
+            AssertStatus(missingTimeResponse, 400);
+
+            using var unexpectedSession = CreateRequest(
+                Map(("message-count", 1), ("enqueued-time-utc", cutoff.AddMinutes(1).UtcDateTime), ("session-id", "s1")),
+                "com.microsoft:batch-delete-messages",
+                replyTo,
+                messageId: "unexpected-session");
+            Assert.IsType<Accepted>(await SendRequestAsync(requestLink, unexpectedSession));
+            (AmqpEnvelope unexpectedSessionResponse, _) = await ReceiveResponseAsync(responseLink);
+            AssertStatus(unexpectedSessionResponse, 400);
+
+            // Dead-letter subqueue deletion.
+            Assert.Equal(SettlementResult.Success, queue.DeadLetter(held.LockToken!, "bad"));
+            const string dlqReply = "reply-dlq-delete";
+            var dlqResponseLink = await OpenResponseLinkAsync(session, "orders/$deadletterqueue/$management", dlqReply, credit: 5);
+            var dlqRequestLink = await OpenRequestLinkAsync(session, "orders/$deadletterqueue/$management");
+            using var dlqDelete = CreateRequest(
+                Map(("message-count", 5), ("enqueued-time-utc", cutoff.AddMinutes(1).UtcDateTime)),
+                "com.microsoft:batch-delete-messages",
+                dlqReply,
+                messageId: "dlq-delete");
+            Assert.IsType<Accepted>(await SendRequestAsync(dlqRequestLink, dlqDelete));
+            (AmqpEnvelope dlqDeleteResponse, _) = await ReceiveResponseAsync(dlqResponseLink);
+            AssertStatus(dlqDeleteResponse, 200);
+            Assert.Equal(1, GetMapValue(Body(dlqDeleteResponse), "message-count"));
+            Assert.Equal(0, queue.DeadLetterQueue.Count);
+
+            // Status enforcement: SendDisabled allows, ReceiveDisabled and Disabled reject with entity-disabled.
+            queue.UpdateOptions(new QueueOptions { Status = MessagingStatus.SendDisabled });
+            using var sendDisabledDelete = CreateRequest(
+                Map(("message-count", 1), ("enqueued-time-utc", cutoff.AddMinutes(1).UtcDateTime)),
+                "com.microsoft:batch-delete-messages",
+                replyTo,
+                messageId: "send-disabled-delete");
+            Assert.IsType<Accepted>(await SendRequestAsync(requestLink, sendDisabledDelete));
+            (AmqpEnvelope sendDisabledResponse, _) = await ReceiveResponseAsync(responseLink);
+            AssertStatus(sendDisabledResponse, 200);
+            Assert.Equal(1, GetMapValue(Body(sendDisabledResponse), "message-count"));
+
+            Enqueue(queue, "blocked");
+            foreach (MessagingStatus blockedStatus in new[] { MessagingStatus.ReceiveDisabled, MessagingStatus.Disabled })
+            {
+                queue.UpdateOptions(new QueueOptions { Status = blockedStatus });
+                using var blockedDelete = CreateRequest(
+                    Map(("message-count", 1), ("enqueued-time-utc", cutoff.AddMinutes(1).UtcDateTime)),
+                    "com.microsoft:batch-delete-messages",
+                    replyTo,
+                    messageId: $"blocked-{blockedStatus}");
+                Assert.IsType<Accepted>(await SendRequestAsync(requestLink, blockedDelete));
+                (AmqpEnvelope blockedResponse, _) = await ReceiveResponseAsync(responseLink);
+                AssertStatus(blockedResponse, 400);
+                Assert.Equal("com.microsoft:entity-disabled",
+                    Assert.IsType<AmqpSymbol>(blockedResponse.ApplicationProperties!["errorCondition"]).Value);
+            }
+
+            Assert.Equal(1, queue.Count);
+            Assert.NotNull(queue.RetrieveDeferred(deferredSeq, ReceiveMode.ReceiveAndDelete));
+
+            await dlqRequestLink.CloseAsync(CallTimeout);
+            await dlqResponseLink.CloseAsync(CallTimeout);
+            await requestLink.CloseAsync(CallTimeout);
+            await responseLink.CloseAsync(CallTimeout);
+        }
+        finally
+        {
+            await CloseConnectionAsync(connection);
+        }
+    }
+
+    [Fact]
+    public async Task Batch_delete_messages_enforces_session_owner_and_scope()
+    {
+        var clock = new FixedClock(Now);
+        var registry = new NativeEntityRegistry();
+        using var queue = new MessageQueue(
+            "session-delete",
+            new QueueOptions { RequiresSession = true, LockDuration = TimeSpan.FromSeconds(30) },
+            clock);
+        registry.Register("session-delete", queue);
+        Assert.NotNull(queue.TryAcquireSession("s1", "owner-token"));
+        Enqueue(queue, "s1-msg", sessionId: "s1");
+        Enqueue(queue, "s2-msg", sessionId: "s2");
+        long ownerConnectionId = 0;
+        using var endpoint = new NativeManagementEndpoint(
+            registry,
+            (connectionId, entityPath, _) =>
+            {
+                ownerConnectionId = connectionId;
+                return entityPath == "session-delete";
+            },
+            (connectionId, associatedLinkName) =>
+                connectionId == ownerConnectionId && associatedLinkName == "owner-link" ? "owner-token" : null);
+        using var fixture = new ListenerFixture(endpoint, registry, clock);
+        var connection = await ConnectAsync(fixture.Port);
+        try
+        {
+            var session = await OpenSessionAsync(connection);
+            const string replyTo = "reply-session-delete";
+            var responseLink = await OpenResponseLinkAsync(session, "session-delete/$management", replyTo, credit: 10);
+            var requestLink = await OpenRequestLinkAsync(session, "session-delete/$management");
+
+            using var missingSession = CreateRequest(
+                Map(("message-count", 5), ("enqueued-time-utc", Now.AddMinutes(1).UtcDateTime)),
+                "com.microsoft:batch-delete-messages",
+                replyTo,
+                messageId: "missing-session",
+                associatedLink: "owner-link");
+            Assert.IsType<Accepted>(await SendRequestAsync(requestLink, missingSession));
+            (AmqpEnvelope missingSessionResponse, _) = await ReceiveResponseAsync(responseLink);
+            AssertStatus(missingSessionResponse, 400);
+
+            using var wrongOwner = CreateRequest(
+                Map(("message-count", 5), ("enqueued-time-utc", Now.AddMinutes(1).UtcDateTime), ("session-id", "s1")),
+                "com.microsoft:batch-delete-messages",
+                replyTo,
+                messageId: "wrong-owner",
+                associatedLink: "forged-link");
+            Assert.IsType<Accepted>(await SendRequestAsync(requestLink, wrongOwner));
+            (AmqpEnvelope wrongOwnerResponse, _) = await ReceiveResponseAsync(responseLink);
+            AssertStatus(wrongOwnerResponse, 410);
+            Assert.Equal("com.microsoft:session-lock-lost",
+                Assert.IsType<AmqpSymbol>(wrongOwnerResponse.ApplicationProperties!["errorCondition"]).Value);
+
+            using var validDelete = CreateRequest(
+                Map(("message-count", 5), ("enqueued-time-utc", Now.AddMinutes(1).UtcDateTime), ("session-id", "s1")),
+                "com.microsoft:batch-delete-messages",
+                replyTo,
+                messageId: "valid-session-delete",
+                associatedLink: "owner-link");
+            Assert.IsType<Accepted>(await SendRequestAsync(requestLink, validDelete));
+            (AmqpEnvelope validResponse, _) = await ReceiveResponseAsync(responseLink);
+            AssertStatus(validResponse, 200);
+            Assert.Equal(1, GetMapValue(Body(validResponse), "message-count"));
+            Assert.Empty(queue.Peek(sessionId: "s1"));
+            Assert.Single(queue.Peek(sessionId: "s2"));
+
+            await requestLink.CloseAsync(CallTimeout);
+            await responseLink.CloseAsync(CallTimeout);
+        }
+        finally
+        {
+            await CloseConnectionAsync(connection);
+        }
+    }
+
     private static byte[] EncodeScheduledMessage(
         string body,
         DateTimeOffset due,
@@ -1410,7 +1650,9 @@ public sealed class ManagementEndpointTests
 
     private sealed class FixedClock(DateTimeOffset now) : TimeProvider
     {
-        public override DateTimeOffset GetUtcNow() => now;
+        private DateTimeOffset _now = now;
+        public override DateTimeOffset GetUtcNow() => _now;
+        public void Advance(TimeSpan delta) => _now += delta;
     }
 
     private sealed record AuthorizationCall(
