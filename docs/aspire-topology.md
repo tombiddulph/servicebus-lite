@@ -3,7 +3,7 @@
 Declare queues, topics, subscriptions, rules and SQLite persistence from a .NET
 11 Aspire 17.0.2 AppHost (see the
 [Aspire hosting hub](../src/ServiceBusLite.Aspire.Hosting/README.md)).
-`AddServiceBusLite` defaults to `ghcr.io/tombiddulph/servicebus-lite:0.1.0` with
+`AddServiceBusLite` defaults to `ghcr.io/tombiddulph/servicebus-lite:0.1.1` with
 `ImagePullPolicy.Missing`; chain `.WithLocalImage()` (or `.WithLocalImage(tag)`)
 to run a locally built `servicebus-lite:local` (`servicebus-lite:<tag>`) image
 with `ImagePullPolicy.Never` instead of `.WithImageTag(tag)`.

@@ -13,8 +13,8 @@ Blazor, shell, package manager, or `dotnet`. The administration port serves
 
 Pull the published image for `linux/amd64` and `linux/arm64`:
 
-- GHCR: `ghcr.io/tombiddulph/servicebus-lite:0.1.0`
-- Docker Hub: `tombiddulph/servicebus-lite:0.1.0`
+- GHCR: `ghcr.io/tombiddulph/servicebus-lite:0.1.1`
+- Docker Hub: `tombiddulph/servicebus-lite:0.1.1`
 
 To build `servicebus-lite:local` from source and substitute it in the examples
 below instead, see [Build from source](#build-from-source).
@@ -27,7 +27,7 @@ inside a container to bind AMQP (`5672`) and HTTP administration (`5300`) to
 docker run --rm --name servicebus-lite \
   -e SERVICEBUSLITE_CONTAINER_BIND=true \
   -p 127.0.0.1:5672:5672 -p 127.0.0.1:5300:5300 \
-  ghcr.io/tombiddulph/servicebus-lite:0.1.0
+  ghcr.io/tombiddulph/servicebus-lite:0.1.1
 ```
 
 To run alongside another broker on ports `5672`/`5300`, map different host ports
@@ -81,7 +81,7 @@ docker run --rm \
   -v "$PWD/samples/Config.json:/app/Config.json:ro" \
   -v servicebus-lite-data:/data \
   -p 127.0.0.1:5672:5672 -p 127.0.0.1:5300:5300 \
-  ghcr.io/tombiddulph/servicebus-lite:0.1.0
+  ghcr.io/tombiddulph/servicebus-lite:0.1.1
 ```
 
 Stop and re-run with the same volume and configuration to recover messages. Run
@@ -114,7 +114,7 @@ stage. The image has no shell or shared .NET runtime. It uses invariant
 globalization and UTC, without ICU or the IANA time-zone database. Use
 explicit UTC timestamps; setting `TZ` to a regional zone is unsupported.
 In [Aspire](aspire.md), `AddServiceBusLite` defaults to
-`ghcr.io/tombiddulph/servicebus-lite:0.1.0`; chain `.WithLocalImage()` to use
+`ghcr.io/tombiddulph/servicebus-lite:0.1.1`; chain `.WithLocalImage()` to use
 this `servicebus-lite:local` build instead.
 
 ## Telemetry

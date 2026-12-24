@@ -1,7 +1,8 @@
 # What's next
 
-[0.1.0](release-notes/0.1.0.md) is the first stable release of `servicebus-lite`.
-It includes [standalone brokers for Windows and Linux](native-binaries.md).
+[0.1.1](release-notes/0.1.1.md) adds the standalone Apple Silicon macOS broker,
+so [standalone brokers](native-binaries.md) are available for Windows, Linux and
+macOS.
 Core messaging, sessions, local
 transactions, duplicate detection, auto-forwarding, SQLite persistence, the
 headless Native AOT broker, the separate managed offline Explorer host, and
