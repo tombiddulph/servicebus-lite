@@ -1,5 +1,6 @@
 using ServiceBusLite.Administration;
 using ServiceBusLite.Broker;
+using ServiceBusLite.Broker.Configuration;
 using ServiceBusLite.Native.Transport;
 using ServiceBusLite.Native.Routing;
 
@@ -8,9 +9,15 @@ namespace ServiceBusLite.Native;
 /// <summary>Owns queue generations and the shared durable store for one broker.</summary>
 internal sealed class NativeQueues : IDisposable
 {
+    private static readonly TimeSpan MaxAutoDeleteTimerDelay = TimeSpan.FromDays(20);
+    private static readonly TimeSpan BlockedAutoDeleteRetryDelay = TimeSpan.FromSeconds(1);
+
     private readonly QueueMetadataStore _metadata;
     private readonly TimeProvider _clock;
     private readonly Dictionary<string, NativeEntityBinding> _queues = [with(StringComparer.OrdinalIgnoreCase)];
+    private readonly Lock _timerSync = new();
+    private ITimer? _autoDeleteTimer;
+    private volatile bool _autoDeleteStarted;
     private bool _disposed;
 
     internal NativeEntityRegistry Registry { get; }
@@ -31,6 +38,8 @@ internal sealed class NativeQueues : IDisposable
                 {
                     throw new InvalidOperationException("This metadata store already has a broker.");
                 }
+                metadata.Clock = clock;
+                metadata.EntityTouched = OnEntityTouched;
                 Routing = new NativeRouting(metadata, Registry, Storage, clock);
                 foreach (var queue in metadata.GetAll())
                 {
@@ -49,6 +58,343 @@ internal sealed class NativeQueues : IDisposable
         {
             Dispose();
             throw;
+        }
+    }
+
+    internal void StartAutoDelete()
+    {
+        if (_disposed || _autoDeleteStarted)
+        {
+            return;
+        }
+
+        _autoDeleteStarted = true;
+        lock (_timerSync)
+        {
+            _autoDeleteTimer = _clock.CreateTimer(
+                static state => ((NativeQueues)state!).OnAutoDeleteTimer(),
+                this,
+                Timeout.InfiniteTimeSpan,
+                Timeout.InfiniteTimeSpan);
+        }
+
+        RunAutoDeleteSweep();
+    }
+
+    private void OnAutoDeleteTimer()
+    {
+        if (_disposed || !_autoDeleteStarted)
+        {
+            return;
+        }
+
+        try
+        {
+            RunAutoDeleteSweep();
+        }
+        catch (Exception ex) when (ex is Microsoft.Data.Sqlite.SqliteException or InvalidOperationException or ObjectDisposedException)
+        {
+            SetAutoDeleteTimer(BlockedAutoDeleteRetryDelay);
+        }
+    }
+
+    private void OnEntityTouched(string name, string? subscription, DateTimeOffset timestamp)
+    {
+        if (subscription is not null)
+        {
+            if (Routing.TryGetTopic(name, out var topic) &&
+                topic.Subscriptions.TryGetValue(subscription, out var subQueue))
+            {
+                subQueue.RecordActivity(timestamp);
+            }
+        }
+        else if (Registry.TryGet(name, out var binding))
+        {
+            binding.RootQueue.RecordActivity(timestamp);
+        }
+
+        if (_autoDeleteStarted && !_disposed)
+        {
+            RescheduleAutoDeleteTimer();
+        }
+    }
+
+    internal void RunAutoDeleteSweep()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        TimeSpan? nextDelay = null;
+        _metadata.WithMetadataLock(() =>
+        {
+            if (_disposed)
+            {
+                nextDelay = null;
+                return false;
+            }
+
+            lock (_metadata.QueueSync)
+            {
+                FlushActivityLocked();
+                var deletedAny = true;
+                while (deletedAny)
+                {
+                    deletedAny = false;
+                    var now = _clock.GetUtcNow();
+
+                    foreach (var topic in _metadata.GetTopics())
+                    {
+                        if (topic.IsConfigurationOwned || !Routing.TryGetTopic(topic.Name, out var runtime))
+                        {
+                            continue;
+                        }
+
+                        foreach (var subscription in topic.Configuration.Subscriptions.ToArray())
+                        {
+                            var window = subscription.Properties.AutoDeleteOnIdle;
+                            if (!AutoDeleteOnIdlePolicy.IsEnabled(window) ||
+                                !runtime.Subscriptions.TryGetValue(subscription.Name, out var subQueue) ||
+                                subQueue.HasActiveLinks)
+                            {
+                                continue;
+                            }
+
+                            if (now - subQueue.LastActivityUtc >= window!.Value)
+                            {
+                                var subLast = subQueue.LastActivityUtc;
+                                if (subLast > runtime.Scheduled.LastActivityUtc)
+                                {
+                                    runtime.Scheduled.RecordActivity(subLast);
+                                }
+
+                                if (_metadata.TryRemoveSubscription(topic.Name, subscription.Name, touchTopicActivity: false)
+                                    == TopicMutationResult.Success)
+                                {
+                                    deletedAny = true;
+                                }
+                            }
+                        }
+                    }
+
+                    foreach (var binding in _queues.Values.ToArray())
+                    {
+                        var queue = binding.RootQueue;
+                        var window = queue.Options.AutoDeleteOnIdle;
+                        if (!AutoDeleteOnIdlePolicy.IsEnabled(window) ||
+                            queue.HasActiveLinks ||
+                            _metadata.HasInboundForwarding(queue.Name))
+                        {
+                            continue;
+                        }
+
+                        if (now - queue.LastActivityUtc >= window)
+                        {
+                            try
+                            {
+                                if (_metadata.TryRemove(queue.Name))
+                                {
+                                    deletedAny = true;
+                                }
+                            }
+                            catch (InvalidOperationException)
+                            {
+                                // Forwarding reference added concurrently; retry on next sweep.
+                            }
+                        }
+                    }
+
+                    foreach (var topic in _metadata.GetTopics())
+                    {
+                        var window = topic.Configuration.Properties.AutoDeleteOnIdle;
+                        if (topic.IsConfigurationOwned ||
+                            !AutoDeleteOnIdlePolicy.IsEnabled(window) ||
+                            !Routing.TryGetTopic(topic.Name, out var runtime) ||
+                            runtime.Scheduled.HasActiveLinks ||
+                            runtime.Subscriptions.Values.Any(sub => sub.HasActiveLinks) ||
+                            _metadata.HasInboundForwarding(topic.Name))
+                        {
+                            continue;
+                        }
+
+                        var effectiveLastActivity = EffectiveTopicLastActivity(runtime);
+                        if (now - effectiveLastActivity >= window!.Value)
+                        {
+                            try
+                            {
+                                if (_metadata.TryRemoveTopic(topic.Name) == TopicMutationResult.Success)
+                                {
+                                    deletedAny = true;
+                                }
+                            }
+                            catch (InvalidOperationException)
+                            {
+                                // Forwarding reference added concurrently; retry on next sweep.
+                            }
+                        }
+                    }
+                }
+
+                nextDelay = ComputeNextAutoDeleteDelayLocked(_clock.GetUtcNow());
+            }
+
+            return true;
+        });
+
+        if (_autoDeleteStarted && !_disposed)
+        {
+            SetAutoDeleteTimer(nextDelay ?? Timeout.InfiniteTimeSpan);
+        }
+    }
+
+    private void FlushActivityLocked()
+    {
+        foreach (var binding in _queues.Values)
+        {
+            var queue = binding.RootQueue;
+            if (AutoDeleteOnIdlePolicy.IsEnabled(queue.Options.AutoDeleteOnIdle))
+            {
+                _metadata.SetQueueLastActivity(queue.Name, queue.LastActivityUtc);
+            }
+        }
+
+        foreach (var topic in _metadata.GetTopics())
+        {
+            if (topic.IsConfigurationOwned || !Routing.TryGetTopic(topic.Name, out var runtime))
+            {
+                continue;
+            }
+
+            if (AutoDeleteOnIdlePolicy.IsEnabled(topic.Configuration.Properties.AutoDeleteOnIdle))
+            {
+                _metadata.SetTopicLastActivity(topic.Name, EffectiveTopicLastActivity(runtime));
+            }
+
+            foreach (var subscription in topic.Configuration.Subscriptions)
+            {
+                if (AutoDeleteOnIdlePolicy.IsEnabled(subscription.Properties.AutoDeleteOnIdle) &&
+                    runtime.Subscriptions.TryGetValue(subscription.Name, out var subQueue))
+                {
+                    _metadata.SetSubscriptionLastActivity(topic.Name, subscription.Name, subQueue.LastActivityUtc);
+                }
+            }
+        }
+    }
+
+    private static DateTimeOffset EffectiveTopicLastActivity(NativeTopicRuntime runtime)
+    {
+        var latest = runtime.Scheduled.LastActivityUtc;
+        foreach (var subQueue in runtime.Subscriptions.Values)
+        {
+            var subLast = subQueue.LastActivityUtc;
+            if (subLast > latest)
+            {
+                latest = subLast;
+            }
+        }
+
+        return latest;
+    }
+
+    private TimeSpan? ComputeNextAutoDeleteDelayLocked(DateTimeOffset now)
+    {
+        TimeSpan? earliest = null;
+        void Consider(DateTimeOffset lastActivity, TimeSpan window, bool blocked)
+        {
+            if (!AutoDeleteOnIdlePolicy.IsEnabled(window))
+            {
+                return;
+            }
+
+            var remaining = (lastActivity + window) - now;
+            if (remaining <= TimeSpan.Zero)
+            {
+                remaining = blocked ? BlockedAutoDeleteRetryDelay : TimeSpan.Zero;
+            }
+            else if (remaining > MaxAutoDeleteTimerDelay)
+            {
+                remaining = MaxAutoDeleteTimerDelay;
+            }
+
+            if (earliest is null || remaining < earliest.Value)
+            {
+                earliest = remaining;
+            }
+        }
+
+        foreach (var binding in _queues.Values)
+        {
+            var queue = binding.RootQueue;
+            var blocked = queue.HasActiveLinks || _metadata.HasInboundForwarding(queue.Name);
+            Consider(queue.LastActivityUtc, queue.Options.AutoDeleteOnIdle, blocked);
+        }
+
+        foreach (var topic in _metadata.GetTopics())
+        {
+            if (topic.IsConfigurationOwned || !Routing.TryGetTopic(topic.Name, out var runtime))
+            {
+                continue;
+            }
+
+            var topicBlocked = runtime.Scheduled.HasActiveLinks ||
+                runtime.Subscriptions.Values.Any(sub => sub.HasActiveLinks) ||
+                _metadata.HasInboundForwarding(topic.Name);
+            Consider(EffectiveTopicLastActivity(runtime),
+                topic.Configuration.Properties.AutoDeleteOnIdle ?? TimeSpan.MaxValue,
+                topicBlocked);
+
+            foreach (var subscription in topic.Configuration.Subscriptions)
+            {
+                if (runtime.Subscriptions.TryGetValue(subscription.Name, out var subQueue))
+                {
+                    Consider(subQueue.LastActivityUtc,
+                        subscription.Properties.AutoDeleteOnIdle ?? TimeSpan.MaxValue,
+                        subQueue.HasActiveLinks);
+                }
+            }
+        }
+
+        return earliest;
+    }
+
+    private void RescheduleAutoDeleteTimer()
+    {
+        if (!_autoDeleteStarted || _disposed)
+        {
+            return;
+        }
+
+        TimeSpan? nextDelay;
+        lock (_metadata.QueueSync)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            nextDelay = ComputeNextAutoDeleteDelayLocked(_clock.GetUtcNow());
+        }
+
+        SetAutoDeleteTimer(nextDelay ?? Timeout.InfiniteTimeSpan);
+    }
+
+    private void SetAutoDeleteTimer(TimeSpan delay)
+    {
+        lock (_timerSync)
+        {
+            if (_autoDeleteTimer is null || !_autoDeleteStarted || _disposed)
+            {
+                return;
+            }
+
+            try
+            {
+                _autoDeleteTimer.Change(delay, Timeout.InfiniteTimeSpan);
+            }
+            catch (ObjectDisposedException)
+            {
+            }
         }
     }
 
@@ -81,6 +427,10 @@ internal sealed class NativeQueues : IDisposable
             {
                 History = Registry.History
             };
+            if (_metadata.GetQueueLastActivity(metadata.Name) is { } lastActivity)
+            {
+                queue.SeedLastActivity(lastActivity);
+            }
             Routing.ConfigureQueueForwarding(queue);
             try
             {
@@ -92,6 +442,10 @@ internal sealed class NativeQueues : IDisposable
                 throw;
             }
         }
+        if (_autoDeleteStarted && !_disposed)
+        {
+            RescheduleAutoDeleteTimer();
+        }
     }
 
     private void Update(QueueMetadata metadata)
@@ -101,7 +455,12 @@ internal sealed class NativeQueues : IDisposable
             var binding = _queues[metadata.Name];
             var previous = binding.RootQueue.Options.Status;
             Routing.UpdateQueueOptions(binding.RootQueue, QueueMetadataOptionsMapper.Parse(metadata.DescriptionXml));
+            binding.RootQueue.RecordActivity(_clock.GetUtcNow());
             Registry.NotifyUpdated(binding, previous);
+        }
+        if (_autoDeleteStarted && !_disposed)
+        {
+            RescheduleAutoDeleteTimer();
         }
     }
 
@@ -120,6 +479,12 @@ internal sealed class NativeQueues : IDisposable
 
     public void Dispose()
     {
+        lock (_timerSync)
+        {
+            _autoDeleteTimer?.Dispose();
+            _autoDeleteTimer = null;
+        }
+
         _metadata.WithMetadataLock(() =>
         {
             if (_disposed)
@@ -127,8 +492,24 @@ internal sealed class NativeQueues : IDisposable
                 return false;
             }
             _disposed = true;
+            _autoDeleteStarted = false;
+            lock (_metadata.QueueSync)
+            {
+                try
+                {
+                    FlushActivityLocked();
+                }
+                catch (Exception ex) when (ex is Microsoft.Data.Sqlite.SqliteException or ObjectDisposedException)
+                {
+                    // Best-effort final flush on shutdown.
+                }
+            }
             _metadata.Added -= Add;
             _metadata.Updated -= Update;
+            if (_metadata.EntityTouched == OnEntityTouched)
+            {
+                _metadata.EntityTouched = null;
+            }
             if (_metadata.RemoveLiveQueue == Remove)
             {
                 _metadata.RemoveLiveQueue = null;

@@ -101,7 +101,9 @@ internal sealed partial class NativeTransactions
         byte[]? txnId,
         MessageQueue queue,
         string lockToken,
-        DeliveryState? deliveryState)
+        DeliveryState? deliveryState,
+        string? sessionId = null,
+        string? sessionOwner = null)
     {
         ArgumentNullException.ThrowIfNull(link);
         ArgumentNullException.ThrowIfNull(queue);
@@ -110,20 +112,9 @@ internal sealed partial class NativeTransactions
         {
             TransactionState transaction = GetTransactionLocked(link, txnId);
             ThrowIfTransactionFailed(transaction);
-            if (queue.RequiresSession)
-            {
-                throw new AmqpException(new Error
-                {
-                    Condition = AmqpErrorCode.NotAllowed,
-                    Description = "Transactional settlement is not supported for session receivers.",
-                });
-            }
 
             using var queueScope = MessageQueue.AcquireLocks([queue]);
-            if (!queue.HasLockedMessage(lockToken))
-            {
-                throw new AmqpException(LockLostError());
-            }
+            ValidateSettlementLock(queue, lockToken, sessionId, sessionOwner);
 
             if (transaction.Settlements.Any(item =>
                 ReferenceEquals(item.Queue, queue) && string.Equals(item.LockToken, lockToken, StringComparison.Ordinal)))
@@ -162,12 +153,39 @@ internal sealed partial class NativeTransactions
                     break;
             }
 
-            long bytes = SettlementBytes(lockToken, reason, description);
+            long bytes = SettlementBytes(lockToken, reason, description, sessionId);
             RequireWithinLimits(transaction, 1, 1, bytes);
             transaction.Operations++;
             transaction.Deliveries++;
             transaction.Bytes += bytes;
-            transaction.Settlements.Add(new StagedSettlement(queue, lockToken, kind, reason, description));
+            transaction.Settlements.Add(new StagedSettlement(
+                queue, lockToken, kind, reason, description, sessionId, sessionOwner));
+        }
+    }
+
+    private static void ValidateSettlementLock(
+        MessageQueue queue,
+        string lockToken,
+        string? sessionId,
+        string? sessionOwner)
+    {
+        if (queue.RequiresSession)
+        {
+            if (string.IsNullOrWhiteSpace(sessionId) ||
+                string.IsNullOrWhiteSpace(sessionOwner) ||
+                !queue.ValidateSessionLock(sessionId, sessionOwner))
+            {
+                throw new AmqpException(SessionLockLostError());
+            }
+
+            if (!queue.ValidateSessionMessageToken(sessionId, sessionOwner, lockToken))
+            {
+                throw new AmqpException(LockLostError());
+            }
+        }
+        else if (!queue.HasLockedMessage(lockToken))
+        {
+            throw new AmqpException(LockLostError());
         }
     }
 
@@ -270,10 +288,11 @@ internal sealed partial class NativeTransactions
         return bytes;
     }
 
-    private static long SettlementBytes(string lockToken, string? reason, string? description) =>
+    private static long SettlementBytes(string lockToken, string? reason, string? description, string? sessionId) =>
         Encoding.UTF8.GetByteCount(lockToken) +
         Encoding.UTF8.GetByteCount(reason ?? string.Empty) +
-        Encoding.UTF8.GetByteCount(description ?? string.Empty);
+        Encoding.UTF8.GetByteCount(description ?? string.Empty) +
+        Encoding.UTF8.GetByteCount(sessionId ?? string.Empty);
 
     private static DateTimeOffset? ScheduledEnqueueTime(BrokerMessage message)
     {

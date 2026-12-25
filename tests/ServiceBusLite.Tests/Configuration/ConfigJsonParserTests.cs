@@ -344,7 +344,7 @@ public sealed class ConfigJsonParserTests
     public void RejectsUnsupportedSqlAtItsConfigurationPath()
     {
         var exception = Assert.Throws<ConfigurationParseException>(() => ConfigJsonParser.Parse(
-            """{"UserConfig":{"Namespaces":[{"Name":"ns","Topics":[{"Name":"t","Subscriptions":[{"Name":"s","Rules":[{"Name":"r","Properties":{"FilterType":"Sql","SqlFilter":{"SqlExpression":"user.Name + 1 = 2"}}}]}]}]}]}}"""));
+            """{"UserConfig":{"Namespaces":[{"Name":"ns","Topics":[{"Name":"t","Subscriptions":[{"Name":"s","Rules":[{"Name":"r","Properties":{"FilterType":"Sql","SqlFilter":{"SqlExpression":"COUNT(user.Name) = 2"}}}]}]}]}]}}"""));
 
         Assert.Contains("$.UserConfig.Namespaces[0].Topics[0].Subscriptions[0].Rules[0].Properties.SqlFilter.SqlExpression", exception.Message);
         Assert.Contains("invalid SQL", exception.Message);

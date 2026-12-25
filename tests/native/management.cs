@@ -159,10 +159,16 @@ async Task VerifyDeferredAsync()
         await receiver.DeferMessageAsync(message, cancellationToken: token);
     }
 
-    if (await receiver.ReceiveMessageAsync(TimeSpan.FromMilliseconds(250), token) is not null ||
-        await receiver.PeekMessageAsync(cancellationToken: token) is not null)
+    if (await receiver.ReceiveMessageAsync(TimeSpan.FromMilliseconds(250), token) is not null)
     {
-        throw new InvalidOperationException("Deferred messages remained visible to receive or peek.");
+        throw new InvalidOperationException("Deferred messages remained visible to receive.");
+    }
+
+    var peekedDeferred = await receiver.PeekMessageAsync(held[0].SequenceNumber, token);
+    if (peekedDeferred is null || peekedDeferred.SequenceNumber != held[0].SequenceNumber ||
+        peekedDeferred.State != ServiceBusMessageState.Deferred)
+    {
+        throw new InvalidOperationException("Deferred message was not peekable with Deferred state.");
     }
 
     var exception = await ExpectServiceBusExceptionAsync(() =>
@@ -175,9 +181,10 @@ async Task VerifyDeferredAsync()
 
     var deferred = await receiver.ReceiveDeferredMessageAsync(held[0].SequenceNumber, token);
     if (deferred is null || deferred.SequenceNumber != held[0].SequenceNumber ||
-        deferred.Body.ToString() != "deferred-1" || string.IsNullOrEmpty(deferred.LockToken))
+        deferred.Body.ToString() != "deferred-1" || string.IsNullOrEmpty(deferred.LockToken) ||
+        deferred.State != ServiceBusMessageState.Deferred)
     {
-        throw new InvalidOperationException("Deferred receive did not restore the message and lock token.");
+        throw new InvalidOperationException("Deferred receive did not restore the message, state, and lock token.");
     }
 
     await receiver.CompleteMessageAsync(deferred, token);

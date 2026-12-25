@@ -47,6 +47,7 @@ internal static class NativeQueueAtomAdministration
                     return true;
                 }
 
+                store.TouchQueue(existing.Name);
                 await WriteEntryAsync(context, store, existing);
                 return true;
 
@@ -175,6 +176,7 @@ internal static class NativeQueueAtomAdministration
         Default("RequiresDuplicateDetection", false);
         Default("RequiresSession", false);
         Default("DefaultMessageTimeToLive", TimeSpan.MaxValue);
+        Default("AutoDeleteOnIdle", TimeSpan.MaxValue);
         Default("DeadLetteringOnMessageExpiration", defaults.DeadLetterOnExpiration);
         Default("DuplicateDetectionHistoryTimeWindow", TimeSpan.FromMinutes(10));
         Default("MaxDeliveryCount", defaults.MaxDeliveryCount);

@@ -46,6 +46,31 @@ public sealed class ManagementContractTests
     }
 
     [Fact]
+    public void Dead_letter_source_round_trips_through_annotations_for_string_values_only()
+    {
+        var forwarded = Example(Orders, 1) with
+        {
+            Annotations = new Dictionary<string, PropertyValue>
+            {
+                ["x-opt-deadletter-source"] = new("string", "orders/Subscriptions/workers")
+            }
+        };
+        var json = JsonSerializer.SerializeToElement(forwarded, JsonSerializerOptions.Web);
+        var roundTripped = json.Deserialize<MessageDetail>(JsonSerializerOptions.Web)!;
+        Assert.Equal("orders/Subscriptions/workers", roundTripped.DeadLetterSource);
+
+        var nonString = Example(Orders, 2) with
+        {
+            Annotations = new Dictionary<string, PropertyValue>
+            {
+                ["x-opt-deadletter-source"] = new("int", "42")
+            }
+        };
+        Assert.Null(nonString.DeadLetterSource);
+        Assert.Null(Example(Orders, 3).DeadLetterSource);
+    }
+
+    [Fact]
     public async Task A_missing_row_cannot_select_a_later_or_dead_letter_delivery()
     {
         var reader = new ManagementExamples();

@@ -439,9 +439,7 @@ public sealed class SessionHookTests
                 Assert.False(unsupported.Success);
                 Assert.False(unsupported.LockLost);
                 Assert.Equal("amqp:not-allowed", unsupported.Error!.Condition.Value);
-                Assert.Equal(
-                    "Transactional settlement is not supported for session receivers.",
-                    unsupported.Error.Description);
+                Assert.Equal("Transactions are not enabled.", unsupported.Error.Description);
                 Assert.IsType<Rejected>(unsupported.Acknowledgement);
                 NativeSessionSettlementResult afterReject = fixture.Sessions.Settle(
                     handle, m5.LockToken!, new Accepted());

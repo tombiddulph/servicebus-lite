@@ -69,6 +69,14 @@ internal sealed partial class NativeTransactions
             queue.PrepareTransaction();
         }
 
+        // Validate every settlement (including active session locks) after processing
+        // due expiries and before capturing checkpoints or opening a SQLite transaction.
+        foreach (StagedSettlement settlement in transaction.Settlements)
+        {
+            ValidateSettlementLock(
+                settlement.Queue, settlement.LockToken, settlement.SessionId, settlement.SessionOwner);
+        }
+
         MessageQueue.TransactionCheckpoint[] checkpoints =
             [.. targets.Select(queue => queue.CaptureTransactionCheckpoint())];
         try
@@ -91,10 +99,8 @@ internal sealed partial class NativeTransactions
 
                 foreach (StagedSettlement settlement in transaction.Settlements)
                 {
-                    if (!settlement.Queue.HasLockedMessage(settlement.LockToken))
-                    {
-                        throw new AmqpException(LockLostError());
-                    }
+                    ValidateSettlementLock(
+                        settlement.Queue, settlement.LockToken, settlement.SessionId, settlement.SessionOwner);
 
                     SettlementResult result = settlement.Kind switch
                     {

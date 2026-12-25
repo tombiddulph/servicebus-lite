@@ -13,7 +13,7 @@ persistence and local developer tooling.
 | Entities | Queues, topics, and subscriptions | Single/batch send, peek-lock and receive-and-delete, basic prefetch, peek, settle, defer/retrieve, lock renewal, entity suspension |
 | Rules | Correlation and SQL filters and actions | See [filters](filters.md) for the supported syntax and parser limits |
 | Messaging | TTL, dead-letter on expiry, max delivery count, scheduled delivery + cancel | Applied at runtime |
-| Sessions | Exclusive ordered receivers on queues and subscriptions | Session locks, renewal, state, listing, and deferred retrieval; transactional settlement on session receivers is unsupported ([details](compatibility.md#sessions)) |
+| Sessions | Exclusive ordered receivers on queues and subscriptions | Session locks, renewal, state, listing, deferred retrieval, and transactional settlement ([details](compatibility.md#sessions)) |
 | Duplicate detection | Per-queue and per-topic `MessageId` window | Shared across sessions ([details](duplicate-detection.md)) |
 | Transactions | Local AMQP `TransactionScope` | Bounded atomic sends and settlements on one connection, including cross-entity and topic fan-out ([details](compatibility.md#transactions)) |
 | Auto-forwarding | Local `ForwardTo` and `ForwardDeadLetteredMessagesTo` | Ordered chains from queues and subscriptions to local queues and topics ([details](compatibility.md#local-auto-forwarding)) |

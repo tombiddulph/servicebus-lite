@@ -10,6 +10,18 @@ public sealed record BrokerConfiguration(
 
 public sealed record LoggingConfiguration(string Type);
 
+public static class AutoDeleteOnIdlePolicy
+{
+    public static readonly TimeSpan MinimumWindow = TimeSpan.FromMinutes(5);
+    public static readonly TimeSpan Disabled = TimeSpan.MaxValue;
+
+    public static bool IsEnabled(TimeSpan? value) => value is { } duration && duration != Disabled;
+
+    public static bool IsEnabled(TimeSpan value) => value != Disabled;
+
+    public static bool IsValid(TimeSpan value) => value >= MinimumWindow;
+}
+
 public sealed record QueueConfiguration(string Name, QueueProperties Properties);
 
 public sealed record QueueProperties(
@@ -22,7 +34,8 @@ public sealed record QueueProperties(
     bool? RequiresSession,
     string? ForwardDeadLetteredMessagesTo,
     string? ForwardTo,
-    MessagingStatus Status = MessagingStatus.Active);
+    MessagingStatus Status = MessagingStatus.Active,
+    TimeSpan? AutoDeleteOnIdle = null);
 
 public sealed record TopicConfiguration(string Name, TopicProperties Properties, IReadOnlyList<SubscriptionConfiguration> Subscriptions);
 
@@ -30,7 +43,8 @@ public sealed record TopicProperties(
     TimeSpan? DefaultMessageTimeToLive,
     TimeSpan? DuplicateDetectionHistoryTimeWindow,
     bool? RequiresDuplicateDetection,
-    MessagingStatus Status = MessagingStatus.Active);
+    MessagingStatus Status = MessagingStatus.Active,
+    TimeSpan? AutoDeleteOnIdle = null);
 
 public sealed record SubscriptionConfiguration(
     string Name,
@@ -49,7 +63,8 @@ public sealed record SubscriptionProperties(
     MessagingStatus Status = MessagingStatus.Active,
     string? UserMetadata = null,
     bool? EnableBatchedOperations = null,
-    bool? DeadLetteringOnFilterEvaluationExceptions = null);
+    bool? DeadLetteringOnFilterEvaluationExceptions = null,
+    TimeSpan? AutoDeleteOnIdle = null);
 
 public sealed record RuleConfiguration(string Name, RuleFilter Filter, string? ActionExpression);
 

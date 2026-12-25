@@ -6,6 +6,7 @@ using Microsoft.Azure.Amqp.Transaction;
 using Microsoft.Data.Sqlite;
 using ServiceBusLite.Broker;
 using ServiceBusLite.Native.Codec;
+using ServiceBusLite.Native.Transactions;
 using ServiceBusLite.Native.Transport;
 using BrokerMessage = ServiceBusLite.Broker.Message;
 
@@ -301,7 +302,8 @@ internal sealed class NativeSessions : NativeSessionAttachHook, IDisposable
     internal NativeSessionSettlementResult Settle(
         NativeLinkHandle link,
         string lockToken,
-        DeliveryState? disposition)
+        DeliveryState? disposition,
+        NativeTransactions? transactions = null)
     {
         ArgumentNullException.ThrowIfNull(link);
         ArgumentException.ThrowIfNullOrWhiteSpace(lockToken);
@@ -314,20 +316,61 @@ internal sealed class NativeSessions : NativeSessionAttachHook, IDisposable
             lockLost = true;
             error = SessionLockLost();
         }
+        else if (outcome is TransactionalState transactional)
+        {
+            // Stage outside the queue lock to preserve the transaction -> queue lock order.
+            if (transactions is null)
+            {
+                error = new Error
+                {
+                    Condition = AmqpErrorCode.NotAllowed,
+                    Description = "Transactions are not enabled.",
+                };
+            }
+            else
+            {
+                try
+                {
+                    byte[] txnId = [.. transactional.TxnId.AsSpan()];
+                    transactions.StageSettlement(
+                        link,
+                        txnId,
+                        lease.Queue,
+                        lockToken,
+                        transactional,
+                        lease.SessionId,
+                        lease.Owner);
+                }
+                catch (AmqpException exception)
+                {
+                    error = exception.Error;
+                    lockLost = string.Equals(error.Condition.Value, SessionLockLostCondition, StringComparison.Ordinal);
+                }
+                catch (ObjectDisposedException)
+                {
+                    lockLost = true;
+                    error = SessionLockLost();
+                }
+                catch (SqliteException exception)
+                {
+                    error = StorageError(exception);
+                }
+                catch (ArgumentException)
+                {
+                    error = new Error
+                    {
+                        Condition = AmqpErrorCode.InvalidField,
+                        Description = "The disposition is invalid.",
+                    };
+                }
+            }
+        }
         else
         {
             try
             {
                 using QueueLockScope scope = MessageQueue.AcquireLock(lease.Queue);
-                if (outcome is TransactionalState)
-                {
-                    error = new Error
-                    {
-                        Condition = AmqpErrorCode.NotAllowed,
-                        Description = "Transactional settlement is not supported for session receivers.",
-                    };
-                }
-                else if (!lease.Queue.ValidateSessionLock(lease.SessionId, lease.Owner))
+                if (!lease.Queue.ValidateSessionLock(lease.SessionId, lease.Owner))
                 {
                     lockLost = true;
                     error = SessionLockLost();
@@ -396,8 +439,8 @@ internal sealed class NativeSessions : NativeSessionAttachHook, IDisposable
             }
         }
 
-        DeliveryState acknowledgement = error is null && outcome is TransactionalState transactional
-            ? new TransactionalState { TxnId = transactional.TxnId, Outcome = new Accepted() }
+        DeliveryState acknowledgement = error is null && outcome is TransactionalState transactionalOutcome
+            ? NativeTransactions.AcceptedTransactionalState(transactionalOutcome.TxnId.AsSpan())
             : SettlementAcknowledgement(outcome, error);
         return new NativeSessionSettlementResult(acknowledgement, error, lockLost);
     }

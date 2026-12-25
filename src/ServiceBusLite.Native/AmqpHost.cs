@@ -118,6 +118,7 @@ public sealed class AmqpHost : IDisposable
                 "com.microsoft:renew-lock" or "com.microsoft:update-disposition" or
                 "com.microsoft:renew-session-lock" or "com.microsoft:get-session-state" or
                 "com.microsoft:set-session-state" or "com.microsoft:get-message-sessions" or
+                "com.microsoft:batch-delete-messages" or
                 "com.microsoft:enumerate-rules" or "com.microsoft:add-rule" or
                 "com.microsoft:remove-rule" => SasRights.Listen,
             _ => SasRights.Manage
@@ -137,6 +138,7 @@ public sealed class AmqpHost : IDisposable
     {
         _listener.Start();
         Routing.Start();
+        _queues.StartAutoDelete();
     }
 
     internal void AdvanceTime()
@@ -147,6 +149,7 @@ public sealed class AmqpHost : IDisposable
             using var scope = Routing.LockForwardingClosure(binding.RootQueue);
             binding.RootQueue.ProcessTimeChange();
         }
+        _queues.RunAutoDeleteSweep();
     }
 
     public void Dispose()

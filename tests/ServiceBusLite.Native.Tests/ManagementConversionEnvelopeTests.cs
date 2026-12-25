@@ -244,6 +244,41 @@ public sealed class ManagementConversionEnvelopeTests
     }
 
     [Fact]
+    public void Exposes_dead_letter_source_only_when_annotation_is_a_string()
+    {
+        var forwarded = new AmqpMessageContent
+        {
+            MessageAnnotations = new AmqpAnnotationCollection(
+            [
+                new KeyValuePair<object?, object?>(
+                    new AmqpSymbol(AmqpMessageCodec.DeadLetterSourceAnnotation),
+                    "events/Subscriptions/workers")
+            ]),
+            Body = AmqpBody.FromData([[1]])
+        };
+        var detail = ManagementEnvelope.Decode(Summary, Snapshot(AmqpMessageCodec.Encode(forwarded)));
+        Assert.Equal("events/Subscriptions/workers", detail.DeadLetterSource);
+        Assert.Equal(new PropertyValue("string", "events/Subscriptions/workers"),
+            detail.Annotations[AmqpMessageCodec.DeadLetterSourceAnnotation]);
+
+        var plain = ManagementEnvelope.Decode(Summary,
+            Snapshot(AmqpMessageCodec.Encode(new AmqpMessageContent { Body = AmqpBody.FromData([[1]]) })));
+        Assert.Null(plain.DeadLetterSource);
+
+        var nonString = new AmqpMessageContent
+        {
+            MessageAnnotations = new AmqpAnnotationCollection(
+            [
+                new KeyValuePair<object?, object?>(
+                    new AmqpSymbol(AmqpMessageCodec.DeadLetterSourceAnnotation),
+                    123)
+            ]),
+            Body = AmqpBody.FromData([[1]])
+        };
+        Assert.Null(ManagementEnvelope.Decode(Summary, Snapshot(AmqpMessageCodec.Encode(nonString))).DeadLetterSource);
+    }
+
+    [Fact]
     public void Missing_or_corrupt_envelopes_fail_with_a_safe_error()
     {
         foreach (var payload in new byte[]?[]

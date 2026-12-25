@@ -192,6 +192,7 @@ public sealed class ForwardingTransactionTests
         Assert.NotNull(forwarded);
         Assert.Equal("dead-tx", forwarded.Body.ToString());
         Assert.Equal("committed", forwarded.DeadLetterReason);
+        Assert.Equal("source", forwarded.DeadLetterSource);
         await target.CompleteMessageAsync(forwarded);
     }
 

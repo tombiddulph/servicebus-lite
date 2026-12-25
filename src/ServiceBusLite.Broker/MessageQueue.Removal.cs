@@ -33,6 +33,106 @@ public sealed partial class MessageQueue
     public const int MaxRemovalBatchSize = 100;
 
     /// <summary>
+    /// Deletes up to <paramref name="maxMessages"/> active messages enqueued before
+    /// <paramref name="beforeEnqueueTime"/> in sequence order. Locked, deferred, and
+    /// scheduled messages are skipped. Commits atomically when durable.
+    /// </summary>
+    public int DeleteMessages(int maxMessages, DateTimeOffset beforeEnqueueTime)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxMessages);
+        lock (_sync)
+        {
+            ThrowIfDisposed();
+            if (RequiresSession)
+            {
+                throw new InvalidOperationException("SessionId is required for session-enabled entities.");
+            }
+
+            ProcessDue();
+            return DeleteActiveBeforeLocked(_activeMessages, maxMessages, beforeEnqueueTime, sessionId: null);
+        }
+    }
+
+    /// <summary>
+    /// Deletes up to <paramref name="maxMessages"/> active messages for one owned session
+    /// enqueued before <paramref name="beforeEnqueueTime"/> in sequence order. Returns
+    /// <c>false</c> when the session lock is not held.
+    /// </summary>
+    public bool TryDeleteSessionMessages(string sessionId, string owner, int maxMessages,
+        DateTimeOffset beforeEnqueueTime, out int deletedCount)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxMessages);
+        lock (_sync)
+        {
+            ThrowIfDisposed();
+            ProcessDue();
+            if (!HasSessionLock(sessionId, owner))
+            {
+                deletedCount = 0;
+                return false;
+            }
+
+            if (!_activeBySession.TryGetValue(sessionId, out var sessionEntries))
+            {
+                deletedCount = 0;
+                return true;
+            }
+
+            deletedCount = DeleteActiveBeforeLocked(sessionEntries, maxMessages, beforeEnqueueTime, sessionId);
+            if (deletedCount > 0)
+            {
+                CleanupSession(sessionId);
+            }
+
+            return true;
+        }
+    }
+
+    private int DeleteActiveBeforeLocked(SortedSet<Entry> source, int maxMessages, DateTimeOffset beforeEnqueueTime,
+        string? sessionId)
+    {
+        var selected = new List<long>(Math.Min(maxMessages, source.Count));
+        foreach (var entry in source)
+        {
+            if (entry.EnqueuedTime >= beforeEnqueueTime)
+            {
+                continue;
+            }
+
+            if (sessionId is not null && entry.Message.SessionId != sessionId)
+            {
+                continue;
+            }
+
+            selected.Add(entry.SequenceNumber);
+            if (selected.Count == maxMessages)
+            {
+                break;
+            }
+        }
+
+        if (selected.Count == 0)
+        {
+            return 0;
+        }
+
+        var removed = _store is null
+            ? selected
+            : _store.DeleteActiveBefore(_storageKey, selected, beforeEnqueueTime);
+        foreach (var sequence in removed)
+        {
+            RemoveCommitted(sequence);
+        }
+
+        if (removed.Count > 0)
+        {
+            Pulse();
+        }
+
+        return removed.Count;
+    }
+
+    /// <summary>
     /// Freeze up to 100 distinct sequence numbers from this queue. Only currently active, unexpired
     /// messages qualify. Neither preview nor removal processes unrelated due work or activates schedules.
     /// </summary>

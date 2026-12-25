@@ -57,6 +57,54 @@ public sealed partial class QueueMetadataStore
         ValidateForwardingTopology(queues, topics);
     }
 
+    internal bool HasInboundForwarding(string target)
+    {
+        lock (_gate)
+        {
+            return HasInboundForwardingCore(GetAll(), _topics.Values, target);
+        }
+    }
+
+    private static bool HasInboundForwardingCore(
+        IEnumerable<QueueMetadata> queues,
+        IEnumerable<TopicMetadata> topics,
+        string target)
+    {
+        foreach (var queue in queues)
+        {
+            if (NameEquals(queue.Name, target))
+            {
+                continue;
+            }
+
+            foreach (var link in ReadQueueForwardLinks(queue))
+            {
+                if (NameEquals(link.Target, target))
+                {
+                    return true;
+                }
+            }
+        }
+
+        foreach (var topic in topics)
+        {
+            if (NameEquals(topic.Name, target))
+            {
+                continue;
+            }
+
+            foreach (var link in ReadSubscriptionForwardLinks(topic))
+            {
+                if (NameEquals(link.Target, target))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
     private static void RejectInboundForwarding(IEnumerable<QueueMetadata> queues, IEnumerable<TopicMetadata> topics,
         string target, string sourceKind)
     {

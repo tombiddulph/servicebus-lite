@@ -33,6 +33,7 @@ internal sealed partial class NativeManagementEndpoint : NativeEndpointHook, IDi
 {
     internal const int MaxPendingResponsesPerConnection = 100;
     internal const int MaxPeekMessages = 1000;
+    internal const int MaxDeleteMessages = 500;
     internal const int MaxCollectionItems = 1000;
 
     private const string ManagementSuffix = "/$management";

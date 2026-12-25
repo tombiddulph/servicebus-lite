@@ -1434,6 +1434,17 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
             return;
         }
 
+        if (state.Kind is NativeLinkKind.Entity or NativeLinkKind.Session &&
+            state.Entity is { } entity &&
+            Interlocked.Exchange(ref state.ActiveLinkCounted, 1) == 0)
+        {
+            entity.RootQueue.LinkOpened();
+        }
+        else if (state.Kind == NativeLinkKind.Management && state.Entity is { } managementEntity)
+        {
+            managementEntity.RootQueue.RecordActivity();
+        }
+
         EmitLinkEvent(NativeConnectionEventKind.LinkOpened, state, error: null);
 
         try
@@ -1479,6 +1490,16 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
 
     private void FinalizeLinkClose(LinkState state, Exception? error)
     {
+        if (Interlocked.Exchange(ref state.ActiveLinkCounted, 0) == 1 &&
+            state.Entity is { } entity)
+        {
+            entity.RootQueue.LinkClosed();
+        }
+        else if (state.Kind == NativeLinkKind.Management && state.Entity is { } managementEntity)
+        {
+            managementEntity.RootQueue.RecordActivity();
+        }
+
         state.Handle.MarkClosed();
         CancelSafely(state.ClosedCts);
         state.InboundChannel?.Writer.TryComplete();
@@ -1797,6 +1818,7 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
         public int HookAttached;
         public int Opened;
         public int Closed;
+        public int ActiveLinkCounted;
     }
 
     private sealed class AttachProcess

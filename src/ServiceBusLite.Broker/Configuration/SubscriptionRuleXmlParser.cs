@@ -31,6 +31,7 @@ public static class SubscriptionRuleXmlParser
         string? userMetadata = null;
         bool? enableBatchedOperations = null;
         bool? deadLetteringOnFilterEvaluationExceptions = null;
+        TimeSpan? autoDeleteOnIdle = null;
         var status = MessagingStatus.Active;
         var rules = new List<RuleConfiguration>();
         var childNames = new HashSet<XName>();
@@ -83,11 +84,15 @@ public static class SubscriptionRuleXmlParser
                     userMetadata = element.Value;
                     break;
                 case "AutoDeleteOnIdle":
-                    if (XmlConvert.ToTimeSpan(element.Value) != TimeSpan.MaxValue)
+                    var idleDuration = Duration(element, "$.Subscription.Properties.AutoDeleteOnIdle");
+                    if (!AutoDeleteOnIdlePolicy.IsValid(idleDuration))
                     {
-                        throw Unsupported(element);
+                        throw new ConfigurationParseException(
+                            "must be at least 5 minutes (PT5M) or P10675199DT2H48M5.4775807S",
+                            "$.Subscription.Properties.AutoDeleteOnIdle");
                     }
 
+                    autoDeleteOnIdle = idleDuration;
                     break;
                 case "AccessedAt":
                 case "CreatedAt":
@@ -114,7 +119,8 @@ public static class SubscriptionRuleXmlParser
             status,
             userMetadata,
             enableBatchedOperations,
-            deadLetteringOnFilterEvaluationExceptions), rules);
+            deadLetteringOnFilterEvaluationExceptions,
+            autoDeleteOnIdle), rules);
     }
 
     public static RuleConfiguration ParseRule(string atomXml)

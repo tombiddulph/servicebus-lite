@@ -43,12 +43,18 @@ internal static class QueueMetadataOptionsMapper
             RequiresSession = Boolean(root, "RequiresSession") ?? defaults.RequiresSession,
             Status = Status(root),
             ForwardTo = Forwarding(root, "ForwardTo"),
-            ForwardDeadLetteredMessagesTo = Forwarding(root, "ForwardDeadLetteredMessagesTo")
+            ForwardDeadLetteredMessagesTo = Forwarding(root, "ForwardDeadLetteredMessagesTo"),
+            AutoDeleteOnIdle = Duration(root, "AutoDeleteOnIdle") ?? defaults.AutoDeleteOnIdle
         };
         if (options.LockDuration <= TimeSpan.Zero || options.DefaultTimeToLive <= TimeSpan.Zero ||
             options.MaxDeliveryCount <= 0 || options.DuplicateDetectionHistoryTimeWindow <= TimeSpan.Zero)
         {
             throw new FormatException("Queue durations and maximum delivery count must be positive.");
+        }
+
+        if (!AutoDeleteOnIdlePolicy.IsValid(options.AutoDeleteOnIdle))
+        {
+            throw new FormatException("AutoDeleteOnIdle must be at least 5 minutes or TimeSpan.MaxValue.");
         }
 
         return options;

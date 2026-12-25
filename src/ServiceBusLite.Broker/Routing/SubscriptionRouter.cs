@@ -119,7 +119,7 @@ public sealed partial class SubscriptionRouter
                 continue;
             }
 
-            var copy = Copy(systemProperties, applicationProperties, hasAction: true);
+            var copy = Copy(systemProperties, applicationProperties, hasAction: true, systemPropertiesModified: rule.ModifiesSystemProperties);
             rule.Action(copy.SystemProperties, copy.ApplicationProperties);
             routed.Add(copy);
             evaluated?.Invoke(rule, routed.Count - 1, copy);
@@ -130,10 +130,12 @@ public sealed partial class SubscriptionRouter
     private static RoutedMessage Copy(
         IReadOnlyDictionary<string, object?> systemProperties,
         IReadOnlyDictionary<string, object?> applicationProperties,
-        bool hasAction = false) =>
+        bool hasAction = false,
+        bool systemPropertiesModified = false) =>
         new(CopyProperties(systemProperties), CopyProperties(applicationProperties))
         {
-            HasAction = hasAction
+            HasAction = hasAction,
+            SystemPropertiesModified = systemPropertiesModified
         };
 
     private static Dictionary<string, object?> CopyProperties(IReadOnlyDictionary<string, object?> properties) =>
@@ -171,13 +173,24 @@ public sealed partial class SubscriptionRouter
             ? null
             : (system, application) =>
             {
-                Dictionary<string, object?> changed = action.Apply(system, application);
+                (Dictionary<string, object?> changedSystem, Dictionary<string, object?> changedUser) = action.ApplyAll(system, application);
+                if (action.ModifiesSystemProperties)
+                {
+                    system.Clear();
+                    foreach (var pair in changedSystem)
+                    {
+                        system.Add(pair.Key, pair.Value);
+                    }
+                }
                 application.Clear();
-                foreach (var pair in changed)
+                foreach (var pair in changedUser)
                 {
                     application.Add(pair.Key, pair.Value);
                 }
-            });
+            })
+        {
+            ModifiesSystemProperties = action?.ModifiesSystemProperties == true
+        };
     }
 
     private static object? Scalar(JsonElement value) => value.ValueKind switch
@@ -199,4 +212,5 @@ public sealed record RoutedMessage(
     Dictionary<string, object?> ApplicationProperties)
 {
     internal bool HasAction { get; init; }
+    internal bool SystemPropertiesModified { get; init; }
 }

@@ -106,6 +106,7 @@ internal static class SubscriptionRuleAdministration
         switch (context.Request.Method)
         {
             case "GET" when subscription is not null:
+                store.TouchSubscription(topic.Name, subscription.Name);
                 await WriteEntryAsync(context, SubscriptionEntry(store, topic.Name, subscription));
                 return;
             case "DELETE" when subscription is not null:
@@ -158,6 +159,7 @@ internal static class SubscriptionRuleAdministration
         switch (context.Request.Method)
         {
             case "GET" when existing is not null:
+                store.TouchSubscription(topic.Name, subscription.Name);
                 await WriteEntryAsync(context, RuleEntry(existing));
                 return;
             case "DELETE" when existing is not null:
@@ -248,7 +250,13 @@ internal static class SubscriptionRuleAdministration
     private static XElement SubscriptionEntry(QueueMetadataStore store, string topic, SubscriptionConfiguration subscription)
     {
         var counts = store.ReadCounts?.Invoke($"{topic}/Subscriptions/{subscription.Name}") ?? default;
-        return Entry(subscription.Name, counts.Apply(SubscriptionDescription(subscription)));
+        var description = counts.Apply(SubscriptionDescription(subscription));
+        if (description.Element(ServiceBus + "AutoDeleteOnIdle") is null)
+        {
+            description.Add(new XElement(ServiceBus + "AutoDeleteOnIdle", TimeSpan.MaxValue));
+        }
+
+        return Entry(subscription.Name, description);
     }
 
     private static XElement SubscriptionEntry(SubscriptionConfiguration subscription) =>
@@ -274,6 +282,7 @@ internal static class SubscriptionRuleAdministration
         var description = new XElement(ServiceBus + "SubscriptionDescription",
             Duration("LockDuration", properties.LockDuration),
             Duration("DefaultMessageTimeToLive", properties.DefaultMessageTimeToLive),
+            Duration("AutoDeleteOnIdle", properties.AutoDeleteOnIdle),
             Boolean("DeadLetteringOnMessageExpiration", properties.DeadLetteringOnMessageExpiration),
             Boolean("DeadLetteringOnFilterEvaluationExceptions", properties.DeadLetteringOnFilterEvaluationExceptions),
             Integer("MaxDeliveryCount", properties.MaxDeliveryCount),

@@ -23,6 +23,7 @@ public sealed class DeliveryTests
                 new(new AmqpSymbol("x-opt-partition-key"), "partition"),
                 new(new AmqpSymbol("x-opt-scheduled-enqueue-time"), Now.AddMinutes(1).UtcDateTime),
                 new(new AmqpSymbol("x-opt-sequence-number"), 999L),
+                new(new AmqpSymbol("x-opt-message-state"), 99),
             ]),
             Properties = new AmqpProperties
             {
@@ -67,6 +68,7 @@ public sealed class DeliveryTests
         Assert.Equal(received.SequenceNumber, view.MessageAnnotations!["x-opt-sequence-number"]);
         Assert.Equal(received.EnqueuedTime.UtcDateTime, view.MessageAnnotations["x-opt-enqueued-time"]);
         Assert.Equal(received.LockedUntil!.Value.UtcDateTime, view.MessageAnnotations["x-opt-locked-until"]);
+        Assert.Equal(0, view.MessageAnnotations["x-opt-message-state"]);
         Assert.Equal("partition", view.MessageAnnotations["x-opt-partition-key"]);
         Assert.Equal(Now.AddMinutes(1).UtcDateTime, view.MessageAnnotations["x-opt-scheduled-enqueue-time"]);
         Assert.Equal(received.ExpiresAt!.Value.UtcDateTime, view.Properties!.AbsoluteExpiryTime);
@@ -186,8 +188,78 @@ public sealed class DeliveryTests
         Assert.Equal(received.SequenceNumber, view.MessageAnnotations!["x-opt-sequence-number"]);
         Assert.Equal(received.EnqueuedTime.UtcDateTime, view.MessageAnnotations["x-opt-enqueued-time"]);
         Assert.False(view.MessageAnnotations.ContainsKey("x-opt-locked-until"));
+        Assert.Equal(0, view.MessageAnnotations["x-opt-message-state"]);
         Assert.Null(view.Properties!.AbsoluteExpiryTime);
         Assert.Equal("rad", view.MessageId);
+    }
+
+    [Fact]
+    public void CreateDelivery_emits_int32_message_state_and_strips_stale_annotation()
+    {
+        byte[] wire = AmqpMessageCodec.Encode(new AmqpMessageContent
+        {
+            MessageAnnotations = new AmqpAnnotationCollection(
+            [
+                new(new AmqpSymbol("x-opt-message-state"), 2),
+                new(new AmqpSymbol("x-opt-partition-key"), "p1"),
+            ]),
+            Properties = new AmqpProperties { MessageId = "state-test", FieldMask = 0x1 },
+            Body = AmqpBody.FromValue("body"),
+        });
+
+        using var queue = new MessageQueue("orders", new QueueOptions(), new FixedTimeProvider(Now));
+        long activeSeq = queue.Enqueue(AmqpMessageCodec.DecodeSingle(wire));
+        long deferredSeq = queue.Enqueue(AmqpMessageCodec.DecodeSingle(wire));
+
+        ReceivedMessage activePeek = queue.Peek(1, activeSeq)[0];
+        Assert.Equal(MessageState.Active, activePeek.State);
+        using (AmqpMessage delivery = AmqpMessageCodec.CreateDelivery(activePeek, peek: true))
+        {
+            AmqpEnvelope view = AmqpMessageCodec.DecodeEnvelope(AmqpMessageCodec.Encode(delivery));
+            Assert.Equal(0, Assert.IsType<int>(view.MessageAnnotations!["x-opt-message-state"]));
+            Assert.Equal("p1", view.MessageAnnotations["x-opt-partition-key"]);
+            Assert.Single(view.MessageAnnotations.Entries, entry => entry.Key?.ToString() == "x-opt-message-state");
+        }
+
+        ReceivedMessage locked = queue.Receive(ReceiveMode.PeekLock)!;
+        Assert.Equal(activeSeq, locked.SequenceNumber);
+        Assert.Equal(MessageState.Locked, locked.State);
+        using (AmqpMessage delivery = AmqpMessageCodec.CreateDelivery(locked))
+        {
+            AmqpEnvelope view = AmqpMessageCodec.DecodeEnvelope(AmqpMessageCodec.Encode(delivery));
+            Assert.Equal(0, Assert.IsType<int>(view.MessageAnnotations!["x-opt-message-state"]));
+        }
+
+        using (AmqpMessage delivery = AmqpMessageCodec.CreateDelivery(activePeek, peek: true, MessageState.Locked))
+        {
+            AmqpEnvelope view = AmqpMessageCodec.DecodeEnvelope(AmqpMessageCodec.Encode(delivery));
+            Assert.Equal(0, Assert.IsType<int>(view.MessageAnnotations!["x-opt-message-state"]));
+            Assert.False(view.MessageAnnotations.ContainsKey("x-opt-locked-until"));
+        }
+
+        using (AmqpMessage delivery = AmqpMessageCodec.CreateDelivery(activePeek, peek: true, MessageState.Deferred))
+        {
+            AmqpEnvelope view = AmqpMessageCodec.DecodeEnvelope(AmqpMessageCodec.Encode(delivery));
+            Assert.Equal(1, Assert.IsType<int>(view.MessageAnnotations!["x-opt-message-state"]));
+        }
+
+        using (AmqpMessage delivery = AmqpMessageCodec.CreateDelivery(activePeek, peek: true, MessageState.Scheduled))
+        {
+            AmqpEnvelope view = AmqpMessageCodec.DecodeEnvelope(AmqpMessageCodec.Encode(delivery));
+            Assert.Equal(2, Assert.IsType<int>(view.MessageAnnotations!["x-opt-message-state"]));
+        }
+
+        ReceivedMessage toDefer = queue.Receive(ReceiveMode.PeekLock)!;
+        Assert.Equal(deferredSeq, toDefer.SequenceNumber);
+        Assert.Equal(SettlementResult.Success, queue.Defer(toDefer.LockToken!));
+
+        ReceivedMessage retrievedDeferred = queue.RetrieveDeferred(deferredSeq, ReceiveMode.PeekLock)!;
+        Assert.Equal(MessageState.Locked, retrievedDeferred.State);
+        using (AmqpMessage delivery = AmqpMessageCodec.CreateDelivery(retrievedDeferred, peek: false, MessageState.Deferred))
+        {
+            AmqpEnvelope view = AmqpMessageCodec.DecodeEnvelope(AmqpMessageCodec.Encode(delivery));
+            Assert.Equal(1, Assert.IsType<int>(view.MessageAnnotations!["x-opt-message-state"]));
+        }
     }
 
     private sealed class FixedTimeProvider(DateTimeOffset now) : TimeProvider

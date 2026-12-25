@@ -289,7 +289,7 @@ internal static class Lexer
                 continue;
             }
 
-            if (c is '+' or '-')
+            if (c is '+' or '-' or '*' or '/' or '%')
             {
                 tokens.Add(new Tok(TokKind.Operator, c.ToString(), null, start));
                 i++;

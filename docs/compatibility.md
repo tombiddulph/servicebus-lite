@@ -101,7 +101,7 @@ Explorer has its own HTTPS switch on port `5301`.
 |---|---|
 | .NET 11 embedded testing | [Isolated hosts, manual time and SQLite restart](../tests/ServiceBusLite.Conformance/EmbeddedHostTests.cs) use the same broker host source as the native executable. Run `bash tests/embedded/run.sh` to exercise the [quick start](testing.md) against a locally packed library. |
 | Aspire 17.0.2, .NET 11 AppHost | Tested: [orders sample](../samples/Aspire/README.md), dynamic ports, health, live Atom entity counts/commands, isolated headless container and `.NET` tool resources (with instance-scoped companion Explorer on `AddServiceBusLiteTool`), plus source-only [`RunAsServiceBusLite`](../src/ServiceBusLite.Aspire.Hosting.Azure/README.md) and [in-process AppHost](../src/ServiceBusLite.Aspire.Hosting.InProcess/README.md) projects (`<ProjectReference>`). Host Explorer cannot cross a container boundary; see [Aspire hosting](aspire.md). |
-| MassTransit.Azure.ServiceBus.Core 8.5.13 | Partial: [topology probe](../tests/masstransit/README.md) covers provisioning, forwarding, fault routing, SQL routing, request/response, retry, and SQLite restart. Requires local-only overrides (separate AMQP/HTTP clients, non-`/` separator, stable queue name, `AutoDeleteOnIdle = TimeSpan.MaxValue`). |
+| MassTransit.Azure.ServiceBus.Core 8.5.13 | Partial: [topology probe](../tests/masstransit/README.md) covers provisioning, forwarding, fault routing, SQL routing, request/response, retry, and SQLite restart. Requires local-only overrides (separate AMQP/HTTP clients, non-`/` separator, stable queue name). The `AutoDeleteOnIdle = TimeSpan.MaxValue` override is no longer required for acceptance because finite `AutoDeleteOnIdle` (>= 5 minutes) is now supported and enforced on queues, topics, and subscriptions. |
 | Azure Functions 4.1055.300.4, isolated Worker 2.52.0, SB ext 5.24.0 | Tested locally: [Docker bridge probe](functions.md) over AMQP/TCP, mixed-case paths, retry, DLQ, and restart with Azurite 3.38.0. |
 | .NET Testcontainers 4.17.0 | Tested locally: [private fixtures](../tests/testcontainers/README.md) with dynamic loopback ports, optional SQLite, and parallel isolation. |
 | .NET 11 private reset fixture | Tested locally: [generation replacement](design/private-reset.md) on fresh loopback endpoints with SQLite (owning test fixture only). |
@@ -121,8 +121,17 @@ Explorer has its own HTTPS switch on port `5301`.
   the broker and `.NET` tool ship no AMQPNetLite dependency. Explorer is a
   separate managed process, not part of the broker image or tool.
 - `Config.json` seeds missing queues; configured topics, subscriptions, and
-  rules are read-only for administration. Use SDK-created entities for
-  provisioning tests.
+  rules are read-only for administration (and exempt from `AutoDeleteOnIdle`
+  deletion). Use SDK-created entities for provisioning tests.
+- `AutoDeleteOnIdle` is enforced on dynamic queues, topics, and subscriptions
+  with Azure's 5-minute minimum window (`TimeSpan.MaxValue` /
+  `P10675199DT2H48M5.4775807S` disables auto-deletion; shorter durations return
+  HTTP `400`). Idle timers reset on sends, receives, peeks, settlements,
+  attached links, management requests, and individual entity administration
+  calls (list feeds do not reset idle time). Activity on a subscription keeps
+  its parent topic alive. Entities with attached links or inbound `ForwardTo` /
+  `ForwardDeadLetteredMessagesTo` references are not deleted. Both
+  `AutoDeleteOnIdle` and `last_activity_at` persist in SQLite across restarts.
 - In-memory state is lost on shutdown; SQLite retains messages and dynamic
   topology.
 - Queue Atom IDs use the loopback listener address/port; sparse descriptions
@@ -158,9 +167,13 @@ delivery per `SessionId` (verified with `Azure.Messaging.ServiceBus` 7.21.0):
 - **Interactions:** duplicate detection is entity-wide across sessions.
   `SessionId` is preserved through transactional sends and local forwarding
   (including dead-letter forwarding); forwarding a message without a `SessionId`
-  to a session-enabled queue is rejected. Transactional settlement on session
-  receivers is rejected (leaving messages locked until close). Explorer send
-  does not expose `SessionId`.
+  to a session-enabled queue is rejected. Transactional `complete`, `abandon`,
+  `defer`, and `dead-letter` (including dead-letter forwarding) are supported on
+  session receivers and validated against the active session lock at both
+  staging and commit time; if the session lock expires or is lost before commit,
+  the commit fails and staged work is rolled back, while an explicit rollback
+  leaves messages locked by the active session until settled or the session
+  expires or closes. Explorer send does not expose `SessionId`.
 - **Long-running check:** routine CI uses a deterministic clock; the >5-minute
   real-time processor test is opt-in with
   `SERVICEBUSLITE_SESSION_LONG_RUNNING=YES`.

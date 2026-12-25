@@ -192,4 +192,132 @@ public sealed class QueueRemovalTests : IDisposable
         using var reopened = Open(true);
         Assert.Equal([1L, 2L], reopened.Peek().Select(m => m.SequenceNumber));
     }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void DeleteMessages_respects_cutoff_limit_state_and_sequence_order(bool durable)
+    {
+        using var queue = Open(durable);
+        var deferred = queue.Enqueue(MessageHelpers.New());
+        queue.Defer(queue.Receive(ReceiveMode.PeekLock)!.LockToken!);
+
+        var locked = queue.Enqueue(MessageHelpers.New());
+        var held = queue.Receive(ReceiveMode.PeekLock)!;
+
+        var scheduled = queue.Schedule(MessageHelpers.New(), _clock.Start.AddMinutes(5));
+
+        var firstActive = queue.Enqueue(MessageHelpers.New());
+        _clock.Advance(TimeSpan.FromSeconds(1));
+        var secondActive = queue.Enqueue(MessageHelpers.New());
+        _clock.Advance(TimeSpan.FromSeconds(1));
+        var cutoff = _clock.GetUtcNow();
+        var atCutoff = queue.Enqueue(MessageHelpers.New());
+        _clock.Advance(TimeSpan.FromSeconds(1));
+        var afterCutoff = queue.Enqueue(MessageHelpers.New());
+
+        // Capped at 1: deletes earliest eligible active message first.
+        Assert.Equal(1, queue.DeleteMessages(1, cutoff));
+        Assert.Equal([secondActive, atCutoff, afterCutoff], queue.Peek().Select(m => m.SequenceNumber));
+
+        // Asking for more than remaining eligible deletes only secondActive (< cutoff, strict).
+        Assert.Equal(1, queue.DeleteMessages(10, cutoff));
+        Assert.Equal([atCutoff, afterCutoff], queue.Peek().Select(m => m.SequenceNumber));
+
+        // Nothing else before cutoff.
+        Assert.Equal(0, queue.DeleteMessages(10, cutoff));
+        Assert.NotEqual(firstActive, atCutoff);
+
+        // Locked, deferred, scheduled, and cutoff/newer messages are untouched.
+        void Verify(MessageQueue current)
+        {
+            Assert.Equal([atCutoff, afterCutoff], current.Peek().Select(m => m.SequenceNumber));
+            Assert.Single(current.Inspect(MessageState.Locked).Messages, m => m.SequenceNumber == locked);
+            Assert.Single(current.Inspect(MessageState.Deferred).Messages, m => m.SequenceNumber == deferred);
+            Assert.Single(current.Inspect(MessageState.Scheduled).Messages, m => m.SequenceNumber == scheduled);
+            Assert.Equal(SettlementResult.Success, current.Complete(held.LockToken!));
+            Assert.NotNull(current.RetrieveDeferred(deferred, ReceiveMode.ReceiveAndDelete));
+        }
+
+        if (durable)
+        {
+            queue.Dispose();
+            using var reopened = Open(true);
+            Verify(reopened);
+        }
+        else
+        {
+            Verify(queue);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void DeleteMessages_works_on_dlq_and_processes_due_work(bool durable)
+    {
+        using var queue = Open(durable);
+        var dueSchedule = queue.Schedule(MessageHelpers.New(), _clock.Start.AddSeconds(5));
+        var poisoned = queue.Enqueue(MessageHelpers.New());
+        queue.DeadLetter(queue.Receive(ReceiveMode.PeekLock)!.LockToken!, "bad");
+        var expiring = queue.Enqueue(MessageHelpers.New(ttl: TimeSpan.FromSeconds(5)));
+        _clock.Advance(TimeSpan.FromSeconds(5));
+
+        // dead.DeleteMessages calls ProcessDue (including parent), so expiring moves to the DLQ and is deleted with poisoned.
+        var dead = queue.DeadLetterQueue;
+        Assert.Equal(2, dead.DeleteMessages(10, _clock.GetUtcNow().AddSeconds(1)));
+        Assert.Empty(dead.Peek());
+
+        // dueSchedule was activated by ProcessDue and is now deleted as an active message.
+        Assert.Equal(1, queue.DeleteMessages(10, _clock.GetUtcNow().AddSeconds(1)));
+        Assert.Empty(queue.Peek());
+        Assert.NotEqual(poisoned, dueSchedule);
+        Assert.NotEqual(expiring, dueSchedule);
+
+        if (durable)
+        {
+            queue.Dispose();
+            using var reopened = Open(true);
+            Assert.Empty(reopened.Peek());
+            Assert.Empty(reopened.DeadLetterQueue.Peek());
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void DeleteMessages_validates_arguments_and_session_scope(bool durable)
+    {
+        var options = new QueueOptions { RequiresSession = true };
+        using var queue = durable
+            ? new MessageQueue("sessions", Database, options, _clock)
+            : new MessageQueue("sessions", options, _clock);
+        Assert.Throws<ArgumentOutOfRangeException>(() => queue.DeleteMessages(0, _clock.GetUtcNow()));
+        Assert.Throws<ArgumentOutOfRangeException>(() => queue.DeleteMessages(-1, _clock.GetUtcNow()));
+        Assert.Throws<InvalidOperationException>(() => queue.DeleteMessages(1, _clock.GetUtcNow()));
+
+        queue.Enqueue(new Message { Payload = "x"u8.ToArray(), SessionId = "a" });
+        queue.Enqueue(new Message { Payload = "x"u8.ToArray(), SessionId = "a" });
+        queue.Enqueue(new Message { Payload = "x"u8.ToArray(), SessionId = "b" });
+
+        Assert.False(queue.TryDeleteSessionMessages("a", "owner-a", 10, _clock.GetUtcNow().AddSeconds(1), out int rejected));
+        Assert.Equal(0, rejected);
+
+        Assert.NotNull(queue.TryAcquireSession("a", "owner-a"));
+        Assert.False(queue.TryDeleteSessionMessages("a", "wrong-owner", 10, _clock.GetUtcNow().AddSeconds(1), out rejected));
+        Assert.Equal(0, rejected);
+
+        Assert.True(queue.TryDeleteSessionMessages("a", "owner-a", 1, _clock.GetUtcNow().AddSeconds(1), out int deleted));
+        Assert.Equal(1, deleted);
+        Assert.Single(queue.Peek(sessionId: "a"));
+        Assert.Single(queue.Peek(sessionId: "b"));
+
+        if (durable)
+        {
+            queue.Dispose();
+            using var reopened = new MessageQueue("sessions", Database, options, _clock);
+            Assert.Single(reopened.Peek(sessionId: "a"));
+            Assert.Single(reopened.Peek(sessionId: "b"));
+        }
+    }
 }

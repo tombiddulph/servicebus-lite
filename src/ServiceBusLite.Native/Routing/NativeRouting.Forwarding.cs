@@ -1,6 +1,7 @@
 using Microsoft.Azure.Amqp;
 using ServiceBusLite.Broker;
 using ServiceBusLite.Broker.Configuration;
+using ServiceBusLite.Native.Codec;
 using ServiceBusLite.Native.Transport;
 using BrokerMessage = ServiceBusLite.Broker.Message;
 
@@ -116,9 +117,13 @@ internal sealed partial class NativeRouting
 
         try
         {
+            byte[] annotatedPayload = AmqpMessageCodec.SetMessageAnnotation(
+                message.PayloadMemory,
+                AmqpMessageCodec.DeadLetterSourceAnnotation,
+                source.Name);
             var copy = new BrokerMessage
             {
-                PayloadMemory = message.PayloadMemory,
+                PayloadMemory = annotatedPayload,
                 MessageId = message.MessageId,
                 ContentType = message.ContentType,
                 CorrelationId = message.CorrelationId,

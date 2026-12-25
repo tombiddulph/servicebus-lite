@@ -1,0 +1,209 @@
+using System.Net;
+using System.Net.Sockets;
+using Azure.Messaging.ServiceBus;
+using Xunit;
+
+namespace ServiceBusLite.Conformance;
+
+public sealed class SqlFilterActionRoutingTests
+{
+    [Fact]
+    public async Task Arithmetic_and_function_filters_route_expected_messages()
+    {
+        var config = Broker.Configuration.ConfigJsonParser.Parse("""
+            {
+              "UserConfig": {
+                "Namespaces": [{
+                  "Name": "local",
+                  "Topics": [{
+                    "Name": "sql-filter-events",
+                    "Subscriptions": [
+                      {
+                        "Name": "arith",
+                        "Rules": [{
+                          "Name": "calc",
+                          "Properties": {
+                            "FilterType": "Sql",
+                            "SqlFilter": {
+                              "SqlExpression": "(user.Qty * user.Price + 5) >= 25 AND property('my-tag') = 'hot' AND newid() IS NOT NULL"
+                            }
+                          }
+                        }]
+                      },
+                      {
+                        "Name": "divzero",
+                        "Rules": [{
+                          "Name": "safe",
+                          "Properties": {
+                            "FilterType": "Sql",
+                            "SqlFilter": {
+                              "SqlExpression": "user.Qty / 0 = 0 OR user.Qty % 0 = 0"
+                            }
+                          }
+                        }]
+                      }
+                    ]
+                  }]
+                }]
+              }
+            }
+            """);
+
+        var port = GetFreeLoopbackPort();
+        using var host = new AmqpHost(port);
+        host.AddTopic(config.Topics.Single());
+        host.Start();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+        var ct = timeout.Token;
+        await using var client = CreateClient(port);
+        await using var sender = client.CreateSender("sql-filter-events");
+        await using var arithReceiver = client.CreateReceiver("sql-filter-events", "arith");
+        await using var divZeroReceiver = client.CreateReceiver("sql-filter-events", "divzero");
+
+        var nonMatching = new ServiceBusMessage("skip")
+        {
+            ApplicationProperties = { ["Qty"] = 2, ["Price"] = 5, ["my-tag"] = "hot" }
+        };
+        var matching = new ServiceBusMessage("match")
+        {
+            ApplicationProperties = { ["Qty"] = 4, ["Price"] = 5, ["my-tag"] = "hot" }
+        };
+
+        await sender.SendMessageAsync(nonMatching, ct);
+        await sender.SendMessageAsync(matching, ct);
+
+        var received = await arithReceiver.ReceiveMessageAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.NotNull(received);
+        Assert.Equal("match", received.Body.ToString());
+        await arithReceiver.CompleteMessageAsync(received, ct);
+
+        Assert.Null(await arithReceiver.ReceiveMessageAsync(TimeSpan.FromMilliseconds(300), ct));
+        Assert.Null(await divZeroReceiver.ReceiveMessageAsync(TimeSpan.FromMilliseconds(300), ct));
+    }
+
+    [Fact]
+    public async Task Actions_apply_arithmetic_functions_remove_and_writable_sys_properties_end_to_end()
+    {
+        var config = Broker.Configuration.ConfigJsonParser.Parse("""
+            {
+              "UserConfig": {
+                "Namespaces": [{
+                  "Name": "local",
+                  "Topics": [{
+                    "Name": "sql-action-events",
+                    "Subscriptions": [
+                      {
+                        "Name": "acted",
+                        "Rules": [{
+                          "Name": "transform",
+                          "Properties": {
+                            "FilterType": "Sql",
+                            "SqlFilter": { "SqlExpression": "user.Count > 0" },
+                            "Action": {
+                              "SqlExpression": "SET user.Total = user.Count * 10 + 5; SET user.GeneratedId = newid(); SET user.Dynamic = property('extra-key'); REMOVE user.Temp; REMOVE Scratch; SET sys.Label = 'rewritten-' + user.Count; SET sys.CorrelationId = newid(); SET sys.To = 'target-dest'; SET sys.ReplyTo = 'reply-dest'; SET sys.ReplyToSessionId = 'reply-sess'; SET sys.SessionId = 'new-session'; SET sys.ContentType = 'application/json'; SET sys.MessageId = 'rewritten-msg-1'; SET sys.PartitionKey = 'pk-new'; SET sys.TimeToLive = '00:02:00'; SET sys.ScheduledEnqueueTimeUtc = '2030-06-07T08:09:10Z'"
+                            }
+                          }
+                        }]
+                      },
+                      {
+                        "Name": "original"
+                      }
+                    ]
+                  }]
+                }]
+              }
+            }
+            """);
+
+        var port = GetFreeLoopbackPort();
+        using var host = new AmqpHost(port);
+        host.AddTopic(config.Topics.Single());
+        host.Start();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+        var ct = timeout.Token;
+        await using var client = CreateClient(port);
+        await using var sender = client.CreateSender("sql-action-events");
+        await using var actedReceiver = client.CreateReceiver("sql-action-events", "acted");
+        await using var originalReceiver = client.CreateReceiver("sql-action-events", "original");
+
+        var message = new ServiceBusMessage("payload")
+        {
+            MessageId = "orig-msg-1",
+            Subject = "orig-subject",
+            CorrelationId = "orig-corr",
+            To = "orig-to",
+            ReplyTo = "orig-reply",
+            ReplyToSessionId = "orig-reply-sess",
+            SessionId = "orig-key",
+            PartitionKey = "orig-key",
+            ContentType = "text/plain",
+            TimeToLive = TimeSpan.FromMinutes(10),
+            ApplicationProperties =
+            {
+                ["Count"] = 3,
+                ["extra-key"] = "found-it",
+                ["Temp"] = "drop-me",
+                ["Scratch"] = "drop-me-too",
+            }
+        };
+
+        await sender.SendMessageAsync(message, ct);
+
+        var acted = await actedReceiver.ReceiveMessageAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.NotNull(acted);
+        Assert.Equal("payload", acted.Body.ToString());
+
+        // User properties modified by arithmetic, functions, and REMOVE
+        Assert.Equal(35L, acted.ApplicationProperties["Total"]);
+        Assert.True(Guid.TryParse(Assert.IsType<string>(acted.ApplicationProperties["GeneratedId"]), out _));
+        Assert.Equal("found-it", acted.ApplicationProperties["Dynamic"]);
+        Assert.False(acted.ApplicationProperties.ContainsKey("Temp"));
+        Assert.False(acted.ApplicationProperties.ContainsKey("Scratch"));
+
+        // Writable sys.* properties reflected on received AMQP message
+        Assert.Equal("rewritten-3", acted.Subject);
+        Assert.True(Guid.TryParse(acted.CorrelationId, out _));
+        Assert.NotEqual("orig-corr", acted.CorrelationId);
+        Assert.Equal("target-dest", acted.To);
+        Assert.Equal("reply-dest", acted.ReplyTo);
+        Assert.Equal("reply-sess", acted.ReplyToSessionId);
+        Assert.Equal("new-session", acted.SessionId);
+        Assert.Equal("application/json", acted.ContentType);
+        Assert.Equal("rewritten-msg-1", acted.MessageId);
+        Assert.Equal("pk-new", acted.PartitionKey);
+        Assert.InRange(acted.TimeToLive, TimeSpan.FromSeconds(115), TimeSpan.FromSeconds(121));
+        Assert.Equal(new DateTimeOffset(2030, 6, 7, 8, 9, 10, TimeSpan.Zero), acted.ScheduledEnqueueTime);
+        await actedReceiver.CompleteMessageAsync(acted, ct);
+
+        // Peer subscription without action receives the untouched original message
+        var original = await originalReceiver.ReceiveMessageAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.NotNull(original);
+        Assert.Equal("orig-msg-1", original.MessageId);
+        Assert.Equal("orig-subject", original.Subject);
+        Assert.Equal("orig-corr", original.CorrelationId);
+        Assert.Equal("orig-to", original.To);
+        Assert.Equal("orig-reply", original.ReplyTo);
+        Assert.Equal("orig-reply-sess", original.ReplyToSessionId);
+        Assert.Equal("orig-key", original.SessionId);
+        Assert.Equal("orig-key", original.PartitionKey);
+        Assert.Equal("text/plain", original.ContentType);
+        Assert.Equal("drop-me", original.ApplicationProperties["Temp"]);
+        Assert.Equal("drop-me-too", original.ApplicationProperties["Scratch"]);
+        Assert.False(original.ApplicationProperties.ContainsKey("Total"));
+        await originalReceiver.CompleteMessageAsync(original, ct);
+    }
+
+    private static ServiceBusClient CreateClient(int port) =>
+        new($"Endpoint=sb://127.0.0.1:{port};SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;",
+            new ServiceBusClientOptions
+            {
+                RetryOptions = new ServiceBusRetryOptions { MaxRetries = 0, TryTimeout = TimeSpan.FromSeconds(10) }
+            });
+
+    private static int GetFreeLoopbackPort()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        return ((IPEndPoint)listener.LocalEndpoint).Port;
+    }
+}

@@ -116,6 +116,7 @@ internal sealed class SqliteQueueStore : IDisposable
     private readonly SqliteCommand _updateLifecycleAndMessage;
     private readonly SqliteCommand _deleteRow;
     private readonly SqliteCommand _deleteAvailable;
+    private readonly SqliteCommand _deleteActiveBefore;
     private readonly SqliteCommand _findDuplicate;
     private readonly SqliteCommand _recordDuplicate;
     private readonly SqliteCommand _pruneDuplicateHistory;
@@ -245,6 +246,17 @@ internal sealed class SqliteQueueStore : IDisposable
                 AddParameter(parameters, "$sequence", SqliteType.Integer);
                 AddParameter(parameters, "$count", SqliteType.Integer);
                 AddParameter(parameters, "$enqueued", SqliteType.Integer);
+            });
+            _deleteActiveBefore = PrepareCommand("""
+                DELETE FROM queue_messages
+                WHERE queue_name = $queue AND sequence_number = $sequence AND state = $active
+                  AND enqueued_at < $before AND lock_token IS NULL;
+                """, parameters =>
+            {
+                AddParameter(parameters, "$queue", SqliteType.Text);
+                AddParameter(parameters, "$active", SqliteType.Integer);
+                AddParameter(parameters, "$before", SqliteType.Integer);
+                AddParameter(parameters, "$sequence", SqliteType.Integer);
             });
             _findDuplicate = PrepareCommand("""
                 SELECT expires_at FROM duplicate_history
@@ -678,6 +690,33 @@ internal sealed class SqliteQueueStore : IDisposable
                     if (command.ExecuteNonQuery() == 1)
                     {
                         removed.Add(item.Sequence);
+                    }
+                }
+
+                return removed;
+            });
+        }
+    }
+
+    public List<long> DeleteActiveBefore(string queueName, IReadOnlyList<long> sequences,
+        DateTimeOffset beforeEnqueueTime)
+    {
+        lock (_gate)
+        {
+            return WithTransaction(transaction =>
+            {
+                var command = _deleteActiveBefore;
+                command.Transaction = transaction;
+                command.Parameters[0].Value = queueName;
+                command.Parameters[1].Value = (int)MessageState.Active;
+                command.Parameters[2].Value = beforeEnqueueTime.UtcTicks;
+                var removed = new List<long>(sequences.Count);
+                foreach (var sequence in sequences)
+                {
+                    command.Parameters[3].Value = sequence;
+                    if (command.ExecuteNonQuery() == 1)
+                    {
+                        removed.Add(sequence);
                     }
                 }
 

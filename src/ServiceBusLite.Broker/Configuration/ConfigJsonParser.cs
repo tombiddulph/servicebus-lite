@@ -85,9 +85,9 @@ public static class ConfigJsonParser
         var name = RequiredString(obj, "Name", path);
         var properties = OptionalObject(obj, "Properties", path);
         Only(properties, $"{path}.Properties",
-            "DeadLetteringOnMessageExpiration", "DefaultMessageTimeToLive", "DuplicateDetectionHistoryTimeWindow",
-            "ForwardDeadLetteredMessagesTo", "ForwardTo", "LockDuration", "MaxDeliveryCount",
-            "RequiresDuplicateDetection", "RequiresSession", "Status");
+            "AutoDeleteOnIdle", "DeadLetteringOnMessageExpiration", "DefaultMessageTimeToLive",
+            "DuplicateDetectionHistoryTimeWindow", "ForwardDeadLetteredMessagesTo", "ForwardTo", "LockDuration",
+            "MaxDeliveryCount", "RequiresDuplicateDetection", "RequiresSession", "Status");
 
         var result = new QueueProperties(
             OptionalBoolean(properties, "DeadLetteringOnMessageExpiration", $"{path}.Properties"),
@@ -99,7 +99,8 @@ public static class ConfigJsonParser
             OptionalBoolean(properties, "RequiresSession", $"{path}.Properties"),
             OptionalForwarding(properties, "ForwardDeadLetteredMessagesTo", $"{path}.Properties"),
             OptionalForwarding(properties, "ForwardTo", $"{path}.Properties"),
-            OptionalStatus(properties, "Status", $"{path}.Properties", MessagingStatusParser.ParseQueue));
+            OptionalStatus(properties, "Status", $"{path}.Properties", MessagingStatusParser.ParseQueue),
+            OptionalAutoDeleteOnIdle(properties, $"{path}.Properties"));
 
         return new QueueConfiguration(name, result);
     }
@@ -111,12 +112,14 @@ public static class ConfigJsonParser
         var name = RequiredString(obj, "Name", path);
         var properties = OptionalObject(obj, "Properties", path);
         Only(properties, $"{path}.Properties",
-            "DefaultMessageTimeToLive", "DuplicateDetectionHistoryTimeWindow", "RequiresDuplicateDetection", "Status");
+            "AutoDeleteOnIdle", "DefaultMessageTimeToLive", "DuplicateDetectionHistoryTimeWindow",
+            "RequiresDuplicateDetection", "Status");
         var topicProperties = new TopicProperties(
             OptionalDuration(properties, "DefaultMessageTimeToLive", $"{path}.Properties", mustBePositive: true),
             OptionalDuration(properties, "DuplicateDetectionHistoryTimeWindow", $"{path}.Properties", mustBePositive: true),
             OptionalBoolean(properties, "RequiresDuplicateDetection", $"{path}.Properties"),
-            OptionalStatus(properties, "Status", $"{path}.Properties", MessagingStatusParser.ParseTopic));
+            OptionalStatus(properties, "Status", $"{path}.Properties", MessagingStatusParser.ParseTopic),
+            OptionalAutoDeleteOnIdle(properties, $"{path}.Properties"));
 
         var subscriptions = ReadArray(obj, "Subscriptions", path, (subscription, subscriptionPath) =>
             ParseSubscription(subscription, subscriptionPath, sqlOptions));
@@ -131,8 +134,9 @@ public static class ConfigJsonParser
         var name = RequiredString(obj, "Name", path);
         var properties = OptionalObject(obj, "Properties", path);
         Only(properties, $"{path}.Properties",
-            "DeadLetteringOnMessageExpiration", "DefaultMessageTimeToLive", "ForwardDeadLetteredMessagesTo",
-            "ForwardTo", "LockDuration", "MaxDeliveryCount", "RequiresSession", "Status");
+            "AutoDeleteOnIdle", "DeadLetteringOnMessageExpiration", "DefaultMessageTimeToLive",
+            "ForwardDeadLetteredMessagesTo", "ForwardTo", "LockDuration", "MaxDeliveryCount", "RequiresSession",
+            "Status");
         var subscriptionProperties = new SubscriptionProperties(
             OptionalBoolean(properties, "DeadLetteringOnMessageExpiration", $"{path}.Properties"),
             OptionalDuration(properties, "DefaultMessageTimeToLive", $"{path}.Properties", mustBePositive: true),
@@ -141,7 +145,8 @@ public static class ConfigJsonParser
             OptionalBoolean(properties, "RequiresSession", $"{path}.Properties"),
             OptionalForwarding(properties, "ForwardDeadLetteredMessagesTo", $"{path}.Properties"),
             OptionalForwarding(properties, "ForwardTo", $"{path}.Properties"),
-            OptionalStatus(properties, "Status", $"{path}.Properties", MessagingStatusParser.ParseSubscription));
+            OptionalStatus(properties, "Status", $"{path}.Properties", MessagingStatusParser.ParseSubscription),
+            AutoDeleteOnIdle: OptionalAutoDeleteOnIdle(properties, $"{path}.Properties"));
 
         var rules = ReadArray(obj, "Rules", path, (rule, rulePath) => ParseRule(rule, rulePath, sqlOptions));
         EnsureUnique(rules.Select(rule => rule.Name), $"{path}.Rules");
@@ -387,6 +392,17 @@ public static class ConfigJsonParser
         }
 
         return value;
+    }
+
+    private static TimeSpan? OptionalAutoDeleteOnIdle(JsonElement obj, string path)
+    {
+        var duration = OptionalDuration(obj, "AutoDeleteOnIdle", path, mustBePositive: true);
+        if (duration is { } value && !AutoDeleteOnIdlePolicy.IsValid(value))
+        {
+            throw Error($"{path}.AutoDeleteOnIdle", "must be at least 5 minutes (PT5M) or P10675199DT2H48M5.4775807S");
+        }
+
+        return duration;
     }
 
     private static TimeSpan? OptionalDuration(JsonElement obj, string name, string path, bool mustBePositive = false)

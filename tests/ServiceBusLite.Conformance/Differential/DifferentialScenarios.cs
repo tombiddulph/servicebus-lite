@@ -91,7 +91,9 @@ public static class DifferentialScenarios
         Assert.Contains(firstId, byId.Keys);
         Assert.Contains(secondId, byId.Keys);
 
-        Assert.Null(await receiver.PeekMessageAsync(cancellationToken: cancellationToken));
+        var peekedDeferred = await receiver.PeekMessageAsync(cancellationToken: cancellationToken);
+        Assert.NotNull(peekedDeferred);
+        Assert.Equal(ServiceBusMessageState.Deferred, peekedDeferred.State);
 
         long[] requested =
         [
@@ -221,7 +223,10 @@ public static class DifferentialScenarios
             ScheduledEnqueueTime = due.AddMilliseconds(500)
         }, cancellationToken);
 
-        Assert.Null(await receiver.PeekMessageAsync(cancellationToken: cancellationToken));
+        var peekedScheduled = await receiver.PeekMessageAsync(cancellationToken: cancellationToken);
+        Assert.NotNull(peekedScheduled);
+        Assert.Equal(kept, peekedScheduled.SequenceNumber);
+        Assert.Equal(ServiceBusMessageState.Scheduled, peekedScheduled.State);
 
         var received = new List<ServiceBusReceivedMessage>();
         while (received.Count < 2)

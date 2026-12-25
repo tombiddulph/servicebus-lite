@@ -318,6 +318,7 @@ public sealed class AutoForwardingTests
         {
             Assert.Equal($"poison-{index}", forwarded[index].DeadLetterReason);
             Assert.Equal("invalid", forwarded[index].DeadLetterErrorDescription);
+            Assert.Equal("dead-source", forwarded[index].DeadLetterSource);
             await target.CompleteMessageAsync(forwarded[index], ct);
         }
         await using var sourceDlq = client.CreateReceiver("dead-source",
@@ -343,7 +344,11 @@ public sealed class AutoForwardingTests
 
         var automatic = await ReceiveInOrderAsync(target, autoBodies.Length, ct);
         Assert.Equal(autoBodies, automatic.Select(message => message.Body.ToString()));
-        Assert.All(automatic, message => Assert.Equal("MaxDeliveryCountExceeded", message.DeadLetterReason));
+        Assert.All(automatic, message =>
+        {
+            Assert.Equal("MaxDeliveryCountExceeded", message.DeadLetterReason);
+            Assert.Equal("auto-source", message.DeadLetterSource);
+        });
         foreach (var message in automatic)
         {
             await target.CompleteMessageAsync(message, ct);
@@ -386,6 +391,7 @@ public sealed class AutoForwardingTests
         Assert.NotNull(dead);
         Assert.Equal("kept", dead.Body.ToString());
         Assert.Equal("fallback", dead.DeadLetterReason);
+        Assert.Null(dead.DeadLetterSource);
         await sourceDlq.CompleteMessageAsync(dead, ct);
         Assert.Null(await target.PeekMessageAsync(cancellationToken: ct));
     }
@@ -508,6 +514,14 @@ public sealed class AutoForwardingTests
                 {
                     ForwardDeadLetteredMessagesTo = "dead-target"
                 });
+
+                await using var preClient = CreateClient(port);
+                await using var preSender = preClient.CreateSender("dead-source");
+                await using var preSource = preClient.CreateReceiver("dead-source");
+                await preSender.SendMessageAsync(new ServiceBusMessage("dead-before-restart"));
+                var preMessage = await preSource.ReceiveMessageAsync(CallTimeout);
+                Assert.NotNull(preMessage);
+                await preSource.DeadLetterMessageAsync(preMessage, "before-restart");
             }
 
             using (var store = new QueueMetadataStore(path))
@@ -536,6 +550,13 @@ public sealed class AutoForwardingTests
                 await using var deadSender = client.CreateSender("dead-source");
                 await using var deadSource = client.CreateReceiver("dead-source");
                 await using var deadTarget = client.CreateReceiver("dead-target");
+                var persisted = await deadTarget.ReceiveMessageAsync(CallTimeout, ct);
+                Assert.NotNull(persisted);
+                Assert.Equal("dead-before-restart", persisted.Body.ToString());
+                Assert.Equal("before-restart", persisted.DeadLetterReason);
+                Assert.Equal("dead-source", persisted.DeadLetterSource);
+                await deadTarget.CompleteMessageAsync(persisted, ct);
+
                 await deadSender.SendMessageAsync(new ServiceBusMessage("dead-restart"), ct);
                 var sourceMessage = await deadSource.ReceiveMessageAsync(CallTimeout, ct);
                 Assert.NotNull(sourceMessage);
@@ -544,6 +565,7 @@ public sealed class AutoForwardingTests
                 Assert.NotNull(forwarded);
                 Assert.Equal("dead-restart", forwarded.Body.ToString());
                 Assert.Equal("restarted", forwarded.DeadLetterReason);
+                Assert.Equal("dead-source", forwarded.DeadLetterSource);
                 await deadTarget.CompleteMessageAsync(forwarded, ct);
             }
         }
@@ -676,6 +698,7 @@ public sealed class AutoForwardingTests
         for (var index = 0; index < queueForwarded.Count; index++)
         {
             Assert.Equal($"sub-poison-{index}", queueForwarded[index].DeadLetterReason);
+            Assert.Equal("subscription-events/Subscriptions/workers", queueForwarded[index].DeadLetterSource);
             await queueTarget.CompleteMessageAsync(queueForwarded[index], ct);
         }
 
@@ -701,7 +724,11 @@ public sealed class AutoForwardingTests
         }
         var topicForwarded = await ReceiveInOrderAsync(topicTarget, topicBodies.Length, ct);
         Assert.Equal(topicBodies, topicForwarded.Select(message => message.Body.ToString()));
-        Assert.All(topicForwarded, message => Assert.Equal("MaxDeliveryCountExceeded", message.DeadLetterReason));
+        Assert.All(topicForwarded, message =>
+        {
+            Assert.Equal("MaxDeliveryCountExceeded", message.DeadLetterReason);
+            Assert.Equal("topic-dlq-source/Subscriptions/workers", message.DeadLetterSource);
+        });
         foreach (var message in topicForwarded)
         {
             await topicTarget.CompleteMessageAsync(message, ct);
@@ -778,12 +805,120 @@ public sealed class AutoForwardingTests
             Assert.NotNull(forwarded);
             Assert.Equal("keep-dead", forwarded.Body.ToString());
             Assert.Equal("retry-dead", forwarded.DeadLetterReason);
+            Assert.Equal("failure-dead-source", forwarded.DeadLetterSource);
             await target.CompleteMessageAsync(forwarded, ct);
         }
         finally
         {
             work.Delete(recursive: true);
         }
+    }
+
+    [Fact]
+    public async Task Dead_letter_source_survives_chained_forwarding_and_updates_when_dead_lettered_again()
+    {
+        var config = Broker.Configuration.ConfigJsonParser.Parse("""
+            {
+              "UserConfig": {
+                "Namespaces": [{
+                  "Name": "local",
+                  "Queues": [
+                    { "Name": "dlq-origin", "Properties": { "ForwardDeadLetteredMessagesTo": "relay-queue" } },
+                    { "Name": "relay-queue", "Properties": { "ForwardTo": "relay-topic" } },
+                    { "Name": "final-queue", "Properties": { "ForwardDeadLetteredMessagesTo": "second-sink" } },
+                    { "Name": "second-sink" }
+                  ],
+                  "Topics": [{
+                    "Name": "relay-topic",
+                    "Subscriptions": [{
+                      "Name": "relay-sub",
+                      "Properties": { "ForwardTo": "final-queue" },
+                      "Rules": [{
+                        "Name": "tag",
+                        "Properties": {
+                          "FilterType": "Sql",
+                          "SqlFilter": { "SqlExpression": "1=1" },
+                          "Action": { "SqlExpression": "SET relayed = true" }
+                        }
+                      }]
+                    }]
+                  }]
+                }]
+              }
+            }
+            """);
+        var port = GetFreeLoopbackPort();
+        using var store = new QueueMetadataStore();
+        store.SeedQueues(config, _ => throw new Xunit.Sdk.XunitException("Unexpected warning."));
+        using var host = new AmqpHost(port, store);
+        host.Start();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var ct = timeout.Token;
+        await using var client = CreateClient(port);
+
+        await using var sender = client.CreateSender("dlq-origin");
+        await using var origin = client.CreateReceiver("dlq-origin");
+        await using var finalReceiver = client.CreateReceiver("final-queue");
+        await using var secondSink = client.CreateReceiver("second-sink");
+
+        await sender.SendMessageAsync(new ServiceBusMessage("chained-dlq"), ct);
+        var incoming = await origin.ReceiveMessageAsync(CallTimeout, ct);
+        Assert.NotNull(incoming);
+        await origin.DeadLetterMessageAsync(incoming, "first-hop", "origin", ct);
+
+        var relayed = await finalReceiver.ReceiveMessageAsync(CallTimeout, ct);
+        Assert.NotNull(relayed);
+        Assert.Equal("chained-dlq", relayed.Body.ToString());
+        Assert.Equal("first-hop", relayed.DeadLetterReason);
+        Assert.Equal("dlq-origin", relayed.DeadLetterSource);
+        Assert.Equal(true, relayed.ApplicationProperties["relayed"]);
+
+        await finalReceiver.DeadLetterMessageAsync(relayed, "second-hop", "final", ct);
+        var redelivered = await secondSink.ReceiveMessageAsync(CallTimeout, ct);
+        Assert.NotNull(redelivered);
+        Assert.Equal("second-hop", redelivered.DeadLetterReason);
+        Assert.Equal("final-queue", redelivered.DeadLetterSource);
+        await secondSink.CompleteMessageAsync(redelivered, ct);
+    }
+
+    [Fact]
+    public async Task Dead_letter_source_is_set_on_ttl_expiry_forwarding()
+    {
+        var port = GetFreeLoopbackPort();
+        using var store = new QueueMetadataStore();
+        using var host = new AmqpHost(port, store);
+        host.Start();
+        await using var server = await QueueAdministrationServer.StartAsync(store, isReady: () => host.IsReady);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var ct = timeout.Token;
+        var admin = CreateAdminClient(server.Port);
+        await using var client = CreateClient(port);
+
+        await admin.CreateQueueAsync("ttl-dlq-target", ct);
+        await admin.CreateQueueAsync(new CreateQueueOptions("ttl-dlq-source")
+        {
+            DeadLetteringOnMessageExpiration = true,
+            ForwardDeadLetteredMessagesTo = "ttl-dlq-target"
+        }, ct);
+
+        await using var sender = client.CreateSender("ttl-dlq-source");
+        await using var sourceDlq = client.CreateReceiver("ttl-dlq-source",
+            new ServiceBusReceiverOptions { SubQueue = SubQueue.DeadLetter });
+        await using var target = client.CreateReceiver("ttl-dlq-target");
+        await sender.SendMessageAsync(new ServiceBusMessage("expiring")
+        {
+            TimeToLive = TimeSpan.FromMilliseconds(150)
+        }, ct);
+
+        await Task.Delay(TimeSpan.FromMilliseconds(250), ct);
+        Assert.Null(await sourceDlq.PeekMessageAsync(cancellationToken: ct));
+
+        var expired = await target.ReceiveMessageAsync(CallTimeout, ct);
+        Assert.NotNull(expired);
+        Assert.Equal("expiring", expired.Body.ToString());
+        Assert.Equal("MessageTimeToLiveExpired", expired.DeadLetterReason);
+        Assert.Equal("ttl-dlq-source", expired.DeadLetterSource);
+        await target.CompleteMessageAsync(expired, ct);
     }
 
     private static async Task<List<ServiceBusReceivedMessage>> ReceiveInOrderAsync(ServiceBusReceiver receiver,

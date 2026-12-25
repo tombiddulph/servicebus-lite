@@ -149,7 +149,7 @@ public sealed class RuleManagerTests
         foreach (var rule in new RuleDefinition[]
         {
             new("bad", "a = 1 AND b = 2"), new("bad", "a = 'more than twenty characters'"),
-            new("bad", "a ="), new("bad", "1=1", "SET a=1; SET b=2"), new("bad", "1=1", "SET sys.Subject = 1"),
+            new("bad", "a ="), new("bad", "1=1", "SET a=1; SET b=2"), new("bad", "1=1", "SET sys.Size = 1"),
             new("bad", "1=1", "SET reason = 'too long'"), new("bad", "1=1", Correlation: new()),
             new("bad", SqlAction: "SET a=1", Correlation: new()), new("bad"), new("a/b", "1=1"),
             new("$default", "1=1"), new("bad", Correlation: new(ApplicationProperties:

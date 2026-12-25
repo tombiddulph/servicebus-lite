@@ -22,6 +22,7 @@ internal sealed partial class NativeManagementEndpoint
     private const string GetSessionStateOperation = "com.microsoft:get-session-state";
     private const string SetSessionStateOperation = "com.microsoft:set-session-state";
     private const string GetMessageSessionsOperation = "com.microsoft:get-message-sessions";
+    private const string DeleteMessagesOperation = "com.microsoft:batch-delete-messages";
     // The managed endpoints return typed arrays for these fields; the SDK
     // decodes them as AMQP arrays, not as heterogeneous lists.
     private const byte LongFormatCode = 0x81;
@@ -59,6 +60,8 @@ internal sealed partial class NativeManagementEndpoint
             return TryEncodeReply(requestPayload, Status(404), EmptyMap()) ??
                 EncodeReplyWithoutRequest(Status(404));
         }
+
+        registration.Binding.RootQueue.RecordActivity();
 
         if (request.Body.Kind != AmqpBodyKind.AmqpValue || request.Body.Value is not AmqpMap body)
         {
@@ -101,6 +104,8 @@ internal sealed partial class NativeManagementEndpoint
                         SetSessionStateOperation when !scheduleOnly =>
                             SetSessionState(queue, body, properties, sessionOwner),
                         GetMessageSessionsOperation when !scheduleOnly => GetMessageSessions(queue, body),
+                        DeleteMessagesOperation when !scheduleOnly =>
+                            queue.CanReceive ? DeleteMessages(queue, body, properties, sessionOwner) : Disabled(properties),
                         _ => throw new ArgumentException("Unsupported management operation."),
                     };
                 }
@@ -265,15 +270,19 @@ internal sealed partial class NativeManagementEndpoint
         var messages = new List<AmqpMap>(receivedMessages.Count);
         foreach (ReceivedMessage received in receivedMessages)
         {
-            messages.Add(MessageEntry(received, peek: false, includeLockToken: true));
+            messages.Add(MessageEntry(received, peek: false, includeLockToken: true, stateOverride: MessageState.Deferred));
         }
 
         return MapOf(new KeyValuePair<string, object?>("messages", messages));
     }
 
-    private static AmqpMap MessageEntry(ReceivedMessage received, bool peek, bool includeLockToken)
+    private static AmqpMap MessageEntry(
+        ReceivedMessage received,
+        bool peek,
+        bool includeLockToken,
+        MessageState? stateOverride = null)
     {
-        byte[] payload = EncodeDelivery(received, peek);
+        byte[] payload = EncodeDelivery(received, peek, stateOverride);
         var map = new AmqpMap { [new MapKey("message")] = payload };
         if (includeLockToken && received.LockToken is { } token)
         {
@@ -283,9 +292,12 @@ internal sealed partial class NativeManagementEndpoint
         return map;
     }
 
-    private static byte[] EncodeDelivery(ReceivedMessage received, bool peek)
+    private static byte[] EncodeDelivery(ReceivedMessage received, bool peek, MessageState? stateOverride = null)
     {
-        using AmqpMessage wireMessage = AmqpMessageCodec.CreateDelivery(received, peek);
+        using AmqpMessage wireMessage = AmqpMessageCodec.CreateDelivery(
+            received,
+            peek,
+            stateOverride ?? received.State);
         wireMessage.Deserialize(SectionFlag.All);
         return AmqpMessageCodec.Encode(wireMessage);
     }
@@ -592,23 +604,74 @@ internal sealed partial class NativeManagementEndpoint
 
     private static AmqpMap GetMessageSessions(MessageQueue queue, AmqpMap body)
     {
-        if (!TryGet(body, "last-updated-time", out object? raw))
-        {
-            throw new ArgumentException("Missing last-updated-time.");
-        }
-
-        DateTimeOffset lastUpdated = raw switch
-        {
-            DateTime time => new DateTimeOffset(DateTime.SpecifyKind(time, DateTimeKind.Utc)),
-            DateTimeOffset time => time,
-            _ => throw new ArgumentException("Missing last-updated-time."),
-        };
+        DateTimeOffset lastUpdated = ReadTimestamp(body, "last-updated-time");
         int skip = ReadInt32(body, "skip");
         int top = ReadInt32(body, "top");
         IReadOnlyList<string> ids = queue.GetMessageSessions(lastUpdated, skip, top);
         string[] result = [.. ids];
         return MapOf(new KeyValuePair<string, object?>(
             "sessions-ids", TypedArray(String32FormatCode, result)));
+    }
+
+    private static AmqpMap DeleteMessages(
+        MessageQueue queue,
+        AmqpMap body,
+        Dictionary<string, object?> properties,
+        string? owner)
+    {
+        int count = ReadInt32(body, "message-count");
+        if (count is <= 0 or > MaxDeleteMessages)
+        {
+            throw new ArgumentOutOfRangeException(nameof(body), "The delete message count is out of range.");
+        }
+
+        DateTimeOffset beforeEnqueueTime = ReadTimestamp(body, "enqueued-time-utc");
+        string? sessionId = ReadSessionId(body);
+        int deleted;
+        if (queue.RequiresSession)
+        {
+            if (sessionId is null)
+            {
+                throw new ArgumentException("SessionId is required for session-enabled entities.");
+            }
+
+            if (owner is null || !queue.TryDeleteSessionMessages(sessionId, owner, count, beforeEnqueueTime, out deleted))
+            {
+                return SessionLockLost(properties);
+            }
+        }
+        else if (sessionId is not null)
+        {
+            throw new ArgumentException("SessionId is only valid for session-enabled entities.");
+        }
+        else
+        {
+            deleted = queue.DeleteMessages(count, beforeEnqueueTime);
+        }
+
+        if (deleted == 0)
+        {
+            properties["statusCode"] = 204;
+        }
+
+        return MapOf(new KeyValuePair<string, object?>("message-count", deleted));
+    }
+
+    private static DateTimeOffset ReadTimestamp(AmqpMap body, string key)
+    {
+        if (!TryGet(body, key, out object? raw))
+        {
+            throw new ArgumentException($"Missing {key}.");
+        }
+
+        return raw switch
+        {
+            DateTime time => new DateTimeOffset(DateTime.SpecifyKind(time, DateTimeKind.Utc)),
+            DateTimeOffset time => time.ToUniversalTime(),
+            DescribedType { Descriptor: AmqpSymbol { Value: AmqpConstants.DateTimeOffsetName }, Value: long ticks } =>
+                new DateTimeOffset(ticks, TimeSpan.Zero),
+            _ => throw new ArgumentException($"Invalid {key}."),
+        };
     }
 
     private static AmqpMap Disabled(Dictionary<string, object?> properties)

@@ -21,10 +21,12 @@ public static class AmqpMessageCodec
     public const string SizeExceededCondition = "amqp:link:message-size-exceeded";
     public const string DeadLetterReasonProperty = "DeadLetterReason";
     public const string DeadLetterErrorDescriptionProperty = "DeadLetterErrorDescription";
+    public const string DeadLetterSourceAnnotation = "x-opt-deadletter-source";
 
     private const string SequenceNumberKey = "x-opt-sequence-number";
     private const string EnqueuedTimeKey = "x-opt-enqueued-time";
     private const string LockedUntilKey = "x-opt-locked-until";
+    private const string MessageStateKey = "x-opt-message-state";
 
     /// <summary>
     /// Decodes a single message (format 0) or a Service Bus batch message
@@ -221,6 +223,343 @@ public static class AmqpMessageCodec
     }
 
     /// <summary>
+    /// Returns a new canonical message with updated system properties (header TTL,
+    /// message annotations for partition key and scheduled enqueue time, and AMQP
+    /// properties section) and application properties. Untouched sections are copied
+    /// byte-for-byte.
+    /// </summary>
+    public static byte[] RewriteMessage(
+        ReadOnlyMemory<byte> payload,
+        IReadOnlyDictionary<string, object?> applicationProperties,
+        IReadOnlyDictionary<string, object?> systemProperties)
+    {
+        ArgumentNullException.ThrowIfNull(applicationProperties);
+        ArgumentNullException.ThrowIfNull(systemProperties);
+        if (payload.Length > MaxMessageSize)
+        {
+            throw new InvalidDataException("Encoded AMQP message exceeds 256 KiB.");
+        }
+
+        AmqpEnvelope envelope = Parse(payload);
+
+        // 1. Header (rank 0) — rewrite only if TimeToLive changed.
+        byte[]? encodedHeader = null;
+        bool rewriteHeader = false;
+        TimeSpan? newTtl = systemProperties.TryGetValue("TimeToLive", out object? ttlValue) && ttlValue is TimeSpan ts && ts > TimeSpan.Zero
+            ? ts
+            : null;
+        if (newTtl != envelope.TimeToLive)
+        {
+            rewriteHeader = true;
+            AmqpHeader? originalHeader = envelope.Header;
+            uint? ttlMs = newTtl is { } positiveTtl
+                ? (uint)Math.Clamp(positiveTtl.TotalMilliseconds, 1, uint.MaxValue - 1)
+                : null;
+            uint mask = (originalHeader?.FieldMask ?? 0) & ~(1u << 2);
+            if (ttlMs.HasValue)
+            {
+                mask |= 1u << 2;
+            }
+
+            var updatedHeader = new AmqpHeader
+            {
+                Durable = originalHeader?.Durable,
+                Priority = originalHeader?.Priority,
+                Ttl = ttlMs,
+                FirstAcquirer = originalHeader?.FirstAcquirer,
+                DeliveryCount = originalHeader?.DeliveryCount,
+                FieldMask = mask,
+            };
+            if (mask != 0)
+            {
+                encodedHeader = EncodeHeader(updatedHeader);
+            }
+        }
+
+        // 2. MessageAnnotations (rank 2) — rewrite only if PartitionKey or ScheduledEnqueueTimeUtc changed.
+        byte[]? encodedAnnotations = null;
+        bool rewriteAnnotations = false;
+        string? newPartitionKey = systemProperties.TryGetValue("PartitionKey", out object? pkValue) ? pkValue as string : null;
+        DateTime? newScheduledUtc = null;
+        if (systemProperties.TryGetValue("ScheduledEnqueueTimeUtc", out object? schedValue))
+        {
+            newScheduledUtc = schedValue switch
+            {
+                DateTime dt => dt.Kind == DateTimeKind.Utc ? dt : dt.ToUniversalTime(),
+                DateTimeOffset dto => dto.UtcDateTime,
+                _ => null
+            };
+        }
+
+        DateTime? originalScheduledUtc = null;
+        if (envelope.MessageAnnotations is { } existingAnn &&
+            existingAnn.TryGetValue("x-opt-scheduled-enqueue-time", out object? origSched) &&
+            origSched is not null)
+        {
+            originalScheduledUtc = origSched switch
+            {
+                DateTime dt => new DateTimeOffset(dt).UtcDateTime,
+                DateTimeOffset dto => dto.UtcDateTime,
+                _ => null
+            };
+        }
+
+        bool pkChanged = !string.Equals(newPartitionKey, envelope.PartitionKey, StringComparison.Ordinal);
+        bool schedChanged = newScheduledUtc != originalScheduledUtc;
+        if (pkChanged || schedChanged)
+        {
+            rewriteAnnotations = true;
+            var entries = new List<KeyValuePair<object?, object?>>();
+            if (envelope.MessageAnnotations is { } originalAnnotations)
+            {
+                foreach (KeyValuePair<object?, object?> entry in originalAnnotations.Entries)
+                {
+                    string key = AmqpAnnotationCollection.FormatKey(entry.Key);
+                    if (pkChanged && key == "x-opt-partition-key")
+                    {
+                        continue;
+                    }
+
+                    if (schedChanged && key == "x-opt-scheduled-enqueue-time")
+                    {
+                        continue;
+                    }
+
+                    entries.Add(entry);
+                }
+            }
+
+            if (pkChanged && newPartitionKey is not null)
+            {
+                entries.Add(new(new AmqpSymbol("x-opt-partition-key"), newPartitionKey));
+            }
+
+            if (schedChanged && newScheduledUtc is { } scheduled)
+            {
+                entries.Add(new(new AmqpSymbol("x-opt-scheduled-enqueue-time"), scheduled));
+            }
+
+            if (entries.Count > 0)
+            {
+                encodedAnnotations = EncodeMapSection(0x72, entries);
+            }
+        }
+
+        // 3. Properties (rank 3) — rewrite only if any writable AMQP property changed.
+        byte[]? encodedSystemProperties = null;
+        bool rewriteProperties = false;
+        AmqpProperties? originalProps = envelope.Properties;
+
+        string? newMessageId = systemProperties.TryGetValue("MessageId", out object? midVal) ? midVal as string : null;
+        string? newTo = systemProperties.TryGetValue("To", out object? toVal) ? toVal as string : null;
+        string? newSubject = systemProperties.TryGetValue("Subject", out object? subjVal) && subjVal is string subjStr
+            ? subjStr
+            : systemProperties.TryGetValue("Label", out object? lblVal) ? lblVal as string : null;
+        string? newReplyTo = systemProperties.TryGetValue("ReplyTo", out object? rtVal) ? rtVal as string : null;
+        string? newCorrelationId = systemProperties.TryGetValue("CorrelationId", out object? cidVal) ? cidVal as string : null;
+        string? newContentType = systemProperties.TryGetValue("ContentType", out object? ctVal) ? ctVal as string : null;
+        string? newSessionId = systemProperties.TryGetValue("SessionId", out object? sidVal) ? sidVal as string : null;
+        string? newReplyToSessionId = systemProperties.TryGetValue("ReplyToSessionId", out object? rtsidVal) ? rtsidVal as string : null;
+
+        bool midChanged = !string.Equals(newMessageId, StringIdentifier(originalProps?.MessageId), StringComparison.Ordinal);
+        bool toChanged = !string.Equals(newTo, originalProps?.To, StringComparison.Ordinal);
+        bool subjectChanged = !string.Equals(newSubject, originalProps?.Subject, StringComparison.Ordinal);
+        bool replyToChanged = !string.Equals(newReplyTo, originalProps?.ReplyTo, StringComparison.Ordinal);
+        bool cidChanged = !string.Equals(newCorrelationId, StringIdentifier(originalProps?.CorrelationId), StringComparison.Ordinal);
+        bool ctChanged = !string.Equals(newContentType, originalProps?.ContentType?.Value, StringComparison.Ordinal);
+        bool sidChanged = !string.Equals(newSessionId, originalProps?.GroupId, StringComparison.Ordinal);
+        bool rtsidChanged = !string.Equals(newReplyToSessionId, originalProps?.ReplyToGroupId, StringComparison.Ordinal);
+
+        if (midChanged || toChanged || subjectChanged || replyToChanged || cidChanged || ctChanged || sidChanged || rtsidChanged)
+        {
+            rewriteProperties = true;
+            uint mask = originalProps?.FieldMask ?? 0;
+
+            object? messageId = midChanged ? newMessageId : originalProps?.MessageId;
+            UpdateMask(ref mask, 0, messageId is not null);
+
+            string? to = toChanged ? newTo : originalProps?.To;
+            UpdateMask(ref mask, 2, to is not null);
+
+            string? subject = subjectChanged ? newSubject : originalProps?.Subject;
+            UpdateMask(ref mask, 3, subject is not null);
+
+            string? replyTo = replyToChanged ? newReplyTo : originalProps?.ReplyTo;
+            UpdateMask(ref mask, 4, replyTo is not null);
+
+            object? correlationId = cidChanged ? newCorrelationId : originalProps?.CorrelationId;
+            UpdateMask(ref mask, 5, correlationId is not null);
+
+            AmqpSymbol? contentType = ctChanged
+                ? (newContentType is not null ? new AmqpSymbol(newContentType) : null)
+                : originalProps?.ContentType;
+            UpdateMask(ref mask, 6, contentType.HasValue);
+
+            string? groupId = sidChanged ? newSessionId : originalProps?.GroupId;
+            UpdateMask(ref mask, 10, groupId is not null);
+
+            string? replyToGroupId = rtsidChanged ? newReplyToSessionId : originalProps?.ReplyToGroupId;
+            UpdateMask(ref mask, 12, replyToGroupId is not null);
+
+            var updatedProps = new AmqpProperties
+            {
+                MessageId = messageId,
+                UserId = originalProps?.UserId,
+                To = to,
+                Subject = subject,
+                ReplyTo = replyTo,
+                CorrelationId = correlationId,
+                ContentType = contentType,
+                ContentEncoding = originalProps?.ContentEncoding,
+                AbsoluteExpiryTime = originalProps?.AbsoluteExpiryTime,
+                CreationTime = originalProps?.CreationTime,
+                GroupId = groupId,
+                GroupSequence = originalProps?.GroupSequence,
+                ReplyToGroupId = replyToGroupId,
+                FieldMask = mask,
+            };
+            if (mask != 0)
+            {
+                encodedSystemProperties = EncodePropertiesOrNull(updatedProps);
+            }
+        }
+
+        // 4. ApplicationProperties (rank 4)
+        byte[]? encodedAppProperties = null;
+        if (applicationProperties.Count > 0)
+        {
+            var buffer = new ArrayBufferWriter<byte>();
+            AmqpEncoder.WriteApplicationProperties(buffer, applicationProperties);
+            encodedAppProperties = buffer.WrittenSpan.ToArray();
+        }
+
+        var output = new ArrayBufferWriter<byte>(payload.Length + 64);
+        bool wroteHeader = false;
+        bool wroteAnnotations = false;
+        bool wroteProperties = false;
+        bool wroteAppProperties = false;
+
+        foreach (AmqpSectionSpan section in envelope.Sections)
+        {
+            int rank = Rank(section.Kind);
+
+            if (rewriteHeader && !wroteHeader && rank > 0)
+            {
+                if (encodedHeader is not null)
+                {
+                    WriteBytes(output, encodedHeader);
+                }
+
+                wroteHeader = true;
+            }
+            if (rewriteAnnotations && !wroteAnnotations && rank > 2)
+            {
+                if (encodedAnnotations is not null)
+                {
+                    WriteBytes(output, encodedAnnotations);
+                }
+
+                wroteAnnotations = true;
+            }
+            if (rewriteProperties && !wroteProperties && rank > 3)
+            {
+                if (encodedSystemProperties is not null)
+                {
+                    WriteBytes(output, encodedSystemProperties);
+                }
+
+                wroteProperties = true;
+            }
+            if (!wroteAppProperties && rank > 4)
+            {
+                if (encodedAppProperties is not null)
+                {
+                    WriteBytes(output, encodedAppProperties);
+                }
+
+                wroteAppProperties = true;
+            }
+
+            switch (section.Kind)
+            {
+                case AmqpSectionKind.Header when rewriteHeader:
+                    if (encodedHeader is not null)
+                    {
+                        WriteBytes(output, encodedHeader);
+                    }
+
+                    wroteHeader = true;
+                    continue;
+                case AmqpSectionKind.MessageAnnotations when rewriteAnnotations:
+                    if (encodedAnnotations is not null)
+                    {
+                        WriteBytes(output, encodedAnnotations);
+                    }
+
+                    wroteAnnotations = true;
+                    continue;
+                case AmqpSectionKind.Properties when rewriteProperties:
+                    if (encodedSystemProperties is not null)
+                    {
+                        WriteBytes(output, encodedSystemProperties);
+                    }
+
+                    wroteProperties = true;
+                    continue;
+                case AmqpSectionKind.ApplicationProperties:
+                    if (encodedAppProperties is not null)
+                    {
+                        WriteBytes(output, encodedAppProperties);
+                    }
+
+                    wroteAppProperties = true;
+                    continue;
+            }
+
+            WriteBytes(output, payload.Span.Slice(section.Offset, section.Length));
+        }
+
+        if (rewriteHeader && !wroteHeader && encodedHeader is not null)
+        {
+            WriteBytes(output, encodedHeader);
+        }
+
+        if (rewriteAnnotations && !wroteAnnotations && encodedAnnotations is not null)
+        {
+            WriteBytes(output, encodedAnnotations);
+        }
+
+        if (rewriteProperties && !wroteProperties && encodedSystemProperties is not null)
+        {
+            WriteBytes(output, encodedSystemProperties);
+        }
+
+        if (!wroteAppProperties && encodedAppProperties is not null)
+        {
+            WriteBytes(output, encodedAppProperties);
+        }
+
+        if (output.WrittenCount > MaxMessageSize)
+        {
+            throw new InvalidDataException("Encoded AMQP message exceeds 256 KiB.");
+        }
+
+        return output.WrittenSpan.ToArray();
+    }
+
+    private static void UpdateMask(ref uint mask, int bit, bool present)
+    {
+        if (present)
+        {
+            mask |= 1u << bit;
+        }
+        else
+        {
+            mask &= ~(1u << bit);
+        }
+    }
+
+    /// <summary>
     /// Returns a new canonical message with the application-properties section
     /// replaced. All untouched sections are copied byte-for-byte.
     /// </summary>
@@ -272,6 +611,80 @@ public static class AmqpMessageCodec
         if (!hadOriginalProperties && !wroteProperties && encodedProperties is not null)
         {
             WriteBytes(output, encodedProperties);
+        }
+
+        if (output.WrittenCount > MaxMessageSize)
+        {
+            throw new InvalidDataException("Encoded AMQP message exceeds 256 KiB.");
+        }
+
+        return output.WrittenSpan.ToArray();
+    }
+
+    /// <summary>
+    /// Returns a new canonical message with the specified message annotation set
+    /// (replacing any existing entry with the same key). All untouched sections
+    /// are copied byte-for-byte.
+    /// </summary>
+    public static byte[] SetMessageAnnotation(ReadOnlyMemory<byte> payload, string key, object? value)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(key);
+        if (payload.Length > MaxMessageSize)
+        {
+            throw new InvalidDataException("Encoded AMQP message exceeds 256 KiB.");
+        }
+
+        AmqpEnvelope envelope = Parse(payload);
+        var annotations = new List<KeyValuePair<object?, object?>>();
+        bool replaced = false;
+        if (envelope.MessageAnnotations is { } existingAnnotations)
+        {
+            foreach (KeyValuePair<object?, object?> entry in existingAnnotations.Entries)
+            {
+                if (string.Equals(AmqpAnnotationCollection.FormatKey(entry.Key), key, StringComparison.Ordinal))
+                {
+                    if (!replaced)
+                    {
+                        annotations.Add(new(new AmqpSymbol(key), value));
+                        replaced = true;
+                    }
+
+                    continue;
+                }
+
+                annotations.Add(entry);
+            }
+        }
+
+        if (!replaced)
+        {
+            annotations.Add(new(new AmqpSymbol(key), value));
+        }
+
+        byte[] encodedAnnotations = EncodeMapSection(0x72, annotations);
+        var output = new ArrayBufferWriter<byte>(payload.Length + encodedAnnotations.Length);
+        bool wroteAnnotations = false;
+        foreach (AmqpSectionSpan section in envelope.Sections)
+        {
+            if (section.Kind == AmqpSectionKind.MessageAnnotations)
+            {
+                WriteBytes(output, encodedAnnotations);
+                wroteAnnotations = true;
+                continue;
+            }
+
+            if (!wroteAnnotations && Rank(section.Kind) > 2)
+            {
+                WriteBytes(output, encodedAnnotations);
+                wroteAnnotations = true;
+            }
+
+            WriteBytes(output, payload.Span.Slice(section.Offset, section.Length));
+        }
+
+        if (!wroteAnnotations)
+        {
+            WriteBytes(output, encodedAnnotations);
         }
 
         if (output.WrittenCount > MaxMessageSize)
@@ -365,6 +778,17 @@ public static class AmqpMessageCodec
     public static AmqpMessage CreateDelivery(ReceivedMessage received, bool peek = false)
     {
         ArgumentNullException.ThrowIfNull(received);
+        return CreateDelivery(received, peek, received.State);
+    }
+
+    /// <summary>
+    /// Creates an owned AMQP delivery message from a broker delivery using an
+    /// explicit <see cref="MessageState"/> for <c>x-opt-message-state</c>.
+    /// </summary>
+    public static AmqpMessage CreateDelivery(ReceivedMessage received, bool peek, MessageState state)
+    {
+        ArgumentNullException.ThrowIfNull(received);
+        int wireState = WireMessageState(state);
         ReadOnlyMemory<byte> stored = received.PayloadMemory;
         AmqpEnvelope envelope = Parse(stored);
 
@@ -385,7 +809,7 @@ public static class AmqpMessageCodec
             foreach (KeyValuePair<object?, object?> entry in existingAnnotations.Entries)
             {
                 string key = AmqpAnnotationCollection.FormatKey(entry.Key);
-                if (key is SequenceNumberKey or EnqueuedTimeKey or LockedUntilKey)
+                if (key is SequenceNumberKey or EnqueuedTimeKey or LockedUntilKey or MessageStateKey)
                 {
                     continue;
                 }
@@ -400,6 +824,8 @@ public static class AmqpMessageCodec
         {
             annotations.Add(new(new AmqpSymbol(LockedUntilKey), lockedUntil.UtcDateTime));
         }
+
+        annotations.Add(new(new AmqpSymbol(MessageStateKey), wireState));
 
         byte[] annotationBytes = EncodeMapSection(0x72, annotations);
 
@@ -679,6 +1105,14 @@ public static class AmqpMessageCodec
 
         return null;
     }
+
+    private static int WireMessageState(MessageState state) => state switch
+    {
+        MessageState.Active or MessageState.Locked => 0,
+        MessageState.Deferred => 1,
+        MessageState.Scheduled => 2,
+        _ => throw new ArgumentOutOfRangeException(nameof(state), state, "Unknown message state."),
+    };
 
     private static int Rank(AmqpSectionKind kind) => kind switch
     {

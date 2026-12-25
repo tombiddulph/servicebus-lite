@@ -83,7 +83,7 @@ else if (backlog is { } current)
                                         <div><dt>Message ID</dt><dd>@(sample.MessageId ?? "—")</dd></div>
                                         <div><dt>Correlation ID</dt><dd>@(sample.CorrelationId ?? "—")</dd></div>
                                         <div><dt>Enqueued (UTC)</dt><dd>@sample.EnqueuedAt.UtcDateTime.ToString("yyyy-MM-dd HH:mm:ss")</dd></div>
-                                        @if (detail.Annotations.GetValueOrDefault("x-opt-deadletter-source")?.Value is string source)
+                                        @if (detail.DeadLetterSource is { } source)
                                         {
                                             <div><dt>Dead-letter source</dt><dd>@source</dd></div>
                                         }
