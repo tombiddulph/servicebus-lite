@@ -1,4 +1,4 @@
-#:package Azure.Messaging.ServiceBus@7.21.0
+#:package Azure.Messaging.ServiceBus
 #:property PublishAot=false
 using System.Diagnostics.Tracing;
 using System.Text.RegularExpressions;

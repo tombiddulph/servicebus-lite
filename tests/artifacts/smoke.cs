@@ -1,6 +1,6 @@
 #:property PublishAot=false
-#:package Azure.Messaging.ServiceBus@7.21.0
-#:package Microsoft.Playwright@1.66.1
+#:package Azure.Messaging.ServiceBus
+#:package Microsoft.Playwright
 
 using System.Diagnostics;
 using System.Globalization;

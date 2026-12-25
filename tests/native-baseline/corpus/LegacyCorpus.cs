@@ -1,4 +1,4 @@
-#:package AMQPNetLite@2.5.5
+#:package AMQPNetLite
 #:property Nullable=enable
 #:property ImplicitUsings=enable
 
