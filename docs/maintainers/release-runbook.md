@@ -103,6 +103,7 @@ Use **Release → recover** only for an interrupted upload of an unchanged, appr
 - [ ] **Checksums:** Confirm `SHA256SUMS` covers the other 14 files, including all six archives, exactly once.
 
 - [ ] **.NET tool (`ServiceBusLite.0.1.1.nupkg`):** Install from a local feed, run `servicebus-lite`, and verify the README .NET SDK example.
+- [ ] **Optional MCP tool (`ServiceBusLite.Mcp.0.1.1.nupkg`), only if separately approved for publication:** Run the manual checks in [`tools/release/README.md`](../../tools/release/README.md#optional-mcp-tool-package) (`mcp_tool.py verify` and `.github/scripts/mcp-package-smoke.sh`). It is not part of the three-package managed feed or existing publication jobs; do not add it to automatic publication without a separate trusted-publishing and release-owner review.
 - [ ] **Aspire hosting library (`ServiceBusLite.Aspire.Hosting.0.1.1.nupkg`):** Restore `samples/Aspire` from a local feed across both target frameworks (`net10.0` and `net11.0`).
 - [ ] **Testing library (`ServiceBusLite.Testing.0.1.1.nupkg`):** Run `bash tests/embedded/run.sh /absolute/path/to/feed 0.1.1` with the candidate package.
 - [ ] **Linux image (`servicebus-lite:0.1.1`):** Confirm non-root user, OCI revision label, `/app` notices, and loopback startup.

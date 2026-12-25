@@ -10,14 +10,15 @@ headless broker (`ServiceBusLite.Native` on Linux and macOS, or
 `osx-arm64` and `servicebus-lite-<version>-<rid>.zip` for `win-x64` and
 `win-arm64` alongside `libe_sqlite3.so`, `libe_sqlite3.dylib` or
 `e_sqlite3.dll`), the same broker implementation packaged as the managed
-`ServiceBusLite` .NET tool, and the self-contained Linux native payload
-(`ServiceBusLite.Native` and `libe_sqlite3.so`) copied into `/app` for the OCI
-image. Explorer (`ServiceBusLite.Explorer.Host`) is a separate portable managed
-application under the [native AOT ADR](docs/design/adr-native-aot.md); Razor,
-Blazor, SignalR and Explorer assets are never bundled in the native broker
-archives, tool package or OCI image, and the separate portable Explorer archive
-(`servicebus-lite-<version>-explorer.zip`) is inventoried in the dedicated
-section below. This file is generated and checked by
+`ServiceBusLite` .NET tool, the optional read-only MCP diagnostics tool
+(`ServiceBusLite.Mcp` / `servicebus-lite-mcp`), and the self-contained Linux
+native payload (`ServiceBusLite.Native` and `libe_sqlite3.so`) copied into `/app`
+for the OCI image. Explorer (`ServiceBusLite.Explorer.Host`) is a separate
+portable managed application under the [native AOT ADR](docs/design/adr-native-aot.md);
+Razor, Blazor, SignalR and Explorer assets are never bundled in the native
+broker archives, `.NET` tool packages or OCI image, and the separate portable
+Explorer archive (`servicebus-lite-<version>-explorer.zip`) is inventoried in
+the dedicated section below. This file is generated and checked by
 [`tools/release/generate_notices.py`](tools/release/generate_notices.py) from the
 local NuGet package cache and verified upstream licence files. It does not replace
 the release-owner review or the [distribution review](docs/maintainers/release-runbook.md).
@@ -88,16 +89,63 @@ used; no copyright or licence text was inferred from package names alone.
 | `SQLite` 3.53.4 | File licence `LICENSE.txt` (`SQLite is Public Domain`); `Copyright 2014-2026 SourceGear, LLC` | Package `LICENSE.txt` | `99464c3a88df7b708ce59e462cdcb85f72dfc9b1335b4fcc68be56131b634b95` |
 | `SQLitePCLRaw.bundle_e_sqlite3` / `SQLitePCLRaw.config.e_sqlite3` / `SQLitePCLRaw.core` / `SQLitePCLRaw.provider.e_sqlite3` 3.0.5 | `Apache-2.0`; `Copyright 2014-2026 SourceGear, LLC` (bundle/config) or `Copyright 2014-2025 SourceGear, LLC` (core/provider) | Upstream `SQLitePCL.raw` [`LICENSE.TXT`](https://raw.githubusercontent.com/ericsink/SQLitePCL.raw/ed046114d5a30534e13294d94d78eb73de896ad4/LICENSE.TXT) and [`NOTICE.TXT`](https://raw.githubusercontent.com/ericsink/SQLitePCL.raw/ed046114d5a30534e13294d94d78eb73de896ad4/NOTICE.TXT); commit `ed046114d5a30534e13294d94d78eb73de896ad4` (`v3.0.5`) and commit `96043b8cff323f21919df86a431c136655d81b4a` (config) | License `cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30`; notice `5a1ab2f670f86dd2f8d42e40a8459cc278ca6d5225a7e2a5fa3ea0184396a6d9` |
 
+### Optional `ServiceBusLite.Mcp` tool package
+
+`ServiceBusLite.Mcp` is packed separately as the `servicebus-lite-mcp` .NET tool
+(`ServiceBusLite.Mcp.<version>.nupkg`). It restores exactly
+23 packages for `net11.0` and shares only the first-party
+`ServiceBusLite.Management` library with the broker; no broker, Native AOT,
+SQLite, AMQP or Explorer payload is copied into its package, and broker or
+Explorer packages never include its MCP dependencies.
+
+| Package | Version | Declared licence | Role in the `ServiceBusLite.Mcp` tool package |
+| --- | --- | --- | --- |
+| `Microsoft.Extensions.AI.Abstractions` | 10.5.2 | MIT | Transitive AI abstraction used by `ModelContextProtocol.Core` (`Microsoft.Extensions.AI.Abstractions.dll`); copied into the `ServiceBusLite.Mcp` tool package. |
+| `Microsoft.Extensions.Configuration` | 11.0.1 | MIT | Transitive MCP host dependency (`Microsoft.Extensions.Configuration.dll`); copied into the `ServiceBusLite.Mcp` tool package. |
+| `Microsoft.Extensions.Configuration.Binder` | 11.0.1 | MIT | Transitive MCP host dependency (`Microsoft.Extensions.Configuration.Binder.dll`); copied into the `ServiceBusLite.Mcp` tool package. |
+| `Microsoft.Extensions.Configuration.CommandLine` | 11.0.1 | MIT | Transitive MCP host dependency (`Microsoft.Extensions.Configuration.CommandLine.dll`); copied into the `ServiceBusLite.Mcp` tool package. |
+| `Microsoft.Extensions.Configuration.EnvironmentVariables` | 11.0.1 | MIT | Transitive MCP host dependency (`Microsoft.Extensions.Configuration.EnvironmentVariables.dll`); copied into the `ServiceBusLite.Mcp` tool package. |
+| `Microsoft.Extensions.Configuration.FileExtensions` | 11.0.1 | MIT | Transitive MCP host dependency (`Microsoft.Extensions.Configuration.FileExtensions.dll`); copied into the `ServiceBusLite.Mcp` tool package. |
+| `Microsoft.Extensions.Configuration.Json` | 11.0.1 | MIT | Transitive MCP host dependency (`Microsoft.Extensions.Configuration.Json.dll`); copied into the `ServiceBusLite.Mcp` tool package. |
+| `Microsoft.Extensions.Configuration.UserSecrets` | 11.0.1 | MIT | Transitive MCP host dependency (`Microsoft.Extensions.Configuration.UserSecrets.dll`); copied into the `ServiceBusLite.Mcp` tool package. |
+| `Microsoft.Extensions.DependencyInjection` | 11.0.1 | MIT | Transitive MCP host dependency (`Microsoft.Extensions.DependencyInjection.dll`); copied into the `ServiceBusLite.Mcp` tool package. |
+| `Microsoft.Extensions.Diagnostics` | 11.0.1 | MIT | Transitive MCP host dependency (`Microsoft.Extensions.Diagnostics.dll`); copied into the `ServiceBusLite.Mcp` tool package. |
+| `Microsoft.Extensions.FileProviders.Physical` | 11.0.1 | MIT | Transitive MCP host dependency (`Microsoft.Extensions.FileProviders.Physical.dll`); copied into the `ServiceBusLite.Mcp` tool package. |
+| `Microsoft.Extensions.FileSystemGlobbing` | 11.0.1 | MIT | Transitive MCP host dependency (`Microsoft.Extensions.FileSystemGlobbing.dll`); copied into the `ServiceBusLite.Mcp` tool package. |
+| `Microsoft.Extensions.Hosting` | 11.0.1 | MIT | MCP host bootstrap library (`Microsoft.Extensions.Hosting.dll`); copied into the `ServiceBusLite.Mcp` tool package. |
+| `Microsoft.Extensions.Logging` | 11.0.1 | MIT | Transitive MCP host dependency (`Microsoft.Extensions.Logging.dll`); copied into the `ServiceBusLite.Mcp` tool package. |
+| `Microsoft.Extensions.Logging.Configuration` | 11.0.1 | MIT | Transitive MCP host dependency (`Microsoft.Extensions.Logging.Configuration.dll`); copied into the `ServiceBusLite.Mcp` tool package. |
+| `Microsoft.Extensions.Logging.Console` | 11.0.1 | MIT | Transitive MCP host dependency (`Microsoft.Extensions.Logging.Console.dll`); copied into the `ServiceBusLite.Mcp` tool package. |
+| `Microsoft.Extensions.Logging.Debug` | 11.0.1 | MIT | Transitive MCP host dependency (`Microsoft.Extensions.Logging.Debug.dll`); copied into the `ServiceBusLite.Mcp` tool package. |
+| `Microsoft.Extensions.Logging.EventLog` | 11.0.1 | MIT | Transitive MCP host dependency (`Microsoft.Extensions.Logging.EventLog.dll`); copied into the `ServiceBusLite.Mcp` tool package. |
+| `Microsoft.Extensions.Logging.EventSource` | 11.0.1 | MIT | Transitive MCP host dependency (`Microsoft.Extensions.Logging.EventSource.dll`); copied into the `ServiceBusLite.Mcp` tool package. |
+| `Microsoft.Extensions.Options.ConfigurationExtensions` | 11.0.1 | MIT | Transitive MCP host dependency (`Microsoft.Extensions.Options.ConfigurationExtensions.dll`); copied into the `ServiceBusLite.Mcp` tool package. |
+| `ModelContextProtocol` | 1.4.1 | Apache-2.0 | MCP server SDK (`ModelContextProtocol.dll`); copied into the `ServiceBusLite.Mcp` tool package. |
+| `ModelContextProtocol.Core` | 1.4.1 | Apache-2.0 | MCP core protocol library (`ModelContextProtocol.Core.dll`); copied into the `ServiceBusLite.Mcp` tool package. |
+| `System.Diagnostics.EventLog` | 11.0.1 | MIT | Transitive Windows event-log logging dependency (`System.Diagnostics.EventLog.dll` and `runtimes/win` assets); copied into the `ServiceBusLite.Mcp` tool package. |
+
+#### Verified sources and hashes for the optional MCP tool
+
+| Package(s) | Package licence metadata / copyright | Verified licence and notice source(s) | SHA-256 of source file(s) |
+| --- | --- | --- | --- |
+| `ModelContextProtocol` / `ModelContextProtocol.Core` 1.4.1 | `Apache-2.0`; `© Model Context Protocol a Series of LF Projects, LLC.` | Upstream `modelcontextprotocol/csharp-sdk` [`LICENSE`](https://raw.githubusercontent.com/modelcontextprotocol/csharp-sdk/2b7fd35fbe58dfb9f00eae8b3393e1a7361b5e01/LICENSE) at commit `2b7fd35fbe58dfb9f00eae8b3393e1a7361b5e01` (no package licence file; includes Apache-2.0/MIT transition terms) | `7c6a686d2b34b86ad8c726e0ac4d76903b525f251d73e617f8db3879fa8f11fc` |
+| `Microsoft.Extensions.AI.Abstractions` 10.5.2 | `MIT`; `© Microsoft Corporation. All rights reserved.` | Upstream `dotnet/extensions` [`LICENSE`](https://raw.githubusercontent.com/dotnet/extensions/2a86d759c251eee39274c191bd9f8e14c58f875a/LICENSE) at commit `2a86d759c251eee39274c191bd9f8e14c58f875a` (no package licence file) | `47f0ad8ba753eae5de6178291cd8f38bbb42d2368b177f8e11714ad17c701275` |
+| `Microsoft.Extensions.*` 11.0.1 and `System.Diagnostics.EventLog` 11.0.1 | `MIT`; `© Microsoft Corporation. All rights reserved.` | Package `THIRD-PARTY-NOTICES.TXT` (identical CRLF source; same normalised text as the .NET runtime packs) at repository commit `d203efbcc95e6e682202de9bfe890a1bfd20a3f9` | `51fe2cc0347f36b3a22952fc7490e7ced90a557d5ce71344c1692f027285e66d` |
+
 ## Required licence texts and notices
 
 ### Apache License 2.0
 
-Applies to the four `SQLitePCLRaw.*` packages and the four `OpenTelemetry*`
-packages. The complete Apache-2.0 terms reproduced below are the exact
-`LICENSE.TXT` shipped in the OpenTelemetry packages
-(`1eb85fc97224598dad1852b5d6483bbcf0aa8608790dcc657a5a2a761ae9c8c6`). The verified
-upstream `SQLitePCLRaw` `LICENSE.TXT` has the same terms and
-`cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30`.
+Applies to the four `SQLitePCLRaw.*` packages, the four `OpenTelemetry*`
+packages and the two `ModelContextProtocol*` packages. The complete Apache-2.0
+terms reproduced below are the exact `LICENSE.TXT` shipped in the OpenTelemetry
+packages (`1eb85fc97224598dad1852b5d6483bbcf0aa8608790dcc657a5a2a761ae9c8c6`). The
+verified upstream `SQLitePCLRaw` `LICENSE.TXT` has the same terms and
+`cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30`. The
+`ModelContextProtocol*` 1.4.1 packages declare Apache-2.0 in their package
+metadata and ship no licence file; their verified upstream `LICENSE` additionally
+records the project's MIT-to-Apache-2.0 transition terms and is reproduced in
+full after the Azure Amqp notice.
 
 ```text
                                  Apache License
@@ -303,6 +351,234 @@ upstream `SQLitePCLRaw` `LICENSE.TXT` has the same terms and
    limitations under the License.
 ```
 
+### ModelContextProtocol upstream LICENSE
+
+`ModelContextProtocol` and `ModelContextProtocol.Core` 1.4.1 declare `Apache-2.0`
+in package metadata and ship no licence file. The verified upstream
+`modelcontextprotocol/csharp-sdk` `LICENSE` at commit `2b7fd35fbe58dfb9f00eae8b3393e1a7361b5e01`
+(`7c6a686d2b34b86ad8c726e0ac4d76903b525f251d73e617f8db3879fa8f11fc`) includes the project's licensing-transition
+terms for previously MIT-licensed contributions, documentation under CC-BY-4.0,
+and the Apache-2.0 and MIT texts reproduced in full:
+
+```text
+The MCP project is undergoing a licensing transition from the MIT License to the Apache License, Version 2.0 ("Apache-2.0"). All new code and specification contributions to the project are licensed under Apache-2.0. Documentation contributions (excluding specifications) are licensed under CC-BY-4.0.
+
+Contributions for which relicensing consent has been obtained are licensed under Apache-2.0. Contributions made by authors who originally licensed their work under the MIT License and who have not yet granted explicit permission to relicense remain licensed under the MIT License.
+
+No rights beyond those granted by the applicable original license are conveyed for such contributions.
+
+---
+
+                                 Apache License
+                           Version 2.0, January 2004
+                        http://www.apache.org/licenses/
+
+   TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
+
+   1. Definitions.
+
+      "License" shall mean the terms and conditions for use, reproduction,
+      and distribution as defined by Sections 1 through 9 of this document.
+
+      "Licensor" shall mean the copyright owner or entity authorized by
+      the copyright owner that is granting the License.
+
+      "Legal Entity" shall mean the union of the acting entity and all
+      other entities that control, are controlled by, or are under common
+      control with that entity. For the purposes of this definition,
+      "control" means (i) the power, direct or indirect, to cause the
+      direction or management of such entity, whether by contract or
+      otherwise, or (ii) ownership of fifty percent (50%) or more of the
+      outstanding shares, or (iii) beneficial ownership of such entity.
+
+      "You" (or "Your") shall mean an individual or Legal Entity
+      exercising permissions granted by this License.
+
+      "Source" form shall mean the preferred form for making modifications,
+      including but not limited to software source code, documentation
+      source, and configuration files.
+
+      "Object" form shall mean any form resulting from mechanical
+      transformation or translation of a Source form, including but
+      not limited to compiled object code, generated documentation,
+      and conversions to other media types.
+
+      "Work" shall mean the work of authorship, whether in Source or
+      Object form, made available under the License, as indicated by a
+      copyright notice that is included in or attached to the work
+      (an example is provided in the Appendix below).
+
+      "Derivative Works" shall mean any work, whether in Source or Object
+      form, that is based on (or derived from) the Work and for which the
+      editorial revisions, annotations, elaborations, or other modifications
+      represent, as a whole, an original work of authorship. For the purposes
+      of this License, Derivative Works shall not include works that remain
+      separable from, or merely link (or bind by name) to the interfaces of,
+      the Work and Derivative Works thereof.
+
+      "Contribution" shall mean any work of authorship, including
+      the original version of the Work and any modifications or additions
+      to that Work or Derivative Works thereof, that is intentionally
+      submitted to the Licensor for inclusion in the Work by the copyright
+      owner or by an individual or Legal Entity authorized to submit on behalf
+      of the copyright owner. For the purposes of this definition, "submitted"
+      means any form of electronic, verbal, or written communication sent
+      to the Licensor or its representatives, including but not limited to
+      communication on electronic mailing lists, source code control systems,
+      and issue tracking systems that are managed by, or on behalf of, the
+      Licensor for the purpose of discussing and improving the Work, but
+      excluding communication that is conspicuously marked or otherwise
+      designated in writing by the copyright owner as "Not a Contribution."
+
+      "Contributor" shall mean Licensor and any individual or Legal Entity
+      on behalf of whom a Contribution has been received by Licensor and
+      subsequently incorporated within the Work.
+
+   2. Grant of Copyright License. Subject to the terms and conditions of
+      this License, each Contributor hereby grants to You a perpetual,
+      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+      copyright license to reproduce, prepare Derivative Works of,
+      publicly display, publicly perform, sublicense, and distribute the
+      Work and such Derivative Works in Source or Object form.
+
+   3. Grant of Patent License. Subject to the terms and conditions of
+      this License, each Contributor hereby grants to You a perpetual,
+      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+      (except as stated in this section) patent license to make, have made,
+      use, offer to sell, sell, import, and otherwise transfer the Work,
+      where such license applies only to those patent claims licensable
+      by such Contributor that are necessarily infringed by their
+      Contribution(s) alone or by combination of their Contribution(s)
+      with the Work to which such Contribution(s) was submitted. If You
+      institute patent litigation against any entity (including a
+      cross-claim or counterclaim in a lawsuit) alleging that the Work
+      or a Contribution incorporated within the Work constitutes direct
+      or contributory patent infringement, then any patent licenses
+      granted to You under this License for that Work shall terminate
+      as of the date such litigation is filed.
+
+   4. Redistribution. You may reproduce and distribute copies of the
+      Work or Derivative Works thereof in any medium, with or without
+      modifications, and in Source or Object form, provided that You
+      meet the following conditions:
+
+      (a) You must give any other recipients of the Work or
+          Derivative Works a copy of this License; and
+
+      (b) You must cause any modified files to carry prominent notices
+          stating that You changed the files; and
+
+      (c) You must retain, in the Source form of any Derivative Works
+          that You distribute, all copyright, patent, trademark, and
+          attribution notices from the Source form of the Work,
+          excluding those notices that do not pertain to any part of
+          the Derivative Works; and
+
+      (d) If the Work includes a "NOTICE" text file as part of its
+          distribution, then any Derivative Works that You distribute must
+          include a readable copy of the attribution notices contained
+          within such NOTICE file, excluding those notices that do not
+          pertain to any part of the Derivative Works, in at least one
+          of the following places: within a NOTICE text file distributed
+          as part of the Derivative Works; within the Source form or
+          documentation, if provided along with the Derivative Works; or,
+          within a display generated by the Derivative Works, if and
+          wherever such third-party notices normally appear. The contents
+          of the NOTICE file are for informational purposes only and
+          do not modify the License. You may add Your own attribution
+          notices within Derivative Works that You distribute, alongside
+          or as an addendum to the NOTICE text from the Work, provided
+          that such additional attribution notices cannot be construed
+          as modifying the License.
+
+      You may add Your own copyright statement to Your modifications and
+      may provide additional or different license terms and conditions
+      for use, reproduction, or distribution of Your modifications, or
+      for any such Derivative Works as a whole, provided Your use,
+      reproduction, and distribution of the Work otherwise complies with
+      the conditions stated in this License.
+
+   5. Submission of Contributions. Unless You explicitly state otherwise,
+      any Contribution intentionally submitted for inclusion in the Work
+      by You to the Licensor shall be under the terms and conditions of
+      this License, without any additional terms or conditions.
+      Notwithstanding the above, nothing herein shall supersede or modify
+      the terms of any separate license agreement you may have executed
+      with Licensor regarding such Contributions.
+
+   6. Trademarks. This License does not grant permission to use the trade
+      names, trademarks, service marks, or product names of the Licensor,
+      except as required for reasonable and customary use in describing the
+      origin of the Work and reproducing the content of the NOTICE file.
+
+   7. Disclaimer of Warranty. Unless required by applicable law or
+      agreed to in writing, Licensor provides the Work (and each
+      Contributor provides its Contributions) on an "AS IS" BASIS,
+      WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
+      implied, including, without limitation, any warranties or conditions
+      of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A
+      PARTICULAR PURPOSE. You are solely responsible for determining the
+      appropriateness of using or redistributing the Work and assume any
+      risks associated with Your exercise of permissions under this License.
+
+   8. Limitation of Liability. In no event and under no legal theory,
+      whether in tort (including negligence), contract, or otherwise,
+      unless required by applicable law (such as deliberate and grossly
+      negligent acts) or agreed to in writing, shall any Contributor be
+      liable to You for damages, including any direct, indirect, special,
+      incidental, or consequential damages of any character arising as a
+      result of this License or out of the use or inability to use the
+      Work (including but not limited to damages for loss of goodwill,
+      work stoppage, computer failure or malfunction, or any and all
+      other commercial damages or losses), even if such Contributor
+      has been advised of the possibility of such damages.
+
+   9. Accepting Warranty or Additional Liability. While redistributing
+      the Work or Derivative Works thereof, You may choose to offer,
+      and charge a fee for, acceptance of support, warranty, indemnity,
+      or other liability obligations and/or rights consistent with this
+      License. However, in accepting such obligations, You may act only
+      on Your own behalf and on Your sole responsibility, not on behalf
+      of any other Contributor, and only if You agree to indemnify,
+      defend, and hold each Contributor harmless for any liability
+      incurred by, or claims asserted against, such Contributor by reason
+      of your accepting any such warranty or additional liability.
+
+   END OF TERMS AND CONDITIONS
+
+---
+
+MIT License
+
+Copyright (c) 2024-2026 Model Context Protocol a Series of LF Projects, LLC.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+---
+
+Creative Commons Attribution 4.0 International (CC-BY-4.0)
+
+Documentation in this project (excluding specifications) is licensed under
+CC-BY-4.0. See https://creativecommons.org/licenses/by/4.0/legalcode for
+the full license text.
+```
+
 ### Microsoft.Azure.Amqp MIT License
 
 `Microsoft.Azure.Amqp` 2.7.5 declares `MIT` in its package metadata and ships no
@@ -449,15 +725,20 @@ Copyright 2019 The gRPC Authors
 Applies to `Microsoft.Data.Sqlite`, `Microsoft.Data.Sqlite.Core`,
 `Microsoft.DotNet.ILCompiler`, `Microsoft.NET.ILLink.Tasks`,
 `Microsoft.AspNetCore.App.Runtime.<rid>`, `Microsoft.NETCore.App.Runtime.<rid>`,
-`Microsoft.NETCore.App.Runtime.NativeAOT.<rid>` and
-`runtime.<rid>.Microsoft.DotNet.ILCompiler` (all 11.0.1). Their package metadata
-declares `MIT` and prints `© Microsoft Corporation. All rights reserved.`. The
-full MIT permission text below is from the verified `dotnet/dotnet` repository
-`LICENSE.TXT` at commit `d203efbcc95e6e682202de9bfe890a1bfd20a3f9`
-(`ae48df11a335dc1a615f4f938b69cba73bcf4485c4f97af49b38efb0f216353b`). The Unix runtime packs ship the same MIT
-text with LF line endings (`cfc21f5e8bd655ae997eec916138b707b1d290b83272c02a95c9f821b8c87310`) and the Windows runtime
-packs ship the same MIT text with CRLF line endings (`d7a68596ab69b06f51ca278a6545148e4269a9381c26d597c13df5d88e08cf5b`);
-the ILCompiler, ILLink and `Microsoft.Azure.Amqp` packages ship no licence file.
+`Microsoft.NETCore.App.Runtime.NativeAOT.<rid>`,
+`runtime.<rid>.Microsoft.DotNet.ILCompiler`, the 19 `Microsoft.Extensions.*`
+11.0.1 packages in the optional MCP tool and `System.Diagnostics.EventLog` 11.0.1
+(all 11.0.1). Their package metadata declares `MIT` and prints
+`© Microsoft Corporation. All rights reserved.`. The full MIT permission text
+below is from the verified `dotnet/dotnet` repository `LICENSE.TXT` at commit
+`d203efbcc95e6e682202de9bfe890a1bfd20a3f9` (`ae48df11a335dc1a615f4f938b69cba73bcf4485c4f97af49b38efb0f216353b`). The Unix runtime packs
+ship the same MIT text with LF line endings (`cfc21f5e8bd655ae997eec916138b707b1d290b83272c02a95c9f821b8c87310`) and the
+Windows runtime packs ship the same MIT text with CRLF line endings
+(`d7a68596ab69b06f51ca278a6545148e4269a9381c26d597c13df5d88e08cf5b`); the ILCompiler, ILLink, `Microsoft.Azure.Amqp`
+and 11.0.1 `Microsoft.Extensions.*`/`System.Diagnostics.EventLog` packages ship
+no licence file. `Microsoft.Extensions.AI.Abstractions` 10.5.2 ships no licence
+file either; its verified upstream `dotnet/extensions` MIT licence is reproduced
+below.
 
 ```text
 The MIT License (MIT)
@@ -485,12 +766,49 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+### Microsoft.Extensions.AI.Abstractions MIT License
+
+`Microsoft.Extensions.AI.Abstractions` 10.5.2 is a transitive dependency of
+`ModelContextProtocol.Core` 1.4.1 in the optional MCP tool package. Its package
+metadata declares `MIT` and prints `© Microsoft Corporation. All rights reserved.`;
+the verified upstream `dotnet/extensions` `LICENSE` at commit `2a86d759c251eee39274c191bd9f8e14c58f875a`
+(`47f0ad8ba753eae5de6178291cd8f38bbb42d2368b177f8e11714ad17c701275`) is reproduced in full:
+
+```text
+The MIT License (MIT)
+
+Copyright (c) .NET Foundation. All rights reserved.
+
+All rights reserved.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
 ### .NET runtime and Native AOT third-party notices
 
 `Microsoft.DotNet.ILCompiler`, `Microsoft.NET.ILLink.Tasks`,
 `runtime.<rid>.Microsoft.DotNet.ILCompiler`, `Microsoft.NETCore.App.Runtime.<rid>`
 and `Microsoft.NETCore.App.Runtime.NativeAOT.<rid>` ship the same
-`THIRD-PARTY-NOTICES.TXT` after CRLF/LF normalisation. The raw source hashes are
+`THIRD-PARTY-NOTICES.TXT` after CRLF/LF normalisation; the 19
+`Microsoft.Extensions.*` 11.0.1 packages and `System.Diagnostics.EventLog` 11.0.1
+used by the optional MCP tool ship the same CRLF text (raw SHA-256
+`51fe2cc0347f36b3a22952fc7490e7ced90a557d5ce71344c1692f027285e66d`). The raw source hashes are
 `51fe2cc0347f36b3a22952fc7490e7ced90a557d5ce71344c1692f027285e66d` for the two version-independent packages and
 the `win-x64` / `win-arm64` runtime and compiler packs (CRLF), and
 `63602f4e12a4521c80c921faf58bd2abaabb376a5895dfe87857d4547c1c1179` for the `linux-x64`, `linux-arm64` and
@@ -3478,10 +3796,10 @@ https://sqlite.org/copyright.html
   `ServiceBusLite.Explorer.Host` is a separate portable framework-dependent
   Blazor application that talks to the headless broker over the private local
   management channel. None of its packages or web assets are bundled in the five
-  Native AOT broker archives, the `ServiceBusLite` .NET tool package,
-  `ServiceBusLite.Testing`, `ServiceBusLite.Aspire.Hosting` or `/app` in the OCI
-  image, and `servicebus-lite-<version>-explorer.zip` contains no broker, AMQP,
-  SQLite or OpenTelemetry assemblies. When distributed as
+  Native AOT broker archives, the `ServiceBusLite` or `ServiceBusLite.Mcp` .NET
+  tool packages, `ServiceBusLite.Testing`, `ServiceBusLite.Aspire.Hosting` or
+  `/app` in the OCI image, and `servicebus-lite-<version>-explorer.zip` contains
+  no broker, AMQP, SQLite or OpenTelemetry assemblies. When distributed as
   `servicebus-lite-<version>-explorer.zip`, the archive ships `LICENSE`,
   `THIRD-PARTY-NOTICES.md`, `README.txt`, the first-party managed assemblies
   (`ServiceBusLite.Explorer.Host.dll`, `ServiceBusLite.Explorer.dll` and
@@ -3543,8 +3861,18 @@ https://sqlite.org/copyright.html
   set above; review them separately for the Aspire package and each AppHost or
   consumer application. The private rehearsal inventories the Aspire dependency
   graph separately.
+- **Optional MCP diagnostics tool package:** `ServiceBusLite.Mcp` is a separate
+  .NET tool distribution (`ServiceBusLite.Mcp.<version>.nupkg` / command
+  `servicebus-lite-mcp`) for local read-only diagnostics over MCP stdio. It is
+  not part of the release candidate assembly, registry publication jobs or
+  native broker/Explorer bundles; its own package ships `README.md`, `LICENSE`
+  and this file plus the first-party `ServiceBusLite.Mcp` and
+  `ServiceBusLite.Management` assemblies and exactly the 23
+  third-party packages above. The existing broker and Explorer package graphs
+  do not include those MCP dependencies.
 - **.NET shared frameworks and OCI base image:** the managed `ServiceBusLite`
-  tool and the portable `ServiceBusLite.Explorer.Host` archive rely on the .NET
+  tool, the optional `ServiceBusLite.Mcp` tool and the portable
+  `ServiceBusLite.Explorer.Host` archive rely on the .NET
   11 and ASP.NET Core 11 shared frameworks supplied by the host/SDK. The five
   Native AOT broker archives are self-contained and do not require a shared .NET
   runtime (relying only on host OS system libraries), while the Linux OCI runtime
@@ -3594,7 +3922,9 @@ https://sqlite.org/copyright.html
 - **OCI base image and host runtimes are not covered by the NuGet inventory.**
   This file records the 18 NuGet package dependencies restored for each of the
   five Native AOT broker RIDs (`linux-x64`, `linux-arm64`, `osx-arm64`,
-  `win-x64`, `win-arm64`) and the managed tool runtime, plus the verified
+  `win-x64`, `win-arm64`) and the managed `ServiceBusLite` tool runtime, the
+  23 NuGet package dependencies restored by the optional
+  `ServiceBusLite.Mcp` tool, plus the verified
   `Microsoft.AspNetCore.App.Internal.Assets` 11.0.1 and 16-module offline
   `json-editor.js` inventory for the separate portable Explorer archive
   (`servicebus-lite-<version>-explorer.zip`). Base image OS packages, host OS
@@ -3604,11 +3934,15 @@ https://sqlite.org/copyright.html
   complete base-image notice set is stored in this repository.
 - **Packages without a shipped licence file:** `Microsoft.Azure.Amqp`,
   `Microsoft.Data.Sqlite(.Core)`, `Microsoft.DotNet.ILCompiler`,
-  `Microsoft.NET.ILLink.Tasks` and `Microsoft.AspNetCore.App.Internal.Assets`
-  rely on verified upstream repository licence files.
-  `runtime.<rid>.Microsoft.DotNet.ILCompiler` and
-  `Microsoft.AspNetCore.App.Internal.Assets` ship package third-party notices
-  but no licence file. The runtime packs ship `LICENSE.TXT`/`LICENSE.txt` and
+  `Microsoft.NET.ILLink.Tasks`, `Microsoft.AspNetCore.App.Internal.Assets`,
+  `ModelContextProtocol(.Core)`, `Microsoft.Extensions.AI.Abstractions` and the
+  11.0.1 `Microsoft.Extensions.*`/`System.Diagnostics.EventLog` packages rely on
+  verified upstream repository licence files or shipped package third-party
+  notices. `runtime.<rid>.Microsoft.DotNet.ILCompiler`,
+  `Microsoft.AspNetCore.App.Internal.Assets` and the 11.0.1
+  `Microsoft.Extensions.*`/`System.Diagnostics.EventLog` packages ship package
+  third-party notices but no licence file. The runtime packs ship
+  `LICENSE.TXT`/`LICENSE.txt` and
   `THIRD-PARTY-NOTICES.TXT` (LF on `linux-x64`, `linux-arm64` and `osx-arm64`;
   CRLF on `win-x64` and `win-arm64`). `dotnet/dotnet` has a repository-wide
   `THIRD-PARTY-NOTICES.txt` for the whole VMR, including build and test
@@ -3620,11 +3954,14 @@ https://sqlite.org/copyright.html
   also present in the `SQLitePCLRaw` `NOTICE.TXT` above. No additional copyright
   ownership beyond the recorded package metadata and verified upstream files is
   asserted here.
-- **Broker and Explorer distribution boundary:** Explorer assets, Blazor static
-  web assets (`Microsoft.AspNetCore.App.Internal.Assets`) and the offline JSON
-  editor bundle (`json-editor.js`) are excluded from every native broker archive,
-  NuGet package and OCI image, and are verified separately when packaging
-  `servicebus-lite-<version>-explorer.zip`.
+- **Broker, Explorer and MCP distribution boundaries:** Explorer assets, Blazor
+  static web assets (`Microsoft.AspNetCore.App.Internal.Assets`) and the offline
+  JSON editor bundle (`json-editor.js`) are excluded from every native broker
+  archive, NuGet package and OCI image, and are verified separately when packaging
+  `servicebus-lite-<version>-explorer.zip`. The optional `ServiceBusLite.Mcp`
+  package contains only its own first-party assemblies and the MCP dependencies
+  listed above; it contains no broker, Native AOT, SQLite, AMQP or Explorer
+  payload, and the existing broker and Explorer packages remain independent.
 - **Release gate:** this file documents sources and required texts but does not
   itself grant rights or constitute release-owner approval. Complete the
   [distribution review](docs/maintainers/release-runbook.md), including the base image/runtime terms,
@@ -3636,14 +3973,16 @@ https://sqlite.org/copyright.html
 The generator is local/offline and fails closed if the restore graph, package
 metadata, embedded JS bundle notices or source-file hashes differ from the
 pinned manifest in the script. Restore the native project (for any of
-`linux-x64`, `linux-arm64`, `osx-arm64`, `win-x64` or `win-arm64`) and/or the
-portable Explorer host, then check or rewrite this file:
+`linux-x64`, `linux-arm64`, `osx-arm64`, `win-x64` or `win-arm64`), the optional
+MCP tool and/or the portable Explorer host, then check or rewrite this file:
 
 ```sh
 dotnet restore src/ServiceBusLite.Native/ServiceBusLite.Native.csproj -r linux-x64
+dotnet restore src/ServiceBusLite.Mcp/ServiceBusLite.Mcp.csproj
 dotnet restore src/ServiceBusLite.Explorer.Host/ServiceBusLite.Explorer.Host.csproj
 python3 tools/release/generate_notices.py \
   --assets src/ServiceBusLite.Native/obj/project.assets.json \
+  --mcp-assets src/ServiceBusLite.Mcp/obj/project.assets.json \
   --explorer-assets src/ServiceBusLite.Explorer.Host/obj/project.assets.json \
   --packages "${NUGET_PACKAGES:-$HOME/.nuget/packages}" --check
 # Add --write instead of --check to regenerate THIRD-PARTY-NOTICES.md.
@@ -3654,7 +3993,9 @@ the target RID's `project.assets.json`; the generator verifies that platform's
 exact RID runtime/compiler packs and native SQLite asset against the same
 checked-in notice file. Pass `--explorer-assets` (and optionally
 `--explorer-publish <dir>`) to verify the portable Explorer dependency graph,
-`deps.json` and static web assets independently or alongside `--assets`. For
+`deps.json` and static web assets independently or alongside `--assets`. Pass
+`--mcp-assets` to verify the optional `ServiceBusLite.Mcp` restore graph and
+pinned package metadata/hashes independently or alongside the other graphs. For
 each new dependency version or bundle rebuild, update the pinned package
 manifest, verify the license/notice source files and hashes, update the embedded
 upstream text only when its verified source changes, then run the generator and

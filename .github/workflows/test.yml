@@ -67,8 +67,10 @@ jobs:
         run: |
           # Restore the RID packs separately so the solution build keeps its own assets.
           dotnet restore src/ServiceBusLite.Native -r linux-x64 --artifacts-path "$RUNNER_TEMP/notices"
+          dotnet restore src/ServiceBusLite.Mcp --artifacts-path "$RUNNER_TEMP/notices"
           python3 tools/release/generate_notices.py --check --rid linux-x64 \
             --assets "$RUNNER_TEMP/notices/obj/ServiceBusLite.Native/project.assets.json" \
+            --mcp-assets "$RUNNER_TEMP/notices/obj/ServiceBusLite.Mcp/project.assets.json" \
             --explorer-assets src/ServiceBusLite.Explorer.Host/obj/project.assets.json \
             --packages "${NUGET_PACKAGES:-$HOME/.nuget/packages}"
       - run: dotnet build --no-restore -c Release -warnaserror
@@ -143,6 +145,25 @@ jobs:
           retention-days: 3
           compression-level: 0
           overwrite: true
+
+  mcp-package:
+    name: MCP tool package (${{ matrix.os }})
+    needs: changes
+    if: "!cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.dotnet != 'false')"
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - if: needs.changes.result != 'success'
+        run: exit 1
+      - *checkout
+      - *dotnet
+      - name: Pack to a local feed and smoke-test installed tools
+        shell: bash
+        run: bash .github/scripts/mcp-package-smoke.sh
 
   java-sdk:
     name: Java SDK live suite

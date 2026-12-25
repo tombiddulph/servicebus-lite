@@ -9,6 +9,24 @@ published Explorer in `explorer/`. Integration can use these files with
 uses `5671`/`15302`. Same-repository runs cache Maven and Cargo dependencies
 and Rust build outputs.
 
+### MCP packaging smoke
+
+`mcp-package` runs on fresh `ubuntu-24.04` and `windows-2025` runners and invokes
+`.github/scripts/mcp-package-smoke.sh`. It packs `ServiceBusLite` and the optional
+`ServiceBusLite.Mcp` tool into a local feed, installs both into isolated
+directories and runs the MCP tests against the installed command and real
+broker, including Explorer, restart and (when present) installed-tool billing
+coverage. It never publishes. Hosted macOS is not used; on trusted public `main`
+the private hybrid coordinator can run the same steps on native macOS arm64 with
+the stable no-argument wrapper:
+
+```sh
+bash .github/scripts/mcp-macos-smoke.sh
+```
+
+See [`tools/release/README.md`](../../tools/release/README.md#optional-mcp-tool-package)
+for the manual optional-package release check.
+
 ### .NET checks
 
 After the Release build, `test-ci.sh` runs differential and session conformance tests in separate test hosts alongside the rest of the solution. Each host keeps its xUnit collection settings. The network-isolated identity probe publishes from the same build and runs concurrently. The job waits for every check and fails if any fails. Manual ARM64 conformance continues to use `test-dotnet.sh` on the whole solution.

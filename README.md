@@ -146,6 +146,7 @@ The same connection string works across all [tested SDKs](docs/compatibility.md#
 | **Docker container** | `ghcr.io/tombiddulph/servicebus-lite:0.1.1` · `tombiddulph/servicebus-lite:0.1.1` | Headless Native AOT broker on Linux AMD64/ARM64 | [Docker guide](docs/docker.md) |
 | **Native broker** | Windows, Linux, and Apple Silicon macOS archives | Headless broker without Docker or .NET | [Native downloads](docs/native-binaries.md) |
 | **Explorer host** | Portable Explorer ZIP or source | Separate offline Blazor UI over the per-user local management channel | [Explorer guide](docs/management-ui.md) |
+| **MCP server (local preview)** | Build and install the separate .NET 11 tool | Read-only messaging diagnostics for MCP clients over stdio | [MCP guide](docs/mcp.md) |
 | **In-process test host** | `ServiceBusLite.Testing` on NuGet.org | Fast, isolated .NET integration tests with dynamic ports and virtual time | [ServiceBusLite.Testing](docs/testing.md) |
 | **Aspire hosting** | `ServiceBusLite.Aspire.Hosting` on NuGet.org | Headless broker in a local Aspire AppHost | [Aspire hosting](src/ServiceBusLite.Aspire.Hosting/README.md) · [Orders sample](samples/Aspire/README.md) |
 
