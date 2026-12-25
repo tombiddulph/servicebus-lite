@@ -499,7 +499,6 @@ public sealed class PackagedMcpToolTests
         public async Task RestartAsync(CancellationToken ct)
         {
             await StopAsync(ct);
-            await Task.Delay(150, ct);
             await StartAsync(ct);
         }
 
@@ -507,6 +506,11 @@ public sealed class PackagedMcpToolTests
         {
             var process = _process ?? throw new InvalidOperationException("Broker is not running.");
             using var http = new HttpClient();
+            var options = new LocalManagementClientOptions
+            {
+                Instance = _instance,
+                ConnectTimeout = TimeSpan.FromSeconds(1)
+            };
             while (!process.HasExited)
             {
                 try
@@ -518,12 +522,23 @@ public sealed class PackagedMcpToolTests
                         var body = await response.Content.ReadAsStringAsync(ct);
                         if (body.Contains("\"ready\":true", StringComparison.Ordinal))
                         {
-                            return;
+                            // HTTP readiness can precede publication of the new per-process
+                            // descriptor. Probe independently so the MCP call gets one attempt.
+                            await using var probe = await LocalManagementClient.ConnectAsync(options, ct);
+                            if ((await probe.GetBrokerAsync(ct)).Ready)
+                            {
+                                return;
+                            }
                         }
                     }
                 }
                 catch (HttpRequestException ex) when (ex.InnerException is SocketException)
                 {
+                }
+                catch (LocalChannelException ex) when (ex.Error is LocalChannelError.Unavailable
+                    or LocalChannelError.Unauthorized)
+                {
+                    // The previous descriptor can survive a forced shutdown.
                 }
 
                 await Task.Delay(100, ct);
