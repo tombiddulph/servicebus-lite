@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>ServiceBusLite.Mcp</AssemblyName>
+    <RootNamespace>ServiceBusLite.Mcp</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="ServiceBusLite.Mcp.Tests" />
+    <PackageReference Include="ModelContextProtocol" />
+    <PackageReference Include="Microsoft.Extensions.Hosting" />
+    <ProjectReference Include="../ServiceBusLite.Management/ServiceBusLite.Management.csproj" />
+  </ItemGroup>
+</Project>
