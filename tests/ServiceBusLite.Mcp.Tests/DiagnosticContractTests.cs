@@ -87,7 +87,7 @@ public sealed class DiagnosticContractTests
         for (int i = 1; i <= 50; i++)
         {
             var row = ManagementExamples.Example(ManagementExamples.Orders, i);
-            rows.Add(row with { Summary = row.Summary with { Subject = new string('\u2603', 512) } });
+            rows.Add(row with { Summary = row.Summary with { Subject = new string('\u2603', i == 1 ? 40000 : 512) } });
         }
 
         await using var host = await McpHost.StartAsync(broker.Instance);
@@ -99,6 +99,10 @@ public sealed class DiagnosticContractTests
             var page = Success(response);
             Assert.InRange(JsonSerializer.SerializeToUtf8Bytes(response).Length, 1, 32 * 1024);
             var items = page.GetProperty("items");
+            if (seen.Count == 0)
+            {
+                Assert.True(items[0].GetProperty("headersOmitted").GetBoolean());
+            }
             Assert.InRange(items.GetArrayLength(), 1, 50);
             seen.AddRange(items.EnumerateArray().Select(item => item.GetProperty("sequenceNumber").GetString()));
             Assert.True(seen.Count <= 50);

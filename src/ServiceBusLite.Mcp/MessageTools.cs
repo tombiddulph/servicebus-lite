@@ -189,7 +189,12 @@ internal sealed partial class DiagnosticTools
             {
                 var reasons = rows.Take(count)
                     .GroupBy(row => string.IsNullOrWhiteSpace(row.DeadLetterReason) ? null : row.DeadLetterReason)
-                    .Select(group => new { reason = group.Key, count = group.Count() })
+                    .Select(group => new
+                    {
+                        reason = group.Key is { Length: > 1024 } ? null : group.Key,
+                        reasonOmitted = group.Key is { Length: > 1024 },
+                        count = group.Count()
+                    })
                     .ToArray();
                 return new { sampledCount = count, reasons, nextCursor };
             });
@@ -299,22 +304,29 @@ internal sealed partial class DiagnosticTools
         return timestamp.ToUniversalTime();
     }
 
-    private static object MessageItem(MessageSummary row) => new
+    private static object MessageItem(MessageSummary row)
     {
-        sequenceNumber = row.Key.SequenceNumber.ToString(CultureInfo.InvariantCulture),
-        state = row.State.ToString(),
-        enqueuedAt = MessageUtc(row.EnqueuedAt),
-        deliveryCount = row.DeliveryCount,
-        encodedSize = row.EncodedSize,
-        messageId = row.MessageId,
-        correlationId = row.CorrelationId,
-        subject = row.Subject,
-        contentType = row.ContentType,
-        expiresAt = row.ExpiresAt is { } expires ? MessageUtc(expires) : null,
-        lockedUntil = row.LockedUntil is { } locked ? MessageUtc(locked) : null,
-        scheduledFor = row.ScheduledFor is { } scheduled ? MessageUtc(scheduled) : null,
-        deadLetterReason = row.DeadLetterReason
-    };
+        // One oversized header must not prevent the caller from reaching the next sequence.
+        var omit = (long)(row.MessageId?.Length ?? 0) + (row.CorrelationId?.Length ?? 0) +
+            (row.Subject?.Length ?? 0) + (row.ContentType?.Length ?? 0) + (row.DeadLetterReason?.Length ?? 0) > 2048;
+        return new
+        {
+            sequenceNumber = row.Key.SequenceNumber.ToString(CultureInfo.InvariantCulture),
+            state = row.State.ToString(),
+            enqueuedAt = MessageUtc(row.EnqueuedAt),
+            deliveryCount = row.DeliveryCount,
+            encodedSize = row.EncodedSize,
+            headersOmitted = omit,
+            messageId = omit ? null : row.MessageId,
+            correlationId = omit ? null : row.CorrelationId,
+            subject = omit ? null : row.Subject,
+            contentType = omit ? null : row.ContentType,
+            expiresAt = row.ExpiresAt is { } expires ? MessageUtc(expires) : null,
+            lockedUntil = row.LockedUntil is { } locked ? MessageUtc(locked) : null,
+            scheduledFor = row.ScheduledFor is { } scheduled ? MessageUtc(scheduled) : null,
+            deadLetterReason = omit ? null : row.DeadLetterReason
+        };
+    }
 
     private static string MessageUtc(DateTimeOffset value) =>
         value.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture);
