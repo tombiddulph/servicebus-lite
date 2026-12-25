@@ -34,12 +34,15 @@ Look for `PASS <rid>:` and the archive path under `bin/native/`. Keep the
 results, share the platform, sizes and PASS lines or the first error.
 The Native AOT workflow uploads temporary review artifacts (`broker-<rid>`)
 only on manual dispatch; `main` pushes and manual runs also print an advisory
-Linux startup/RSS/payload summary. On `main` pushes and manual dispatch it
-covers `osx-arm64`, `win-x64` and `win-arm64` on native desktop runners after
-an explicit desktop toolchain check. The
+Linux startup/RSS/payload summary. On `main` pushes it covers `win-x64`,
+`win-arm64` and the verified hybrid `osx-arm64` archive; manual dispatch covers
+only the Windows RIDs, and pull requests cover Linux only. Windows jobs first
+run an explicit desktop toolchain check, while the macOS archive is built on
+the trusted disposable Mac and verified before `native-osx-arm64` is uploaded;
+there is no hosted macOS fallback. The
 [Release workflow](../../docs/maintainers/release-runbook.md)
-builds its own archives using `--release RID OUTPUT_DIRECTORY` on matching
-runners and verifies them before including them in GitHub Releases.
+collects the verified `main` push archives and checks them before including
+them in GitHub Releases.
 
 CI sets `SBL_VERIFY_NATIVE_NOTICES=true` to check the exact restore graph
 used for each native publish before removing temporary build files. This

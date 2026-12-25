@@ -49,6 +49,8 @@ TEST_JOBS = (
     "Go SDK smoke",
     "Rust SDK smoke",
 )
+NATIVE_MACOS_JOB = "Native AOT (osx-arm64)"
+HYBRID_MACOS_JOB = "Retrieve hybrid macOS archive"
 DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 MAX_JSON_BYTES = 4 * 1024 * 1024
 MAX_ARCHIVE_BYTES = 2 * 1024 * 1024 * 1024
@@ -208,9 +210,11 @@ def validate_jobs(run: dict, expected_jobs: tuple[str, ...] | list[str], *, env:
         "jobs",
     )
     matched = {}
-    if run["run_attempt"] > 1 and any(j.get("name") == "Retrieve hybrid macOS archive"
-                                     and j.get("conclusion") == "success" for j in jobs):
-        expected_jobs = [*expected_jobs, "Retrieve hybrid macOS archive"]
+    expected_jobs = list(expected_jobs)
+    if NATIVE_MACOS_JOB in expected_jobs and HYBRID_MACOS_JOB not in expected_jobs:
+        # There is no hosted macOS fallback; the verified hybrid upload must
+        # be a successful job even on attempt 1.
+        expected_jobs.append(HYBRID_MACOS_JOB)
     for name in expected_jobs:
         matches = [
             job
@@ -307,8 +311,8 @@ def resolve_workflow(
         # when an owner retries only the failed jobs. Reject stale uploads.
         for name, artifact in artifacts.items():
             producer = "pack" if name == "managed" else f"Native AOT ({name.removeprefix('native-')})"
-            if name == "native-osx-arm64" and "Retrieve hybrid macOS archive" in jobs:
-                producer = "Retrieve hybrid macOS archive"
+            if name == "native-osx-arm64":
+                producer = HYBRID_MACOS_JOB
             job = jobs[producer]
             times = (job.get("started_at"), artifact.get("created_at"), job.get("completed_at"))
             if not all(isinstance(t, str) and re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", t)
