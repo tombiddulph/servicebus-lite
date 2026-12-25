@@ -5,6 +5,13 @@ Unreleased entries describe work merged on `main`; published releases follow
 
 ## [Unreleased]
 
+### Added
+
+- [ServiceBusLite.Mcp](docs/mcp.md), a locally built .NET 11 preview with ten
+  read-only tools for entity discovery, message inspection, routing previews,
+  dead-letter diagnostics, metrics and activity. It uses stdio and the broker's
+  opt-in local management channel. No MCP package has been published.
+
 ## [0.1.1](https://github.com/tombiddulph/servicebus-lite/releases/tag/v0.1.1) - 2026-12-24
 
 Published from [commit `d0e827e`](https://github.com/tombiddulph/servicebus-lite/commit/d0e827e766025ec3ecebe424aad72398605c6bc7).

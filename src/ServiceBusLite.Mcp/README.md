@@ -27,8 +27,8 @@ This preview is distributed as a local build. From the repository root, pack
 and install the exact version from a trusted local feed:
 
 ```sh
-dotnet pack src/ServiceBusLite.Mcp/ServiceBusLite.Mcp.csproj -c Release -o "./local feed"
-dotnet tool install ServiceBusLite.Mcp --version 0.1.1 \
+dotnet pack src/ServiceBusLite.Mcp/ServiceBusLite.Mcp.csproj -c Release -o "./local feed" -p:Version=0.1.1-local.1
+dotnet tool install ServiceBusLite.Mcp --version 0.1.1-local.1 \
   --source "./local feed" --tool-path "./local tools"
 ```
 
@@ -66,15 +66,15 @@ call after a broker restart; outstanding requests fail rather than replay.
 
 - **Unavailable endpoint:** confirm the broker is running with
   `SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED=true` and that the MCP client launches
-  the broker's OS user.
+  the tool as the broker's OS user.
 - **Named instance mismatch:** confirm the broker and MCP process have the same
   `SERVICEBUSLITE_LOCAL_MANAGEMENT_INSTANCE` value.
 - **Invalid instance name:** use 1-24 ASCII letters, digits, or internal
   hyphens, or unset the variable.
 - **Docker:** local management is intentionally unavailable from a separate
   container; run both processes on the same host and user.
-- **Uninstall:** `dotnet tool uninstall -g ServiceBusLite.Mcp`, or remove the
-  directory used with `--tool-path`.
+- **Uninstall:** remove the client entry, then run
+  `dotnet tool uninstall ServiceBusLite.Mcp --tool-path "./local tools"`.
 
 See the [MCP guide](https://github.com/tombiddulph/servicebus-lite/blob/main/docs/mcp.md)
 for versioned client configuration examples and the full troubleshooting

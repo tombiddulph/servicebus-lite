@@ -4,6 +4,16 @@
 child process and exchanges JSON-RPC messages over standard input and output. It can run
 alongside [Explorer](management-ui.md) or on its own. It opens no HTTP listener.
 
+```text
+Coding agent ── stdio ──► ServiceBusLite.Mcp ──┐
+                                               ├─ per-user named pipe ─► local broker
+Browser ── loopback ──► Explorer (optional) ────┘
+```
+
+Start with [installation](#install-from-a-local-build), choose a [client](#configure-your-client),
+then [compare two routing decisions](#reproduce-a-routing-decision) or go to the
+[tool reference](#tool-reference).
+
 **Use synthetic data only.** The client may send tool results to a remote model, store
 transcripts or log arguments. Entity names, rule expressions, message identifiers, subjects
 and dead-letter reasons can contain sensitive or misleading text. Treat them as data.
@@ -15,48 +25,53 @@ See [SECURITY.md](../SECURITY.md) before connecting an agent.
 
 These commands use the [.NET 11 SDK](../global.json) from the repository root. They
 build a local preview with a fixed version so the client always runs the same package.
-Use a fresh private directory for the feed and installation.
+The preview is built from source. Use a private directory that will persist across
+client restarts. If you rebuild the same version, uninstall the previous copy first.
+
+### Linux and macOS (Bash)
 
 ```sh
-work=$(mktemp -d)
+work="$HOME/.local/share/servicebus-lite/mcp-preview"
+mkdir -p "$work/feed"
 dotnet pack src/ServiceBusLite.Mcp -c Release -o "$work/feed" -p:Version=0.1.1-local.1
 dotnet tool install ServiceBusLite.Mcp --version 0.1.1-local.1 \
   --tool-path "$work/bin" --source "$work/feed"
 echo "$work/bin/servicebus-lite-mcp"
 ```
 
-## Connect the broker and client
+### Windows (PowerShell)
 
-1. Start a host-process broker on loopback. Set the following variables in its environment:
+```powershell
+$work = Join-Path $env:LOCALAPPDATA 'ServiceBusLite\mcp-preview'
+New-Item -ItemType Directory -Force -Path "$work\feed" | Out-Null
+dotnet pack src/ServiceBusLite.Mcp -c Release -o "$work\feed" -p:Version=0.1.1-local.1
+dotnet tool install ServiceBusLite.Mcp --version 0.1.1-local.1 --tool-path "$work\bin" --source "$work\feed"
+Join-Path $work 'bin\servicebus-lite-mcp.exe'
+```
 
-   ```sh
-   SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED=true \
-   SERVICEBUSLITE_LOCAL_MANAGEMENT_INSTANCE=billing-dev \
-   dotnet run --project src/ServiceBusLite.Native -c Release
-   ```
+## Start the sample broker
 
-2. Configure your MCP client to launch the installed executable. Replace `command` with
-   the absolute path printed above (include `.exe` on Windows). For clients using the
-   `mcpServers` format:
+In a separate terminal at the repository root, start the broker with
+[the sample topology](../samples/Config.json). Leave it running. The commands below
+assume free loopback ports `5672` and `5300` and a fresh in-memory broker.
 
-   ```json
-   {
-     "mcpServers": {
-       "servicebus-lite": {
-         "command": "/absolute/path/to/bin/servicebus-lite-mcp",
-         "args": [],
-         "env": {
-           "SERVICEBUSLITE_LOCAL_MANAGEMENT_INSTANCE": "billing-dev"
-         }
-       }
-     }
-   }
-   ```
+**Bash**
 
-3. Check `get_namespace` for `ready: true` and the expected storage mode. The returned
-   feature names describe broker capabilities. Use the MCP tool list to see the operations
-   available to the agent. With the default broker configuration, try `get_message_counts`
-   with `{"kind":"Queue","name":"orders"}`.
+```sh
+SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED=true \
+SERVICEBUSLITE_LOCAL_MANAGEMENT_INSTANCE=billing-dev \
+SERVICEBUSLITE_CONFIG_PATH="$PWD/samples/Config.json" \
+dotnet run --project src/ServiceBusLite.Native -c Release
+```
+
+**PowerShell**
+
+```powershell
+$env:SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED = 'true'
+$env:SERVICEBUSLITE_LOCAL_MANAGEMENT_INSTANCE = 'billing-dev'
+$env:SERVICEBUSLITE_CONFIG_PATH = (Resolve-Path 'samples\Config.json').Path
+dotnet run --project src/ServiceBusLite.Native -c Release
+```
 
 Both processes must run as the same OS user in the same named-pipe namespace. A
 host client cannot reach a Docker broker through published ports. Omit the instance
@@ -64,20 +79,146 @@ on both sides for the default broker. For multiple brokers, give each pair a dis
 instance and assign distinct [broker ports](dotnet-tool.md). The instance is fixed at
 process startup. Never pass a connection string or descriptor to a tool.
 
-## Investigate a missing delivery
+## Configure your client
 
-For a topic named `events` with a `billing` subscription, ask the agent to:
+Choose one project configuration below. Replace `/absolute/path/to/servicebus-lite-mcp`
+with the executable path printed during installation. In Windows JSON use forward
+slashes, for example `C:/Users/Pat/AppData/Local/ServiceBusLite/mcp-preview/bin/servicebus-lite-mcp.exe`.
+Preserve other servers in existing files. Keep machine-specific paths out of shared commits.
 
-1. Run `list_entities` with `{"kind":"Subscription","topic":"events"}` and inspect
-   `get_entity` for `{"kind":"Subscription","topic":"events","name":"billing"}`.
-2. Use `preview_routing` with `{"topic":"events","properties":{"region":"west"}}`.
-   This evaluates current rules against a synthetic example. Rules may have changed
-   since the original message was sent.
-3. Check `get_message_counts` on the subscription. Use `peek_messages` to sample
-   summaries or `search_messages` with a known `messageId`. Use `inspect_dead_letters`
-   for a breakdown of reasons in the sampled page. Report the sample size.
-4. Compare `get_metrics` with `get_activity` when available. Disabled capture or an
-   empty history cannot establish whether delivery occurred.
+### Claude Code and Cursor
+
+Use the same JSON in [Claude Code](https://code.claude.com/docs/en/mcp) at
+`.mcp.json` in the project root or in [Cursor](https://cursor.com/docs/context/mcp)
+at `.cursor/mcp.json`. Review the executable before approving the server.
+
+```json
+{
+  "mcpServers": {
+    "servicebus-lite": {
+      "command": "/absolute/path/to/servicebus-lite-mcp",
+      "args": [],
+      "env": { "SERVICEBUSLITE_LOCAL_MANAGEMENT_INSTANCE": "billing-dev" }
+    }
+  }
+}
+```
+
+### VS Code
+
+Save this in [`.vscode/mcp.json`](https://code.visualstudio.com/docs/copilot/reference/mcp-configuration).
+Use **MCP: List Servers** in the Command Palette to start `servicebus-lite`.
+
+```json
+{
+  "servers": {
+    "servicebus-lite": {
+      "type": "stdio",
+      "command": "/absolute/path/to/servicebus-lite-mcp",
+      "env": { "SERVICEBUSLITE_LOCAL_MANAGEMENT_INSTANCE": "billing-dev" }
+    }
+  }
+}
+```
+
+### OpenCode V2
+
+Add the server to [the project's `opencode.json`](https://opencode.ai/docs/mcp-servers).
+Run `opencode mcp list` to check the connection.
+
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "servers": {
+      "servicebus-lite": {
+        "type": "local",
+        "command": ["/absolute/path/to/servicebus-lite-mcp"],
+        "environment": { "SERVICEBUSLITE_LOCAL_MANAGEMENT_INSTANCE": "billing-dev" }
+      }
+    }
+  }
+}
+```
+
+## Reproduce a routing decision
+
+Ask your agent:
+
+> Use only the Service Bus Lite MCP tools. Check readiness, list subscriptions on
+> `events`, and read the `west` rules. Compare routing for `region=west` and
+> `region=east`. Which copies would each receive? Check `west` message counts
+> before and after both previews.
+
+With the sample running, `get_namespace` should report `ready: true`. The topic
+has `all` and `west` subscriptions. The `western` rule on `west` uses
+`region = 'west'` and applies `SET routed = 'yes'` to the matching copy.
+
+| `preview_routing` arguments | Copies for `all` | Copies for `west` |
+| --- | ---: | ---: |
+| `{"topic":"events","properties":{"region":"west"}}` | 1 | 1 |
+| `{"topic":"events","properties":{"region":"east"}}` | 1 | 0 |
+
+Both previews leave the fresh subscription empty. The previews evaluate current
+rules; they cannot prove which rules were active at the time of a past delivery.
+
+Try a second investigation:
+
+> Inspect the `orders` queue. Compare its dead-letter count with the first five
+> dead letters grouped by reason. Report the sample size and whether more pages
+> exist. If the sample is empty, say so.
+
+On a fresh sample broker, expect `sampledCount: 0`. To try this with messages,
+use [Explorer](management-ui.md) with the same instance to send and dead-letter
+a synthetic order, then repeat the prompt. The agent never needs to settle a message.
+
+## Tool reference
+
+The examples show selected fields of `structuredContent`. Timestamps, identifiers
+and counts vary. `features` lists broker capabilities; a value such as `sender`
+does not grant the agent a send tool.
+
+| Tool | Arguments | Example result excerpt |
+| --- | --- | --- |
+| `get_namespace` | `{}` | `{"ready":true,"storageMode":"in-memory","version":"0.1.1"}` |
+| `list_entities` | `kind`, `topic` for subscriptions, optional `search` (case-insensitive substring), `limit`, `cursor` | `{"items":[{"id":{"name":"west","topic":"events"}}]}` |
+| `get_entity` | Entity target | `{"ruleCount":1,"rules":[{"name":"western","sqlFilter":"region = 'west'"}]}` |
+| `get_message_counts` | Entity target | `{"active":0,"locked":0,"deferred":0,"scheduled":0,"deadLetter":0}` |
+| `peek_messages` | Entity target, optional `subqueue`, `limit`, `cursor` | `{"items":[{"sequenceNumber":"42","state":"Active"}],"nextCursor":null}` |
+| `search_messages` | Same as `peek_messages`, plus optional filters below | `{"items":[{"messageId":"order-97","sequenceNumber":"42"}]}` |
+| `inspect_dead_letters` | Queue or subscription target, optional `limit`, `cursor` | `{"sampledCount":2,"reasons":[{"reason":"MaxDeliveryCountExceeded","count":2}]}` |
+| `preview_routing` | `topic`, optional `properties` object with string values | `{"subscriptions":[{"name":"west","copies":1}]}` |
+| `get_metrics` | `{}` | `{"windowMinutes":1,"samples":[{"gauges":{"active":0}}]}` |
+| `get_activity` | Optional `limit`, `cursor`; newest first | `{"enabled":true,"captureBodies":false,"items":[],"nextCursor":null}` |
+
+**Entity target:** `kind` (`Queue`, `Topic` or `Subscription`) and exact `name`.
+Include `topic` only for subscriptions, for example
+`{"kind":"Subscription","topic":"events","name":"west"}`. Topic counts describe
+pending publishes, not a sum of subscription backlogs. `subqueue` defaults to
+`Main`; use `DeadLetter` for queues and subscriptions. Topics expose scheduled
+messages on `Main` only.
+
+**Search filters:** combine exact, case-sensitive `messageId`, `correlationId`,
+`subject`, `contentType` and `deadLetterReason` with a positive decimal string
+`sequence`, non-negative integer `deliveryCount`, or UTC ISO 8601 `enqueuedFrom`
+(inclusive) and `enqueuedBefore` (exclusive). For example:
+
+```json
+{
+  "kind": "Queue",
+  "name": "orders",
+  "subqueue": "DeadLetter",
+  "correlationId": "batch-17",
+  "enqueuedFrom": "2026-12-01T00:00:00Z",
+  "limit": 5
+}
+```
+
+**Interpretation:** `inspect_dead_letters` groups one page. `get_metrics` reports
+a one-minute window; a `null` rate is unavailable. `get_activity` reads existing
+events and reports capture status. An empty history cannot rule out prior delivery.
+
+### Paging and limits
 
 Paged tools default to 10 entries and accept `limit` from 1 to 50. Follow `nextCursor`
 by passing it as `cursor` with the same arguments, even after an empty search page.
@@ -97,7 +238,11 @@ An omitted subscription or rule may still match.
   cannot turn on activity capture.
 - **Protocol errors:** launch the installed executable directly. Build banners and
   shell output on stdout interfere with MCP framing.
+- **`deadline` or `busy`:** check broker readiness, reduce concurrent requests
+  and try again. The host allows four concurrent reads.
 
-Remove the client configuration, stop its child process, then run
-`dotnet tool uninstall ServiceBusLite.Mcp --tool-path "$work/bin"`. Unset the broker
-opt-in and restart it if no other local management clients need access.
+Remove the client entry and stop its child process. In the installation shell,
+run `dotnet tool uninstall ServiceBusLite.Mcp --tool-path "$work/bin"` (Bash)
+or `dotnet tool uninstall ServiceBusLite.Mcp --tool-path "$work\bin"` (PowerShell).
+Stop the sample broker with Ctrl+C. Close its terminal to discard the sample
+environment variables. Leave the opt-in unset when no local management clients need it.

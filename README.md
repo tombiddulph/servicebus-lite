@@ -16,6 +16,7 @@ A lightweight, clean-room Azure Service Bus emulator for local development and t
 - **No artificial quotas:** one local namespace with no fixed caps on queues, topics, subscriptions, filters, or concurrent connections.
 - **Optional persistence:** run in memory for fast resets or point at a SQLite file to keep entities, rules, messages, schedules, and dead letters across restarts.
 - **Separate offline Explorer & API:** browse, send, settle, preview topic routing, and recover dead letters in a managed Blazor host with zero CDN assets.
+- **[Read-only MCP server](docs/mcp.md) (local preview):** let a coding agent inspect queues, explain routing rules and sample dead-letter reasons without consuming messages.
 - **Flexible local hosting:** run the headless broker from a [standalone native download](docs/native-binaries.md), a Native AOT [Docker](docs/docker.md) image, a [.NET tool](docs/dotnet-tool.md), or from source via `src/ServiceBusLite.Native` for managed debugging; use [Aspire](src/ServiceBusLite.Aspire.Hosting/README.md) or in-process tests via [ServiceBusLite.Testing](docs/testing.md).
 
 ![Service Bus Lite Explorer showing a synthetic orders queue with a selected JSON message](docs/images/explorer-orders.png)
@@ -152,6 +153,19 @@ The same connection string works across all [tested SDKs](docs/compatibility.md#
 
 Checksum manifests (`SHA256SUMS`, `multiarch.json`) are attached to each [GitHub release](https://github.com/tombiddulph/servicebus-lite/releases).
 
+## Diagnose messaging with MCP (local preview)
+
+Ask your agent: *“Would `region=west` and `region=east` reach the same subscriptions
+on `events`? Show me the matching rules and verify that the counts stayed the same.”*
+
+The optional `ServiceBusLite.Mcp` .NET 11 tool exposes ten read-only diagnostics over
+stdio. It connects directly to a local broker with `SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED=true`.
+Explorer is optional. Use synthetic data: your client may send metadata to a remote model.
+
+The [MCP guide](docs/mcp.md) walks through building the preview from source, connecting
+Claude Code, VS Code, Cursor or OpenCode, and trying the example with [samples/Config.json](samples/Config.json).
+The preview is separate from the published 0.1.1 downloads.
+
 ## Offline Explorer (separate managed host)
 
 Explorer is a separate managed Blazor Interactive Server application. Start it from the extracted ZIP or source against a loopback broker running as the same OS user with `SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED=true`, then open `http://127.0.0.1:5301/$explorer/` in a browser with WebSockets enabled (see the [Explorer guide](docs/management-ui.md) for startup and workflows):
@@ -161,7 +175,7 @@ Explorer is a separate managed Blazor Interactive Server application. Start it f
 - **Receive & recover:** lock and settle deliveries, redrive dead letters, and search, export, or delete selected rows.
 - **Diagnostics:** monitor recent transitions and connections in **Activity**, or local rates and queue depths in **Metrics**.
 
-Explorer serves the [local JSON API](docs/management-api.md) on its own listener (`http://127.0.0.1:5301/$explorer/api/v1`), not on the broker's administration port. The broker always returns `404` for `/$explorer` and rejects `SERVICEBUSLITE_UI_ENABLED=true`. The private local management channel is opt-in, restricted to the same OS user and OS namespace, allows one active broker channel per user, and does not work across Docker container boundaries. Stop the Explorer host to stop serving the UI and API. See the [Explorer guide](docs/management-ui.md), [diagnostic workflows](docs/diagnostic-workflows.md) (including topic-routing previews with [samples/Config.json](samples/Config.json)), and [browser safety](docs/browser-safety.md).
+Explorer serves the [local JSON API](docs/management-api.md) on its own listener (`http://127.0.0.1:5301/$explorer/api/v1`). The broker always returns `404` for `/$explorer` and rejects `SERVICEBUSLITE_UI_ENABLED=true`. Explorer and MCP can share one broker's opt-in local management channel. Both clients must run as the same OS user in the same named-pipe namespace as the broker. The channel cannot cross Docker container boundaries. Stop the Explorer host to stop serving the UI and API. See the [Explorer guide](docs/management-ui.md), [diagnostic workflows](docs/diagnostic-workflows.md) (including topic-routing previews with [samples/Config.json](samples/Config.json)), and [browser safety](docs/browser-safety.md).
 
 ## Configuration
 
@@ -175,7 +189,8 @@ Explorer serves the [local JSON API](docs/management-api.md) on its own listener
 | `SERVICEBUSLITE_ADMIN_HTTPS_PEM` | *(off)* | Serve broker HTTP administration over HTTPS on the admin port using a PEM certificate and key; see [HTTPS administration](docs/https.md). |
 | `SERVICEBUSLITE_CONTAINER_BIND` | `false` | In containers, bind listeners to `0.0.0.0` instead of loopback; map published ports to host loopback only. See [Docker](docs/docker.md). |
 | `SERVICEBUSLITE_ADMIN_ALIAS` | *(off)* | With `SERVICEBUSLITE_CONTAINER_BIND=true`, permit SDK Atom requests from another container using this exact DNS name. Browser-origin requests and Explorer remain rejected. |
-| `SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED` | `false` | Opt into the private per-user local management channel for the separate Explorer host. Same OS user and namespace only; no shared IPC across containers; one active channel per user. |
+| `SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED` | `false` | Opt into the private per-user channel for Explorer and [MCP](docs/mcp.md). Same OS user and namespace only; one broker per named instance. |
+| `SERVICEBUSLITE_LOCAL_MANAGEMENT_INSTANCE` | *(unset)* | Select the same instance on the broker and its clients. Use 1–24 ASCII letters, digits or internal hyphens. Omit on all sides for the default instance. |
 | `SERVICEBUSLITE_UI_ENABLED` | `false` | The broker is headless; `true` fails startup. Start the separate Explorer host instead. |
 | `SERVICEBUSLITE_TLS_CERT_PATH` | *(off)* | PEM certificate path to enable `amqps` (with optional `SERVICEBUSLITE_TLS_KEY_PATH` and `SERVICEBUSLITE_TLS_KEY_PASSWORD`). |
 | `SERVICEBUSLITE_SAS_POLICIES_PATH` | *(off)* | JSON policy file for AMQP HMAC-SHA256 SAS validation; requires TLS and `SERVICEBUSLITE_SAS_NAMESPACE_HOST`. See [TLS and SAS](docs/tls-and-sas.md). |
