@@ -1,4 +1,4 @@
-#:package Azure.Messaging.ServiceBus@7.21.0
+#:package Azure.Messaging.ServiceBus
 
 using System.Diagnostics;
 using System.Xml.Linq;
@@ -14,7 +14,7 @@ if (args.Length is not (0 or 2))
 var externalImage = args.Length == 2;
 var name = $"servicebus-lite-smoke-{Guid.NewGuid():N}";
 var version = externalImage ? args[1]
-    : XDocument.Load("src/ServiceBusLite.Tool/ServiceBusLite.Tool.csproj").Descendants("PackageVersion").Single().Value;
+    : XDocument.Load("Directory.Build.props").Descendants("Version").Single().Value;
 var image = externalImage ? args[0] : $"{name}:{version}";
 using var configCopy = new TemporaryConfig("samples/Config.json");
 var config = configCopy.FileName;

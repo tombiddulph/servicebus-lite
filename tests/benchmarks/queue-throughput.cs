@@ -1,4 +1,4 @@
-#:package Azure.Messaging.ServiceBus@7.21.0
+#:package Azure.Messaging.ServiceBus
 #:project ../../src/ServiceBusLite.Native/ServiceBusLite.Native.csproj
 #:project ../../src/ServiceBusLite.Management/ServiceBusLite.Management.csproj
 #:property PublishAot=false

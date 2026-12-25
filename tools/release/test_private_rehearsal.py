@@ -22,6 +22,105 @@ rehearsal = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(rehearsal)
 
 
+VERSION_SOURCE_CONSTANTS = (
+    ("ServiceBusLite.Aspire.Hosting/ServiceBusLiteResourceBuilderExtensions.cs", "DefaultImageTag"),
+    ("ServiceBusLite.Aspire.Hosting/ServiceBusLiteToolResourceBuilderExtensions.cs", "Version"),
+    ("ServiceBusLite.Aspire.Hosting.Azure/AzureServiceBusLiteExtensions.cs", "DefaultTag"),
+)
+RELEASE_PROJECTS = (
+    rehearsal.PROJECTS["tool"],
+    rehearsal.PROJECTS["aspire"],
+    rehearsal.PROJECTS["testing"],
+    rehearsal.NATIVE_PROJECT,
+    rehearsal.EXPLORER_HOST_PROJECT,
+    "src/ServiceBusLite.Aspire.Hosting.Azure/ServiceBusLite.Aspire.Hosting.Azure.csproj",
+    "src/ServiceBusLite.Aspire.Hosting.InProcess/ServiceBusLite.Aspire.Hosting.InProcess.csproj",
+)
+
+
+def make_version_repo(root: Path, version: str = "0.1.1", dockerfile_version: str | None = None) -> Path:
+    (root / "Directory.Build.props").write_text(
+        "<Project><PropertyGroup>"
+        f"<Version>{version}</Version>"
+        "<PackageVersion>$(Version)</PackageVersion>"
+        "</PropertyGroup></Project>",
+        encoding="utf-8",
+    )
+    for rel in RELEASE_PROJECTS:
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("<Project><PropertyGroup></PropertyGroup></Project>", encoding="utf-8")
+    for source, constant in VERSION_SOURCE_CONSTANTS:
+        path = root / "src" / source
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f'private const string {constant} = "{version}";\n', encoding="utf-8")
+    image_version = dockerfile_version if dockerfile_version is not None else version
+    (root / "Dockerfile").write_text(
+        f'LABEL org.opencontainers.image.version="{image_version}"\n'
+        f'LABEL org.opencontainers.image.source="{rehearsal.REPO_URL}"\n',
+        encoding="utf-8",
+    )
+    return root
+
+
+class DirectoryBuildVersionTests(unittest.TestCase):
+    def test_reads_central_version_and_dockerfile_version(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = make_version_repo(Path(tmp), "0.1.1")
+            self.assertEqual(
+                rehearsal.read_versions(repo),
+                ("0.1.1", "0.1.1", "0.1.1", "0.1.1"),
+            )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = make_version_repo(Path(tmp), "0.1.1", dockerfile_version="0.1.0")
+            self.assertEqual(
+                rehearsal.read_versions(repo),
+                ("0.1.1", "0.1.1", "0.1.1", "0.1.0"),
+            )
+
+    def test_missing_invalid_or_ambiguous_central_version_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = make_version_repo(Path(tmp))
+            (repo / "Directory.Build.props").unlink()
+            with self.assertRaisesRegex(rehearsal.CheckError, "could not be read"):
+                rehearsal.read_versions(repo)
+
+        for content, message in (
+            ("<Project><PropertyGroup></PropertyGroup></Project>", "exactly one Version"),
+            (
+                "<Project><PropertyGroup><Version>0.1.1</Version><Version>0.1.1</Version></PropertyGroup></Project>",
+                "exactly one Version",
+            ),
+            (
+                "<Project><PropertyGroup><Version>0.1.1</Version><Version>0.1.2</Version></PropertyGroup></Project>",
+                "exactly one Version",
+            ),
+            ("<Project><PropertyGroup>", "could not be read"),
+            (
+                "<Project><PropertyGroup><Version>not-a-version</Version></PropertyGroup></Project>",
+                "Invalid version",
+            ),
+        ):
+            with self.subTest(content=content), tempfile.TemporaryDirectory() as tmp:
+                repo = make_version_repo(Path(tmp))
+                (repo / "Directory.Build.props").write_text(content, encoding="utf-8")
+                with self.assertRaisesRegex(rehearsal.CheckError, message):
+                    rehearsal.read_versions(repo)
+
+    def test_rejects_version_or_package_version_overrides_in_release_projects(self) -> None:
+        for project in RELEASE_PROJECTS:
+            for tag in ("Version", "PackageVersion"):
+                with self.subTest(project=project, tag=tag), tempfile.TemporaryDirectory() as tmp:
+                    repo = make_version_repo(Path(tmp))
+                    (repo / project).write_text(
+                        f"<Project><PropertyGroup><{tag}>0.1.1</{tag}></PropertyGroup></Project>",
+                        encoding="utf-8",
+                    )
+                    with self.assertRaisesRegex(rehearsal.CheckError, f"must not declare {tag}"):
+                        rehearsal.read_versions(repo)
+
+
 class AspireVersionTests(unittest.TestCase):
     def test_defaults_must_follow_package_version(self):
         repo = rehearsal.ROOT

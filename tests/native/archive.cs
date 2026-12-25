@@ -135,7 +135,7 @@ try
 
     VerifyPublishDirectory(publish, rid, expectNoDebugSymbols: build);
 
-    var version = XDocument.Load("src/ServiceBusLite.Native/ServiceBusLite.Native.csproj")
+    var version = XDocument.Load("Directory.Build.props")
         .Descendants("Version").Single().Value;
     var name = $"servicebus-lite-{version}-{rid}" + (windows ? ".zip" : ".tar.gz");
     var archive = Path.Combine(destination, name);

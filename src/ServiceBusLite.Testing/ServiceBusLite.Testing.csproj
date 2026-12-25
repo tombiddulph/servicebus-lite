@@ -1,16 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFramework>net11.0</TargetFramework>
-    <ImplicitUsings>enable</ImplicitUsings>
-    <Nullable>enable</Nullable>
-    <PackageVersion>0.1.1</PackageVersion>
-    <Version>$(PackageVersion)</Version>
-    <Authors>Tom Biddulph</Authors>
+    <IsPackable>true</IsPackable>
     <Description>Isolated in-process Service Bus Lite hosts for .NET integration tests.</Description>
-    <RepositoryUrl>https://github.com/tombiddulph/servicebus-lite</RepositoryUrl>
-    <RepositoryType>git</RepositoryType>
     <PackageProjectUrl>$(RepositoryUrl)/blob/main/docs/testing.md</PackageProjectUrl>
-    <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <TargetsForTfmSpecificBuildOutput>$(TargetsForTfmSpecificBuildOutput);IncludeHostAssemblies</TargetsForTfmSpecificBuildOutput>
   </PropertyGroup>
@@ -18,12 +10,11 @@
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <!-- The host is distributed separately as a dotnet tool, not a library dependency. -->
     <ProjectReference Include="../ServiceBusLite.Native/ServiceBusLite.Native.csproj" PrivateAssets="all" />
-    <PackageReference Include="Azure.Messaging.ServiceBus" Version="7.21.0" />
-    <PackageReference Include="Microsoft.Azure.Amqp" Version="[2.7.5]" />
-    <PackageReference Include="Microsoft.Data.Sqlite" Version="11.0.1" />
-    <PackageReference Include="OpenTelemetry.Exporter.OpenTelemetryProtocol" Version="1.22.0" />
+    <PackageReference Include="Azure.Messaging.ServiceBus" />
+    <PackageReference Include="Microsoft.Azure.Amqp" />
+    <PackageReference Include="Microsoft.Data.Sqlite" />
+    <PackageReference Include="OpenTelemetry.Exporter.OpenTelemetryProtocol" />
     <None Include="../../docs/testing.md" Pack="true" PackagePath="README.md" />
-    <None Include="../../LICENSE;../../THIRD-PARTY-NOTICES.md" Pack="true" PackagePath="/" />
   </ItemGroup>
   <Target Name="IncludeHostAssemblies" DependsOnTargets="Build">
     <ItemGroup>

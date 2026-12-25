@@ -42,6 +42,88 @@ class ManagedConstantsTests(unittest.TestCase):
         self.assertEqual(managed.read_managed_version(rehearsal.ROOT), rehearsal.read_versions(rehearsal.ROOT)[0])
 
 
+RELEASE_PROJECTS = (
+    managed.PROJECTS["tool"],
+    managed.PROJECTS["aspire"],
+    managed.PROJECTS["testing"],
+    managed.EXPLORER_HOST_PROJECT,
+    managed.NATIVE_PROJECT,
+)
+
+
+class ManagedVersionTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._temp = tempfile.TemporaryDirectory()
+        self.root = Path(self._temp.name)
+
+    def tearDown(self) -> None:
+        self._temp.cleanup()
+
+    def make_repo(self, version: str = VERSION) -> Path:
+        (self.root / "Directory.Build.props").write_text(
+            "<Project><PropertyGroup>"
+            f"<Version>{version}</Version>"
+            "<PackageVersion>$(Version)</PackageVersion>"
+            "</PropertyGroup></Project>",
+            encoding="utf-8",
+        )
+        for rel in RELEASE_PROJECTS:
+            path = self.root / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("<Project><PropertyGroup></PropertyGroup></Project>", encoding="utf-8")
+        return self.root
+
+    def test_reads_central_version_and_validates_expected_version(self) -> None:
+        repo = self.make_repo()
+        self.assertEqual(managed.read_managed_version(repo), VERSION)
+        self.assertEqual(managed.read_managed_version(repo, VERSION), VERSION)
+        with self.assertRaisesRegex(managed.ManagedError, "does not match"):
+            managed.read_managed_version(repo, "9.9.9")
+
+    def test_missing_or_invalid_central_version_fails(self) -> None:
+        repo = self.make_repo()
+        props = repo / "Directory.Build.props"
+        props.unlink()
+        with self.assertRaisesRegex(managed.ManagedError, "could not be read"):
+            managed.read_managed_version(repo)
+
+        for content in (
+            "<Project><PropertyGroup></PropertyGroup></Project>",
+            "<Project><PropertyGroup><Version>0.1.1</Version><Version>0.1.1</Version></PropertyGroup></Project>",
+            "<Project><PropertyGroup><Version>0.1.1</Version><Version>0.1.2</Version></PropertyGroup></Project>",
+            "<Project><PropertyGroup>",
+        ):
+            with self.subTest(content=content):
+                props.write_text(content, encoding="utf-8")
+                with self.assertRaises(managed.ManagedError):
+                    managed.read_managed_version(repo)
+
+        props.write_text(
+            "<Project><PropertyGroup><Version>not-a-version</Version></PropertyGroup></Project>",
+            encoding="utf-8",
+        )
+        with self.assertRaisesRegex(managed.ManagedError, "Invalid managed version"):
+            managed.read_managed_version(repo)
+
+    def test_rejects_version_or_package_version_overrides_in_release_projects(self) -> None:
+        for rel in RELEASE_PROJECTS:
+            for tag in ("Version", "PackageVersion"):
+                with self.subTest(project=rel, tag=tag):
+                    repo = self.make_repo()
+                    (repo / rel).write_text(
+                        f"<Project><PropertyGroup><{tag}>0.1.1</{tag}></PropertyGroup></Project>",
+                        encoding="utf-8",
+                    )
+                    with self.assertRaisesRegex(
+                        managed.ManagedError, f"must not declare {tag}"
+                    ):
+                        managed.read_managed_version(repo)
+                    (repo / rel).write_text(
+                        "<Project><PropertyGroup></PropertyGroup></Project>",
+                        encoding="utf-8",
+                    )
+
+
 class ManagedValidationTests(unittest.TestCase):
     def setUp(self) -> None:
         self._temp = tempfile.TemporaryDirectory()

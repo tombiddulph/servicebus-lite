@@ -617,16 +617,42 @@ def fence(text: str) -> str:
     return "```text\n" + normalize(text) + "```\n"
 
 
-def read_csproj_version(csproj_path: Path) -> str:
-    root = ET.parse(csproj_path).getroot()
+def _single_version(root: ET.Element, path: Path) -> str:
     versions = [
         (node.text or "").strip()
         for node in root.iter()
         if node.tag.rsplit("}", 1)[-1] == "Version" and (node.text or "").strip()
     ]
     if len(versions) != 1:
-        raise NoticeError(f"Expected one Version in {csproj_path}, found {len(versions)}")
+        raise NoticeError(f"Expected one Version in {path}, found {len(versions)}")
     return versions[0]
+
+
+def read_csproj_version(csproj_path: Path) -> str:
+    try:
+        root = ET.parse(csproj_path).getroot()
+    except (OSError, ET.ParseError) as error:
+        raise NoticeError(f"Cannot read {csproj_path}: {error}") from error
+    versions = [
+        (node.text or "").strip()
+        for node in root.iter()
+        if node.tag.rsplit("}", 1)[-1] == "Version" and (node.text or "").strip()
+    ]
+    if len(versions) > 1:
+        raise NoticeError(f"Expected one Version in {csproj_path}, found {len(versions)}")
+    if len(versions) == 1:
+        return versions[0]
+    for parent in csproj_path.resolve().parents:
+        props_path = parent / "Directory.Build.props"
+        if props_path.is_file():
+            try:
+                props_root = ET.parse(props_path).getroot()
+            except (OSError, ET.ParseError) as error:
+                raise NoticeError(f"Cannot read {props_path}: {error}") from error
+            return _single_version(props_root, props_path)
+    raise NoticeError(
+        f"No Version in {csproj_path} and no ancestor Directory.Build.props was found"
+    )
 
 
 def read_nuspec(package_dir: Path) -> dict[str, object]:

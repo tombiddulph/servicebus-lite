@@ -729,8 +729,8 @@ static List<string> ValidateDockerfileText(string text, string version)
     foreach (var required in new[]
     {
         "clang", "zlib1g-dev", "ServiceBusLite.Native/ServiceBusLite.Native.csproj", "-r \"$rid\"",
-        "--self-contained true", "PublishAot=true", "PublishTrimmed=true", "IlcTreatWarningsAsErrors=true",
-        "TrimmerSingleWarn=false", "DebugType=None", "amd64) rid=linux-x64", "arm64) rid=linux-arm64",
+        "--self-contained true", "StrictNativeRelease=true",
+        "DebugType=None", "amd64) rid=linux-x64", "arm64) rid=linux-arm64",
         "find /app/publish", "-delete", "\"$(find /app/publish -mindepth 1 -maxdepth 1 | wc -l)\" -eq 2"
     })
     {
@@ -882,9 +882,9 @@ static Dictionary<string, string> ExpectedLabels(string root, string? version = 
 
 static string ReadVersion(string root)
 {
-    var project = File.ReadAllText(Path.Combine(root, "src", "ServiceBusLite.Tool", "ServiceBusLite.Tool.csproj"));
-    var match = Regex.Match(project, "<PackageVersion>(?<version>[^<]+)</PackageVersion>");
-    Require(match.Success, "PackageVersion was not found.");
+    var props = File.ReadAllText(Path.Combine(root, "Directory.Build.props"));
+    var match = Regex.Match(props, "<Version>(?<version>[^<]+)</Version>");
+    Require(match.Success, "Version was not found in Directory.Build.props.");
     return match.Groups["version"].Value.Trim();
 }
 

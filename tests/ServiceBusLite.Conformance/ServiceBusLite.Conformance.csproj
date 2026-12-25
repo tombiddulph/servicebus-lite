@@ -1,21 +1,11 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFramework>net11.0</TargetFramework>
-    <IsPackable>false</IsPackable>
     <IsTestProject>true</IsTestProject>
-    <ImplicitUsings>enable</ImplicitUsings>
-    <Nullable>enable</Nullable>
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="Azure.Messaging.ServiceBus" Version="7.21.0" />
-    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
-    <PackageReference Include="OpenTelemetry.Exporter.InMemory" Version="1.22.0" />
-    <PackageReference Include="xunit" Version="2.9.3" />
-    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.5">
-      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
-      <PrivateAssets>all</PrivateAssets>
-    </PackageReference>
+    <PackageReference Include="Azure.Messaging.ServiceBus" />
+    <PackageReference Include="OpenTelemetry.Exporter.InMemory" />
   </ItemGroup>
 
   <ItemGroup>
@@ -23,7 +13,7 @@
     <ProjectReference Include="../../src/ServiceBusLite.Explorer.Host/ServiceBusLite.Explorer.Host.csproj" />
     <Using Include="ServiceBusLite.Native.Administration.NativeAdministrationServer" Alias="QueueAdministrationServer" />
     <!-- Independent wire client for low-level protocol tests. -->
-    <PackageReference Include="AMQPNetLite" Version="2.5.5" PrivateAssets="all" />
+    <PackageReference Include="AMQPNetLite" PrivateAssets="all" />
     <ProjectReference Include="../../src/ServiceBusLite.Testing/ServiceBusLite.Testing.csproj" />
     <None Include="../../samples/Config.json" Link="Config.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>

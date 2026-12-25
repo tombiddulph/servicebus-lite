@@ -1,5 +1,5 @@
 #:property PublishAot=false
-#:package Azure.Messaging.ServiceBus@7.21.0
+#:package Azure.Messaging.ServiceBus
 
 using System.Diagnostics; using System.Globalization; using System.Net; using System.Net.Sockets;
 using System.Security.Cryptography; using System.Security.Cryptography.X509Certificates; using Azure.Messaging.ServiceBus;

@@ -87,6 +87,17 @@ PROJECTS = {
 }
 NATIVE_PROJECT = "src/ServiceBusLite.Native/ServiceBusLite.Native.csproj"
 EXPLORER_HOST_PROJECT = "src/ServiceBusLite.Explorer.Host/ServiceBusLite.Explorer.Host.csproj"
+ASPIRE_AZURE_PROJECT = "src/ServiceBusLite.Aspire.Hosting.Azure/ServiceBusLite.Aspire.Hosting.Azure.csproj"
+ASPIRE_INPROCESS_PROJECT = "src/ServiceBusLite.Aspire.Hosting.InProcess/ServiceBusLite.Aspire.Hosting.InProcess.csproj"
+RELEASE_PROJECTS = (
+    PROJECTS["tool"],
+    PROJECTS["aspire"],
+    PROJECTS["testing"],
+    NATIVE_PROJECT,
+    EXPLORER_HOST_PROJECT,
+    ASPIRE_AZURE_PROJECT,
+    ASPIRE_INPROCESS_PROJECT,
+)
 
 # Actual payloads produced by the native layout. The legacy managed broker,
 # Explorer Razor assets and AMQPNetLite must never appear in the broker
@@ -282,11 +293,34 @@ def repo_state(repo: Path) -> tuple[str, str, bool]:
     return commit, tree, clean
 
 
+def _parse_xml(path: Path) -> ET.Element:
+    try:
+        return ET.parse(path).getroot()
+    except (OSError, ET.ParseError) as error:
+        raise CheckError(f"{path} could not be read as XML: {error}") from error
+
+
 def parse_csproj_version(path: Path) -> str:
-    root = ET.parse(path).getroot()
-    values = [e.text.strip() for e in root.iter() if e.tag.rsplit("}", 1)[-1] == "PackageVersion" and e.text]
+    root = _parse_xml(path)
+    values = [
+        e.text.strip()
+        for e in root.iter()
+        if e.tag.rsplit("}", 1)[-1] == "PackageVersion" and e.text and e.text.strip()
+    ]
     if len(values) != 1:
         raise CheckError(f"{path} must declare exactly one PackageVersion")
+    return values[0]
+
+
+def parse_directory_build_version(path: Path) -> str:
+    root = _parse_xml(path)
+    values = [
+        (e.text or "").strip()
+        for e in root.iter()
+        if e.tag.rsplit("}", 1)[-1] == "Version" and (e.text or "").strip()
+    ]
+    if len(values) != 1:
+        raise CheckError(f"{path} must declare exactly one Version")
     return values[0]
 
 
@@ -300,20 +334,26 @@ def read_dockerfile(repo: Path) -> tuple[str, str]:
 
 
 def read_versions(repo: Path) -> tuple[str, ...]:
-    versions = [parse_csproj_version(repo / PROJECTS[key]) for key in PACKAGE_KEYS]
-    for project in (NATIVE_PROJECT, EXPLORER_HOST_PROJECT,
-                    "src/ServiceBusLite.Aspire.Hosting.Azure/ServiceBusLite.Aspire.Hosting.Azure.csproj",
-                    "src/ServiceBusLite.Aspire.Hosting.InProcess/ServiceBusLite.Aspire.Hosting.InProcess.csproj"):
-        if [node.text for node in ET.parse(repo / project).iter("Version")] != [versions[0]]:
-            raise CheckError(f"{project} must declare the same Version as the tool")
+    version = parse_directory_build_version(repo / "Directory.Build.props")
+    if not VERSION_RE.fullmatch(version):
+        raise CheckError(f"Invalid version in Directory.Build.props: {version!r}")
+    for project in RELEASE_PROJECTS:
+        root = _parse_xml(repo / project)
+        for node in root.iter():
+            tag = node.tag.rsplit("}", 1)[-1]
+            if tag in ("Version", "PackageVersion"):
+                raise CheckError(
+                    f"{project} must not declare {tag}; release versions are declared centrally in Directory.Build.props"
+                )
     for source, constant in (
         ("ServiceBusLite.Aspire.Hosting/ServiceBusLiteResourceBuilderExtensions.cs", "DefaultImageTag"),
         ("ServiceBusLite.Aspire.Hosting/ServiceBusLiteToolResourceBuilderExtensions.cs", "Version"),
         ("ServiceBusLite.Aspire.Hosting.Azure/AzureServiceBusLiteExtensions.cs", "DefaultTag"),
     ):
         text = (repo / "src" / source).read_text(encoding="utf-8")
-        if re.findall(rf'(?m)^\s*private const string {constant} = "([^"]+)";', text) != [versions[0]]:
+        if re.findall(rf'(?m)^\s*private const string {constant} = "([^"]+)";', text) != [version]:
             raise CheckError(f"{source}: {constant} must match the tool version")
+    versions = [version for _ in PACKAGE_KEYS]
     return (*versions, read_dockerfile(repo)[0])
 
 
@@ -323,6 +363,9 @@ def format_version(artifact: str, version: str) -> str:
 
 def source_inputs(repo: Path) -> dict[str, str]:
     paths = [
+        "Directory.Build.props",
+        "Directory.Build.targets",
+        "Directory.Packages.props",
         PROJECTS["tool"],
         PROJECTS["aspire"],
         PROJECTS["testing"],

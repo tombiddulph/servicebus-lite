@@ -80,29 +80,44 @@ def _default_run(command: list[str], cwd: Path, env: dict[str, str] | None = Non
     return process.stdout.strip()
 
 
-def _parse_single_property(csproj: Path, tag: str) -> str:
-    root = ET.parse(csproj).getroot()
+def _parse_xml(path: Path) -> ET.Element:
+    try:
+        return ET.parse(path).getroot()
+    except (OSError, ET.ParseError) as error:
+        raise ManagedError(f"{path} could not be read as XML: {error}") from error
+
+
+def _parse_single_property(path: Path, tag: str) -> str:
+    root = _parse_xml(path)
     values = [
         node.text.strip()
         for node in root.iter()
         if node.tag.rsplit("}", 1)[-1] == tag and node.text and node.text.strip()
     ]
     if len(values) != 1:
-        raise ManagedError(f"{csproj} must declare exactly one {tag}")
+        raise ManagedError(f"{path} must declare exactly one {tag}")
     return values[0]
 
 
+def _reject_version_overrides(csproj: Path) -> None:
+    root = _parse_xml(csproj)
+    for node in root.iter():
+        tag = node.tag.rsplit("}", 1)[-1]
+        if tag in ("Version", "PackageVersion"):
+            raise ManagedError(
+                f"{csproj} must not declare {tag}; release versions are declared centrally in Directory.Build.props"
+            )
+
+
 def read_managed_version(repo: Path, expected_version: str | None = None) -> str:
-    versions = {
-        key: _parse_single_property(repo / PROJECTS[key], "PackageVersion")
-        for key in PACKAGE_KEYS
-    }
-    versions["explorer"] = _parse_single_property(repo / EXPLORER_HOST_PROJECT, "Version")
-    versions["native"] = _parse_single_property(repo / NATIVE_PROJECT, "Version")
-    unique = set(versions.values())
-    if len(unique) != 1:
-        raise ManagedError(f"Managed versions must match across one commit: {versions}")
-    version = next(iter(unique))
+    version = _parse_single_property(repo / "Directory.Build.props", "Version")
+    release_projects = [
+        *(PROJECTS[key] for key in PACKAGE_KEYS),
+        EXPLORER_HOST_PROJECT,
+        NATIVE_PROJECT,
+    ]
+    for project in release_projects:
+        _reject_version_overrides(repo / project)
     if not VERSION_RE.fullmatch(version):
         raise ManagedError(f"Invalid managed version: {version!r}")
     if expected_version is not None and version != expected_version:

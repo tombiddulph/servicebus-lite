@@ -1,5 +1,5 @@
 #:property PublishAot=false
-#:package Microsoft.Playwright@1.66.1
+#:package Microsoft.Playwright
 
 using System.Diagnostics;
 using System.IO.Compression;

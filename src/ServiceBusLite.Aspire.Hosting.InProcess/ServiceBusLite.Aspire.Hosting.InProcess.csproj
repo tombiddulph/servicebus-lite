@@ -1,17 +1,11 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFramework>net11.0</TargetFramework>
-    <ImplicitUsings>enable</ImplicitUsings>
-    <Nullable>enable</Nullable>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
-    <IsPackable>false</IsPackable>
-    <Version>0.1.1</Version>
   </PropertyGroup>
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <InternalsVisibleTo Include="ServiceBusLite.Aspire.Hosting.InProcess.Tests" />
-    <PackageReference Include="Aspire.Hosting" Version="17.0.2" />
-    <PackageReference Include="YamlDotNet" Version="18.1.2" />
+    <PackageReference Include="Aspire.Hosting" />
     <ProjectReference Include="../ServiceBusLite.Aspire.Hosting/ServiceBusLite.Aspire.Hosting.csproj" />
     <ProjectReference Include="../ServiceBusLite.Native/ServiceBusLite.Native.csproj" />
     <ProjectReference Include="../ServiceBusLite.Broker/ServiceBusLite.Broker.csproj" />

@@ -1,23 +1,14 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <!-- Aspire 17's TypeScript AppHost restores integrations for net10.0. -->
+    <TargetFramework />
     <TargetFrameworks>net11.0;net10.0</TargetFrameworks>
-    <ImplicitUsings>enable</ImplicitUsings>
-    <Nullable>enable</Nullable>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <EnableAspireIntegrationAnalyzers>true</EnableAspireIntegrationAnalyzers>
-    <IsPackable>false</IsPackable>
-    <Version>0.1.1</Version>
-    <Authors>Tom Biddulph</Authors>
     <Description>Run a local ServiceBus Lite container behind Aspire.Hosting.Azure.ServiceBus resources.</Description>
-    <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="Aspire.Hosting.Azure.ServiceBus" Version="17.0.2" />
-    <!-- Aspire.Hosting 17.0.2 resolves 18.1.0, affected by GHSA-r5w3-c3gf-w53h. -->
-    <PackageReference Include="YamlDotNet" Version="18.1.2" />
-    <!-- Aspire.Hosting.Azure.ServiceBus 17.0.2 resolves 10.0.15, affected by GHSA-jhxf-6qff-p2jg. -->
-    <PackageReference Include="Microsoft.Bcl.Cryptography" Version="10.0.16" />
+    <PackageReference Include="Aspire.Hosting.Azure.ServiceBus" />
     <ProjectReference Include="../ServiceBusLite.Aspire.Hosting/ServiceBusLite.Aspire.Hosting.csproj" />
   </ItemGroup>
 </Project>
