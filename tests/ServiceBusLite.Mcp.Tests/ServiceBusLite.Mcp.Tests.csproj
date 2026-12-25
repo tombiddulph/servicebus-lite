@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <IsTestProject>true</IsTestProject>
+  </PropertyGroup>
+  <ItemGroup>
+    <AssemblyMetadata Include="McpHostPath" Value="$(MSBuildThisFileDirectory)../../src/ServiceBusLite.Mcp/bin/$(Configuration)/net11.0/ServiceBusLite.Mcp.dll" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="ModelContextProtocol" />
+    <ProjectReference Include="../../src/ServiceBusLite.Mcp/ServiceBusLite.Mcp.csproj" />
+    <ProjectReference Include="../../src/ServiceBusLite.Management/ServiceBusLite.Management.csproj" />
+    <!-- The coordination test runs the real standalone Explorer host against the same broker. -->
+    <ProjectReference Include="../../src/ServiceBusLite.Explorer.Host/ServiceBusLite.Explorer.Host.csproj" />
+    <Compile Include="../Fixtures/ManagementExamples.cs" Link="Fixtures/ManagementExamples.cs" />
+    <Compile Include="../ServiceBusLite.Management.Tests/LocalTestServices.cs" Link="Fixtures/LocalTestServices.cs" />
+  </ItemGroup>
+</Project>
