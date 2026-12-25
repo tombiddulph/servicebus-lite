@@ -88,6 +88,7 @@ class CiChangesTests(unittest.TestCase):
             "tests/ServiceBusLite.Tests/MessageQueueTests.cs",
             "tests/ServiceBusLite.Native.Tests/DecodeTests.cs",
             "tests/ServiceBusLite.Management.Tests/MessageSearchTests.cs",
+            "tests/ServiceBusLite.Mcp.Tests/McpHostTests.cs",
             "tests/ServiceBusLite.Explorer.Host.Tests/ExplorerHostTests.cs",
             "tests/ServiceBusLite.Aspire.Hosting.Tests/ServiceBusLiteTopologyTests.cs",
             "tests/ServiceBusLite.Aspire.Hosting.Azure.Tests/AzureServiceBusLiteTests.cs",

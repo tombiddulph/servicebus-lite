@@ -10,6 +10,7 @@ DOTNET_TESTS = {
     "ServiceBusLite.Tests",
     "ServiceBusLite.Native.Tests",
     "ServiceBusLite.Management.Tests",
+    "ServiceBusLite.Mcp.Tests",
     "ServiceBusLite.Explorer.Host.Tests",
     "ServiceBusLite.Aspire.Hosting.Tests",
     "ServiceBusLite.Aspire.Hosting.Azure.Tests",
