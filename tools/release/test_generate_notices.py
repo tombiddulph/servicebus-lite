@@ -399,6 +399,50 @@ class GenerateNoticesTests(unittest.TestCase):
         with self.assertRaisesRegex(gn.NoticeError, "must not appear in the native broker section"):
             gn.verify_explorer_notices_document(leaked, aspnet_norm)
 
+    def test_csproj_version_resolves_from_project_or_ancestor_directory_build_props(self) -> None:
+        repo = self.temp / "version-repo"
+        csproj_dir = repo / "src" / "App"
+        csproj_dir.mkdir(parents=True)
+        csproj = csproj_dir / "App.csproj"
+        props = repo / "Directory.Build.props"
+        props.write_text(
+            "<Project><PropertyGroup><Version>1.2.3</Version></PropertyGroup></Project>",
+            encoding="utf-8",
+        )
+        csproj.write_text("<Project><PropertyGroup></PropertyGroup></Project>", encoding="utf-8")
+        self.assertEqual(gn.read_csproj_version(csproj), "1.2.3")
+
+        csproj.write_text(
+            "<Project><PropertyGroup><Version>4.5.6</Version></PropertyGroup></Project>",
+            encoding="utf-8",
+        )
+        self.assertEqual(gn.read_csproj_version(csproj), "4.5.6")
+
+        csproj.write_text(
+            "<Project><PropertyGroup><Version>4.5.6</Version><Version>7.8.9</Version></PropertyGroup></Project>",
+            encoding="utf-8",
+        )
+        with self.assertRaisesRegex(gn.NoticeError, "Expected one Version"):
+            gn.read_csproj_version(csproj)
+
+        csproj.write_text("<Project><PropertyGroup></PropertyGroup></Project>", encoding="utf-8")
+        props.write_text(
+            "<Project><PropertyGroup><Version>1.2.3</Version><Version>4.5.6</Version></PropertyGroup></Project>",
+            encoding="utf-8",
+        )
+        with self.assertRaisesRegex(gn.NoticeError, "Expected one Version"):
+            gn.read_csproj_version(csproj)
+
+        props.write_text("<Project><PropertyGroup></PropertyGroup></Project>", encoding="utf-8")
+        with self.assertRaisesRegex(gn.NoticeError, "Expected one Version"):
+            gn.read_csproj_version(csproj)
+
+        orphan = self.temp / "no-props" / "src" / "App" / "App.csproj"
+        orphan.parent.mkdir(parents=True)
+        orphan.write_text("<Project><PropertyGroup></PropertyGroup></Project>", encoding="utf-8")
+        with self.assertRaisesRegex(gn.NoticeError, "Directory.Build.props"):
+            gn.read_csproj_version(orphan)
+
     def test_editor_bundle_and_lockfile_verification_rejects_drift(self) -> None:
         modules = gn.verify_editor_bundle()
         self.assertEqual(len(modules), 16)

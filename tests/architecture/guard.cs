@@ -1,5 +1,5 @@
 #:property PublishAot=false
-#:package Microsoft.Data.Sqlite@11.0.1
+#:package Microsoft.Data.Sqlite
 
 using System.Buffers.Binary;
 using System.Diagnostics;

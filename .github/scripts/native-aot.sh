@@ -247,7 +247,7 @@ publish_project() {
   build_dir=$(mktemp -d "${TMPDIR:-/tmp}/sbl-native-build.XXXXXX")
   local publish_log="$build_dir/publish.log"
   echo "Native AOT publish: project=$project rid=$rid output=$output executable=$executable_name"
-  echo "Native AOT strict settings: PublishAot=true PublishTrimmed=true SelfContained=true TreatWarningsAsErrors=true IlcTreatWarningsAsErrors=true TrimmerSingleWarn=false EnableTrimAnalyzer=true EnableAotAnalyzer=true -warnaserror"
+  echo "Native AOT strict settings: StrictNativeRelease=true (PublishAot=true PublishTrimmed=true TreatWarningsAsErrors=true IlcTreatWarningsAsErrors=true TrimmerSingleWarn=false EnableTrimAnalyzer=true EnableAotAnalyzer=true SuppressTrimAnalysisWarnings=false) SelfContained=true -warnaserror"
   local status=0
   dotnet publish "$project" \
     -c Release \
@@ -256,14 +256,7 @@ publish_project() {
     --disable-build-servers \
     --output "$output" \
     --artifacts-path "$build_dir/artifacts" \
-    -p:PublishAot=true \
-    -p:PublishTrimmed=true \
-    -p:TreatWarningsAsErrors=true \
-    -p:IlcTreatWarningsAsErrors=true \
-    -p:TrimmerSingleWarn=false \
-    -p:EnableTrimAnalyzer=true \
-    -p:EnableAotAnalyzer=true \
-    -p:SuppressTrimAnalysisWarnings=false \
+    -p:StrictNativeRelease=true \
     -warnaserror \
     --nologo \
     >"$publish_log" 2>&1 || status=$?

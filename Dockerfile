@@ -21,14 +21,8 @@ RUN case "$TARGETARCH" in \
         --self-contained true \
         --output /app/publish \
         --artifacts-path /tmp/native-artifacts \
-        -p:PublishAot=true \
+        -p:StrictNativeRelease=true \
         -p:InvariantGlobalization=true \
-        -p:PublishTrimmed=true \
-        -p:TreatWarningsAsErrors=true \
-        -p:IlcTreatWarningsAsErrors=true \
-        -p:TrimmerSingleWarn=false \
-        -p:EnableTrimAnalyzer=true \
-        -p:EnableAotAnalyzer=true \
         -p:DebugType=None \
         -p:DebugSymbols=false \
         -warnaserror \

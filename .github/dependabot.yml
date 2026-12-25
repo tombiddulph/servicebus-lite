@@ -3,7 +3,7 @@ updates:
   # Keep SDK proposals separate so a failed interoperability check identifies
   # one changed client. The normal PR workflow tests against a loopback broker.
   - package-ecosystem: nuget
-    directory: /tests/ServiceBusLite.Conformance
+    directory: /
     schedule: {interval: weekly}
     allow:
       - dependency-name: Azure.Messaging.ServiceBus

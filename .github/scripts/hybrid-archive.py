@@ -114,16 +114,32 @@ def validate_env(env: dict[str, str]) -> tuple[str, str, str, str, Path]:
     return public_sha, push_id, hybrid_revision, token, runner_temp
 
 
-def read_version(csproj_path: Path = NATIVE_CSPROJ) -> str:
+def _extract_versions(xml_path: Path) -> list[str]:
     try:
-        tree = ET.parse(csproj_path)
+        tree = ET.parse(xml_path)
     except (OSError, ET.ParseError) as error:
-        raise HybridError("Cannot read valid version from ServiceBusLite.Native.csproj") from error
-    versions = [
+        raise HybridError(f"Cannot read valid version from {xml_path.name}") from error
+    return [
         (elem.text or "").strip()
         for elem in tree.getroot().iter()
         if elem.tag == "Version" or elem.tag.endswith("}Version")
     ]
+
+
+def _find_directory_build_props(start: Path) -> Path | None:
+    for directory in (start, *start.parents):
+        candidate = directory / "Directory.Build.props"
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def read_version(csproj_path: Path = NATIVE_CSPROJ) -> str:
+    versions = _extract_versions(csproj_path)
+    if not versions:
+        props_path = _find_directory_build_props(csproj_path.resolve().parent)
+        if props_path is not None:
+            versions = _extract_versions(props_path)
     if (
         len(versions) != 1
         or not versions[0]

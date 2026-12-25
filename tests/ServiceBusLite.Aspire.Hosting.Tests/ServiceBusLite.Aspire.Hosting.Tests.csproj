@@ -1,10 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFramework>net11.0</TargetFramework>
-    <IsPackable>false</IsPackable>
     <IsTestProject>true</IsTestProject>
-    <ImplicitUsings>enable</ImplicitUsings>
-    <Nullable>enable</Nullable>
   </PropertyGroup>
   <!-- Aspire.Hosting.Testing discovers the inline AppHost by its DCP executable. -->
   <ItemGroup Condition="'$(ASPIRE_DCP_PATH)' != ''">
@@ -12,14 +8,11 @@
     <AssemblyMetadata Include="dcpclipath" Value="$(ASPIRE_DCP_PATH)/dcp.exe" Condition="'$(OS)' == 'Windows_NT'" />
   </ItemGroup>
   <ItemGroup>
-    <PackageReference Include="Aspire.Hosting.Dotnet" Version="17.0.2" />
-    <PackageReference Include="Aspire.Hosting.Testing" Version="17.0.2" />
-    <PackageReference Include="Azure.Messaging.ServiceBus" Version="7.21.0" />
-    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
-    <PackageReference Include="xunit" Version="2.9.3" />
-    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.5" PrivateAssets="all" />
+    <PackageReference Include="Aspire.Hosting.Dotnet" />
+    <PackageReference Include="Aspire.Hosting.Testing" />
+    <PackageReference Include="Azure.Messaging.ServiceBus" />
     <ProjectReference Include="../../src/ServiceBusLite.Aspire.Hosting/ServiceBusLite.Aspire.Hosting.csproj" Condition="'$(HostingPackageVersion)' == ''" />
-    <PackageReference Include="ServiceBusLite.Aspire.Hosting" Version="[$(HostingPackageVersion)]" Condition="'$(HostingPackageVersion)' != ''" />
+    <PackageReference Include="ServiceBusLite.Aspire.Hosting" VersionOverride="[$(HostingPackageVersion)]" Condition="'$(HostingPackageVersion)' != ''" />
     <!-- The Unix management regression test connects over the real local channel. -->
     <ProjectReference Include="../../src/ServiceBusLite.Management/ServiceBusLite.Management.csproj" />
     <None Include="../aspire-distributed/Probe.csproj;../aspire-distributed/Program.cs" Link="Probe/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
