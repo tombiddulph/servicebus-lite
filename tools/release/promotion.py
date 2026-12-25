@@ -29,6 +29,8 @@ PUBLISH_REQUIRED_JOBS = (
 )
 SOURCE_RECORD_NAME = "release-source.json"
 MAX_SOURCE_RECORD_BYTES = 4096
+NATIVE_MACOS_JOB = "Native AOT (osx-arm64)"
+HYBRID_MACOS_JOB = "Retrieve hybrid macOS archive"
 
 
 def api(path):
@@ -42,8 +44,12 @@ def api_bytes(path):
 def check_ci(commit, version, *, include_integration=True):
     if api("commits/main")["sha"] != commit:
         raise release.CheckError("Candidate is no longer main")
+    native_rids = downloads.release_rids(version)
+    native_jobs = {f"Native AOT ({rid})" for rid in native_rids}
+    if "osx-arm64" in native_rids:
+        native_jobs.add(HYBRID_MACOS_JOB)
     required = {
-        ("native-aot.yml", "push"): {f"Native AOT ({rid})" for rid in downloads.release_rids(version)},
+        ("native-aot.yml", "push"): native_jobs,
         ("test.yml", "push"): {"dotnet", "Java SDK live suite", "Python SDK smoke",
                                "JavaScript SDK smoke", "Go SDK smoke", "Rust SDK smoke"},
     }
@@ -62,10 +68,12 @@ def check_ci(commit, version, *, include_integration=True):
                 continue
             jobs = api(f"actions/runs/{run['id']}/jobs?filter=latest&per_page=100")["jobs"]
             run_ok = run["conclusion"] == "success"
-            if not run_ok and workflow == "native-aot.yml" and "Native AOT (osx-arm64)" not in expected:
-                # macOS can keep the aggregate run pending or fail it. Require
-                # every other job in this same push to have already succeeded.
-                run_ok = {j["name"] for j in jobs if j["conclusion"] != "success"} == {"Native AOT (osx-arm64)"}
+            if not run_ok and workflow == "native-aot.yml" and NATIVE_MACOS_JOB not in expected:
+                # Historical 0.1.0 macOS deferral can keep the aggregate run
+                # pending or fail it. Require every other job in this same push
+                # to have already succeeded.
+                non_success = {j["name"] for j in jobs if j["conclusion"] != "success"}
+                run_ok = bool(non_success) and non_success <= {NATIVE_MACOS_JOB, HYBRID_MACOS_JOB}
             for job in jobs:
                 results.setdefault(job["name"], run_ok and job["conclusion"] == "success")
             # Push matrices must qualify in one run. Integration is dispatched

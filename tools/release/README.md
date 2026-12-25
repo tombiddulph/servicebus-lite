@@ -50,7 +50,7 @@ artifact. `rehearse` remains a dry run. `SHA256SUMS` covers all 14 other
 assets (15 total). See the [runbook](../../docs/maintainers/release-runbook.md)
 for approval and expiry rules.
 
-`downloads.release_rids(version)` controls the required Native AOT jobs and archive inventory. For `0.1.0` only, the four Linux and Windows jobs must pass in a single `main` push at the candidate SHA; the macOS CI job can remain queued. Other versions require all five platforms.
+`downloads.release_rids(version)` controls the required Native AOT jobs and archive inventory. For `0.1.0` only, the four Linux and Windows jobs must pass in a single `main` push at the candidate SHA; the macOS CI job can remain queued. Other versions require all five platforms, including the successful `Retrieve hybrid macOS archive` job and verified `native-osx-arm64` artifact.
 
 On Actions, `private_rehearsal.py prepare --managed <directory> --multi <directory>`
 uses the downloaded package feed, Explorer publish tree and the AMD64 manifest

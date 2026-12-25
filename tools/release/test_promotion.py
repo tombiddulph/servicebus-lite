@@ -258,7 +258,8 @@ class PromotionTests(unittest.TestCase):
             1: ["dotnet", "Java SDK live suite", "Python SDK smoke", "JavaScript SDK smoke", "Go SDK smoke", "Rust SDK smoke"],
             2: [f"{job} integration (x64)" for job in ["oci", "browser", "aspire", "masstransit"]],
             3: [f"{job} integration (arm64)" for job in ["oci", "browser", "aspire", "conformance"]],
-            4: [f"Native AOT ({rid})" for rid in ("linux-x64", "linux-arm64", "osx-arm64", "win-x64", "win-arm64")],
+            4: [f"Native AOT ({rid})" for rid in ("linux-x64", "linux-arm64", "osx-arm64", "win-x64", "win-arm64")]
+               + [p.HYBRID_MACOS_JOB],
         }
 
         conclusions = {}
@@ -281,24 +282,26 @@ class PromotionTests(unittest.TestCase):
 
         with patch.object(p, "api", side_effect=api):
             p.check_ci(COMMIT, VERSION)
-            mac = "Native AOT (osx-arm64)"
+            mac = p.NATIVE_MACOS_JOB
+            hybrid = p.HYBRID_MACOS_JOB
             for status in (None, "failure", "cancelled"):
-                conclusions[4] = conclusions[mac] = status
+                conclusions[4] = conclusions[mac] = conclusions[hybrid] = status
                 p.check_ci(COMMIT, VERSION)
                 with self.assertRaisesRegex(p.release.CheckError, "native-aot"):
                     p.check_ci(COMMIT, "0.1.1")
-                for name in set(jobs[4]) - {mac}:
+                for name in set(jobs[4]) - {mac, hybrid}:
                     conclusions[name] = status
                     with self.assertRaisesRegex(p.release.CheckError, "native-aot"):
                         p.check_ci(COMMIT, VERSION)
                     del conclusions[name]
             conclusions.clear()
-            # A missing platform cannot be supplied by a different push run.
+            # A missing platform or verified hybrid job cannot be supplied by
+            # a different push run.
             jobs[5] = jobs[4].copy()
             for name in jobs[5]:
                 jobs[4].remove(name)
                 with self.subTest(name=name), self.assertRaisesRegex(p.release.CheckError, "native-aot"):
-                    p.check_ci(COMMIT, "0.1.1" if name == mac else VERSION)
+                    p.check_ci(COMMIT, "0.1.1" if name in (mac, hybrid) else VERSION)
                 jobs[4].append(name)
             rust = jobs[1].pop()
             with self.assertRaises(p.release.CheckError):
@@ -313,7 +316,8 @@ class PromotionTests(unittest.TestCase):
     def test_check_ci_can_defer_integration_only_when_requested(self):
         jobs = {
             1: ["dotnet", "Java SDK live suite", "Python SDK smoke", "JavaScript SDK smoke", "Go SDK smoke", "Rust SDK smoke"],
-            4: [f"Native AOT ({rid})" for rid in ("linux-x64", "linux-arm64", "osx-arm64", "win-x64", "win-arm64")],
+            4: [f"Native AOT ({rid})" for rid in ("linux-x64", "linux-arm64", "osx-arm64", "win-x64", "win-arm64")]
+               + [p.HYBRID_MACOS_JOB],
         }
         seen = []
 
@@ -336,6 +340,40 @@ class PromotionTests(unittest.TestCase):
             jobs[1].pop()
             with self.assertRaisesRegex(p.release.CheckError, "test.yml"):
                 p.check_ci(COMMIT, "0.1.1", include_integration=False)
+
+    def test_ci_requires_verified_hybrid_macos_job_for_new_versions(self):
+        jobs = {
+            1: ["dotnet", "Java SDK live suite", "Python SDK smoke", "JavaScript SDK smoke", "Go SDK smoke", "Rust SDK smoke"],
+            4: [f"Native AOT ({rid})" for rid in ("linux-x64", "linux-arm64", "osx-arm64", "win-x64", "win-arm64")]
+               + [p.HYBRID_MACOS_JOB],
+        }
+
+        def check(conclusions):
+            def api(path):
+                if path.endswith("commits/main"):
+                    return {"sha": COMMIT}
+                if "workflows/" in path:
+                    ids = [1] if "test.yml" in path else [4]
+                    return {"workflow_runs": [
+                        {"id": i, "head_repository": {"id": 1507281708}, "head_sha": COMMIT,
+                         "conclusion": conclusions.get("run", "success")}
+                        for i in ids]}
+                run_id = int(path.split("/")[-2])
+                run_jobs = [{"name": j, "conclusion": conclusions.get(j, "success")} for j in jobs[run_id]]
+                return {"jobs": run_jobs}
+            with patch.object(p, "api", side_effect=api):
+                p.check_ci(COMMIT, "0.1.1", include_integration=False)
+
+        check({})
+        for name in (p.HYBRID_MACOS_JOB, p.NATIVE_MACOS_JOB):
+            for status in ("skipped", "failure", "cancelled", None):
+                with self.subTest(name=name, status=status), self.assertRaisesRegex(p.release.CheckError, "native-aot"):
+                    check({name: status})
+        with self.assertRaisesRegex(p.release.CheckError, "native-aot"):
+            check({"run": "failure"})
+        # A skipped macOS route cannot satisfy a version that requires osx-arm64.
+        with self.assertRaisesRegex(p.release.CheckError, "native-aot"):
+            check({p.NATIVE_MACOS_JOB: "skipped", p.HYBRID_MACOS_JOB: "skipped"})
 
     def test_main_wires_prepare_publish_recover_and_recheck(self):
         def run_main(operation, inputs, extra_env=None, *, prepare_id="42", recover_pair=("42", "100")):

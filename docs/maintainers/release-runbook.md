@@ -49,20 +49,25 @@ complete distribution, including the image and checksums, for seven days.
 Do not put credentials or test data in any of these files.
 
 If a handoff is missing or unverifiable, stop and investigate. A successful
-status alone cannot supply a binary. To exercise hosted fallback, leave
-standby off for the next eligible merge. The owner may retry **Test** or
-**Native AOT** before preparation. Each artifact must have been created
-during its successful producer job. Keep the push runs fixed throughout preparation and promotion.
-For expired inputs, produce fresh trusted builds and qualify the new
-candidate before promotion.
+status alone cannot supply a binary. There is no hosted macOS fallback: when
+the standby Mac is off or does not claim a `main` push before the routing
+deadline, the macOS job is skipped and no `native-osx-arm64` artifact is
+produced, so that commit cannot supply a macOS release archive. Start the
+standby watcher and retry **Check macOS availability** and its dependent jobs
+for that push before preparation. The owner may retry **Test** or **Native
+AOT** before preparation. Each artifact must have been created during its
+successful producer job. Keep the push runs fixed throughout preparation and
+promotion. For expired inputs, produce fresh trusted builds and qualify the
+new candidate before promotion.
 
-### Retry macOS after a hosted queue timeout
+### Retry macOS after an unclaimed or failed hybrid push
 
 For a merged `main` commit that includes hybrid retry support, start the
 updated standby watcher and wait for its ready signal. Once the push run
-finishes, retry **Check macOS availability** and its dependent jobs. This
-preserves successful Linux and Windows builds. Retrying just the failed
-macOS job skips the routing decision.
+finishes, retry **Check macOS availability** and its dependent jobs for a push
+that was skipped or failed before a verified archive was produced. This
+preserves successful Linux and Windows builds. Retrying just the macOS job
+skips the routing decision.
 
 ```sh
 gh run view <run-id> --json jobs --jq '.jobs[] | select(.name == "Check macOS availability") | .databaseId'
@@ -70,9 +75,14 @@ gh run rerun <run-id> --job <databaseId>
 ```
 
 The retry must be initiated by the repository owner on the current `main`
-push. Each attempt requires its own status and archive. A fresh hybrid
-test failure fails the job; missing readiness or an unclaimed attempt
-falls back to hosted macOS. Older commits retain their original workflow.
+push. Each attempt requires its own status and archive for the exact push SHA
+and run attempt. If the private approval discovers the runner is unavailable
+after posting `pending`, it publishes a trusted `macOS / hybrid` status with
+the distinct description `Skipped: ` plus the exact run-and-attempt status
+description; public routing returns `skip` even after pending and never treats
+that status as a successful build. A fresh hybrid failure or error fails the
+macOS job; an unclaimed attempt is skipped and cannot supply a release archive.
+Older commits retain their original workflow.
 
 ## Protected promotion
 
