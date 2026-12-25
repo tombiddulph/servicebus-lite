@@ -1,4 +1,4 @@
-"""Accept a trusted macOS result for this push, otherwise use hosted macOS."""
+"""Accept a trusted hybrid macOS result for this push, or skip when unavailable."""
 import json
 import os
 import re
@@ -10,15 +10,27 @@ def read_status(sha, run_id, attempt):
     description = f"Native AOT for push run {run_id}"
     if attempt != "1":
         description += f" attempt {attempt}"
+    skip_description = f"Skipped: {description}"
     # The statuses endpoint returns newest first and is scoped to the exact SHA.
     rows = json.loads(subprocess.check_output([
         "gh", "api", f"repos/tombiddulph/servicebus-lite/commits/{sha}/statuses?per_page=100",
     ], text=True, timeout=10))
+    result = None
+    skipped = False
     for row in rows:
-        if (row["context"] == "macOS / hybrid" and row["creator"]["id"] == 16706554
-                and row["description"] == description):
-            return row["state"]
-    return None
+        if row["context"] != "macOS / hybrid" or row["creator"]["id"] != 16706554:
+            continue
+        if row["description"] not in (description, skip_description):
+            continue
+        state = row["state"]
+        if state in ("failure", "error"):
+            return state
+        if row["description"] == skip_description and state == "success":
+            skipped = True
+            continue
+        if result is None:
+            result = state
+    return "skip" if skipped else result
 
 
 def route(env):
@@ -31,26 +43,35 @@ def route(env):
             or not re.fullmatch("[0-9]+", env.get("GITHUB_RUN_ID", ""))
             or not re.fullmatch("[0-9]{10}", env.get("READY_AT", ""))
             or not 0 <= time.time() - int(env["READY_AT"]) < 90):
-        return "hosted"
+        return "skip"
 
     # Allow the standby host two detection intervals to claim this push.
     start = time.monotonic()
     deadline = start + 90
+    claimed = False
     while time.monotonic() < deadline:
         try:
             state = read_status(env["GITHUB_SHA"], env["GITHUB_RUN_ID"], attempt)
         except (subprocess.SubprocessError, ValueError, KeyError, TypeError, OSError):
-            print("::warning::Cannot verify macOS status; scheduling hosted validation.")
-            return "hosted"
-        if state in ("success", "failure"):
-            return state
+            print("::warning::Cannot verify macOS status; skipping or failing native macOS.")
+            return "failure" if claimed else "skip"
+        if state == "skip":
+            return "skip"
+        if state == "success":
+            return "success"
+        if state in ("failure", "error"):
+            return "failure"
         if state == "pending":
+            claimed = True
             deadline = start + 720
         elif state is not None:
-            return "hosted"
+            return "failure"
         time.sleep(10)
-    print("::warning::No confirmed hybrid result before the deadline; using hosted macOS.")
-    return "hosted"
+    if claimed:
+        print("::warning::Hybrid macOS claimed this push without a final result; failing native macOS.")
+        return "failure"
+    print("::warning::No hybrid macOS result before the deadline; skipping native macOS.")
+    return "skip"
 
 
 if __name__ == "__main__":

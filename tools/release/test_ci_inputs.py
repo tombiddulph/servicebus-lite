@@ -386,11 +386,12 @@ class CiInputsTests(unittest.TestCase):
             "jobs": self.make_jobs(self.test_run_id, test_jobs),
             "total_count": len(test_jobs),
         }
-        native_job_names = (
-            native_jobs
-            if native_jobs is not None
-            else [f"Native AOT ({rid})" for rid in native_rids]
-        )
+        if native_jobs is not None:
+            native_job_names = native_jobs
+        else:
+            native_job_names = [f"Native AOT ({rid})" for rid in native_rids]
+            if "osx-arm64" in native_rids:
+                native_job_names.append(ci.HYBRID_MACOS_JOB)
         self.api[self.jobs_path(self.native_run_id)] = {
             "jobs": self.make_jobs(self.native_run_id, native_job_names),
             "total_count": len(native_job_names),
@@ -590,15 +591,49 @@ class CiInputsTests(unittest.TestCase):
         listing = self.api[self.jobs_path(self.native_run_id)]
         for job in listing["jobs"]:
             job.update(run_attempt=2, started_at="2026-12-24T16:45:27Z", completed_at="2026-12-24T16:46:15Z")
-        for artifact in self.api[self.artifacts_path(self.native_run_id)]["artifacts"]:
+        hybrid = next(job for job in listing["jobs"] if job["name"] == ci.HYBRID_MACOS_JOB)
+        hybrid.update(started_at="2026-12-24T16:44:00Z", completed_at="2026-12-24T16:44:59Z")
+        artifacts = self.api[self.artifacts_path(self.native_run_id)]["artifacts"]
+        for artifact in artifacts:
             artifact["created_at"] = ("2026-12-24T16:44:12Z" if artifact["name"] == "native-osx-arm64"
                                       else "2026-12-24T16:46:12Z")
+        osx = next(artifact for artifact in artifacts if artifact["name"] == "native-osx-arm64")
+        osx["created_at"] = "2026-12-24T16:43:59Z"
         with self.assertRaisesRegex(ci.CheckError, "native-osx-arm64"):
             self.run_prepare()
-        listing["jobs"].append({**listing["jobs"][0], "id": 444, "name": "Retrieve hybrid macOS archive",
-                                "started_at": "2026-12-24T16:44:00Z", "completed_at": "2026-12-24T16:44:59Z"})
-        listing["total_count"] += 1
+        osx["created_at"] = "2026-12-24T16:44:12Z"
         self.run_prepare()
+
+    def test_native_macos_requires_verified_hybrid_job_and_artifact(self):
+        jobs_path = self.jobs_path(self.native_run_id)
+        artifacts_path = self.artifacts_path(self.native_run_id)
+
+        for mutation in ("missing", "skipped", "failed"):
+            with self.subTest(mutation=mutation):
+                self.build_fixture()
+                jobs = self.api[jobs_path]["jobs"]
+                if mutation == "missing":
+                    jobs = [job for job in jobs if job["name"] != ci.HYBRID_MACOS_JOB]
+                else:
+                    next(job for job in jobs if job["name"] == ci.HYBRID_MACOS_JOB)["conclusion"] = mutation
+                self.api[jobs_path] = {"jobs": jobs, "total_count": len(jobs)}
+                with self.assertRaisesRegex(ci.CheckError, ci.HYBRID_MACOS_JOB):
+                    self.run_prepare()
+
+        self.build_fixture()
+        self.api[artifacts_path]["artifacts"] = [
+            artifact for artifact in self.api[artifacts_path]["artifacts"]
+            if artifact["name"] != "native-osx-arm64"
+        ]
+        self.api[artifacts_path]["total_count"] = len(self.api[artifacts_path]["artifacts"])
+        with self.assertRaisesRegex(ci.CheckError, "native-osx-arm64"):
+            self.run_prepare()
+
+        self.build_fixture()
+        next(job for job in self.api[jobs_path]["jobs"]
+             if job["name"] == "Native AOT (osx-arm64)")["conclusion"] = "skipped"
+        with self.assertRaisesRegex(ci.CheckError, "Native AOT \\(osx-arm64\\)"):
+            self.run_prepare()
 
     def test_run_selection_requires_exact_trusted_successful_push(self):
         path = self.runs_query_path("test.yml")
