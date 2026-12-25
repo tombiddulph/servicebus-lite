@@ -181,9 +181,12 @@ jobs:
 
   macos-route:
     name: Check macOS availability
-    if: github.event_name == 'push'
-    # Only a confirmed result can replace hosted validation.
-    continue-on-error: true
+    if: >-
+      github.repository_id == '1507281708' &&
+      github.actor_id == '16706554' &&
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/main' &&
+      (github.run_attempt == '1' || github.triggering_actor == github.repository_owner)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -193,9 +196,7 @@ jobs:
       result: ${{ steps.route.outputs.result }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: &check-standby >-
-          vars.SBL_MACOS_READY != '' &&
-          (github.run_attempt == '1' || github.triggering_actor == github.repository_owner)
+        if: &check-standby vars.SBL_MACOS_READY != ''
         with:
           persist-credentials: false
           sparse-checkout: .github/scripts
@@ -306,15 +307,25 @@ jobs:
           retention-days: 7
 
   macos:
-    name: Native AOT (${{ matrix.rid }})
+    name: Native AOT (osx-arm64)
     needs: [macos-route, macos-hybrid]
-    if: ${{ !cancelled() && github.event_name != 'pull_request' }}
-    strategy:
-      matrix:
-        rid: [osx-arm64]
+    if: >-
+      !cancelled() &&
+      github.repository_id == '1507281708' &&
+      github.actor_id == '16706554' &&
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/main' &&
+      (github.run_attempt == '1' || github.triggering_actor == github.repository_owner) &&
+      (needs.macos-route.outputs.result == 'success' ||
+       needs.macos-route.outputs.result == 'failure')
     env:
       HYBRID_RESULT: ${{ needs.macos-route.outputs.result }}
       HYBRID_ARCHIVE_RESULT: ${{ needs.macos-hybrid.result }}
-    runs-on: ${{ (needs.macos-route.outputs.result == 'success' || needs.macos-route.outputs.result == 'failure') && 'ubuntu-latest' || 'macos-26' }}
-    timeout-minutes: 45
-    steps: *desktop-steps
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Report hybrid macOS result
+        run: |
+          echo "macOS / hybrid for $GITHUB_SHA: $HYBRID_RESULT" >> "$GITHUB_STEP_SUMMARY"
+          test "$HYBRID_RESULT" = success
+          test "$HYBRID_ARCHIVE_RESULT" = success

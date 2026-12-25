@@ -30,20 +30,28 @@ All lanes use synthetic fixtures, loopback ports and per-run storage, clean up c
 
 ## Native AOT checks
 
-**Native AOT** is read-only and runs on relevant pull requests targeting `feature/native-aot` or `main`, on every push to `main`, and on manual dispatch. Pull requests cover `linux-x64` and `linux-arm64` only; `main` pushes and manual dispatch add the desktop RIDs `osx-arm64`, `win-x64` and `win-arm64`, so all five RIDs run there. Pull-request path filters include `src/**`, `tests/native/**`, `tests/native-baseline/**`, `tests/architecture/**`, `.github/scripts/**`, `Dockerfile` and `tools/release/**`.
+**Native AOT** is read-only and runs on relevant pull requests targeting `feature/native-aot` or `main`, on every push to `main`, and on manual dispatch. Pull requests cover `linux-x64` and `linux-arm64` only; `main` pushes add `win-x64`, `win-arm64` and the verified hybrid macOS `osx-arm64` archive, while manual dispatch adds only `win-x64` and `win-arm64`. Pull-request path filters include `src/**`, `tests/native/**`, `tests/native-baseline/**`, `tests/architecture/**`, `.github/scripts/**`, `Dockerfile` and `tools/release/**`.
 
-Each Linux job publishes and launches the strict executable natively on `ubuntu-24.04` (`linux-x64`) or `ubuntu-24.04-arm` (`linux-arm64`) with SDK `11.0.101`, `clang` and `zlib1g-dev`, and validates the ELF executable and `libe_sqlite3.so`. The desktop jobs on `macos-26`, `windows-2025` and `windows-11-arm` first run [`check-desktop-toolchain.ps1`](check-desktop-toolchain.ps1), a read-only check that the pinned SDK resolves, the host and process architectures are native, and the Xcode/macOS SDK or MSVC/Windows SDK toolset is native for the RID, before publishing, packaging and testing the archive on the native host.
+Each Linux job publishes and launches the strict executable natively on `ubuntu-24.04` (`linux-x64`) or `ubuntu-24.04-arm` (`linux-arm64`) with SDK `11.0.101`, `clang` and `zlib1g-dev`, and validates the ELF executable and `libe_sqlite3.so`. The Windows jobs on `windows-2025` and `windows-11-arm` first run [`check-desktop-toolchain.ps1`](check-desktop-toolchain.ps1), a read-only check that the pinned SDK resolves, the host and process architectures are native, and the MSVC/Windows SDK toolset is native for the RID, before publishing, packaging and testing the archive on the native host.
 
 Manual dispatch produces review archives (`broker-<rid>`). Successful `main`
 jobs upload `native-<rid>` for candidate assembly. Only the `main` push
 artifacts qualify for release. Both modes print an advisory Linux startup,
 RSS and payload summary.
 
-The macOS job on `main` can use the tested archive from the disposable Mac.
-The hosted Linux job verifies the private approval run and its archive before
-uploading the public copy. Hosted macOS remains the fallback when the private
-route is unavailable. See the [release runbook](../../docs/maintainers/release-runbook.md)
-for trust configuration and retention.
+On trusted `main` pushes, the macOS archive comes only from the disposable Mac:
+`macos-route.py` waits for the exact push SHA and attempt, the Linux reader
+verifies the private approval run and archive before uploading
+`native-osx-arm64`, and `Native AOT (osx-arm64)` succeeds only when both the
+fresh hybrid result and verified archive upload succeed. If no trusted hybrid
+run claims the push before the routing deadline, routing returns `skip` and the
+macOS job is skipped. A trusted exact `Skipped: ` status for the same run and
+attempt also returns `skip`, even after a pending claim, and is never treated
+as a successful build. A claimed hybrid failure, error or verification failure
+fails the job. There is no hosted macOS fallback, and no macOS job runs for
+pull requests or manual dispatch. See the
+[release runbook](../../docs/maintainers/release-runbook.md) for trust
+configuration and retention.
 
 **Artifact retention** runs daily and supports a manual dry run. It skips
 cleanup during an active release. It targets completed closed-PR tool
