@@ -256,22 +256,28 @@ internal sealed class McpHost : IAsyncDisposable
             environment[LocalManagementChannel.InstanceEnvironmentVariable] = instance;
         }
 
+        var installedTool = Environment.GetEnvironmentVariable("SERVICEBUSLITE_MCP_SMOKE_TOOL");
+        var useInstalled = !string.IsNullOrWhiteSpace(installedTool);
+        var hostDll = useInstalled ? installedTool! : GetHostDllPath();
+        var command = useInstalled ? hostDll : "dotnet";
+        string[] arguments = useInstalled ? [] : [hostDll];
+        var workingDirectory = Path.GetDirectoryName(hostDll)!;
+
         var standardError = new ConcurrentQueue<string>();
         IClientTransport transport;
         TestStdioTransport? controlledTransport = null;
         if (controlledStdin)
         {
-            controlledTransport = new TestStdioTransport(GetHostDllPath(), environment, standardError);
+            controlledTransport = new TestStdioTransport(command, arguments, workingDirectory, environment, standardError);
             transport = controlledTransport;
         }
         else
         {
-            var hostDll = GetHostDllPath();
             transport = new StdioClientTransport(new StdioClientTransportOptions
             {
-                Command = "dotnet",
-                Arguments = [hostDll],
-                WorkingDirectory = Path.GetDirectoryName(hostDll)!,
+                Command = command,
+                Arguments = arguments,
+                WorkingDirectory = workingDirectory,
                 InheritEnvironmentVariables = false,
                 EnvironmentVariables = environment,
                 // The SDK waits for exit before closing stdin; keep disposal bounded in non-shutdown tests.
@@ -369,16 +375,20 @@ internal sealed class McpHost : IAsyncDisposable
 /// </summary>
 internal sealed class TestStdioTransport : IClientTransport
 {
-    private readonly string _hostDll;
+    private readonly string _command;
+    private readonly string[] _arguments;
+    private readonly string _workingDirectory;
     private readonly Dictionary<string, string?> _environment;
     private readonly ConcurrentQueue<string> _standardError;
     private Process? _process;
     private int _exitCode;
 
-    public TestStdioTransport(string hostDll, Dictionary<string, string?> environment,
-        ConcurrentQueue<string> standardError)
+    public TestStdioTransport(string command, string[] arguments, string workingDirectory,
+        Dictionary<string, string?> environment, ConcurrentQueue<string> standardError)
     {
-        _hostDll = hostDll;
+        _command = command;
+        _arguments = arguments;
+        _workingDirectory = workingDirectory;
         _environment = environment;
         _standardError = standardError;
     }
@@ -390,9 +400,9 @@ internal sealed class TestStdioTransport : IClientTransport
     public Task<ITransport> ConnectAsync(CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var startInfo = new ProcessStartInfo("dotnet")
+        var startInfo = new ProcessStartInfo(_command)
         {
-            WorkingDirectory = Path.GetDirectoryName(_hostDll)!,
+            WorkingDirectory = _workingDirectory,
             UseShellExecute = false,
             RedirectStandardInput = true,
             RedirectStandardOutput = true,
@@ -402,7 +412,10 @@ internal sealed class TestStdioTransport : IClientTransport
             StandardErrorEncoding = new UTF8Encoding(false),
             CreateNoWindow = true
         };
-        startInfo.ArgumentList.Add(_hostDll);
+        foreach (var argument in _arguments)
+        {
+            startInfo.ArgumentList.Add(argument);
+        }
         startInfo.Environment.Clear();
         foreach (var pair in _environment)
         {

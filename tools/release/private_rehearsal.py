@@ -380,6 +380,8 @@ def source_inputs(repo: Path) -> dict[str, str]:
         "src/ServiceBusLite.Explorer/wwwroot/json-editor.js",
         "tools/json-editor/package-lock.json",
         "tools/release/generate_notices.py",
+        "tools/release/licenses/dotnet-extensions-LICENSE.txt",
+        "tools/release/licenses/modelcontextprotocol-csharp-sdk-LICENSE.txt",
         ".dockerignore",
         "Dockerfile",
         "global.json",

@@ -21,10 +21,18 @@ public sealed class NoticesTests
             "Microsoft.NETCore.App.Runtime.<rid>",
             "Microsoft.NETCore.App.Runtime.NativeAOT.<rid>",
             "runtime.<rid>.Microsoft.DotNet.ILCompiler",
+            "Microsoft.Extensions.Hosting",
+            "Microsoft.Extensions.AI.Abstractions",
+            "ModelContextProtocol",
+            "ModelContextProtocol.Core",
+            "System.Diagnostics.EventLog",
         })
         {
             Assert.Contains($"`{package}`", notices, StringComparison.Ordinal);
         }
+
+        Assert.Contains("servicebus-lite-mcp", notices, StringComparison.Ordinal);
+        Assert.Contains("ServiceBusLite.Mcp.<version>.nupkg", notices, StringComparison.Ordinal);
 
         var bundledEnd = notices.IndexOf("## Not bundled in the broker, tool or OCI application layer", StringComparison.Ordinal);
         Assert.True(bundledEnd > 0, "Bundled notices section boundary was not found.");
@@ -48,6 +56,8 @@ public sealed class NoticesTests
         var generator = File.ReadAllText(Path.Combine(root, "tools", "release", "generate_notices.py"));
 
         Assert.Contains("src/ServiceBusLite.Native/obj/project.assets.json", generator, StringComparison.Ordinal);
+        Assert.Contains("src/ServiceBusLite.Mcp/obj/project.assets.json", generator, StringComparison.Ordinal);
+        Assert.Contains("MCP_PACKAGES", generator, StringComparison.Ordinal);
         Assert.Contains("SUPPORTED_RIDS = (\"linux-x64\", \"linux-arm64\")", generator, StringComparison.Ordinal);
         Assert.DoesNotContain("AMQPNetLite", generator, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("src/ServiceBusLite/ServiceBusLite.csproj", generator, StringComparison.Ordinal);

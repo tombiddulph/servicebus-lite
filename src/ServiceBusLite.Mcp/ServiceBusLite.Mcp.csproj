@@ -3,11 +3,20 @@
     <OutputType>Exe</OutputType>
     <AssemblyName>ServiceBusLite.Mcp</AssemblyName>
     <RootNamespace>ServiceBusLite.Mcp</RootNamespace>
+    <IsPackable>true</IsPackable>
+    <PackAsTool>true</PackAsTool>
+    <ToolCommandName>servicebus-lite-mcp</ToolCommandName>
+    <PackageId>ServiceBusLite.Mcp</PackageId>
+    <Description>Read-only local Service Bus Lite diagnostics over MCP stdio.</Description>
+    <PackageTags>servicebus mcp modelcontextprotocol diagnostics local development dotnet-tool</PackageTags>
+    <PackageProjectUrl>$(RepositoryUrl)/blob/main/docs/mcp.md</PackageProjectUrl>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="ServiceBusLite.Mcp.Tests" />
     <PackageReference Include="ModelContextProtocol" />
     <PackageReference Include="Microsoft.Extensions.Hosting" />
     <ProjectReference Include="../ServiceBusLite.Management/ServiceBusLite.Management.csproj" />
+    <None Include="README.md" Pack="true" PackagePath="/" />
   </ItemGroup>
 </Project>

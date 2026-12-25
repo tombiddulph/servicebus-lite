@@ -49,6 +49,7 @@ export default defineConfig({
             { label: 'Explorer guide', slug: 'management-ui' },
             { label: 'Diagnostic workflows', slug: 'diagnostic-workflows' },
             { label: 'Local JSON API', slug: 'management-api' },
+            { label: 'MCP server', slug: 'mcp' },
             { label: 'Browser safety', slug: 'browser-safety' },
           ],
         },

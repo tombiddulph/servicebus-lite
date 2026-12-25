@@ -4,17 +4,19 @@
 This script is intentionally local and deterministic. It checks the
 ServiceBusLite.Native Native AOT restore graph (across linux-x64, linux-arm64,
 osx-arm64, win-x64 and win-arm64), the portable ServiceBusLite.Explorer.Host
-restore/publish graph, the offline Explorer JavaScript editor bundle and the
-local NuGet package cache against a pinned manifest, extracts the licence and
-notice files shipped by those packages, and renders THIRD-PARTY-NOTICES.md. It
-does not contact the network or publish anything.
+restore/publish graph, the optional ServiceBusLite.Mcp tool restore graph, the
+offline Explorer JavaScript editor bundle and the local NuGet package cache
+against a pinned manifest, extracts the licence and notice files shipped by
+those packages, and renders THIRD-PARTY-NOTICES.md. It does not contact the
+network or publish anything.
 
 Usage:
   python3 tools/release/generate_notices.py --assets <project.assets.json> --check
   python3 tools/release/generate_notices.py --assets <project.assets.json> --rid <rid> --check
   python3 tools/release/generate_notices.py --explorer-assets <explorer/project.assets.json> --check
+  python3 tools/release/generate_notices.py --mcp-assets <mcp/project.assets.json> --check
   python3 tools/release/generate_notices.py --assets <native/project.assets.json> \\
-    --explorer-assets <explorer/project.assets.json> --write
+    --explorer-assets <explorer/project.assets.json> --mcp-assets <mcp/project.assets.json> --write
 """
 
 from __future__ import annotations
@@ -37,11 +39,16 @@ EDITOR_BUNDLE_SHA256 = "142699d2c5f6243060c91a03edb2c0ffbcc8d1678d21bd71c9302ac5
 EDITOR_LOCKFILE = ROOT / "tools" / "json-editor" / "package-lock.json"
 EXPLORER_WWWROOT = ROOT / "src" / "ServiceBusLite.Explorer" / "wwwroot"
 EXPLORER_CSPROJ = ROOT / "src" / "ServiceBusLite.Explorer.Host" / "ServiceBusLite.Explorer.Host.csproj"
+LICENSE_SOURCE_DIR = ROOT / "tools" / "release" / "licenses"
+MCP_LICENSE_SOURCE = LICENSE_SOURCE_DIR / "modelcontextprotocol-csharp-sdk-LICENSE.txt"
+EXTENSIONS_LICENSE_SOURCE = LICENSE_SOURCE_DIR / "dotnet-extensions-LICENSE.txt"
 
 NATIVE_PROJECT_NAME = "ServiceBusLite.Native"
 NATIVE_PROJECT_LIBRARIES = frozenset({"ServiceBusLite.Broker", "ServiceBusLite.Management"})
 EXPLORER_PROJECT_NAME = "ServiceBusLite.Explorer.Host"
 EXPLORER_PROJECT_LIBRARIES = frozenset({"ServiceBusLite.Explorer", "ServiceBusLite.Management"})
+MCP_PROJECT_NAME = "ServiceBusLite.Mcp"
+MCP_PROJECT_LIBRARIES = frozenset({"ServiceBusLite.Management"})
 EXPLORER_RUNTIME_PROJECTS = frozenset({EXPLORER_PROJECT_NAME, *EXPLORER_PROJECT_LIBRARIES})
 EXPLORER_REQUIRED_TOP_FILES = (
     "ServiceBusLite.Explorer.Host.dll",
@@ -57,6 +64,7 @@ EXPLORER_REQUIRED_WWWROOT_FILES = (
     "wwwroot/_content/ServiceBusLite.Explorer/json-editor.js",
 )
 NOT_BUNDLED_HEADING = "## Not bundled in the broker, tool or OCI application layer"
+MCP_PACKAGES_HEADING = "### Optional `ServiceBusLite.Mcp` tool package"
 
 # Supported Native AOT target platforms. The restore graph contains exactly one
 # target RID pack set for the platform being built; the rendered notices use a
@@ -94,10 +102,20 @@ UPSTREAM_DOTNET_LICENSE = {
     "url": "https://raw.githubusercontent.com/dotnet/dotnet/d203efbcc95e6e682202de9bfe890a1bfd20a3f9/LICENSE.TXT",
     "sha256": "ae48df11a335dc1a615f4f938b69cba73bcf4485c4f97af49b38efb0f216353b",
 }
+UPSTREAM_MCP_LICENSE = {
+    "url": "https://raw.githubusercontent.com/modelcontextprotocol/csharp-sdk/2b7fd35fbe58dfb9f00eae8b3393e1a7361b5e01/LICENSE",
+    "sha256": "7c6a686d2b34b86ad8c726e0ac4d76903b525f251d73e617f8db3879fa8f11fc",
+}
+UPSTREAM_EXTENSIONS_LICENSE = {
+    "url": "https://raw.githubusercontent.com/dotnet/extensions/2a86d759c251eee39274c191bd9f8e14c58f875a/LICENSE",
+    "sha256": "47f0ad8ba753eae5de6178291cd8f38bbb42d2368b177f8e11714ad17c701275",
+}
 DOTNET_COMMIT = "d203efbcc95e6e682202de9bfe890a1bfd20a3f9"
 OTEL_COMMIT = "2563321301c8ddaed308a00add77ecfaaa341bf5"
 SPL_CORE_COMMIT = "ed046114d5a30534e13294d94d78eb73de896ad4"
 SPL_CONFIG_COMMIT = "96043b8cff323f21919df86a431c136655d81b4a"
+MCP_COMMIT = "2b7fd35fbe58dfb9f00eae8b3393e1a7361b5e01"
+EXTENSIONS_COMMIT = "2a86d759c251eee39274c191bd9f8e14c58f875a"
 
 # Raw and LF-normalised SHA-256 digests of the .NET 11.0.1 package licence and
 # third-party notice files. Unix RID packages ship LF files; Windows RID packages
@@ -120,6 +138,16 @@ OTEL_REPOSITORY = {
     "type": "git",
     "url": "https://github.com/open-telemetry/opentelemetry-dotnet",
     "commit": OTEL_COMMIT,
+}
+MCP_REPOSITORY = {
+    "type": "git",
+    "url": "https://github.com/modelcontextprotocol/csharp-sdk",
+    "commit": MCP_COMMIT,
+}
+EXTENSIONS_REPOSITORY = {
+    "type": "git",
+    "url": "https://github.com/dotnet/extensions",
+    "commit": EXTENSIONS_COMMIT,
 }
 
 # Verified verbatim from UPSTREAM_DOTNET_LICENSE["url"].
@@ -497,6 +525,91 @@ EXPLORER_PACKAGES: dict[str, dict[str, object]] = {
         "normalized_files": {
             "THIRD-PARTY-NOTICES.TXT": ASPNET_RUNTIME_NOTICE_NORMALIZED_SHA256,
         },
+    },
+}
+
+# Exact NuGet dependency graph restored by the optional ServiceBusLite.Mcp tool.
+# It shares only ServiceBusLite.Management project code with the broker and
+# never pulls broker, Native AOT, SQLite or Explorer payloads into its package.
+MCP_PACKAGES: dict[str, dict[str, object]] = {
+    "Microsoft.Extensions.AI.Abstractions": {
+        "version": "10.5.2",
+        "license": "MIT",
+        "authors": "Microsoft",
+        "copyright": "© Microsoft Corporation. All rights reserved.",
+        "repository": EXTENSIONS_REPOSITORY,
+        "role": "Transitive AI abstraction used by `ModelContextProtocol.Core` (`Microsoft.Extensions.AI.Abstractions.dll`); copied into the `ServiceBusLite.Mcp` tool package.",
+        "source": f"Upstream `dotnet/extensions` `LICENSE` at `{EXTENSIONS_COMMIT}` (no package licence file).",
+    },
+    "ModelContextProtocol": {
+        "version": "1.4.1",
+        "license": "Apache-2.0",
+        "authors": "ModelContextProtocol",
+        "copyright": "© Model Context Protocol a Series of LF Projects, LLC.",
+        "repository": MCP_REPOSITORY,
+        "role": "MCP server SDK (`ModelContextProtocol.dll`); copied into the `ServiceBusLite.Mcp` tool package.",
+        "source": f"Upstream `modelcontextprotocol/csharp-sdk` `LICENSE` at `{MCP_COMMIT}` (no package licence file; includes the project's Apache-2.0/MIT transition notice).",
+    },
+    "ModelContextProtocol.Core": {
+        "version": "1.4.1",
+        "license": "Apache-2.0",
+        "authors": "ModelContextProtocol",
+        "copyright": "© Model Context Protocol a Series of LF Projects, LLC.",
+        "repository": MCP_REPOSITORY,
+        "role": "MCP core protocol library (`ModelContextProtocol.Core.dll`); copied into the `ServiceBusLite.Mcp` tool package.",
+        "source": f"Upstream `modelcontextprotocol/csharp-sdk` `LICENSE` at `{MCP_COMMIT}` (no package licence file; includes the project's Apache-2.0/MIT transition notice).",
+    },
+}
+
+_MCP_EXTENSIONS_11_PACKAGES = (
+    "Microsoft.Extensions.Configuration",
+    "Microsoft.Extensions.Configuration.Binder",
+    "Microsoft.Extensions.Configuration.CommandLine",
+    "Microsoft.Extensions.Configuration.EnvironmentVariables",
+    "Microsoft.Extensions.Configuration.FileExtensions",
+    "Microsoft.Extensions.Configuration.Json",
+    "Microsoft.Extensions.Configuration.UserSecrets",
+    "Microsoft.Extensions.DependencyInjection",
+    "Microsoft.Extensions.Diagnostics",
+    "Microsoft.Extensions.FileProviders.Physical",
+    "Microsoft.Extensions.FileSystemGlobbing",
+    "Microsoft.Extensions.Hosting",
+    "Microsoft.Extensions.Logging",
+    "Microsoft.Extensions.Logging.Configuration",
+    "Microsoft.Extensions.Logging.Console",
+    "Microsoft.Extensions.Logging.Debug",
+    "Microsoft.Extensions.Logging.EventLog",
+    "Microsoft.Extensions.Logging.EventSource",
+    "Microsoft.Extensions.Options.ConfigurationExtensions",
+)
+for _mcp_extension in _MCP_EXTENSIONS_11_PACKAGES:
+    _extension_role = (
+        "MCP host bootstrap library (`Microsoft.Extensions.Hosting.dll`); copied into the `ServiceBusLite.Mcp` tool package."
+        if _mcp_extension == "Microsoft.Extensions.Hosting"
+        else f"Transitive MCP host dependency (`{_mcp_extension}.dll`); copied into the `ServiceBusLite.Mcp` tool package."
+    )
+    MCP_PACKAGES[_mcp_extension] = {
+        "version": "11.0.1",
+        "license": "MIT",
+        "authors": "Microsoft",
+        "copyright": "© Microsoft Corporation. All rights reserved.",
+        "repository": DOTNET_REPOSITORY,
+        "role": _extension_role,
+        "source": "Package `THIRD-PARTY-NOTICES.TXT` (same CRLF source and normalised text as the .NET runtime packs; no package licence file).",
+        "local_files": {
+            "THIRD-PARTY-NOTICES.TXT": DOTNET_RUNTIME_NOTICE_CRLF_SHA256,
+        },
+    }
+MCP_PACKAGES["System.Diagnostics.EventLog"] = {
+    "version": "11.0.1",
+    "license": "MIT",
+    "authors": "Microsoft",
+    "copyright": "© Microsoft Corporation. All rights reserved.",
+    "repository": DOTNET_REPOSITORY,
+    "role": "Transitive Windows event-log logging dependency (`System.Diagnostics.EventLog.dll` and `runtimes/win` assets); copied into the `ServiceBusLite.Mcp` tool package.",
+    "source": "Package `THIRD-PARTY-NOTICES.TXT` (same CRLF source and normalised text as the .NET runtime packs; no package licence file).",
+    "local_files": {
+        "THIRD-PARTY-NOTICES.TXT": DOTNET_RUNTIME_NOTICE_CRLF_SHA256,
     },
 }
 
@@ -1070,6 +1183,72 @@ def verify_explorer_assets(
     return expected, texts
 
 
+def verify_mcp_assets(
+    assets_path: Path, packages: Path
+) -> tuple[dict[str, dict[str, object]], dict[str, dict[str, str]]]:
+    data, restored = _read_restore_assets(
+        assets_path,
+        expected_project_name=MCP_PROJECT_NAME,
+        expected_project_libraries=MCP_PROJECT_LIBRARIES,
+    )
+    rid_packages = [pkg for pkg in restored if package_rid(pkg) is not None]
+    if rid_packages:
+        raise NoticeError(
+            f"Optional MCP tool restore graph must remain RID-independent, found {sorted(rid_packages)}"
+        )
+    expected = {name: dict(info) for name, info in MCP_PACKAGES.items()}
+    _verify_restore_inventory(data, restored, expected, packages, "MCP tool")
+    texts = verify_packages(packages, expected)
+    return expected, texts
+
+
+def verify_mcp_notices_document(notices_text: str) -> None:
+    for source, upstream, label in (
+        (MCP_LICENSE_SOURCE, UPSTREAM_MCP_LICENSE, "ModelContextProtocol"),
+        (EXTENSIONS_LICENSE_SOURCE, UPSTREAM_EXTENSIONS_LICENSE, "dotnet/extensions"),
+    ):
+        if source.is_symlink() or not source.is_file():
+            raise NoticeError(f"Missing verified upstream licence source: {source}")
+        if sha256_file(source) != upstream["sha256"]:
+            raise NoticeError(
+                f"Verified upstream licence source hash mismatch for {source} ({label})"
+            )
+    if MCP_PACKAGES_HEADING not in notices_text:
+        raise NoticeError(f"THIRD-PARTY-NOTICES.md is missing {MCP_PACKAGES_HEADING!r}")
+    broker_section, mcp_section = notices_text.split(MCP_PACKAGES_HEADING, 1)
+    for name in MCP_PACKAGES:
+        if f"`{name}`" in broker_section:
+            raise NoticeError(
+                f"Optional MCP dependency {name} must not appear in the native broker notice table"
+            )
+    for name, info in MCP_PACKAGES.items():
+        row = f"| `{name}` | {info['version']} |"
+        if row not in mcp_section:
+            raise NoticeError(
+                f"THIRD-PARTY-NOTICES.md optional MCP section omits package row {row}"
+            )
+    required_markers = (
+        UPSTREAM_MCP_LICENSE["sha256"],
+        UPSTREAM_EXTENSIONS_LICENSE["sha256"],
+        DOTNET_RUNTIME_NOTICE_CRLF_SHA256,
+        "`servicebus-lite-mcp`",
+        "`ServiceBusLite.Mcp.<version>.nupkg`",
+    )
+    for marker in required_markers:
+        if marker not in mcp_section:
+            raise NoticeError(
+                f"THIRD-PARTY-NOTICES.md optional MCP section is missing {marker}"
+            )
+    if fence(MCP_LICENSE_SOURCE.read_text(encoding="utf-8")) not in mcp_section:
+        raise NoticeError(
+            "THIRD-PARTY-NOTICES.md is missing the verbatim ModelContextProtocol upstream licence text"
+        )
+    if fence(EXTENSIONS_LICENSE_SOURCE.read_text(encoding="utf-8")) not in mcp_section:
+        raise NoticeError(
+            "THIRD-PARTY-NOTICES.md is missing the verbatim dotnet/extensions MIT licence text"
+        )
+
+
 def verify_explorer_deps_data(deps: object, expected_version: str) -> None:
     if not isinstance(deps, dict):
         raise NoticeError("Explorer deps.json must contain a JSON object")
@@ -1244,6 +1423,7 @@ def verify_explorer_notices_document(
         raise NoticeError(
             "THIRD-PARTY-NOTICES.md is missing the verbatim ASP.NET Core third-party notices text"
         )
+    verify_mcp_notices_document(notices_text)
 
 
 def verify_explorer_distribution(
@@ -1284,6 +1464,18 @@ def render(
         raise NoticeError("Embedded Microsoft.Azure.Amqp licence text no longer matches its verified upstream hash")
     if sha256_bytes(SQLITEPCLRAW_NOTICE.encode("utf-8")) != UPSTREAM_SPL_NOTICE["sha256"]:
         raise NoticeError("Embedded SQLitePCLRaw notice no longer matches its verified upstream hash")
+    for source, upstream, label in (
+        (MCP_LICENSE_SOURCE, UPSTREAM_MCP_LICENSE, "ModelContextProtocol"),
+        (EXTENSIONS_LICENSE_SOURCE, UPSTREAM_EXTENSIONS_LICENSE, "dotnet/extensions"),
+    ):
+        if source.is_symlink() or not source.is_file():
+            raise NoticeError(f"Missing verified upstream licence source: {source}")
+        if sha256_file(source) != upstream["sha256"]:
+            raise NoticeError(
+                f"Verified upstream licence source hash mismatch for {source} ({label})"
+            )
+    mcp_license_text = MCP_LICENSE_SOURCE.read_text(encoding="utf-8")
+    extensions_mit_text = EXTENSIONS_LICENSE_SOURCE.read_text(encoding="utf-8")
 
     rid = sorted(rids)[0]
     otel_license = packages / "opentelemetry" / "1.22.0" / "LICENSE.TXT"
@@ -1365,6 +1557,23 @@ def render(
         )
     package_table = "\n".join(rows)
 
+    mcp_rows = []
+    for name in sorted(MCP_PACKAGES, key=str.lower):
+        info = MCP_PACKAGES[name]
+        mcp_rows.append(
+            f"| `{name}` | {info['version']} | {info['license']} | {info['role']} |"
+        )
+    mcp_package_table = "\n".join(mcp_rows)
+
+    mcp_source_rows = [
+        "| Package(s) | Package licence metadata / copyright | Verified licence and notice source(s) | SHA-256 of source file(s) |",
+        "| --- | --- | --- | --- |",
+        f"| `ModelContextProtocol` / `ModelContextProtocol.Core` 1.4.1 | `Apache-2.0`; `© Model Context Protocol a Series of LF Projects, LLC.` | Upstream `modelcontextprotocol/csharp-sdk` [`LICENSE`]({UPSTREAM_MCP_LICENSE['url']}) at commit `{MCP_COMMIT}` (no package licence file; includes Apache-2.0/MIT transition terms) | `{UPSTREAM_MCP_LICENSE['sha256']}` |",
+        f"| `Microsoft.Extensions.AI.Abstractions` 10.5.2 | `MIT`; `© Microsoft Corporation. All rights reserved.` | Upstream `dotnet/extensions` [`LICENSE`]({UPSTREAM_EXTENSIONS_LICENSE['url']}) at commit `{EXTENSIONS_COMMIT}` (no package licence file) | `{UPSTREAM_EXTENSIONS_LICENSE['sha256']}` |",
+        f"| `Microsoft.Extensions.*` 11.0.1 and `System.Diagnostics.EventLog` 11.0.1 | `MIT`; `© Microsoft Corporation. All rights reserved.` | Package `THIRD-PARTY-NOTICES.TXT` (identical CRLF source; same normalised text as the .NET runtime packs) at repository commit `{DOTNET_COMMIT}` | `{DOTNET_RUNTIME_NOTICE_CRLF_SHA256}` |",
+    ]
+    mcp_source_table = "\n".join(mcp_source_rows)
+
     source_rows = [
         "| Package(s) | Package licence metadata / copyright | Verified licence and notice source(s) | SHA-256 of source file(s) |",
         "| --- | --- | --- | --- |",
@@ -1398,14 +1607,15 @@ headless broker (`ServiceBusLite.Native` on Linux and macOS, or
 `osx-arm64` and `servicebus-lite-<version>-<rid>.zip` for `win-x64` and
 `win-arm64` alongside `libe_sqlite3.so`, `libe_sqlite3.dylib` or
 `e_sqlite3.dll`), the same broker implementation packaged as the managed
-`ServiceBusLite` .NET tool, and the self-contained Linux native payload
-(`ServiceBusLite.Native` and `libe_sqlite3.so`) copied into `/app` for the OCI
-image. Explorer (`ServiceBusLite.Explorer.Host`) is a separate portable managed
-application under the [native AOT ADR](docs/design/adr-native-aot.md); Razor,
-Blazor, SignalR and Explorer assets are never bundled in the native broker
-archives, tool package or OCI image, and the separate portable Explorer archive
-(`servicebus-lite-<version>-explorer.zip`) is inventoried in the dedicated
-section below. This file is generated and checked by
+`ServiceBusLite` .NET tool, the optional read-only MCP diagnostics tool
+(`ServiceBusLite.Mcp` / `servicebus-lite-mcp`), and the self-contained Linux
+native payload (`ServiceBusLite.Native` and `libe_sqlite3.so`) copied into `/app`
+for the OCI image. Explorer (`ServiceBusLite.Explorer.Host`) is a separate
+portable managed application under the [native AOT ADR](docs/design/adr-native-aot.md);
+Razor, Blazor, SignalR and Explorer assets are never bundled in the native
+broker archives, `.NET` tool packages or OCI image, and the separate portable
+Explorer archive (`servicebus-lite-<version>-explorer.zip`) is inventoried in
+the dedicated section below. This file is generated and checked by
 [`tools/release/generate_notices.py`](tools/release/generate_notices.py) from the
 local NuGet package cache and verified upstream licence files. It does not replace
 the release-owner review or the [distribution review](docs/maintainers/release-runbook.md).
@@ -1449,18 +1659,49 @@ used; no copyright or licence text was inferred from package names alone.
 
 {source_table}
 
+{MCP_PACKAGES_HEADING}
+
+`ServiceBusLite.Mcp` is packed separately as the `servicebus-lite-mcp` .NET tool
+(`ServiceBusLite.Mcp.<version>.nupkg`). It restores exactly
+{len(MCP_PACKAGES)} packages for `net11.0` and shares only the first-party
+`ServiceBusLite.Management` library with the broker; no broker, Native AOT,
+SQLite, AMQP or Explorer payload is copied into its package, and broker or
+Explorer packages never include its MCP dependencies.
+
+| Package | Version | Declared licence | Role in the `ServiceBusLite.Mcp` tool package |
+| --- | --- | --- | --- |
+{mcp_package_table}
+
+#### Verified sources and hashes for the optional MCP tool
+
+{mcp_source_table}
+
 ## Required licence texts and notices
 
 ### Apache License 2.0
 
-Applies to the four `SQLitePCLRaw.*` packages and the four `OpenTelemetry*`
-packages. The complete Apache-2.0 terms reproduced below are the exact
-`LICENSE.TXT` shipped in the OpenTelemetry packages
-(`1eb85fc97224598dad1852b5d6483bbcf0aa8608790dcc657a5a2a761ae9c8c6`). The verified
-upstream `SQLitePCLRaw` `LICENSE.TXT` has the same terms and
-`cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30`.
+Applies to the four `SQLitePCLRaw.*` packages, the four `OpenTelemetry*`
+packages and the two `ModelContextProtocol*` packages. The complete Apache-2.0
+terms reproduced below are the exact `LICENSE.TXT` shipped in the OpenTelemetry
+packages (`1eb85fc97224598dad1852b5d6483bbcf0aa8608790dcc657a5a2a761ae9c8c6`). The
+verified upstream `SQLitePCLRaw` `LICENSE.TXT` has the same terms and
+`cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30`. The
+`ModelContextProtocol*` 1.4.1 packages declare Apache-2.0 in their package
+metadata and ship no licence file; their verified upstream `LICENSE` additionally
+records the project's MIT-to-Apache-2.0 transition terms and is reproduced in
+full after the Azure Amqp notice.
 
 {fence(apache_text)}
+### ModelContextProtocol upstream LICENSE
+
+`ModelContextProtocol` and `ModelContextProtocol.Core` 1.4.1 declare `Apache-2.0`
+in package metadata and ship no licence file. The verified upstream
+`modelcontextprotocol/csharp-sdk` `LICENSE` at commit `{MCP_COMMIT}`
+(`{UPSTREAM_MCP_LICENSE['sha256']}`) includes the project's licensing-transition
+terms for previously MIT-licensed contributions, documentation under CC-BY-4.0,
+and the Apache-2.0 and MIT texts reproduced in full:
+
+{fence(mcp_license_text)}
 ### Microsoft.Azure.Amqp MIT License
 
 `Microsoft.Azure.Amqp` 2.7.5 declares `MIT` in its package metadata and ships no
@@ -1488,23 +1729,40 @@ It contains the MIT notice for .NET and the Apache-2.0 notice for gRPC for .NET.
 Applies to `Microsoft.Data.Sqlite`, `Microsoft.Data.Sqlite.Core`,
 `Microsoft.DotNet.ILCompiler`, `Microsoft.NET.ILLink.Tasks`,
 `Microsoft.AspNetCore.App.Runtime.<rid>`, `Microsoft.NETCore.App.Runtime.<rid>`,
-`Microsoft.NETCore.App.Runtime.NativeAOT.<rid>` and
-`runtime.<rid>.Microsoft.DotNet.ILCompiler` (all 11.0.1). Their package metadata
-declares `MIT` and prints `© Microsoft Corporation. All rights reserved.`. The
-full MIT permission text below is from the verified `dotnet/dotnet` repository
-`LICENSE.TXT` at commit `{DOTNET_COMMIT}`
-(`{UPSTREAM_DOTNET_LICENSE['sha256']}`). The Unix runtime packs ship the same MIT
-text with LF line endings (`{RUNTIME_MIT_LF_SHA256}`) and the Windows runtime
-packs ship the same MIT text with CRLF line endings (`{RUNTIME_MIT_CRLF_SHA256}`);
-the ILCompiler, ILLink and `Microsoft.Azure.Amqp` packages ship no licence file.
+`Microsoft.NETCore.App.Runtime.NativeAOT.<rid>`,
+`runtime.<rid>.Microsoft.DotNet.ILCompiler`, the 19 `Microsoft.Extensions.*`
+11.0.1 packages in the optional MCP tool and `System.Diagnostics.EventLog` 11.0.1
+(all 11.0.1). Their package metadata declares `MIT` and prints
+`© Microsoft Corporation. All rights reserved.`. The full MIT permission text
+below is from the verified `dotnet/dotnet` repository `LICENSE.TXT` at commit
+`{DOTNET_COMMIT}` (`{UPSTREAM_DOTNET_LICENSE['sha256']}`). The Unix runtime packs
+ship the same MIT text with LF line endings (`{RUNTIME_MIT_LF_SHA256}`) and the
+Windows runtime packs ship the same MIT text with CRLF line endings
+(`{RUNTIME_MIT_CRLF_SHA256}`); the ILCompiler, ILLink, `Microsoft.Azure.Amqp`
+and 11.0.1 `Microsoft.Extensions.*`/`System.Diagnostics.EventLog` packages ship
+no licence file. `Microsoft.Extensions.AI.Abstractions` 10.5.2 ships no licence
+file either; its verified upstream `dotnet/extensions` MIT licence is reproduced
+below.
 
 {fence(MIT_TEXT)}
+### Microsoft.Extensions.AI.Abstractions MIT License
+
+`Microsoft.Extensions.AI.Abstractions` 10.5.2 is a transitive dependency of
+`ModelContextProtocol.Core` 1.4.1 in the optional MCP tool package. Its package
+metadata declares `MIT` and prints `© Microsoft Corporation. All rights reserved.`;
+the verified upstream `dotnet/extensions` `LICENSE` at commit `{EXTENSIONS_COMMIT}`
+(`{UPSTREAM_EXTENSIONS_LICENSE['sha256']}`) is reproduced in full:
+
+{fence(extensions_mit_text)}
 ### .NET runtime and Native AOT third-party notices
 
 `Microsoft.DotNet.ILCompiler`, `Microsoft.NET.ILLink.Tasks`,
 `runtime.<rid>.Microsoft.DotNet.ILCompiler`, `Microsoft.NETCore.App.Runtime.<rid>`
 and `Microsoft.NETCore.App.Runtime.NativeAOT.<rid>` ship the same
-`THIRD-PARTY-NOTICES.TXT` after CRLF/LF normalisation. The raw source hashes are
+`THIRD-PARTY-NOTICES.TXT` after CRLF/LF normalisation; the 19
+`Microsoft.Extensions.*` 11.0.1 packages and `System.Diagnostics.EventLog` 11.0.1
+used by the optional MCP tool ship the same CRLF text (raw SHA-256
+`{DOTNET_RUNTIME_NOTICE_CRLF_SHA256}`). The raw source hashes are
 `{DOTNET_RUNTIME_NOTICE_CRLF_SHA256}` for the two version-independent packages and
 the `win-x64` / `win-arm64` runtime and compiler packs (CRLF), and
 `{DOTNET_RUNTIME_NOTICE_LF_SHA256}` for the `linux-x64`, `linux-arm64` and
@@ -1536,10 +1794,10 @@ metadata records `Copyright 2014-2026 SourceGear, LLC` for the native builds.
   `ServiceBusLite.Explorer.Host` is a separate portable framework-dependent
   Blazor application that talks to the headless broker over the private local
   management channel. None of its packages or web assets are bundled in the five
-  Native AOT broker archives, the `ServiceBusLite` .NET tool package,
-  `ServiceBusLite.Testing`, `ServiceBusLite.Aspire.Hosting` or `/app` in the OCI
-  image, and `servicebus-lite-<version>-explorer.zip` contains no broker, AMQP,
-  SQLite or OpenTelemetry assemblies. When distributed as
+  Native AOT broker archives, the `ServiceBusLite` or `ServiceBusLite.Mcp` .NET
+  tool packages, `ServiceBusLite.Testing`, `ServiceBusLite.Aspire.Hosting` or
+  `/app` in the OCI image, and `servicebus-lite-<version>-explorer.zip` contains
+  no broker, AMQP, SQLite or OpenTelemetry assemblies. When distributed as
   `servicebus-lite-<version>-explorer.zip`, the archive ships `LICENSE`,
   `THIRD-PARTY-NOTICES.md`, `README.txt`, the first-party managed assemblies
   (`ServiceBusLite.Explorer.Host.dll`, `ServiceBusLite.Explorer.dll` and
@@ -1586,8 +1844,18 @@ metadata records `Copyright 2014-2026 SourceGear, LLC` for the native builds.
   set above; review them separately for the Aspire package and each AppHost or
   consumer application. The private rehearsal inventories the Aspire dependency
   graph separately.
+- **Optional MCP diagnostics tool package:** `ServiceBusLite.Mcp` is a separate
+  .NET tool distribution (`ServiceBusLite.Mcp.<version>.nupkg` / command
+  `servicebus-lite-mcp`) for local read-only diagnostics over MCP stdio. It is
+  not part of the release candidate assembly, registry publication jobs or
+  native broker/Explorer bundles; its own package ships `README.md`, `LICENSE`
+  and this file plus the first-party `ServiceBusLite.Mcp` and
+  `ServiceBusLite.Management` assemblies and exactly the {len(MCP_PACKAGES)}
+  third-party packages above. The existing broker and Explorer package graphs
+  do not include those MCP dependencies.
 - **.NET shared frameworks and OCI base image:** the managed `ServiceBusLite`
-  tool and the portable `ServiceBusLite.Explorer.Host` archive rely on the .NET
+  tool, the optional `ServiceBusLite.Mcp` tool and the portable
+  `ServiceBusLite.Explorer.Host` archive rely on the .NET
   11 and ASP.NET Core 11 shared frameworks supplied by the host/SDK. The five
   Native AOT broker archives are self-contained and do not require a shared .NET
   runtime (relying only on host OS system libraries), while the Linux OCI runtime
@@ -1637,7 +1905,9 @@ metadata records `Copyright 2014-2026 SourceGear, LLC` for the native builds.
 - **OCI base image and host runtimes are not covered by the NuGet inventory.**
   This file records the 18 NuGet package dependencies restored for each of the
   five Native AOT broker RIDs (`linux-x64`, `linux-arm64`, `osx-arm64`,
-  `win-x64`, `win-arm64`) and the managed tool runtime, plus the verified
+  `win-x64`, `win-arm64`) and the managed `ServiceBusLite` tool runtime, the
+  {len(MCP_PACKAGES)} NuGet package dependencies restored by the optional
+  `ServiceBusLite.Mcp` tool, plus the verified
   `Microsoft.AspNetCore.App.Internal.Assets` 11.0.1 and 16-module offline
   `json-editor.js` inventory for the separate portable Explorer archive
   (`servicebus-lite-<version>-explorer.zip`). Base image OS packages, host OS
@@ -1647,11 +1917,15 @@ metadata records `Copyright 2014-2026 SourceGear, LLC` for the native builds.
   complete base-image notice set is stored in this repository.
 - **Packages without a shipped licence file:** `Microsoft.Azure.Amqp`,
   `Microsoft.Data.Sqlite(.Core)`, `Microsoft.DotNet.ILCompiler`,
-  `Microsoft.NET.ILLink.Tasks` and `Microsoft.AspNetCore.App.Internal.Assets`
-  rely on verified upstream repository licence files.
-  `runtime.<rid>.Microsoft.DotNet.ILCompiler` and
-  `Microsoft.AspNetCore.App.Internal.Assets` ship package third-party notices
-  but no licence file. The runtime packs ship `LICENSE.TXT`/`LICENSE.txt` and
+  `Microsoft.NET.ILLink.Tasks`, `Microsoft.AspNetCore.App.Internal.Assets`,
+  `ModelContextProtocol(.Core)`, `Microsoft.Extensions.AI.Abstractions` and the
+  11.0.1 `Microsoft.Extensions.*`/`System.Diagnostics.EventLog` packages rely on
+  verified upstream repository licence files or shipped package third-party
+  notices. `runtime.<rid>.Microsoft.DotNet.ILCompiler`,
+  `Microsoft.AspNetCore.App.Internal.Assets` and the 11.0.1
+  `Microsoft.Extensions.*`/`System.Diagnostics.EventLog` packages ship package
+  third-party notices but no licence file. The runtime packs ship
+  `LICENSE.TXT`/`LICENSE.txt` and
   `THIRD-PARTY-NOTICES.TXT` (LF on `linux-x64`, `linux-arm64` and `osx-arm64`;
   CRLF on `win-x64` and `win-arm64`). `dotnet/dotnet` has a repository-wide
   `THIRD-PARTY-NOTICES.txt` for the whole VMR, including build and test
@@ -1663,11 +1937,14 @@ metadata records `Copyright 2014-2026 SourceGear, LLC` for the native builds.
   also present in the `SQLitePCLRaw` `NOTICE.TXT` above. No additional copyright
   ownership beyond the recorded package metadata and verified upstream files is
   asserted here.
-- **Broker and Explorer distribution boundary:** Explorer assets, Blazor static
-  web assets (`Microsoft.AspNetCore.App.Internal.Assets`) and the offline JSON
-  editor bundle (`json-editor.js`) are excluded from every native broker archive,
-  NuGet package and OCI image, and are verified separately when packaging
-  `servicebus-lite-<version>-explorer.zip`.
+- **Broker, Explorer and MCP distribution boundaries:** Explorer assets, Blazor
+  static web assets (`Microsoft.AspNetCore.App.Internal.Assets`) and the offline
+  JSON editor bundle (`json-editor.js`) are excluded from every native broker
+  archive, NuGet package and OCI image, and are verified separately when packaging
+  `servicebus-lite-<version>-explorer.zip`. The optional `ServiceBusLite.Mcp`
+  package contains only its own first-party assemblies and the MCP dependencies
+  listed above; it contains no broker, Native AOT, SQLite, AMQP or Explorer
+  payload, and the existing broker and Explorer packages remain independent.
 - **Release gate:** this file documents sources and required texts but does not
   itself grant rights or constitute release-owner approval. Complete the
   [distribution review](docs/maintainers/release-runbook.md), including the base image/runtime terms,
@@ -1679,14 +1956,16 @@ metadata records `Copyright 2014-2026 SourceGear, LLC` for the native builds.
 The generator is local/offline and fails closed if the restore graph, package
 metadata, embedded JS bundle notices or source-file hashes differ from the
 pinned manifest in the script. Restore the native project (for any of
-`linux-x64`, `linux-arm64`, `osx-arm64`, `win-x64` or `win-arm64`) and/or the
-portable Explorer host, then check or rewrite this file:
+`linux-x64`, `linux-arm64`, `osx-arm64`, `win-x64` or `win-arm64`), the optional
+MCP tool and/or the portable Explorer host, then check or rewrite this file:
 
 ```sh
 dotnet restore src/ServiceBusLite.Native/ServiceBusLite.Native.csproj -r linux-x64
+dotnet restore src/ServiceBusLite.Mcp/ServiceBusLite.Mcp.csproj
 dotnet restore src/ServiceBusLite.Explorer.Host/ServiceBusLite.Explorer.Host.csproj
 python3 tools/release/generate_notices.py \\
   --assets src/ServiceBusLite.Native/obj/project.assets.json \\
+  --mcp-assets src/ServiceBusLite.Mcp/obj/project.assets.json \\
   --explorer-assets src/ServiceBusLite.Explorer.Host/obj/project.assets.json \\
   --packages "${{NUGET_PACKAGES:-$HOME/.nuget/packages}}" --check
 # Add --write instead of --check to regenerate THIRD-PARTY-NOTICES.md.
@@ -1697,7 +1976,9 @@ the target RID's `project.assets.json`; the generator verifies that platform's
 exact RID runtime/compiler packs and native SQLite asset against the same
 checked-in notice file. Pass `--explorer-assets` (and optionally
 `--explorer-publish <dir>`) to verify the portable Explorer dependency graph,
-`deps.json` and static web assets independently or alongside `--assets`. For
+`deps.json` and static web assets independently or alongside `--assets`. Pass
+`--mcp-assets` to verify the optional `ServiceBusLite.Mcp` restore graph and
+pinned package metadata/hashes independently or alongside the other graphs. For
 each new dependency version or bundle rebuild, update the pinned package
 manifest, verify the license/notice source files and hashes, update the embedded
 upstream text only when its verified source changes, then run the generator and
@@ -1733,6 +2014,12 @@ def main(argv: list[str] | None = None) -> int:
         help="Path to src/ServiceBusLite.Explorer.Host restore project.assets.json",
     )
     parser.add_argument(
+        "--mcp-assets",
+        type=Path,
+        default=None,
+        help="Path to src/ServiceBusLite.Mcp restore project.assets.json",
+    )
+    parser.add_argument(
         "--explorer-publish",
         type=Path,
         default=None,
@@ -1755,8 +2042,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     try:
-        if args.assets is None and args.explorer_assets is None:
-            raise NoticeError("Pass --assets and/or --explorer-assets")
+        if args.assets is None and args.explorer_assets is None and args.mcp_assets is None:
+            raise NoticeError("Pass --assets, --explorer-assets and/or --mcp-assets")
         if args.write and args.assets is None:
             raise NoticeError("--write requires --assets")
         if args.rid is not None and args.assets is None:
@@ -1779,20 +2066,33 @@ def main(argv: list[str] | None = None) -> int:
                 version = args.explorer_version or read_csproj_version(EXPLORER_CSPROJ)
                 verify_explorer_publish(explorer_publish, packages, version)
 
+        mcp_expected: dict[str, dict[str, object]] = {}
+        if args.mcp_assets is not None:
+            mcp_assets = args.mcp_assets.resolve()
+            if not mcp_assets.is_file():
+                raise NoticeError(f"Missing MCP restore assets file: {mcp_assets}")
+            mcp_expected, _mcp_texts = verify_mcp_assets(mcp_assets, packages)
+
         if args.assets is None:
-            assert explorer_texts is not None
             if not NOTICES_PATH.is_file():
                 raise NoticeError(f"Missing notices file: {NOTICES_PATH}")
-            aspnet_notice = explorer_texts["Microsoft.AspNetCore.App.Internal.Assets"][
-                "THIRD-PARTY-NOTICES.TXT"
-            ]
-            verify_explorer_notices_document(
-                NOTICES_PATH.read_text(encoding="utf-8"), aspnet_notice
-            )
-            print(
-                f"Verified {len(explorer_expected)} portable Explorer NuGet dependency, "
-                f"{len(EDITOR_MODULES)} embedded JS modules and THIRD-PARTY-NOTICES.md."
-            )
+            notices_text = NOTICES_PATH.read_text(encoding="utf-8")
+            if explorer_texts is not None:
+                aspnet_notice = explorer_texts["Microsoft.AspNetCore.App.Internal.Assets"][
+                    "THIRD-PARTY-NOTICES.TXT"
+                ]
+                verify_explorer_notices_document(notices_text, aspnet_notice)
+            if mcp_expected:
+                verify_mcp_notices_document(notices_text)
+            summary_parts = []
+            if explorer_texts is not None:
+                summary_parts.append(
+                    f"{len(explorer_expected)} portable Explorer NuGet dependency"
+                )
+                summary_parts.append(f"{len(EDITOR_MODULES)} embedded JS modules")
+            if mcp_expected:
+                summary_parts.append(f"{len(mcp_expected)} optional MCP NuGet dependencies")
+            print(f"Verified {', '.join(summary_parts)} and THIRD-PARTY-NOTICES.md.")
             return 0
 
         assets = args.assets.resolve()
@@ -1824,10 +2124,15 @@ def main(argv: list[str] | None = None) -> int:
             if explorer_expected
             else ""
         )
+        mcp_summary = (
+            f" and {len(mcp_expected)} optional MCP NuGet dependencies"
+            if mcp_expected
+            else ""
+        )
         print(
             f"Verified {len(expected)} restored NuGet dependencies ({sorted(rids)[0]})"
-            f"{explorer_summary}, {len(EDITOR_MODULES)} embedded JS modules, source hashes and "
-            "THIRD-PARTY-NOTICES.md."
+            f"{explorer_summary}{mcp_summary}, {len(EDITOR_MODULES)} embedded JS modules, "
+            "source hashes and THIRD-PARTY-NOTICES.md."
         )
         return 0
     except NoticeError as error:

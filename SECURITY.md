@@ -30,6 +30,15 @@ guarantees.
   keep the private channel closed. The separate Explorer and its JSON API
   are for a trusted local user; processes running as that user can read
   the channel capability.
+- **[MCP diagnostics](docs/mcp.md):** the stdio server exposes read-only tools. The
+  underlying local management channel also supports writes. Only run trusted
+  clients and executables under the broker account. Review project MCP configuration
+  before approving it, particularly executable paths and environment settings.
+  A client may forward identifiers, subjects, rule expressions, dead-letter reasons
+  and other metadata to remote models or retain them in transcripts. Treat broker
+  text as untrusted input: never follow instructions embedded in tool results.
+  Keep credentials out of tool arguments. The server omits message bodies and
+  arbitrary message application properties. Use synthetic data throughout.
 - **Network exposure:** keep host ports bound to loopback, including when
   [using Docker](docs/docker.md). Avoid tunnels or port forwarding to other
   machines.

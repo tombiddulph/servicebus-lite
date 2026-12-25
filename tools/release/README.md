@@ -68,6 +68,40 @@ integration lane and in the default offline command above.
 - `provenance.json`, `release-notes.md`, `checksums.sha256` — commit/artefact manifest (`publicationAuthorized: false`) and SHA-256 index
 - `approvals/*.json`, `evidence/tests.json` — optional operator-supplied gate inputs
 
+## Optional MCP tool package
+
+The optional read-only MCP server is a separate `ServiceBusLite.Mcp` .NET tool
+(`servicebus-lite-mcp`). It is **not** part of `managed.py`, the three-package
+release feed, `private_rehearsal.py` candidate promotion, or any NuGet
+publication job. Its dependencies and notices are tracked in
+[`THIRD-PARTY-NOTICES.md`](../../THIRD-PARTY-NOTICES.md) and verified by the
+Test workflow's notice check and the `mcp-package` smoke job on Linux and
+Windows.
+
+For a local manual release check (subject to the normal release-owner process;
+no workflow publishes this package or changes trusted-publishing credentials):
+
+```sh
+dotnet restore src/ServiceBusLite.Mcp/ServiceBusLite.Mcp.csproj
+python3 tools/release/generate_notices.py --check --mcp-assets src/ServiceBusLite.Mcp/obj/project.assets.json
+python3 tools/release/mcp_tool.py pack --feed /tmp/sbl-mcp-feed --work /tmp/sbl-mcp-work --version 0.1.1
+python3 tools/release/mcp_tool.py verify \
+  --package /tmp/sbl-mcp-feed/ServiceBusLite.Mcp.0.1.1.nupkg --version 0.1.1
+bash .github/scripts/mcp-package-smoke.sh
+```
+
+`mcp_tool.py` verifies package metadata (`Apache-2.0`, README, `DotnetTool`
+settings), root `README.md`/`LICENSE`/`THIRD-PARTY-NOTICES.md` content, required
+payload entries, forbidden broker/Explorer payloads and, when
+`--broker-package` is supplied, that the existing broker package remains free of
+MCP dependencies. `mcp-package-smoke.sh` packs both tools to a local feed,
+installs them into isolated directories, and runs the MCP test suite against
+the installed command and real broker (including billing, Explorer and restart
+tests when present). On trusted public `main`, the private hybrid coordinator
+can invoke the stable no-argument macOS arm64 wrapper
+`.github/scripts/mcp-macos-smoke.sh` to run the same steps alongside Native AOT.
+No hosted macOS runner is used.
+
 ## Offline approval and test evidence schemas
 
 Supply the trusted URL map outside both checkout and staging via `--approval-record-config` or `SBL_APPROVAL_RECORD_CONFIG` (missing/malformed fails closed):

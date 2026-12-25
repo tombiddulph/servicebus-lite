@@ -212,6 +212,44 @@ class GenerateNoticesTests(unittest.TestCase):
         )
         return assets_path
 
+    def write_mcp_assets(
+        self,
+        *,
+        extra_packages: dict[str, str] | None = None,
+        project_libraries: set[str] | None = None,
+        project_name: str = gn.MCP_PROJECT_NAME,
+    ) -> Path:
+        self.populate_packages(gn.MCP_PACKAGES)
+        libraries: dict[str, dict[str, str]] = {
+            f"{name}/{info['version']}": {"type": "package"}
+            for name, info in gn.MCP_PACKAGES.items()
+        }
+        for proj in sorted(
+            gn.MCP_PROJECT_LIBRARIES if project_libraries is None else project_libraries
+        ):
+            libraries[f"{proj}/1.0.0"] = {"type": "project"}
+        for extra_id, extra_ver in (extra_packages or {}).items():
+            libraries[f"{extra_id}/{extra_ver}"] = {"type": "package"}
+
+        assets_path = self.temp / "mcp" / "project.assets.json"
+        assets_path.parent.mkdir(parents=True, exist_ok=True)
+        assets_path.write_text(
+            json.dumps(
+                {
+                    "project": {
+                        "restore": {
+                            "projectName": project_name,
+                            "packagesPath": str(self.packages),
+                        },
+                        "frameworks": {"net11.0": {}},
+                    },
+                    "libraries": libraries,
+                }
+            ),
+            encoding="utf-8",
+        )
+        return assets_path
+
     def write_explorer_publish(self, version: str = "0.1.0") -> Path:
         publish = self.temp / "publish-explorer-host"
         if publish.exists():
@@ -292,6 +330,39 @@ class GenerateNoticesTests(unittest.TestCase):
                     ]
                 )
                 self.assertEqual(rc, 0)
+
+    def test_mcp_tool_assets_verify_and_reject_restore_or_metadata_drift(self) -> None:
+        self.assertEqual(len(gn.MCP_PACKAGES), 23)
+        assets = self.write_mcp_assets()
+        expected, _texts = gn.verify_mcp_assets(assets, self.packages)
+        self.assertEqual(set(expected), set(gn.MCP_PACKAGES))
+        self.assertEqual(
+            gn.main(["--check", "--mcp-assets", str(assets), "--packages", str(self.packages)]),
+            0,
+        )
+
+        extra = self.write_mcp_assets(extra_packages={"YamlDotNet": "18.1.2"})
+        with self.assertRaisesRegex(gn.NoticeError, "MCP tool restore graph does not match"):
+            gn.verify_mcp_assets(extra, self.packages)
+
+        wrong_project = self.write_mcp_assets(project_name="ServiceBusLite.Tool")
+        with self.assertRaisesRegex(gn.NoticeError, "expected 'ServiceBusLite.Mcp'"):
+            gn.verify_mcp_assets(wrong_project, self.packages)
+
+        wrong_projects = self.write_mcp_assets(
+            project_libraries={"ServiceBusLite.Mcp", "ServiceBusLite.Management", "ServiceBusLite.Broker"}
+        )
+        with self.assertRaisesRegex(gn.NoticeError, "Project reference graph mismatch"):
+            gn.verify_mcp_assets(wrong_projects, self.packages)
+
+        drift_assets = self.write_mcp_assets()
+        metadata = dict(gn.MCP_PACKAGES["ModelContextProtocol"])
+        metadata["license"] = "MIT"
+        self.write_nuspec(
+            self.packages / "modelcontextprotocol/1.4.1", "ModelContextProtocol", metadata
+        )
+        with self.assertRaisesRegex(gn.NoticeError, "Licence change for ModelContextProtocol"):
+            gn.verify_mcp_assets(drift_assets, self.packages)
 
     def test_windows_and_unix_rids_enforce_exact_platform_file_hashes(self) -> None:
         win_assets = self.write_native_assets("win-x64")
@@ -475,9 +546,11 @@ class GenerateNoticesTests(unittest.TestCase):
 
         native_art = self.temp / "live-native"
         explorer_art = self.temp / "live-explorer"
+        mcp_art = self.temp / "live-mcp"
         for project, extra, art in (
             ("src/ServiceBusLite.Native/ServiceBusLite.Native.csproj", ["-r", "linux-x64"], native_art),
             ("src/ServiceBusLite.Explorer.Host/ServiceBusLite.Explorer.Host.csproj", [], explorer_art),
+            ("src/ServiceBusLite.Mcp/ServiceBusLite.Mcp.csproj", [], mcp_art),
         ):
             subprocess.run(
                 [
@@ -501,6 +574,7 @@ class GenerateNoticesTests(unittest.TestCase):
             )
         native_assets = native_art / "obj/ServiceBusLite.Native/project.assets.json"
         explorer_assets = explorer_art / "obj/ServiceBusLite.Explorer.Host/project.assets.json"
+        mcp_assets = mcp_art / "obj/ServiceBusLite.Mcp/project.assets.json"
         # Preserve existing Linux/offline invocation (--assets only) and combined invocation.
         self.assertEqual(
             gn.main(["--check", "--assets", str(native_assets), "--packages", str(home_packages)]),
@@ -516,6 +590,8 @@ class GenerateNoticesTests(unittest.TestCase):
                     str(native_assets),
                     "--explorer-assets",
                     str(explorer_assets),
+                    "--mcp-assets",
+                    str(mcp_assets),
                     "--packages",
                     str(home_packages),
                 ]

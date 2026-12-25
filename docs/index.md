@@ -9,6 +9,7 @@ A lightweight, clean-room Azure Service Bus emulator for local development and t
 - **No artificial quotas:** one local namespace with no fixed caps on queues, topics, subscriptions, filters, or concurrent connections.
 - **Optional persistence:** run in memory for fast resets or point at a SQLite file to keep entities, rules, messages, schedules, and dead letters across restarts.
 - **Separate offline Explorer & API:** browse, send, settle, preview topic routing, and recover dead letters in a managed Blazor host with zero CDN assets.
+- **[Read-only MCP server](mcp.md) (local preview):** inspect message counts, preview routing and investigate dead letters from a coding agent.
 - **Flexible local hosting:** run the headless broker from a [standalone native download](native-binaries.md), a Native AOT [Docker](docker.md) image, a [.NET tool](dotnet-tool.md), or from source via `src/ServiceBusLite.Native` for managed debugging; use [Aspire](aspire.md) or in-process tests via [ServiceBusLite.Testing](testing.md).
 
 ![Service Bus Lite Explorer showing a synthetic orders queue with a selected JSON message](images/explorer-orders.png)
@@ -138,6 +139,7 @@ See the [0.1.1 release](https://github.com/tombiddulph/servicebus-lite/releases/
 | **Docker image** | `ghcr.io/tombiddulph/servicebus-lite:0.1.1` · `tombiddulph/servicebus-lite:0.1.1` (headless Native AOT broker) | [Docker](docker.md) |
 | **Native broker** | Windows, Linux, and Apple Silicon macOS archives | [Native downloads](native-binaries.md) |
 | **Explorer host** | Portable Explorer ZIP or source | [Explorer guide](management-ui.md) |
+| **MCP server (local preview)** | Build the separate .NET 11 tool from source | [MCP setup and tool reference](mcp.md) |
 | **In-process test host** | `dotnet add package ServiceBusLite.Testing --version 0.1.1` | [In-process testing](testing.md) |
 | **Aspire hosting** | `dotnet add package ServiceBusLite.Aspire.Hosting --version 0.1.1` | [Aspire hosting](../src/ServiceBusLite.Aspire.Hosting/README.md) |
 
