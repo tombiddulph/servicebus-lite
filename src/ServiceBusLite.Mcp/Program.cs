@@ -57,7 +57,8 @@ internal static class Program
                     "Read-only diagnostics for a local ServiceBusLite broker. Use synthetic data only.";
             })
             .WithStdioServerTransport()
-            .WithTools<NamespaceTools>();
+            .WithTools<NamespaceTools>()
+            .WithTools<DiagnosticTools>();
         return builder.Build();
     }
 

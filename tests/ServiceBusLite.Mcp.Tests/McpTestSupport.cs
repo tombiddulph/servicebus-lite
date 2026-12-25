@@ -159,6 +159,7 @@ internal sealed class ControllableReader : IManagementReader
 
     public ControllableReader(BrokerSummary summary) => Summary = summary;
 
+    public ManagementExamples Examples => _examples;
     public BrokerSummary Summary { get; set; }
     public int Calls => Volatile.Read(ref _calls);
     public TaskCompletionSource Entered { get; private set; } = Signal();
