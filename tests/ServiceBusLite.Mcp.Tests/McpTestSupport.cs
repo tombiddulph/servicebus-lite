@@ -261,7 +261,7 @@ internal sealed class McpHost : IAsyncDisposable
         TestStdioTransport? controlledTransport = null;
         if (controlledStdin)
         {
-            controlledTransport = new TestStdioTransport(GetHostDllPath(), environment);
+            controlledTransport = new TestStdioTransport(GetHostDllPath(), environment, standardError);
             transport = controlledTransport;
         }
         else
@@ -321,13 +321,27 @@ internal sealed class McpHost : IAsyncDisposable
             cancellationToken: cancellationToken).ConfigureAwait(false);
 
     public async Task<CallToolResult> CallGetNamespaceAsync(RequestId requestId,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        await CallToolAsync(requestId, "get_namespace", new Dictionary<string, object?>(),
+            cancellationToken).ConfigureAwait(false);
+
+    public async Task<CallToolResult> CallToolAsync(string toolName,
+        IReadOnlyDictionary<string, object?>? arguments = null, CancellationToken cancellationToken = default) =>
+        await Client.CallToolAsync(toolName, arguments ?? new Dictionary<string, object?>(),
+            cancellationToken: cancellationToken).ConfigureAwait(false);
+
+    public async Task<CallToolResult> CallToolAsync(RequestId requestId, string toolName,
+        IReadOnlyDictionary<string, object?>? arguments = null, CancellationToken cancellationToken = default)
     {
         var response = await Client.SendRequestAsync(new JsonRpcRequest
         {
             Id = requestId,
             Method = "tools/call",
-            Params = JsonSerializer.SerializeToNode(new { name = "get_namespace", arguments = new { } })
+            Params = JsonSerializer.SerializeToNode(new
+            {
+                name = toolName,
+                arguments = arguments ?? new Dictionary<string, object?>()
+            })
         }, cancellationToken).ConfigureAwait(false);
         return JsonSerializer.Deserialize(response.Result,
             McpJsonUtilities.DefaultOptions.GetTypeInfo<CallToolResult>())!;
@@ -357,14 +371,16 @@ internal sealed class TestStdioTransport : IClientTransport
 {
     private readonly string _hostDll;
     private readonly Dictionary<string, string?> _environment;
-    private readonly ConcurrentQueue<string> _standardError = new();
+    private readonly ConcurrentQueue<string> _standardError;
     private Process? _process;
     private int _exitCode;
 
-    public TestStdioTransport(string hostDll, Dictionary<string, string?> environment)
+    public TestStdioTransport(string hostDll, Dictionary<string, string?> environment,
+        ConcurrentQueue<string> standardError)
     {
         _hostDll = hostDll;
         _environment = environment;
+        _standardError = standardError;
     }
 
     public string Name => "test-stdio";
