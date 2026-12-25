@@ -1,3 +1,4 @@
+using System.Threading.Channels;
 using ServiceBusLite.Broker;
 using Xunit;
 
@@ -115,30 +116,87 @@ public sealed class QueueSignalTests
     [Fact]
     public async Task WaitForChange_OnDeadLetterQueueHonoursParentDeadlines()
     {
+        var clock = new ManualTimeProvider();
         using var queue = new MessageQueue("orders", new QueueOptions
         {
             DefaultTimeToLive = TimeSpan.FromMilliseconds(100),
             DeadLetterOnExpiration = true
-        });
+        }, clock);
         var deadLetters = queue.DeadLetterQueue;
+
         var wakeOnEnqueue = deadLetters.WaitForChangeAsync(deadLetters.ChangeVersion, TimeSpan.FromSeconds(5));
+        Assert.Equal(1, deadLetters.WaiterCount);
+        Assert.Equal(TimeSpan.FromSeconds(5), (await clock.NextTimerAsync()).DueTime);
         queue.Enqueue(MessageHelpers.New("expires"));
         await wakeOnEnqueue.WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.Equal(0, deadLetters.WaiterCount);
+        Assert.Null(deadLetters.Receive(ReceiveMode.ReceiveAndDelete));
 
-        var stopwatch = System.Diagnostics.Stopwatch.StartNew();
-        await deadLetters.WaitForChangeAsync(deadLetters.ChangeVersion, TimeSpan.FromSeconds(5))
-            .WaitAsync(TimeSpan.FromSeconds(2));
-        stopwatch.Stop();
-        Assert.True(stopwatch.Elapsed >= TimeSpan.FromMilliseconds(50),
-            $"Dead-letter waiter returned before the parent deadline: {stopwatch.Elapsed.TotalMilliseconds:F1} ms.");
+        var deadlineWait = deadLetters.WaitForChangeAsync(deadLetters.ChangeVersion, TimeSpan.FromSeconds(5));
+        Assert.Equal(1, deadLetters.WaiterCount);
+        var deadlineTimer = await clock.NextTimerAsync();
+        Assert.InRange(deadlineTimer.DueTime, TimeSpan.FromMilliseconds(100), TimeSpan.FromMilliseconds(101));
+
+        clock.Advance(TimeSpan.FromMilliseconds(100));
+        deadlineTimer.Fire();
+        await deadlineWait.WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.Equal(0, deadLetters.WaiterCount);
+
         var expired = deadLetters.Receive(ReceiveMode.ReceiveAndDelete);
-        for (var attempt = 0; expired is null && attempt < 20; attempt++)
-        {
-            await Task.Delay(5);
-            expired = deadLetters.Receive(ReceiveMode.ReceiveAndDelete);
-        }
         Assert.NotNull(expired);
-        Assert.Equal("MessageTimeToLiveExpired", expired!.DeadLetterReason);
+        Assert.Equal("expires", expired!.MessageId);
+        Assert.Equal("MessageTimeToLiveExpired", expired.DeadLetterReason);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task WaitForChange_RechecksDeadlineAfterEarlyTimer(bool deadLetter)
+    {
+        var clock = new ManualTimeProvider();
+        var ttl = TimeSpan.FromMilliseconds(100);
+        using var queue = new MessageQueue("orders", new QueueOptions
+        {
+            DefaultTimeToLive = ttl,
+            DeadLetterOnExpiration = true
+        }, clock);
+        var target = deadLetter ? queue.DeadLetterQueue : queue;
+        if (deadLetter)
+        {
+            queue.Enqueue(MessageHelpers.New("expires"));
+        }
+        else
+        {
+            queue.Schedule(MessageHelpers.New("due"), clock.GetUtcNow() + ttl);
+        }
+
+        var wait = target.WaitForChangeAsync(target.ChangeVersion, TimeSpan.FromSeconds(5));
+        Assert.Equal(1, target.WaiterCount);
+        var first = await clock.NextTimerAsync();
+        Assert.InRange(first.DueTime, ttl, ttl + TimeSpan.FromMilliseconds(1));
+
+        var rearmed = clock.NextTimerAsync();
+        clock.Advance(TimeSpan.FromMilliseconds(25));
+        first.Fire();
+        Assert.Same(rearmed, await Task.WhenAny(wait, rearmed));
+        Assert.False(wait.IsCompleted);
+        Assert.Equal(1, target.WaiterCount);
+
+        var rearmedTimer = await rearmed;
+        Assert.InRange(rearmedTimer.DueTime, TimeSpan.FromMilliseconds(75), TimeSpan.FromMilliseconds(76));
+
+        clock.Advance(TimeSpan.FromMilliseconds(75));
+        rearmedTimer.Fire();
+        await wait.WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.Equal(0, target.WaiterCount);
+
+        var received = target.Receive(ReceiveMode.ReceiveAndDelete);
+        Assert.NotNull(received);
+        Assert.Equal(deadLetter ? "expires" : "due", received!.MessageId);
+        if (deadLetter)
+        {
+            Assert.Equal("MessageTimeToLiveExpired", received.DeadLetterReason);
+        }
     }
 
     [Fact]
@@ -170,4 +228,35 @@ public sealed class QueueSignalTests
         MessageId = id,
         SessionId = "s1"
     };
+
+    // Expose each one-shot timer so tests can fire it independently of UTC time.
+    private sealed class ManualTimeProvider : TimeProvider
+    {
+        private readonly Channel<RequestedTimer> _timers = Channel.CreateUnbounded<RequestedTimer>();
+        private long _ticks;
+
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+        public override long GetTimestamp() => Interlocked.Read(ref _ticks);
+        public override DateTimeOffset GetUtcNow() => DateTimeOffset.UnixEpoch.AddTicks(GetTimestamp());
+        public void Advance(TimeSpan delta) => Interlocked.Add(ref _ticks, delta.Ticks);
+
+        public Task<RequestedTimer> NextTimerAsync() =>
+            _timers.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(2));
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            var timer = new RequestedTimer(callback, state, dueTime);
+            _timers.Writer.TryWrite(timer);
+            return timer;
+        }
+    }
+
+    private sealed class RequestedTimer(TimerCallback callback, object? state, TimeSpan dueTime) : ITimer
+    {
+        public TimeSpan DueTime => dueTime;
+        public void Fire() => callback(state);
+        public bool Change(TimeSpan dueTime, TimeSpan period) => throw new NotSupportedException();
+        public void Dispose() { }
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
 }

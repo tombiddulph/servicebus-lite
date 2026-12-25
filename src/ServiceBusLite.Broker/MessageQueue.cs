@@ -2450,7 +2450,7 @@ public sealed partial class MessageQueue : IDisposable
         CancellationToken cancellationToken = default)
     {
         TaskCompletionSource waiter;
-        TimeSpan delay;
+        DateTimeOffset nextDue;
         lock (_sync)
         {
             if (_changeVersion != observedVersion)
@@ -2464,39 +2464,56 @@ public sealed partial class MessageQueue : IDisposable
                 return;
             }
 
-            var nextDue = GetNextDueLocked();
-            delay = Timeout.InfiniteTimeSpan;
-            if (nextDue != DateTimeOffset.MaxValue)
-            {
-                var untilDue = nextDue - _time.GetUtcNow();
-                if (untilDue <= TimeSpan.Zero)
-                {
-                    return;
-                }
-
-                delay = untilDue + TimeSpan.FromMilliseconds(1);
-            }
-
-            if (timeout is { } requestedTimeout && (delay == Timeout.InfiniteTimeSpan || requestedTimeout < delay))
-            {
-                delay = requestedTimeout;
-            }
-
-            if (delay > MaxWait)
-            {
-                delay = MaxWait;
-            }
-
+            nextDue = GetNextDueLocked();
             waiter = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             _waiters.Add(waiter);
         }
 
         try
         {
-            await waiter.Task.WaitAsync(delay, _time, cancellationToken).ConfigureAwait(false);
-        }
-        catch (TimeoutException)
-        {
+            var budget = timeout is { } limit && limit < MaxWait ? limit : MaxWait;
+            var remaining = nextDue == DateTimeOffset.MaxValue && timeout is null
+                ? Timeout.InfiniteTimeSpan : budget;
+            var started = nextDue == DateTimeOffset.MaxValue ? 0 : _time.GetTimestamp();
+            while (true)
+            {
+                var delay = remaining;
+                if (nextDue != DateTimeOffset.MaxValue)
+                {
+                    var untilDue = nextDue - _time.GetUtcNow();
+                    if (untilDue <= TimeSpan.Zero)
+                    {
+                        return;
+                    }
+
+                    var dueDelay = untilDue + TimeSpan.FromMilliseconds(1);
+                    if (dueDelay < remaining)
+                    {
+                        delay = dueDelay;
+                    }
+                }
+
+                try
+                {
+                    await waiter.Task.WaitAsync(delay, _time, cancellationToken).ConfigureAwait(false);
+                    return;
+                }
+                catch (TimeoutException)
+                {
+                    if (delay == remaining)
+                    {
+                        return;
+                    }
+
+                    // A relative timer can fire before the UTC deadline. Recheck it
+                    // with the same waiter so a concurrent queue change isn't lost.
+                    remaining = budget - _time.GetElapsedTime(started);
+                    if (remaining <= TimeSpan.Zero)
+                    {
+                        return;
+                    }
+                }
+            }
         }
         finally
         {
