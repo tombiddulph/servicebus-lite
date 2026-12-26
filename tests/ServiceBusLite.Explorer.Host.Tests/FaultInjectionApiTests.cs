@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
 using ServiceBusLite.Fixtures;
@@ -14,6 +15,7 @@ public sealed class FaultInjectionApiTests
 {
     private const string Root = "/$explorer/";
     private const string Api = Root + "api/v1/";
+    private static readonly ConditionalWeakTable<LocalManagementServer, string> ServerInstances = [];
 
     [Fact]
     public async Task Fault_rules_round_trip_through_json_api_with_browser_safety()
@@ -137,7 +139,7 @@ public sealed class FaultInjectionApiTests
     [Fact]
     public async Task Disabled_fault_capability_hides_ui_and_routes_fail_closed()
     {
-        await using var server = await LocalManagementServer.StartAsync(new LocalManagementServerOptions
+        await using var server = await StartScopedServerAsync(new LocalManagementServerOptions
         {
             Enabled = true,
             Reader = new ManagementExamples()
@@ -171,8 +173,18 @@ public sealed class FaultInjectionApiTests
         return (client, token);
     }
 
+    private static string NewInstance() => $"fi-{Guid.NewGuid():N}"[..16];
+
+    private static async Task<LocalManagementServer> StartScopedServerAsync(LocalManagementServerOptions options)
+    {
+        var instance = options.Instance ?? NewInstance();
+        var server = await LocalManagementServer.StartAsync(options with { Instance = instance });
+        ServerInstances.Add(server, instance);
+        return server;
+    }
+
     private static Task<LocalManagementServer> StartServerAsync(LocalTestServices services) =>
-        LocalManagementServer.StartAsync(new LocalManagementServerOptions
+        StartScopedServerAsync(new LocalManagementServerOptions
         {
             Enabled = true,
             Reader = services,
@@ -186,6 +198,7 @@ public sealed class FaultInjectionApiTests
             Port = 0,
             LocalManagement = new LocalManagementClientOptions
             {
+                Instance = ServerInstances.TryGetValue(server, out var instance) ? instance : null,
                 Capability = server.Capability,
                 ConnectTimeout = TimeSpan.FromSeconds(2),
                 RequestTimeout = TimeSpan.FromSeconds(10)

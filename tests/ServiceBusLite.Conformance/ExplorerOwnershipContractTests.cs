@@ -11,7 +11,6 @@ using Xunit;
 
 namespace ServiceBusLite.Conformance;
 
-[Collection("explorer-host")]
 public sealed class ExplorerOwnershipContractTests
 {
     private static readonly EntityId QueueEntity =

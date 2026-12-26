@@ -8,7 +8,6 @@ using Xunit;
 
 namespace ServiceBusLite.Conformance;
 
-[Collection("sessions")]
 public sealed class SessionTransactionForwardingTests
 {
     private static readonly TimeSpan CallTimeout = TimeSpan.FromSeconds(10);

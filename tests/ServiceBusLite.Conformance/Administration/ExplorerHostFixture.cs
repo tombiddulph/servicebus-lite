@@ -2,16 +2,12 @@ using ServiceBusLite.Administration;
 using ServiceBusLite.Explorer.Host;
 using ServiceBusLite.Management;
 using ServiceBusLite.Management.Local;
-using Xunit;
 
 namespace ServiceBusLite.Conformance.Administration;
 
-[CollectionDefinition("explorer-host", DisableParallelization = true)]
-public sealed class ExplorerHostCollectionDefinition;
-
 /// <summary>
-/// Starts the real local management IPC channel and the separate Explorer host for a test.
-/// The fixed per-user pipe endpoint means tests using this fixture must share a collection.
+/// Starts an isolated local management IPC channel and the separate Explorer host for a test.
+/// Each fixture uses its own management instance name so tests can run in parallel.
 /// </summary>
 internal sealed class ExplorerHostFixture : IAsyncDisposable
 {
@@ -40,9 +36,11 @@ internal sealed class ExplorerHostFixture : IAsyncDisposable
         ExplorerHostOptions? hostOptions = null,
         CancellationToken cancellationToken = default)
     {
+        var instance = channelOptions?.Instance ?? $"cf-{Guid.NewGuid():N}"[..16];
         var effectiveChannel = (channelOptions ?? new LocalManagementServerOptions()) with
         {
             Enabled = true,
+            Instance = instance,
             Reader = reader
         };
         if (store is not null)
@@ -67,6 +65,7 @@ internal sealed class ExplorerHostFixture : IAsyncDisposable
         {
             var clientOptions = new LocalManagementClientOptions
             {
+                Instance = instance,
                 Capability = channel.Capability,
                 ConnectTimeout = TimeSpan.FromSeconds(2),
                 RequestTimeout = TimeSpan.FromSeconds(15)
@@ -74,7 +73,9 @@ internal sealed class ExplorerHostFixture : IAsyncDisposable
             var effectiveHost = (hostOptions ?? new ExplorerHostOptions()) with
             {
                 Enabled = true,
-                LocalManagement = hostOptions?.LocalManagement ?? clientOptions
+                LocalManagement = hostOptions?.LocalManagement is { } local
+                    ? local with { Instance = local.Instance ?? instance }
+                    : clientOptions
             };
             host = await ExplorerHostServer.StartAsync(effectiveHost, cancellationToken);
             return new ExplorerHostFixture(channel, host, clientOptions);

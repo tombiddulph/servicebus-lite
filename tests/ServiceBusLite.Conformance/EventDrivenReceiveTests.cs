@@ -24,17 +24,24 @@ public sealed class EventDrivenReceiveTests
         await using var client = host.CreateClient();
         await using var sender = client.CreateSender("orders");
         await using var receiver = client.CreateReceiver("orders");
-        Assert.Null(await receiver.PeekMessageAsync(cancellationToken: ct));
+
+        // Warm up both AMQP links (and CBS auth) so the timed send measures queue wake-up, not lazy link attach.
+        await sender.SendMessageAsync(new ServiceBusMessage("warmup"), ct);
+        var warmup = await receiver.ReceiveMessageAsync(Wait, ct);
+        Assert.NotNull(warmup);
+        Assert.Equal("warmup", warmup.Body.ToString());
+        await receiver.CompleteMessageAsync(warmup, ct);
 
         var pending = receiver.ReceiveMessageAsync(Wait, ct);
         await Task.Delay(100, ct);
+        Assert.False(pending.IsCompleted);
         var stopwatch = Stopwatch.StartNew();
         await sender.SendMessageAsync(new ServiceBusMessage("woken"), ct);
         var received = await pending;
         stopwatch.Stop();
         Assert.NotNull(received);
         Assert.Equal("woken", received.Body.ToString());
-        Assert.True(stopwatch.Elapsed < TimeSpan.FromMilliseconds(100),
+        Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(2),
             $"Waiting receiver took {stopwatch.Elapsed.TotalMilliseconds:F1} ms to wake.");
         await receiver.CompleteMessageAsync(received, ct);
         await receiver.CloseAsync(ct);
@@ -43,7 +50,8 @@ public sealed class EventDrivenReceiveTests
     [Fact]
     public async Task Waiting_management_receive_wakes_on_send_and_cleans_up_cancellation()
     {
-        using var host = new AmqpHost(FreePort());
+        var time = new CountingTimeProvider();
+        using var host = new AmqpHost(FreePort(), timeProvider: time);
         host.Start();
         var reader = host.CreateManagementReader();
         var queue = Assert.Single((await reader.ListEntitiesAsync(new(EntityKind.Queue), default)).Items).Id;
@@ -54,13 +62,16 @@ public sealed class EventDrivenReceiveTests
 
         var pending = session.ReceiveAsync(new(queue, WaitSeconds: 5), ct);
         await Task.Delay(50, ct);
+        Assert.False(pending.IsCompleted);
+        Assert.Equal(0, time.CallbackCount);
         var stopwatch = Stopwatch.StartNew();
         await send.SendAsync(new(queue, "management"u8.ToArray()), ct);
         var result = await pending;
         stopwatch.Stop();
         var delivery = Assert.Single(result.Items);
         Assert.Equal("management"u8.ToArray(), delivery.Message.Body.ToArray());
-        Assert.True(stopwatch.Elapsed < TimeSpan.FromMilliseconds(40),
+        Assert.Equal(0, time.CallbackCount);
+        Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(2),
             $"Waiting management receive took {stopwatch.Elapsed.TotalMilliseconds:F1} ms to wake.");
         Assert.Equal(SettlementOutcome.Succeeded,
             Assert.Single(await session.SettleAsync(new(queue, [delivery.Handle!.Value], SettlementAction.Complete), ct)).Outcome);

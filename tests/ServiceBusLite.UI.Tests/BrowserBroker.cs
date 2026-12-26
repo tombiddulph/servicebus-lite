@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
+using System.Runtime.CompilerServices;
 using Azure.Messaging.ServiceBus;
 using Microsoft.Playwright;
 using ServiceBusLite.Administration;
@@ -74,12 +75,18 @@ internal sealed record BrowserBroker(
         await workflow(page, explorer.Endpoint);
     }
 
-    internal static Task<LocalManagementServer> StartManagementAsync(IManagementReader reader,
+    private static readonly ConditionalWeakTable<LocalManagementServer, string> ServerInstances = [];
+
+    private static string NewInstance() => $"ui-{Guid.NewGuid():N}"[..16];
+
+    internal static async Task<LocalManagementServer> StartManagementAsync(IManagementReader reader,
         QueueMetadataStore? store = null)
     {
+        var instance = NewInstance();
         var options = new LocalManagementServerOptions
         {
             Enabled = true,
+            Instance = instance,
             Reader = reader,
             Sender = reader as IMessageSender,
             Redrive = reader as IRedrive,
@@ -95,7 +102,9 @@ internal sealed record BrowserBroker(
                 (store is null ? null : new ConfigurationPreview(store)),
             SnapshotManager = reader as ISnapshotManager
         };
-        return LocalManagementServer.StartAsync(options);
+        var server = await LocalManagementServer.StartAsync(options);
+        ServerInstances.Add(server, instance);
+        return server;
     }
 
     internal static Task<ExplorerHostServer> StartExplorerAsync(LocalManagementServer management) =>
@@ -104,6 +113,7 @@ internal sealed record BrowserBroker(
             Port = 0,
             LocalManagement = new LocalManagementClientOptions
             {
+                Instance = ServerInstances.TryGetValue(management, out var instance) ? instance : null,
                 Capability = management.Capability,
                 ConnectTimeout = TimeSpan.FromSeconds(2),
                 RequestTimeout = TimeSpan.FromSeconds(45)

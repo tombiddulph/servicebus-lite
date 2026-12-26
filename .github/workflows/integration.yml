@@ -66,8 +66,8 @@ jobs:
           bash .github/scripts/restore-dotnet.sh
           dotnet build --no-restore -c Release -warnaserror
           bash .github/scripts/test-architecture-guard.sh
-          # Match test-ci.sh: management, Explorer and conformance share a per-user pipe.
-          bash .github/scripts/test-dotnet.sh -m:1
+          # Management, Explorer, and conformance tests use isolated local management instances.
+          bash .github/scripts/test-dotnet.sh
       - name: Require a passing five-minute SDK session handler
         if: matrix.lane == 'conformance'
         timeout-minutes: 9

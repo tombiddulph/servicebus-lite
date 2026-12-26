@@ -7,23 +7,24 @@ using static ServiceBusLite.Management.FaultType;
 
 namespace ServiceBusLite.Management.Tests;
 
-[CollectionDefinition("local-management-channel", DisableParallelization = true)]
-public sealed class LocalManagementChannelCollectionDefinition;
-
-[Collection("local-management-channel")]
 public sealed class FaultInjectionChannelTests
 {
+    private static string NewInstance() => $"fc-{Guid.NewGuid():N}"[..16];
+
     [Fact]
     public async Task Disabled_channel_does_not_advertise_or_expose_fault_management()
     {
+        var instance = NewInstance();
         await using var server = await LocalManagementServer.StartAsync(new LocalManagementServerOptions
         {
             Enabled = true,
+            Instance = instance,
             Reader = new ManagementExamples()
         });
         Assert.Equal(LocalManagementCapabilities.Reader, server.Capabilities);
         await using var client = await LocalManagementClient.ConnectAsync(new LocalManagementClientOptions
         {
+            Instance = instance,
             Capability = server.Capability
         });
         Assert.False(client.Capabilities.HasFlag(LocalManagementCapabilities.FaultInjection));
@@ -37,15 +38,18 @@ public sealed class FaultInjectionChannelTests
     [Fact]
     public async Task Enabled_channel_advertises_and_round_trips_fault_rules()
     {
+        var instance = NewInstance();
         var services = new LocalTestServices();
         await using var server = await LocalManagementServer.StartAsync(new LocalManagementServerOptions
         {
             Enabled = true,
+            Instance = instance,
             Reader = services
         });
         Assert.True(server.Capabilities.HasFlag(LocalManagementCapabilities.FaultInjection));
         await using var client = await LocalManagementClient.ConnectAsync(new LocalManagementClientOptions
         {
+            Instance = instance,
             Capability = server.Capability
         });
         Assert.True(client.Capabilities.HasFlag(LocalManagementCapabilities.FaultInjection));

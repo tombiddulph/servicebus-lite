@@ -9,7 +9,6 @@ using Xunit;
 
 namespace ServiceBusLite.Conformance.Administration;
 
-[Collection("explorer-host")]
 public sealed class ExplorerHostingTests
 {
     private const string Root = "/$explorer/";
