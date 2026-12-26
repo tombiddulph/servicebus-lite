@@ -210,15 +210,30 @@ public sealed class NativeAdministrationServer : IAsyncDisposable
         if (HttpMethods.IsGet(context.Request.Method) &&
             string.Equals(context.Request.Path.Value?.Trim('/'), "$namespaceinfo", StringComparison.OrdinalIgnoreCase))
         {
-            XNamespace atom = "http://www.w3.org/2005/Atom";
-            var ns = QueueMetadataStore.ServiceBusNamespace;
+            XNamespace atom = AtomFeed.Atom;
+            XNamespace ns = QueueMetadataStore.ServiceBusNamespace;
             var name = store.NamespaceName;
+            var now = store.Clock.GetUtcNow();
+            string url = AtomFeed.SafeUrl(context, "$namespaceinfo");
+            string timestamp = AtomFeed.Timestamp(now);
             var entry = new XElement(atom + "entry",
+                new XElement(atom + "id", url),
                 new XElement(atom + "title", name),
+                new XElement(atom + "published", timestamp),
+                new XElement(atom + "updated", timestamp),
+                new XElement(atom + "author", new XElement(atom + "name", name)),
+                new XElement(atom + "link",
+                    new XAttribute("rel", "self"),
+                    new XAttribute("href", url)),
                 new XElement(atom + "content", new XAttribute("type", "application/xml"),
                     new XElement(ns + "NamespaceInfo",
                         new XElement(ns + "Name", name),
-                        new XElement(ns + "NamespaceType", "Messaging"))));
+                        new XElement(ns + "NamespaceType", "Messaging"),
+                        new XElement(ns + "CreatedTime", timestamp),
+                        new XElement(ns + "ModifiedTime", timestamp),
+                        new XElement(ns + "MessagingSKU", "Standard"),
+                        new XElement(ns + "MessagingUnits", 1),
+                        new XElement(ns + "Alias", string.Empty))));
             context.Response.ContentType = "application/atom+xml;type=entry;charset=utf-8";
             await context.Response.WriteAsync(entry.ToString(), context.RequestAborted);
             MarkSucceeded(context, operation);

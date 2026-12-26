@@ -52,7 +52,7 @@ internal static class TopicAdministration
                 {
                     context.Response.StatusCode = topics.TryRemoveTopic(path) switch
                     {
-                        TopicMutationResult.Success => StatusCodes.Status204NoContent,
+                        TopicMutationResult.Success => StatusCodes.Status200OK,
                         TopicMutationResult.ConfigurationOwned => StatusCodes.Status409Conflict,
                         _ => StatusCodes.Status404NotFound
                     };
@@ -117,8 +117,18 @@ internal static class TopicAdministration
                 return;
             }
 
+            XElement description = descriptions[0];
+            foreach (string runtimeField in new[]
+                     {
+                         "SubscriptionCount", "SqlFilterCount", "CorrelationFilterCount", "SizeInBytes",
+                         "MessageCount", "CountDetails", "CreatedAt", "UpdatedAt", "AccessedAt"
+                     })
+            {
+                description.Elements(XName.Get(runtimeField, ServiceBusNamespace)).Remove();
+            }
+
             var updating = context.Request.Headers.ContainsKey("If-Match");
-            var topic = TopicMetadataOptionsMapper.FromDescription(name, descriptions[0]);
+            var topic = TopicMetadataOptionsMapper.FromDescription(name, description);
             TopicMutationResult result = updating ? topics.TryUpdateTopic(topic) : topics.TryAddTopic(topic);
             if (result != TopicMutationResult.Success)
             {
@@ -130,9 +140,14 @@ internal static class TopicAdministration
                 return;
             }
 
+            if (!updating && topic.Configuration.Properties.EnablePartitioning == true)
+            {
+                WarnPartitioning($"Topic '{name}' enables partitioning; partitioning is accepted as compatibility metadata and is not simulated.");
+            }
+
             await WriteEntryAsync(context, topics, topic);
         }
-        catch (Exception ex) when (ex is XmlException or FormatException or OverflowException or ArgumentException)
+        catch (Exception ex) when (ex is XmlException or FormatException or OverflowException or ArgumentException or InvalidOperationException)
         {
             context.Response.StatusCode = StatusCodes.Status400BadRequest;
         }
@@ -151,7 +166,7 @@ internal static class TopicAdministration
             top = 100;
         }
 
-        var feed = AtomFeed.Create(context, "topics", all, skip, top, topic => ToEntry(topics, topic));
+        var feed = AtomFeed.Create(context, "topics", all, skip, top, topic => ToEntry(context, topics, topic));
         context.Response.ContentType = "application/atom+xml;type=feed;charset=utf-8";
         await context.Response.WriteAsync(new XDocument(feed).ToString(SaveOptions.DisableFormatting), context.RequestAborted);
     }
@@ -159,11 +174,13 @@ internal static class TopicAdministration
     private static Task WriteEntryAsync(HttpContext context, QueueMetadataStore topics, TopicMetadata topic)
     {
         context.Response.ContentType = "application/atom+xml;type=entry;charset=utf-8";
-        return context.Response.WriteAsync(ToEntry(topics, topic).ToString(SaveOptions.DisableFormatting), context.RequestAborted);
+        return context.Response.WriteAsync(ToEntry(context, topics, topic).ToString(SaveOptions.DisableFormatting), context.RequestAborted);
     }
 
-    private static XElement ToEntry(QueueMetadataStore topics, TopicMetadata topic)
+    private static XElement ToEntry(HttpContext context, QueueMetadataStore topics, TopicMetadata topic)
     {
+        var now = topics.Clock.GetUtcNow();
+        var accessedAt = topics.GetTopicLastActivity(topic.Name) ?? now;
         var description = XElement.Parse(topic.DescriptionXml);
         XNamespace ns = ServiceBusNamespace;
         var subscriptions = topic.Configuration.Subscriptions;
@@ -171,14 +188,39 @@ internal static class TopicAdministration
         description.SetElementValue(ns + "SubscriptionCount", subscriptions.Count);
         description.SetElementValue(ns + "SqlFilterCount", rules.Count(rule => rule.Filter is SqlRuleFilter));
         description.SetElementValue(ns + "CorrelationFilterCount", rules.Count(rule => rule.Filter is CorrelationRuleFilter));
-        if (description.Element(ns + "AutoDeleteOnIdle") is null)
+        void Default(string name, object value)
         {
-            description.Add(new XElement(ns + "AutoDeleteOnIdle", TimeSpan.MaxValue));
+            var field = XName.Get(name, ServiceBusNamespace);
+            if (description.Element(field) is null)
+            {
+                description.Add(new XElement(field, value));
+            }
         }
-        return new XElement(XName.Get("entry", AtomNamespace),
-            new XElement(XName.Get("title", AtomNamespace), topic.Name),
-            new XElement(XName.Get("content", AtomNamespace),
-                new XAttribute("type", "application/xml"),
-                (topics.ReadCounts?.Invoke(topic.Name) ?? default).Apply(description)));
+
+        Default("DefaultMessageTimeToLive", TimeSpan.MaxValue);
+        Default("MaxSizeInMegabytes", 1024);
+        Default("RequiresDuplicateDetection", false);
+        Default("DuplicateDetectionHistoryTimeWindow", TimeSpan.FromMinutes(1));
+        Default("EnableBatchedOperations", true);
+        Default("FilteringMessagesBeforePublishing", false);
+        Default("IsAnonymousAccessible", false);
+        if (description.Element(ns + "AuthorizationRules") is null)
+        {
+            description.Add(new XElement(ns + "AuthorizationRules"));
+        }
+        Default("Status", "Active");
+        Default("SupportOrdering", false);
+        Default("AutoDeleteOnIdle", TimeSpan.MaxValue);
+        Default("EnablePartitioning", false);
+        Default("EntityAvailabilityStatus", "Available");
+        Default("EnableSubscriptionPartitioning", false);
+        Default("EnableExpress", false);
+        Default("MaxMessageSizeInKilobytes", 256L);
+        var counted = (topics.ReadCounts?.Invoke(topic.Name) ?? default)
+            .Apply(description, now, accessedAt);
+        string relativePath = AtomFeed.Segment(topic.Name);
+        return AtomFeed.CreateEntry(context, topic.Name, relativePath, counted, now, topics.NamespaceName);
     }
+
+    internal static void WarnPartitioning(string message) => Console.Error.WriteLine(message);
 }

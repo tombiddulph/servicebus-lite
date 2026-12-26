@@ -47,7 +47,8 @@ internal static class TopicMetadataOptionsMapper
             Duration(description, "DuplicateDetectionHistoryTimeWindow"),
             Boolean(description, "RequiresDuplicateDetection"),
             Status(description),
-            Duration(description, "AutoDeleteOnIdle"));
+            Duration(description, "AutoDeleteOnIdle"),
+            Boolean(description, "EnablePartitioning"));
         if (properties.DefaultMessageTimeToLive is { } ttl && ttl <= TimeSpan.Zero ||
             properties.DuplicateDetectionHistoryTimeWindow is { } window && window <= TimeSpan.Zero)
         {
@@ -87,6 +88,11 @@ internal static class TopicMetadataOptionsMapper
         if (properties.AutoDeleteOnIdle is { } idle)
         {
             elements.Add(new XElement(ServiceBusNamespace + "AutoDeleteOnIdle", XmlConvert.ToString(idle)));
+        }
+
+        if (properties.EnablePartitioning is { } partitioning)
+        {
+            elements.Add(new XElement(ServiceBusNamespace + "EnablePartitioning", XmlConvert.ToString(partitioning)));
         }
 
         elements.Add(new XElement(ServiceBusNamespace + "Status", properties.Status));

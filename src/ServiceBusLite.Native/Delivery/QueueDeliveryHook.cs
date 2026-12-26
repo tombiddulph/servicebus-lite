@@ -509,7 +509,9 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
             return NativeInboundResult.Reject(new AmqpException(new Error
             {
                 Condition = AmqpErrorCode.NotFound,
-                Description = "The messaging entity could not be found.",
+                Description = link.Entity is { } missing
+                    ? $"The messaging entity '{missing.EntityName}' could not be found."
+                    : "The messaging entity could not be found.",
             }));
         }
 
@@ -620,6 +622,11 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
         var batch = new List<(MessageQueue Queue, BrokerMessage Message, DateTimeOffset? ScheduledFor)>(decoded.Count);
         foreach (BrokerMessage item in decoded)
         {
+            if (PartitionKeyValidation.Exception(item.PartitionKey, item.SessionId, requireSessionMatch: true) is { } partitionError)
+            {
+                return NativeInboundResult.Reject(partitionError);
+            }
+
             if (queue.RequiresSession && string.IsNullOrWhiteSpace(item.SessionId))
             {
                 return NativeInboundResult.Reject(new AmqpException(new Error

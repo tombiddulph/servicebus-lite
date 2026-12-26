@@ -92,7 +92,7 @@ internal sealed partial class NativeManagementEndpoint : NativeEndpointHook, IDi
 
         if (!_registry.TryGet(entityPath, out NativeEntityBinding binding))
         {
-            throw new AmqpException(AmqpErrorCode.NotFound, "The messaging entity could not be found.");
+            throw new AmqpException(AmqpErrorCode.NotFound, $"The messaging entity '{entityPath}' could not be found.");
         }
 
         bool isRequest = context.Link.IsLocalReceiver;

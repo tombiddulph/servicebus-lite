@@ -254,6 +254,9 @@ public sealed class QueueOptions
 
     /// <summary>Idle duration after which an entity with no activity or attached links is deleted; <see cref="TimeSpan.MaxValue"/> disables auto-deletion.</summary>
     public TimeSpan AutoDeleteOnIdle { get; init; } = TimeSpan.MaxValue;
+
+    /// <summary>Partitioning compatibility metadata. Partitioning is accepted but not simulated.</summary>
+    public bool EnablePartitioning { get; init; }
 }
 
 internal delegate IReadOnlyList<(MessageQueue Queue, Message Message, DateTimeOffset? ScheduledFor)> ForwardingRouter(
