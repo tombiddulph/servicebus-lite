@@ -23,12 +23,14 @@ internal sealed class NativeQueues : IDisposable
     internal NativeEntityRegistry Registry { get; }
     internal SqliteQueueStore? Storage { get; }
     internal NativeRouting Routing { get; private set; } = null!;
+    internal Broker.Diagnostics.MessageFlowTracker? FlowTracker { get; }
 
-    internal NativeQueues(QueueMetadataStore metadata, TimeProvider clock)
+    internal NativeQueues(QueueMetadataStore metadata, TimeProvider clock, bool enableFlowTracing = false)
     {
         _metadata = metadata;
         _clock = clock;
         Registry = new NativeEntityRegistry { History = new Broker.Diagnostics.DiagnosticHistory(timeProvider: clock) };
+        FlowTracker = enableFlowTracing ? new Broker.Diagnostics.MessageFlowTracker(clock) : null;
         Storage = metadata.DatabasePath is { } path ? new SqliteQueueStore(path, metadata.SqliteSynchronous) : null;
         try
         {
@@ -40,7 +42,7 @@ internal sealed class NativeQueues : IDisposable
                 }
                 metadata.Clock = clock;
                 metadata.EntityTouched = OnEntityTouched;
-                Routing = new NativeRouting(metadata, Registry, Storage, clock);
+                Routing = new NativeRouting(metadata, Registry, Storage, clock, flowTracker: FlowTracker);
                 foreach (var queue in metadata.GetAll())
                 {
                     Add(queue);
@@ -464,7 +466,8 @@ internal sealed class NativeQueues : IDisposable
             }
             var queue = new MessageQueue(metadata.Name, options, Storage, sync: null, timeProvider: _clock)
             {
-                History = Registry.History
+                History = Registry.History,
+                FlowTracker = FlowTracker
             };
             if (_metadata.GetQueueLastActivity(metadata.Name) is { } lastActivity)
             {
