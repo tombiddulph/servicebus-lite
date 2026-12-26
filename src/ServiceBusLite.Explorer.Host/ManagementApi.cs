@@ -1,6 +1,7 @@
 using System.Globalization;
 using Microsoft.AspNetCore.Antiforgery;
 using Microsoft.AspNetCore.Http.Features;
+using ServiceBusLite.Explorer;
 using ServiceBusLite.Management;
 using ServiceBusLite.Management.Local;
 
@@ -128,6 +129,23 @@ internal static class ManagementApi
                     ManagementApiJsonContext.Default.MessageTraceResult);
             });
         }
+        reads.MapGet("/waiting-entities", async (HttpRequest request, IManagementReader reader, CancellationToken ct) =>
+        {
+            var q = request.Query;
+            CheckFields(q, "kind", "topic", "search", "includePaused", "includeSessionEntities", "limit");
+            EntityKind? kind = q.ContainsKey("kind") ? Choice<EntityKind>(q, "kind") : null;
+            var topic = q.ContainsKey("topic") ? Required(q, "topic") : null;
+            var search = q.ContainsKey("search") ? q["search"].FirstOrDefault() : null;
+            var includePaused = !q.ContainsKey("includePaused") || Boolean(q, "includePaused");
+            var includeSession = !q.ContainsKey("includeSessionEntities") || Boolean(q, "includeSessionEntities");
+            var limit = q.ContainsKey("limit") ? WaitingLimit(q) : WaitingEntitiesOperations.DefaultLimit;
+            var query = new WaitingEntitiesQuery(kind, topic, search, includePaused, includeSession, limit);
+            WaitingEntitiesOperations.Validate(query);
+            var page = reader is IExplorerManagement fast
+                ? await fast.ListWaitingEntitiesAsync(query, ct)
+                : await reader.ListWaitingEntitiesAsync(query, ct);
+            return Results.Json(page, ManagementApiJsonContext.Default.WaitingEntitiesPage);
+        });
     }
 
     private static async Task<IResult> Detail(IQueryCollection q, IManagementReader reader, bool download, CancellationToken ct)
@@ -247,5 +265,11 @@ internal static class ManagementApi
     {
         var value = Number(q, field);
         return value >= min && value <= max ? (int)value : throw Invalid();
+    }
+
+    private static int WaitingLimit(IQueryCollection q)
+    {
+        var limit = Number(q, "limit");
+        return limit is >= 1 and <= WaitingEntitiesOperations.MaxLimit ? (int)limit : throw Invalid();
     }
 }

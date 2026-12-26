@@ -292,8 +292,44 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
                         state.EntityPath,
                         state.StartedUtc,
                         state.Handle.LinkCredit,
-                        state.Handle.UnsettledCount))]);
+                        state.Handle.UnsettledCount,
+                        Volatile.Read(ref state.Opened) != 0 && !state.Handle.IsClosed))]);
         }
+    }
+
+    internal NativeReceiverSummary GetReceiverSummary(Guid entityInstanceId)
+    {
+        int receivers = 0;
+        int sessionReceivers = 0;
+        long credit = 0;
+        lock (_gate)
+        {
+            foreach (LinkState state in _links.Values)
+            {
+                if (Volatile.Read(ref state.Opened) == 0 || state.Handle.IsClosed)
+                {
+                    continue;
+                }
+
+                if (state.ClientRole != NativeClientRole.Receiver ||
+                    state.Kind is not (NativeLinkKind.Entity or NativeLinkKind.Session) ||
+                    state.Entity is not { IsDeadLetter: false } entity ||
+                    entity.RootQueue.InstanceId != entityInstanceId)
+                {
+                    continue;
+                }
+
+                receivers++;
+                if (state.Kind == NativeLinkKind.Session)
+                {
+                    sessionReceivers++;
+                }
+
+                credit += state.Handle.LinkCredit;
+            }
+        }
+
+        return new NativeReceiverSummary(receivers, sessionReceivers, credit);
     }
 
     internal ServiceBusLite.Diagnostics.AmqpSnapshot GetClientSnapshot()

@@ -12,4 +12,16 @@ public sealed partial class MessageQueue
             return (main, dead, TopicName is not null ? new(0, 0, 0, main) : Counts());
         }
     }
+
+    // Observe the earliest enqueued timestamp among currently active messages without mutating queue state.
+    internal DateTimeOffset? OldestActiveEnqueuedAtUtc
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _activeByEnqueuedTime.Min?.EnqueuedTime;
+            }
+        }
+    }
 }

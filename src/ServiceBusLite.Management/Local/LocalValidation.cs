@@ -409,6 +409,9 @@ internal static class LocalValidation
         }
     }
 
+    public static void Validate(WaitingEntitiesQuery? query) =>
+        WaitingEntitiesOperations.Validate(query);
+
     private static void ValidateSettings(EntitySettings? settings)
     {
         if (settings is null)

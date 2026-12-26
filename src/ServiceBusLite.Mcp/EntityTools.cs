@@ -220,10 +220,12 @@ internal sealed partial class DiagnosticTools
         ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false,
         UseStructuredContent = true)]
     [Description("Returns current message counts for one queue, topic or subscription as active, locked, " +
-        "deferred, scheduled, deadLetter and observedAt (UTC). Main delivery states are disjoint; deadLetter " +
-        "counts the separate dead-letter store. For a topic, counts reflect only the topic's own routing or " +
-        "scheduled state, not totals across subscriptions; each subscription reports its own routed copies. " +
-        "Read-only and non-consuming.")]
+        "deferred, scheduled, deadLetter and observedAt (UTC), plus attached AMQP receiver counts " +
+        "(distinguishing session receivers), available credit where known, oldest active message age, " +
+        "last settlement time, session requirement and entity status for queues and subscriptions. " +
+        "Main delivery states are disjoint; deadLetter counts the separate dead-letter store. For a topic, " +
+        "counts reflect only the topic's own routing or scheduled state, not totals across subscriptions; " +
+        "each subscription reports its own routed copies. Read-only and non-consuming.")]
     public Task<CallToolResult> GetMessageCountsAsync(
         [Description("Entity kind: Queue, Topic or Subscription.")] string kind,
         [Description("Exact entity name.")] string name,
@@ -242,7 +244,16 @@ internal sealed partial class DiagnosticTools
                 deferred = counts.Deferred,
                 scheduled = counts.Scheduled,
                 deadLetter = counts.DeadLetter,
-                observedAt = EntityUtc(counts.ObservedAt)
+                observedAt = EntityUtc(counts.ObservedAt),
+                attachedReceivers = counts.AttachedReceivers,
+                sessionReceivers = counts.SessionReceivers,
+                availableCredit = counts.AvailableCredit,
+                oldestActiveEnqueuedAt = counts.OldestActiveEnqueuedAt is { } oldest ? EntityUtc(oldest) : null,
+                oldestActiveAgeSeconds = OldestActiveAgeSeconds(counts.ObservedAt, counts.OldestActiveEnqueuedAt),
+                lastSettledAt = counts.LastSettledAt is { } settled ? EntityUtc(settled) : null,
+                requiresSession = counts.RequiresSession,
+                status = counts.Status,
+                isPaused = counts.Status is not null ? WaitingEntitiesOperations.IsPausedStatus(counts.Status) : (bool?)null
             };
         }, cancellationToken);
     }
@@ -422,8 +433,20 @@ internal sealed partial class DiagnosticTools
         canEdit = summary.CanEdit,
         canSend = summary.CanSend,
         canReceive = summary.CanReceive,
+        requiresSession = summary.RequiresSession,
         settings = summary.Settings
     };
+
+    private static double? OldestActiveAgeSeconds(DateTimeOffset observedAt, DateTimeOffset? oldestActiveEnqueuedAt)
+    {
+        if (oldestActiveEnqueuedAt is not { } oldest)
+        {
+            return null;
+        }
+
+        var seconds = (observedAt - oldest).TotalSeconds;
+        return Math.Round(Math.Max(0, seconds), 3, MidpointRounding.AwayFromZero);
+    }
 
     private static string EntityUtc(DateTimeOffset value) =>
         value.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture);

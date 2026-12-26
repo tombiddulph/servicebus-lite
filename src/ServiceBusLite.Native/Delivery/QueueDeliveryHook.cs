@@ -999,7 +999,7 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
         {
             if (received.LockToken is { } lockToken)
             {
-                state.Queue.Abandon(lockToken);
+                state.Queue.ReleaseLock(lockToken);
             }
             else
             {
@@ -1131,7 +1131,7 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
             {
                 try
                 {
-                    outstanding.Queue.Abandon(outstanding.LockToken);
+                    outstanding.Queue.ReleaseLock(outstanding.LockToken);
                 }
                 catch (Exception exception) when (exception is ObjectDisposedException or InvalidOperationException or SqliteException)
                 {
@@ -1283,7 +1283,7 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
     {
         try
         {
-            outstanding.Queue.Abandon(outstanding.LockToken);
+            outstanding.Queue.ReleaseLock(outstanding.LockToken);
         }
         catch (Exception exception) when (exception is ObjectDisposedException or InvalidOperationException or SqliteException)
         {

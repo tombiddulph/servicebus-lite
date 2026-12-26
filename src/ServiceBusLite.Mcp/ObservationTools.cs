@@ -551,4 +551,105 @@ internal sealed partial class DiagnosticTools
 
         return through;
     }
+
+    [McpServerTool(Name = "list_waiting_entities", Title = "List waiting entities",
+        ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false,
+        UseStructuredContent = true)]
+    [Description("Lists queues and subscriptions with active messages and no attached AMQP receivers, " +
+        "bounded by scan and response limits. Distinguishes session-enabled entities and paused " +
+        "(ReceiveDisabled or Disabled) entities, and includes available credit where known, oldest " +
+        "active message age and last settlement time. A detached receiver can be normal for polling " +
+        "consumers. Read-only and non-consuming; never exposes client addresses or credentials.")]
+    public Task<CallToolResult> ListWaitingEntitiesAsync(
+        [Description("Optional entity kind filter: Queue or Subscription. Omit to inspect both.")] string? kind = null,
+        [Description("Optional parent topic name when inspecting subscriptions.")] string? topic = null,
+        [Description("Optional case-insensitive entity name substring filter.")] string? search = null,
+        [Description("When true (default), includes paused (ReceiveDisabled or Disabled) entities.")] bool includePaused = true,
+        [Description("When true (default), includes session-enabled entities.")] bool includeSessionEntities = true,
+        [Description("Maximum entities to return, from 1 to 50. Defaults to 25.")] int limit = 25,
+        CancellationToken cancellationToken = default)
+    {
+        return RunAsync(async (client, ct) =>
+        {
+            var pageSize = PageSize(limit);
+            EntityKind? parsedKind = null;
+            if (kind is not null)
+            {
+                parsedKind = ParseEntityKind(kind);
+                if (parsedKind == EntityKind.Topic)
+                {
+                    throw new ArgumentException("kind must be Queue or Subscription.", nameof(kind));
+                }
+            }
+
+            if (topic is not null)
+            {
+                if (parsedKind == EntityKind.Queue)
+                {
+                    throw new ArgumentException("topic is only valid when inspecting subscriptions.", nameof(topic));
+                }
+
+                if (string.IsNullOrWhiteSpace(topic) || topic.Length > WaitingEntitiesOperations.MaxTopicLength)
+                {
+                    throw new ArgumentException("topic must be a valid topic name.", nameof(topic));
+                }
+            }
+
+            var searchFilter = ValidateEntitySearch(search);
+            var query = new WaitingEntitiesQuery(
+                parsedKind,
+                topic,
+                searchFilter,
+                includePaused,
+                includeSessionEntities,
+                pageSize);
+            var page = await client.ListWaitingEntitiesAsync(query, ct).ConfigureAwait(false);
+            var allItems = page.Items.Select(ObservationWaitingEntity).ToArray();
+            var observedAt = ObservationUtc(page.ObservedAt);
+
+            var count = allItems.Length;
+            while (true)
+            {
+                ct.ThrowIfCancellationRequested();
+                var candidate = new
+                {
+                    observedAt,
+                    scannedEntities = page.ScannedEntities,
+                    totalWaiting = page.TotalWaiting,
+                    receiverTelemetryUnavailable = page.ReceiverTelemetryUnavailable,
+                    truncated = page.Truncated || count < allItems.Length,
+                    note = WaitingEntitiesOperations.ObservationalNote,
+                    items = allItems.Take(count).ToArray()
+                };
+                if (count == 0 || Fits(candidate))
+                {
+                    return candidate;
+                }
+
+                count--;
+            }
+        }, cancellationToken);
+    }
+
+    private static object ObservationWaitingEntity(WaitingEntityItem item) => new
+    {
+        kind = item.Id.Kind.ToString(),
+        name = item.Id.Name,
+        topic = item.Id.Topic,
+        instanceId = item.Id.InstanceId.ToString(),
+        requiresSession = item.RequiresSession,
+        status = item.Status,
+        isPaused = item.IsPaused,
+        active = item.Active,
+        locked = item.Locked,
+        deferred = item.Deferred,
+        scheduled = item.Scheduled,
+        deadLetter = item.DeadLetter,
+        attachedReceivers = item.AttachedReceivers,
+        sessionReceivers = item.SessionReceivers,
+        availableCredit = item.AvailableCredit,
+        oldestActiveEnqueuedAt = item.OldestActiveEnqueuedAt is { } oldest ? ObservationUtc(oldest) : null,
+        oldestActiveAgeSeconds = OldestActiveAgeSeconds(item.ObservedAt, item.OldestActiveEnqueuedAt),
+        lastSettledAt = item.LastSettledAt is { } settled ? ObservationUtc(settled) : null
+    };
 }

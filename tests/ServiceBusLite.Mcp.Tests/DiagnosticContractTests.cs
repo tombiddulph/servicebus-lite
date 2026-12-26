@@ -16,8 +16,8 @@ public sealed class DiagnosticContractTests
         var tools = await host.Client.ListToolsAsync();
         Assert.Equal(
             ["get_activity", "get_entity", "get_message_counts", "get_metrics", "get_missing_entities", "get_namespace",
-             "inspect_dead_letters", "list_entities", "peek_messages", "preview_routing", "search_messages",
-             "trace_message"],
+             "inspect_dead_letters", "list_entities", "list_waiting_entities", "peek_messages", "preview_routing",
+             "search_messages", "trace_message"],
             tools.Select(t => t.Name).Order(StringComparer.Ordinal));
         Assert.All(tools, t =>
         {

@@ -63,6 +63,10 @@ internal sealed class ScopedManagementClient : IManagementReader, IMessageSender
         CancellationToken cancellationToken = default) =>
         RunAsync(cancellationToken, (client, ct) => client.ExportSelectedAsync(selected, ct));
 
+    public Task<WaitingEntitiesPage> ListWaitingEntitiesAsync(WaitingEntitiesQuery? query = null,
+        CancellationToken cancellationToken = default) =>
+        RunAsync(cancellationToken, (client, ct) => client.ListWaitingEntitiesAsync(query, ct));
+
     public Task<SendResult> SendAsync(SendRequest request, CancellationToken cancellationToken) =>
         RunAsync(cancellationToken, (client, ct) => client.SendAsync(request, ct));
 

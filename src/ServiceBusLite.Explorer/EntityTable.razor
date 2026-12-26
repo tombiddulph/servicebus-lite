@@ -27,6 +27,8 @@
                         <option>Most locked</option>
                         <option>Most deferred</option>
                         <option>Most dead letters</option>
+                        <option>Fewest receivers</option>
+                        <option>Oldest active</option>
                     }
                 </select>
             </label>
@@ -36,7 +38,7 @@
     {
         <p>Select a topic to list its subscriptions.</p>
     }
-    <p>Consumer counts, storage size and last activity are unavailable.</p>
+    <p>Storage size is unavailable. Receiver counts reflect currently attached AMQP receivers; a detached receiver can be normal for polling consumers.</p>
     @if (failed)
     {
         <p role="alert">Could not load this page. Apply filters to retry.</p>
@@ -54,7 +56,7 @@
                         <th>Name</th><th>Settings</th><th>Status</th><th>Scheduled</th>
                         @if (kind != EntityKind.Topic)
                         {
-                            <th>Active</th><th>Locked</th><th>Deferred</th><th>Dead-letter</th>
+                            <th>Active</th><th>Locked</th><th>Deferred</th><th>Dead-letter</th><th>Receivers</th><th>Credit</th><th>Oldest active</th><th>Last settlement</th>
                         }
                     </tr>
                 </thead>
@@ -67,7 +69,7 @@
                             <td>@(entity.Settings?.Status ?? "Active")</td>
                             @if (counts is null)
                             {
-                                <td colspan="@(kind == EntityKind.Topic ? 1 : 5)">Unknown</td>
+                                <td colspan="@(kind == EntityKind.Topic ? 1 : 9)">Unknown</td>
                             }
                             else
                             {
@@ -75,6 +77,19 @@
                                 @if (kind != EntityKind.Topic)
                                 {
                                     <td>@counts.Active</td><td>@counts.Locked</td><td>@counts.Deferred</td><td>@counts.DeadLetter</td>
+                                    <td>@ReceiverDisplay.FormatReceivers(counts, entity)</td>
+                                    <td>@ReceiverDisplay.FormatCredit(counts)</td>
+                                    <td title="@ReceiverDisplay.FormatUtcTitle(counts.OldestActiveEnqueuedAt)">@ReceiverDisplay.FormatAge(counts.ObservedAt, counts.OldestActiveEnqueuedAt)</td>
+                                    <td title="@ReceiverDisplay.FormatUtcTitle(counts.LastSettledAt)">
+                                        @if (counts.LastSettledAt is { } settled)
+                                        {
+                                            <time datetime="@settled.ToString("O")">@settled.UtcDateTime.ToString("HH:mm:ss") UTC</time>
+                                        }
+                                        else
+                                        {
+                                            <span>—</span>
+                                        }
+                                    </td>
                                 }
                             }
                         </tr>
@@ -111,6 +126,9 @@
         "Most locked" => rows.OrderByDescending(row => row.Counts?.Locked),
         "Most deferred" => rows.OrderByDescending(row => row.Counts?.Deferred),
         "Most dead letters" => rows.OrderByDescending(row => row.Counts?.DeadLetter),
+        "Fewest receivers" => rows.OrderBy(row => row.Counts?.AttachedReceivers ?? int.MaxValue)
+            .ThenByDescending(row => row.Counts?.Active),
+        "Oldest active" => rows.OrderByDescending(row => ReceiverDisplay.OldestActiveAge(row.Counts) ?? TimeSpan.MinValue),
         _ => rows.OrderBy(row => row.Entity.Id.Name, StringComparer.OrdinalIgnoreCase)
     };
 

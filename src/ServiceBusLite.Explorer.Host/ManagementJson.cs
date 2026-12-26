@@ -24,6 +24,8 @@ internal sealed record AntiforgeryResponse([property: JsonPropertyName("requestT
 [JsonSerializable(typeof(BrokerClockStatus))]
 [JsonSerializable(typeof(MissingEntitiesSnapshot))]
 [JsonSerializable(typeof(MessageTraceResult))]
+[JsonSerializable(typeof(WaitingEntityItem))]
+[JsonSerializable(typeof(WaitingEntitiesPage))]
 internal sealed partial class ManagementApiJsonContext : JsonSerializerContext;
 
 [JsonSourceGenerationOptions(JsonSerializerDefaults.Web,

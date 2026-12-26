@@ -273,6 +273,9 @@ public sealed record LocalManagementExport(byte[] Json, IReadOnlyList<long> Stal
 [JsonSerializable(typeof(MissingEntityReport))]
 [JsonSerializable(typeof(MessageTraceQuery))]
 [JsonSerializable(typeof(MessageTraceResult))]
+[JsonSerializable(typeof(WaitingEntitiesQuery))]
+[JsonSerializable(typeof(WaitingEntityItem))]
+[JsonSerializable(typeof(WaitingEntitiesPage))]
 internal sealed partial class LocalManagementJsonContext : JsonSerializerContext;
 
 internal enum LocalFrameKind
