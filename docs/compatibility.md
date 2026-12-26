@@ -173,7 +173,9 @@ delivery per `SessionId` (verified with `Azure.Messaging.ServiceBus` 7.21.0):
   staging and commit time; if the session lock expires or is lost before commit,
   the commit fails and staged work is rolled back, while an explicit rollback
   leaves messages locked by the active session until settled or the session
-  expires or closes. Explorer send does not expose `SessionId`.
+  expires or closes. Explorer sends and the local management API expose
+  `SessionId` and `ReplyToSessionId` (including composer fields, templates,
+  batch substitution, and topic routing preview).
 - **Long-running check:** routine CI uses a deterministic clock; the >5-minute
   real-time processor test is opt-in with
   `SERVICEBUSLITE_SESSION_LONG_RUNNING=YES`.
