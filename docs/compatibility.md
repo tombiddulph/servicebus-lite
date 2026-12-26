@@ -163,6 +163,11 @@ endpoint to `wss://127.0.0.1:5300`. Trust the local certificate in the SDK
 process. The [live .NET probe](../tests/websockets/Program.cs) exercises
 abandon, redelivery and completion. The [JavaScript probe](../tests/javascript/websocket-smoke.js)
 uses `webSocketOptions` and a local CA with an explicit endpoint port.
+In [Python](../tests/python/websocket_smoke_test.py), set
+`TransportType.AmqpOverWebsocket`, `custom_endpoint_address` and
+`connection_verify` to use a custom port and local CA. The [Java live suite](../tests/java/run-https-admin.sh)
+uses `AmqpTransportType.AMQP_WEB_SOCKETS` on HTTPS port 443 with a test
+truststore when `SERVICEBUSLITE_AMQP_WEBSOCKETS_ENABLED=true` is exported.
 
 ## Differences from Azure
 
