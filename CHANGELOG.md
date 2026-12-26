@@ -5,6 +5,16 @@ Unreleased entries describe work merged on `main`; published releases follow
 
 ## [Unreleased]
 
+## [0.2.0-preview.2](https://github.com/tombiddulph/servicebus-lite/releases/tag/v0.2.0-preview.2)
+
+### Added
+
+- First NuGet release of the read-only [MCP tool](docs/mcp.md).
+- Bundled Explorer container for Aspire `WithManagementUi()` on GHCR.
+- Opt-in [AMQP over WebSockets](docs/compatibility.md#amqp-over-websockets).
+
+See the [release notes](docs/release-notes/0.2.0-preview.2.md) for installation and upgrade instructions.
+
 ## [0.2.0-preview.1](https://github.com/tombiddulph/servicebus-lite/releases/tag/v0.2.0-preview.1)
 
 ### Added

@@ -9,7 +9,7 @@ The examples below use APIs introduced in `0.2.0-preview.1`. To opt in,
 add the preview package to your .NET 11 test project from NuGet.org:
 
 ```sh
-dotnet add package ServiceBusLite.Testing --version 0.2.0-preview.1
+dotnet add package ServiceBusLite.Testing --version 0.2.0-preview.2
 ```
 
 ```csharp

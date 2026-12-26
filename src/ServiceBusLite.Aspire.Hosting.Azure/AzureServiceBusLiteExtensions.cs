@@ -14,7 +14,7 @@ public static class AzureServiceBusLiteExtensions
 {
     private const string DefaultRegistry = "ghcr.io";
     private const string DefaultImage = "tombiddulph/servicebus-lite";
-    private const string DefaultTag = "0.2.0-preview.1";
+    private const string DefaultTag = "0.2.0-preview.2";
     private const string ConfigPath = "/app/Config.json";
     private const string EmulatorEndpointName = "emulator";
     private const string AdminEndpointName = "admin";
