@@ -28,6 +28,17 @@ internal static class ManagementSend
             throw Invalid("Invalid content type.");
         }
 
+        if (request.SessionId is { } sessionId && (string.IsNullOrWhiteSpace(sessionId) || sessionId.Length > 128))
+        {
+            throw Invalid("Session ID must contain 1 to 128 characters.");
+        }
+
+        if (request.ReplyToSessionId is { } replyToSessionId &&
+            (string.IsNullOrWhiteSpace(replyToSessionId) || replyToSessionId.Length > 128))
+        {
+            throw Invalid("Reply-to session ID must contain 1 to 128 characters.");
+        }
+
         if (request.TimeToLive is { } ttl && (ttl.Ticks % TimeSpan.TicksPerMillisecond != 0 ||
             ttl.TotalMilliseconds is < 1 or >= uint.MaxValue))
         {
@@ -57,6 +68,8 @@ internal static class ManagementSend
             Count(request.Subject);
             Count(request.ContentType);
             Count(request.ReplyTo);
+            Count(request.SessionId);
+            Count(request.ReplyToSessionId);
             Dictionary<string, object?>? applicationProperties = null;
             if (request.ApplicationProperties is not null)
             {
@@ -112,7 +125,9 @@ internal static class ManagementSend
                     CorrelationId = request.CorrelationId,
                     Subject = request.Subject,
                     ContentType = request.ContentType is null ? null : new AmqpSymbol(request.ContentType),
-                    ReplyTo = request.ReplyTo
+                    ReplyTo = request.ReplyTo,
+                    GroupId = request.SessionId,
+                    ReplyToGroupId = request.ReplyToSessionId
                 },
                 ApplicationProperties = applicationProperties,
                 Body = AmqpBody.FromData([request.Body.ToArray()])

@@ -51,7 +51,9 @@ public sealed class ManagementConversionSendTests
             ContentType: "application/octet-stream",
             ReplyTo: "responses",
             TimeToLive: TimeSpan.FromMinutes(5),
-            ScheduledFor: due);
+            ScheduledFor: due,
+            SessionId: "session-1",
+            ReplyToSessionId: "reply-session-1");
 
         var message = ManagementSend.Create(request);
         body[0] = 99;
@@ -79,6 +81,9 @@ public sealed class ManagementConversionSendTests
         Assert.Equal("created", envelope.Subject);
         Assert.Equal("application/octet-stream", envelope.ContentType);
         Assert.Equal("responses", envelope.Properties!.ReplyTo);
+        Assert.Equal("session-1", envelope.Properties.GroupId);
+        Assert.Equal("reply-session-1", envelope.Properties.ReplyToGroupId);
+        Assert.Equal("session-1", message.SessionId);
         Assert.Equal(300_000u, envelope.Header!.Ttl);
         Assert.Equal(
             DateTimeOffset.FromUnixTimeMilliseconds(due.ToUnixTimeMilliseconds()).UtcDateTime,
@@ -111,7 +116,8 @@ public sealed class ManagementConversionSendTests
     public void Generates_a_distinct_message_id_when_absent_and_round_trips_into_message_detail()
     {
         var request = new SendRequest(Queue, "payload"u8.ToArray(), CorrelationId: "c1", Subject: "subject",
-            ContentType: "text/plain", TimeToLive: TimeSpan.FromSeconds(2));
+            ContentType: "text/plain", TimeToLive: TimeSpan.FromSeconds(2), SessionId: "session-1",
+            ReplyToSessionId: "reply-session-1");
 
         var first = ManagementSend.Create(request);
         var second = ManagementSend.Create(request);
@@ -135,6 +141,8 @@ public sealed class ManagementConversionSendTests
         Assert.Equal("text/plain", detail.Summary.ContentType);
         Assert.Equal("payload"u8.ToArray(), detail.Body.ToArray());
         Assert.Equal(new PropertyValue("uint", "2000"), detail.SystemProperties["ttl"]);
+        Assert.Equal(new PropertyValue("string", "session-1"), detail.SystemProperties["group-id"]);
+        Assert.Equal(new PropertyValue("string", "reply-session-1"), detail.SystemProperties["reply-to-group-id"]);
         Assert.Equal(TimeSpan.FromSeconds(2), first.TimeToLive);
     }
 
@@ -149,6 +157,12 @@ public sealed class ManagementConversionSendTests
             request with { Body = new byte[256 * 1024 - 1] },
             request with { MessageId = " " },
             request with { MessageId = new string('x', 129) },
+            request with { SessionId = "" },
+            request with { SessionId = " " },
+            request with { SessionId = new string('x', 129) },
+            request with { ReplyToSessionId = "" },
+            request with { ReplyToSessionId = " " },
+            request with { ReplyToSessionId = new string('x', 129) },
             request with { ContentType = "" },
             request with { ContentType = "bad\nvalue" },
             request with { TimeToLive = TimeSpan.Zero },
