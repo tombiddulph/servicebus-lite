@@ -148,7 +148,21 @@ async Task VerifyDeferredAsync()
         new ServiceBusMessage("deferred-1") { MessageId = "deferred-1" },
         new ServiceBusMessage("deferred-2") { MessageId = "deferred-2" }
     ], token);
-    var held = await receiver.ReceiveMessagesAsync(2, TimeSpan.FromSeconds(5), token);
+    var held = new List<ServiceBusReceivedMessage>();
+    var receiveBudget = TimeSpan.FromSeconds(5);
+    var receiveTimer = System.Diagnostics.Stopwatch.StartNew();
+    // The SDK's maxMessages is an upper bound, even when both sends have completed.
+    while (held.Count < 2)
+    {
+        var waitRemaining = receiveBudget - receiveTimer.Elapsed;
+        if (waitRemaining <= TimeSpan.Zero)
+        {
+            break;
+        }
+
+        held.AddRange(await receiver.ReceiveMessagesAsync(2 - held.Count, waitRemaining, token));
+    }
+
     if (held.Count != 2 || held[0].Body.ToString() != "deferred-1" || held[1].Body.ToString() != "deferred-2")
     {
         throw new InvalidOperationException("Deferred setup did not receive both messages.");
