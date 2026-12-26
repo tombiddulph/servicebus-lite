@@ -55,6 +55,8 @@ public sealed partial class LocalManagementServer
         LocalOperation.SnapshotSave => SaveSnapshotAsync(payload, cancellationToken),
         LocalOperation.SnapshotRestore => RestoreSnapshotAsync(payload, cancellationToken),
         LocalOperation.SnapshotDelete => DeleteSnapshotAsync(payload, cancellationToken),
+        LocalOperation.GetBrokerClock => Task.FromResult(GetBrokerClock()),
+        LocalOperation.AdvanceBrokerClock => Task.FromResult(AdvanceBrokerClock(payload)),
         _ => throw new ManagementException(ManagementError.InvalidRequest, "The request operation is invalid.")
     };
 
@@ -425,5 +427,25 @@ public sealed partial class LocalManagementServer
         LocalValidation.Validate(request);
         await _snapshots!.DeleteSnapshotAsync(request, cancellationToken).ConfigureAwait(false);
         return null;
+    }
+
+    private JsonElement? GetBrokerClock() =>
+        LocalPayload.Encode(_clockManager!.GetClock(), LocalManagementJsonContext.Default.BrokerClockStatus);
+
+    private JsonElement? AdvanceBrokerClock(JsonElement? payload)
+    {
+        var request = LocalPayload.DecodeRequired(payload, LocalManagementJsonContext.Default.AdvanceBrokerClockRequest);
+        try
+        {
+            BrokerClockValidation.ValidateAdvance(request.Elapsed);
+        }
+        catch (ArgumentOutOfRangeException)
+        {
+            throw new ManagementException(ManagementError.InvalidRequest,
+                "Advance duration must be positive and within the allowed limit.");
+        }
+
+        return LocalPayload.Encode(_clockManager!.Advance(request.Elapsed),
+            LocalManagementJsonContext.Default.BrokerClockStatus);
     }
 }

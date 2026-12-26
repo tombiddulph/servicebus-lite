@@ -52,7 +52,9 @@ internal enum LocalOperation
     FaultRuleAdd,
     FaultRuleRemove,
     FaultRuleClear,
-    PreviewRoutingRecursive
+    PreviewRoutingRecursive,
+    GetBrokerClock,
+    AdvanceBrokerClock
 }
 
 internal sealed record LocalSearchRequest(MessageSearchQuery Query,
@@ -175,6 +177,8 @@ internal static class LocalProtocol
         LocalOperation.FaultRuleList or LocalOperation.FaultRuleAdd or
             LocalOperation.FaultRuleRemove or LocalOperation.FaultRuleClear =>
             LocalManagementCapabilities.FaultInjection,
+        LocalOperation.GetBrokerClock or LocalOperation.AdvanceBrokerClock =>
+            LocalManagementCapabilities.ManualClock,
         _ => LocalManagementCapabilities.None
     };
 
@@ -189,7 +193,7 @@ internal static class LocalProtocol
             LocalOperation.PreviewRedrive or LocalOperation.RedriveBatch or
             LocalOperation.SnapshotSave or LocalOperation.SnapshotRestore or LocalOperation.SnapshotDelete or
             LocalOperation.FaultRuleAdd or LocalOperation.FaultRuleRemove or
-            LocalOperation.FaultRuleClear => true,
+            LocalOperation.FaultRuleClear or LocalOperation.AdvanceBrokerClock => true,
         _ => false
     };
 }

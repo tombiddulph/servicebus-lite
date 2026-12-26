@@ -28,7 +28,7 @@ Send no body; URL-encode query values and supply each field once (case-insensiti
 
 | Path | Query | Result |
 | --- | --- | --- |
-| `/namespace` | None | `ready`, `version`, `storageMode`, `startedAt` (check `ready` even on `200`). |
+| `/namespace` | None | `ready`, `version`, `storageMode`, `startedAt`, `clockMode`, `brokerUtcNow` (check `ready` even on `200`). |
 | `/entities` | `kind` (`Queue`, `Topic`, `Subscription`), optional `search`, `exactName` (`true` for exact case-insensitive name lookup), `continuation`, `limit` | `items` (`id`, settings, ownership, allowed actions, `requiresSession`) and `continuation`. Subscriptions also require `topic` and `topicInstanceId`. |
 | `/entity` | `kind`, `name` (plus `topic` for subscriptions) | Metadata `target`, `settings`, `configurationOwned`, `version`, subscription rules. |
 | `/rules` | `topic`, `subscription` | Editable target, `version`, rules, implicit default, SQL limits. |
@@ -38,6 +38,7 @@ Send no body; URL-encode query values and supply each field once (case-insensiti
 | `/message` | Target, `subqueue`, positive `sequenceNumber` | `summary`, base64 `body`, body kind, section lengths, typed properties. |
 | `/body` | Same as `/message` | Raw bytes as `application/octet-stream` (`attachment; filename="message.bin"`). |
 | `/faults` | None (requires advertised `fault-injection` capability) | `enabled`, `seed`, and `rules` (`id`, `entityPath`, `operation`, `type`, `probability`, `maxTriggers`, `delayMilliseconds`, `activeFromUtc`, `activeUntilUtc`, `triggeredCount`). |
+| `/clock` | None (requires advertised `ManualClock` capability) | `mode` (`Manual`) and current `utcNow`. |
 | `/antiforgery` | None | `{ "requestToken": "…" }` and paired ASP.NET Core cookie. |
 
 - Responses use camelCase JSON, named enums, decimal **strings** for 64-bit sequences, and UTC timestamps with offsets.
@@ -149,6 +150,18 @@ proof described above.
 | `POST /faults` | `SaveFaultRule`: optional `id`, `entityPath` (`*`/omitted for all), `operation` (`Any`\|`Send`\|`Receive`\|`Settle`\|`RenewLock`\|`Management`), `type` (`ServerBusy`\|`MessageLockLost`\|`SessionLockLost`\|`Latency`\|`DetachLink`\|`CloseConnection`), optional `probability` (`0`–`1`), `maxTriggers`, `delayMilliseconds`, `activeFromUtc`, `activeUntilUtc`. Returns `201` with the updated rule set. Lock-lost faults require `Settle`, `RenewLock`, or `Any`; `Latency` requires `1`–`30000` ms delay and other types require `0`. |
 | `DELETE /faults/{id}` | Removes one rule; returns the updated rule set or `404`. |
 | `DELETE /faults` | `{ "confirm": true }` clears all rules; `false` returns `400`. |
+
+### Manual broker clock (opt-in test mode)
+
+Available only when the broker was explicitly started in standalone manual clock
+test mode (`--manual-clock` or `SERVICEBUSLITE_MANUAL_CLOCK_ENABLED=true`,
+in-memory only; see [manual-clock.md](manual-clock.md)). When disabled these
+routes return `404` or `405` and fail closed.
+
+| Route | Body and effect |
+| --- | --- |
+| `GET /clock` | Returns `{ "mode": "Manual", "utcNow": "..." }`. |
+| `POST /clock/advance` | `{ "elapsed": "01:00:00" }` (strictly positive `TimeSpan`, up to `365` days). Advances broker UTC forward, evaluates due schedules, TTL expiries, lock deadlines, and idle sweeps, and returns the updated `BrokerClockStatus`. Requires same-origin `Origin`, cookie, and antiforgery proof. |
 
 Dropping the cookie or rotating proof forfeits owned lock handles (locks expire normally). Never infer ownership from a peeked sequence.
 

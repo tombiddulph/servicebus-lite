@@ -53,6 +53,11 @@ internal static class ManagementApi
             reads.MapGet("/faults", (IFaultManager faults) =>
                 Results.Json(faults.GetRules(), ManagementApiJsonContext.Default.FaultRuleSet));
         }
+        if ((capabilities & LocalManagementCapabilities.ManualClock) != 0)
+        {
+            reads.MapGet("/clock", (IBrokerClockManager clock) =>
+                Results.Json(clock.GetClock(), ManagementApiJsonContext.Default.BrokerClockStatus));
+        }
         reads.MapGet("/entities", async (HttpRequest request, IManagementReader reader, CancellationToken ct) =>
         {
             var q = request.Query;

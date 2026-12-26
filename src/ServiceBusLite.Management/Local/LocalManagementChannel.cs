@@ -89,7 +89,8 @@ public enum LocalManagementCapabilities
     EntityManager = 1 << 10,
     RuleManager = 1 << 11,
     Snapshots = 1 << 12,
-    FaultInjection = 1 << 13
+    FaultInjection = 1 << 13,
+    ManualClock = 1 << 14
 }
 
 public enum LocalChannelError
@@ -129,6 +130,7 @@ public sealed record LocalManagementServerOptions
     public IConfigurationPreview? ConfigurationPreview { get; init; }
     public ISnapshotManager? SnapshotManager { get; init; }
     public IFaultManager? FaultManager { get; init; }
+    public IBrokerClockManager? ClockManager { get; init; }
     public int MaxConnections { get; init; } = LocalManagementChannel.DefaultMaxConnections;
     public int MaxOwnerLeases { get; init; } = LocalManagementChannel.DefaultMaxOwnerLeases;
     public int MaxConcurrentRequests { get; init; } = LocalManagementChannel.DefaultMaxConcurrentRequests;
@@ -265,6 +267,8 @@ public sealed record LocalManagementExport(byte[] Json, IReadOnlyList<long> Stal
 [JsonSerializable(typeof(RestoreSnapshotRequest))]
 [JsonSerializable(typeof(DeleteSnapshotRequest))]
 [JsonSerializable(typeof(IReadOnlyList<SnapshotInfo>), TypeInfoPropertyName = "SnapshotList")]
+[JsonSerializable(typeof(BrokerClockStatus))]
+[JsonSerializable(typeof(AdvanceBrokerClockRequest))]
 internal sealed partial class LocalManagementJsonContext : JsonSerializerContext;
 
 internal enum LocalFrameKind

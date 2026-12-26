@@ -11,6 +11,7 @@ using ServiceBusLite.Broker;
 using ServiceBusLite.Broker.Configuration;
 using ServiceBusLite.Broker.Filters;
 using ServiceBusLite.Native.Administration;
+using ServiceBusLite.Native.Clock;
 using ServiceBusLite.Native.Faults;
 using ServiceBusLite.Management.Local;
 using ServiceBusLite.Security;
@@ -31,15 +32,26 @@ public static class Program
 
     public static async Task<int> Main(string[] args)
     {
-        if (args.Length == 0)
+        if (args.Length == 1 && args[0] is FoundationSmokeArgument or ListenerSmokeArgument)
         {
-            return await RunBrokerAsync().ConfigureAwait(false);
+            return await RunSmokeAsync(args[0] == ListenerSmokeArgument).ConfigureAwait(false);
         }
-        if (args.Length != 1 || args[0] is not (FoundationSmokeArgument or ListenerSmokeArgument))
+
+        ManualClockCliArgs cli;
+        try
         {
-            return Fail($"Usage: ServiceBusLite.Native [{FoundationSmokeArgument} | {ListenerSmokeArgument}]", 2);
+            cli = ManualClockEnvironment.ParseArguments(args);
         }
-        var listen = args[0] == ListenerSmokeArgument;
+        catch (ManualClockUsageException ex)
+        {
+            return Fail(ex.Message, 2);
+        }
+
+        return await RunBrokerAsync(cli).ConfigureAwait(false);
+    }
+
+    private static async Task<int> RunSmokeAsync(bool listen)
+    {
 
         NativeConfiguration configuration;
         LocalSecurityOptions? security;
@@ -133,7 +145,7 @@ public static class Program
         return 0;
     }
 
-    private static async Task<int> RunBrokerAsync()
+    private static async Task<int> RunBrokerAsync(ManualClockCliArgs cli)
     {
         try
         {
@@ -190,6 +202,11 @@ public static class Program
             {
                 return Fail("Set SERVICEBUSLITE_METADATA_PATH to a SQLite file or unset it.", 1);
             }
+            ManualClockOptions? manualClock = ManualClockEnvironment.Load(
+                Environment.GetEnvironmentVariable, cli, path);
+            TimeProvider clock = manualClock is { } manual
+                ? new ManualBrokerClock(manual.InitialTime)
+                : TimeProvider.System;
             var watchConfig = ReadFlag("SERVICEBUSLITE_CONFIG_WATCH");
             var editableConfig = ReadFlag("SERVICEBUSLITE_CONFIG_EDITABLE");
             var configPath = Environment.GetEnvironmentVariable("SERVICEBUSLITE_CONFIG_PATH");
@@ -204,6 +221,7 @@ public static class Program
             // writers take different locks for the same database.
             using var writerLease = path is null or ":memory:" ? null : AcquireWriterLease(path);
             using var store = new QueueMetadataStore(path, sql, durability);
+            store.Clock = clock;
             store.AllowConfigurationEdits = editableConfig;
             if (config is not null)
             {
@@ -215,7 +233,8 @@ public static class Program
             }
             using var telemetry = Diagnostics.NativeTelemetry.StartIfEnabled();
             FaultInjectionOptions? faultInjection = FaultInjectionEnvironment.Load(Environment.GetEnvironmentVariable);
-            using var host = new AmqpHost(amqp, store, container, security: security, faultInjection: faultInjection);
+            using var host = new AmqpHost(amqp, store, container, security: security, timeProvider: clock,
+                faultInjection: faultInjection);
             await using var identity = security?.Identity is { } provider ? await provider.StartAsync().ConfigureAwait(false) : null;
             await using var server = await NativeAdministrationServer.StartAsync(store, port: admin,
                 isReady: () => host.IsReady, listenOnAllInterfaces: container, adminAlias: alias,
@@ -237,6 +256,17 @@ public static class Program
                 ? await OpenChannelAsync(host, config is not null, managementInstance).ConfigureAwait(false)
                 : null;
             Console.WriteLine($"AMQP ready on {(container ? "0.0.0.0" : "127.0.0.1")}:{amqp}. Administration port: {admin}.");
+            if (manualClock is not null)
+            {
+                Console.Error.WriteLine(
+                    $"Manual broker clock test mode is ENABLED (initial UTC: {clock.GetUtcNow():O}). " +
+                    "Broker time stays frozen until advanced explicitly; transport timeouts still use real time.");
+                if (!localManagement)
+                {
+                    Console.Error.WriteLine(
+                        "Set SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED=true to advance manual broker time through Explorer or the local management channel.");
+                }
+            }
             Console.Error.WriteLine(host.IsSasValidationEnabled || identity is not null
                 ? "AMQP authorization enabled. Administration remains unauthenticated."
                 : "Development credentials are accepted without validation. Use synthetic data only.");
@@ -291,7 +321,8 @@ public static class Program
             ActivityReader = reader,
             ActivityCapture = reader,
             SnapshotManager = reader,
-            FaultManager = host.Faults
+            FaultManager = host.Faults,
+            ClockManager = host.ClockManager
         });
     }
 
@@ -330,6 +361,8 @@ public static class Program
 
         RejectUnsupported("SERVICEBUSLITE_ADMIN_ALIAS", "loopback-only administration");
         RejectUnsupported("SERVICEBUSLITE_CONFIG_PATH", "configuration seeding");
+        RejectUnsupported(ManualClockEnvironment.EnabledVariable, "manual broker clock");
+        RejectUnsupported(ManualClockEnvironment.InitialTimeVariable, "manual broker clock");
         if (Environment.GetEnvironmentVariable("SERVICEBUSLITE_UI_ENABLED") is { } uiEnabled)
         {
             if (!bool.TryParse(uiEnabled, out bool enabled))

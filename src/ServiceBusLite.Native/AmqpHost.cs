@@ -1,6 +1,8 @@
 using ServiceBusLite.Administration;
 using ServiceBusLite.Broker.Filters;
+using ServiceBusLite.Management;
 using ServiceBusLite.Native;
+using ServiceBusLite.Native.Clock;
 using ServiceBusLite.Native.Management;
 using ServiceBusLite.Native.Diagnostics;
 using ServiceBusLite.Native.Faults;
@@ -41,6 +43,8 @@ public sealed partial class AmqpHost : IDisposable
     public bool IsSasValidationEnabled { get; }
     internal NativeEntityRegistry Registry => _queues.Registry;
     internal NativeFaultManager? Faults { get; }
+    internal BrokerClockMode ClockMode => _clock is ManualBrokerClock ? BrokerClockMode.Manual : BrokerClockMode.System;
+    internal IBrokerClockManager? ClockManager { get; }
     internal NativeListenerSnapshot Snapshot() => _listener.GetSnapshot();
     public Diagnostics.AmqpSnapshot GetAmqpSnapshot() => _listener.GetClientSnapshot();
     internal Broker.Diagnostics.DiagnosticHistory History => DiagnosticsSource.History;
@@ -57,6 +61,10 @@ public sealed partial class AmqpHost : IDisposable
             throw new ArgumentException("Synthetic identity requires loopback AMQPS.", nameof(security));
         }
         _clock = timeProvider ?? TimeProvider.System;
+        if (_clock is ManualBrokerClock manualClock)
+        {
+            ClockManager = new NativeBrokerClockManager(manualClock, AdvanceTime);
+        }
         StartedAt = _clock.GetUtcNow();
         LocalAmqpPort = listenOnAllInterfaces ? null : port;
         IsSasValidationEnabled = security?.Policies is not null;
@@ -187,6 +195,7 @@ public sealed partial class AmqpHost : IDisposable
 
     internal void AdvanceTime()
     {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         Routing.AdvanceTime();
         foreach (var binding in Registry.Snapshot())
         {

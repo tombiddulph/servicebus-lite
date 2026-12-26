@@ -8,12 +8,13 @@ namespace ServiceBusLite.Management.Tests;
 
 internal sealed class LocalTestServices : IManagementReader, IMessageSender, IRedrive, IRoutingPreview,
     IActivityReader, IActivityCapture, IMetricReader, IConfigurationPreview, IEntityManager, IRuleManager,
-    IManagementReceiver, IMessageRemoval, ISnapshotManager, IFaultManager
+    IManagementReceiver, IMessageRemoval, ISnapshotManager, IFaultManager, IBrokerClockManager
 {
     private readonly List<LocalTestReceiveSession> _sessions = [];
     private readonly List<LocalTestRemovalSession> _removalSessions = [];
     private readonly List<FaultRule> _faults = [];
     private readonly Lock _gate = new();
+    private DateTimeOffset _manualNow = ManagementExamples.Now;
 
     public ManagementExamples Examples { get; } = new();
     public EntityQuery? LastEntityQuery { get; set; }
@@ -70,8 +71,14 @@ internal sealed class LocalTestServices : IManagementReader, IMessageSender, IRe
 
     internal sealed record DetailedSettings(string? Value);
 
-    public Task<BrokerSummary> GetBrokerAsync(CancellationToken cancellationToken) =>
-        Examples.GetBrokerAsync(cancellationToken);
+    public async Task<BrokerSummary> GetBrokerAsync(CancellationToken cancellationToken)
+    {
+        var summary = await Examples.GetBrokerAsync(cancellationToken).ConfigureAwait(false);
+        lock (_gate)
+        {
+            return summary with { ClockMode = BrokerClockMode.Manual, BrokerUtcNow = _manualNow };
+        }
+    }
 
     public Task<EntityPage> ListEntitiesAsync(EntityQuery query, CancellationToken cancellationToken)
     {
@@ -408,6 +415,24 @@ internal sealed class LocalTestServices : IManagementReader, IMessageSender, IRe
             }
 
             return Task.CompletedTask;
+        }
+    }
+
+    public BrokerClockStatus GetClock()
+    {
+        lock (_gate)
+        {
+            return new BrokerClockStatus(BrokerClockMode.Manual, _manualNow);
+        }
+    }
+
+    public BrokerClockStatus Advance(TimeSpan elapsed)
+    {
+        BrokerClockValidation.ValidateAdvance(elapsed);
+        lock (_gate)
+        {
+            _manualNow = _manualNow.Add(elapsed);
+            return new BrokerClockStatus(BrokerClockMode.Manual, _manualNow);
         }
     }
 }

@@ -58,7 +58,8 @@ the host. Each host accepts placeholder credentials; use synthetic data only.
   lock deadlines. Duplicate detection uses the same clock. SDK timeouts,
   automatic client renewals, transport timers, and application code still run on
   wall time. Advance between awaited operations. A jump evaluates deadlines at
-  its end; it does not replay intermediate client or processor activity.
+  its end; it does not replay intermediate client or processor activity. For
+  standalone local test runs with Explorer, see [manual-clock.md](manual-clock.md).
 - Set `ConfigurationPath` to seed from a local Config.json. Conflicting seed
   warnings fail startup. Call `ReloadConfigurationAsync()` to deterministically
   apply an updated file without waiting for OS file-watcher debounce delays; set

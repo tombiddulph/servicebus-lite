@@ -4,7 +4,13 @@ using ServiceBusLite.Management.Local;
 
 namespace ServiceBusLite.Mcp;
 
-internal sealed record NamespaceResult(bool Ready, string Version, string StorageMode, string[] Features);
+internal sealed record NamespaceResult(
+    bool Ready,
+    string Version,
+    string StorageMode,
+    string[] Features,
+    string ClockMode,
+    DateTimeOffset? BrokerUtcNow);
 
 internal sealed class StaleCursorException() : ArgumentException("The cursor is stale or does not belong to this request.");
 
@@ -81,7 +87,8 @@ internal sealed class ManagementConnection : IAsyncDisposable
         {
             BrokerSummary broker = await client.GetBrokerAsync(token).ConfigureAwait(false);
             return new NamespaceResult(broker.Ready, broker.Version, broker.StorageMode,
-                DescribeFeatures(client.Capabilities));
+                DescribeFeatures(client.Capabilities), BrokerClockValidation.ModeLabel(broker.ClockMode),
+                broker.BrokerUtcNow);
         }, cancellationToken);
 
     /// <summary>

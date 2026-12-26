@@ -5,7 +5,7 @@ namespace ServiceBusLite.Management.Local;
 
 public sealed partial class LocalManagementClient : IMessageSender, IRedrive, IRoutingPreview,
     IActivityReader, IActivityCapture, IMetricReader, IConfigurationPreview, IEntityManager, IRuleManager,
-    IManagementReceiver, IMessageRemoval, ISnapshotManager, IFaultManager
+    IManagementReceiver, IMessageRemoval, ISnapshotManager, IFaultManager, IBrokerClockManager
 {
     public Task<BrokerSummary> GetBrokerAsync(CancellationToken cancellationToken) =>
         InvokeAsync(LocalOperation.GetBroker, null, LocalManagementJsonContext.Default.BrokerSummary, cancellationToken);
@@ -287,4 +287,21 @@ public sealed partial class LocalManagementClient : IMessageSender, IRedrive, IR
         InvokeVoidAsync(LocalOperation.SnapshotDelete,
             LocalPayload.Encode(request, LocalManagementJsonContext.Default.DeleteSnapshotRequest),
             cancellationToken);
+
+    public BrokerClockStatus GetClock()
+    {
+        EnsureCapability(LocalManagementCapabilities.ManualClock);
+        return InvokeSync(LocalOperation.GetBrokerClock, null,
+            LocalManagementJsonContext.Default.BrokerClockStatus).GetAwaiter().GetResult();
+    }
+
+    public BrokerClockStatus Advance(TimeSpan elapsed)
+    {
+        BrokerClockValidation.ValidateAdvance(elapsed);
+        EnsureCapability(LocalManagementCapabilities.ManualClock);
+        return InvokeSync(LocalOperation.AdvanceBrokerClock,
+            LocalPayload.Encode(new AdvanceBrokerClockRequest(elapsed),
+                LocalManagementJsonContext.Default.AdvanceBrokerClockRequest),
+            LocalManagementJsonContext.Default.BrokerClockStatus).GetAwaiter().GetResult();
+    }
 }

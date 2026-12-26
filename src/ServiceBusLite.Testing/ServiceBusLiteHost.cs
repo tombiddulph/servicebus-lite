@@ -8,6 +8,7 @@ using ServiceBusLite.Broker;
 using ServiceBusLite.Broker.Configuration;
 using ServiceBusLite.Management;
 using ServiceBusLite.Native.Administration;
+using ServiceBusLite.Native.Clock;
 using ServiceBusLite.Native.Diagnostics;
 using ServiceBusLite.Native.Faults;
 
@@ -112,7 +113,7 @@ public sealed class ServiceBusLiteHost : IAsyncDisposable
                 Rules = options.FaultRules
             }
             : null;
-        TimeProvider clock = options.InitialTime is { } start ? new ManualClock(start) : TimeProvider.System;
+        TimeProvider clock = options.InitialTime is { } start ? new ManualBrokerClock(start) : TimeProvider.System;
         var store = new QueueMetadataStore(options.DatabasePath)
         {
             Clock = clock,
@@ -211,7 +212,7 @@ public sealed class ServiceBusLiteHost : IAsyncDisposable
     public void AdvanceTime(TimeSpan elapsed)
     {
         ObjectDisposedException.ThrowIf(_disposed != 0, this);
-        if (_clock is not ManualClock clock)
+        if (_clock is not ManualBrokerClock clock)
         {
             throw new InvalidOperationException("Set InitialTime when starting the host to enable manual time.");
         }
@@ -892,26 +893,4 @@ public sealed class ServiceBusLiteHost : IAsyncDisposable
 
     private static string Connection(int port) =>
         $"Endpoint=sb://127.0.0.1:{port};SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;";
-
-    private sealed class ManualClock(DateTimeOffset start) : TimeProvider
-    {
-        private readonly Lock _gate = new();
-        private DateTimeOffset _now = start.ToUniversalTime();
-
-        public override DateTimeOffset GetUtcNow()
-        {
-            lock (_gate)
-            {
-                return _now;
-            }
-        }
-
-        public void Advance(TimeSpan elapsed)
-        {
-            lock (_gate)
-            {
-                _now = _now.Add(elapsed);
-            }
-        }
-    }
 }

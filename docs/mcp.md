@@ -198,7 +198,7 @@ does not grant the agent a send tool.
 
 | Tool | Arguments | Example result excerpt |
 | --- | --- | --- |
-| `get_namespace` | `{}` | `{"ready":true,"storageMode":"in-memory","version":"0.1.1"}` |
+| `get_namespace` | `{}` | `{"ready":true,"storageMode":"in-memory","version":"0.1.1","clockMode":"system","brokerUtcNow":"2026-12-26T00:00:00.0000000Z"}` |
 | `list_entities` | `kind`, `topic` for subscriptions, optional `search` (case-insensitive substring), `limit`, `cursor` | `{"items":[{"id":{"name":"west","topic":"events"}}]}` |
 | `get_entity` | Entity target | `{"ruleCount":1,"rules":[{"name":"western","sqlFilter":"region = 'west'"}]}` |
 | `get_message_counts` | Entity target | `{"active":0,"locked":0,"deferred":0,"scheduled":0,"deadLetter":0}` |
