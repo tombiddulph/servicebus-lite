@@ -17,7 +17,7 @@ internal sealed class NativeTopicPublisher
     internal const string ScheduledEnqueueTimeKey = "x-opt-scheduled-enqueue-time";
 
     private sealed record TopicState(
-        IReadOnlyList<(MessageQueue Queue, SubscriptionRouter Router)> Subscriptions,
+        IReadOnlyList<(string Subscription, MessageQueue Queue, SubscriptionRouter Router)> Subscriptions,
         bool RequiresDuplicateDetection,
         TimeSpan DuplicateWindow,
         bool Deleted);
@@ -45,7 +45,7 @@ internal sealed class NativeTopicPublisher
             pair => pair.Key,
             pair => pair.Value,
             StringComparer.OrdinalIgnoreCase);
-        var routesByQueue = new List<(MessageQueue, SubscriptionRouter)>(routes.Count);
+        var routesByQueue = new List<(string Subscription, MessageQueue Queue, SubscriptionRouter Router)>(routes.Count);
         foreach ((SubscriptionConfiguration subscription, SubscriptionRouter router) in routes)
         {
             if (!queues.TryGetValue(subscription.Name, out MessageQueue? queue))
@@ -55,7 +55,7 @@ internal sealed class NativeTopicPublisher
                     nameof(subscriptions));
             }
 
-            routesByQueue.Add((queue, router));
+            routesByQueue.Add((subscription.Name, queue, router));
         }
 
         _state = new(routesByQueue, duplicate.Required, duplicate.Window, false);
@@ -103,7 +103,7 @@ internal sealed class NativeTopicPublisher
         }
     }
 
-    private static (MessageQueue Queue, SubscriptionRouter Router)[] BuildSubscriptions(
+    private static (string Subscription, MessageQueue Queue, SubscriptionRouter Router)[] BuildSubscriptions(
         TopicConfiguration configuration,
         IReadOnlyDictionary<string, MessageQueue> subscriptions,
         SqlOptions sqlOptions)
@@ -121,7 +121,7 @@ internal sealed class NativeTopicPublisher
                     nameof(subscriptions));
             }
 
-            return (queue, SubscriptionRouter.FromConfiguration(subscription, sqlOptions));
+            return (subscription.Name, queue, SubscriptionRouter.FromConfiguration(subscription, sqlOptions));
         })];
     }
 
@@ -217,6 +217,8 @@ internal sealed class NativeTopicPublisher
             throw NativeRouting.DisabledException();
         }
 
+        MessageQueue.StartFlow(_scheduled, message);
+        Guid? flowId = message.FlowId;
         ReadOnlyMemory<byte> payload = message.PayloadMemory;
         AmqpEnvelope envelope = AmqpMessageParser.Parse(payload);
         var duplicate = DuplicateContext(state);
@@ -237,7 +239,9 @@ internal sealed class NativeTopicPublisher
                 DiagnosticBody = message.DiagnosticBody,
                 UserProperties = message.UserProperties,
                 PartitionKey = message.PartitionKey,
-                DuplicateChecks = checks
+                DuplicateChecks = checks,
+                FlowId = flowId,
+                FlowStarted = true
             }, due));
             return;
         }
@@ -248,7 +252,9 @@ internal sealed class NativeTopicPublisher
             DiagnosticBody = message.DiagnosticBody,
             MessageId = messageId,
             CorrelationId = correlationId,
-            DuplicateChecks = checks
+            DuplicateChecks = checks,
+            FlowId = flowId,
+            FlowStarted = true
         }, null));
 
         PrepareRoutes(
@@ -260,7 +266,8 @@ internal sealed class NativeTopicPublisher
             scheduledFor: null,
             readScheduledTime: true,
             baseChecks: null,
-            topicCheck: check);
+            topicCheck: check,
+            flowId: flowId);
     }
 
     internal void PrepareForwarded(
@@ -281,6 +288,8 @@ internal sealed class NativeTopicPublisher
             throw NativeRouting.DisabledException();
         }
 
+        MessageQueue.StartFlow(_scheduled, message);
+        Guid? flowId = message.FlowId;
         DuplicateDetectionContext? duplicate = DuplicateContext(state);
         DuplicateCheck? topicCheck = duplicate is null ? null : new DuplicateCheck(duplicate);
         ReadOnlyMemory<byte> encoded = message.PayloadMemory;
@@ -292,7 +301,9 @@ internal sealed class NativeTopicPublisher
             DiagnosticBody = message.DiagnosticBody,
             MessageId = message.MessageId,
             CorrelationId = message.CorrelationId,
-            DuplicateChecks = BuildChecks(message.DuplicateChecks, topicCheck)
+            DuplicateChecks = BuildChecks(message.DuplicateChecks, topicCheck),
+            FlowId = flowId,
+            FlowStarted = true
         }, null));
 
         PrepareRoutes(
@@ -304,7 +315,8 @@ internal sealed class NativeTopicPublisher
             scheduledFor,
             readScheduledTime: false,
             baseChecks: message.DuplicateChecks,
-            topicCheck: topicCheck);
+            topicCheck: topicCheck,
+            flowId: flowId);
         if (message.DeadLetterReason is { } reason)
         {
             for (int index = start; index < prepared.Count; index++)
@@ -329,7 +341,8 @@ internal sealed class NativeTopicPublisher
         DateTimeOffset? scheduledFor,
         bool readScheduledTime,
         IReadOnlyList<DuplicateCheck>? baseChecks,
-        DuplicateCheck? topicCheck)
+        DuplicateCheck? topicCheck,
+        Guid? flowId)
     {
         if (readScheduledTime)
         {
@@ -341,7 +354,9 @@ internal sealed class NativeTopicPublisher
             ReadProperties(envelope);
         string? partitionKey = envelope.PartitionKey;
         TimeSpan? timeToLive = envelope.TimeToLive;
-        foreach ((MessageQueue queue, SubscriptionRouter router) in state.Subscriptions)
+        string? sourceMessageId = AmqpMessageCodec.StringIdentifier(envelope.Properties?.MessageId);
+        string? sourceCorrelationId = AmqpMessageCodec.StringIdentifier(envelope.Properties?.CorrelationId);
+        foreach ((string subscriptionName, MessageQueue queue, SubscriptionRouter router) in state.Subscriptions)
         {
             var rules = new List<string>();
             IReadOnlyList<RoutedMessage> copies =
@@ -349,6 +364,28 @@ internal sealed class NativeTopicPublisher
             for (int index = 0; index < copies.Count; index++)
             {
                 RoutedMessage routed = copies[index];
+                string? ruleName = index < rules.Count ? rules[index] : null;
+                if (flowId is { } routedFlowId && _scheduled.FlowTracker is { } tracker)
+                {
+                    string? action = ruleName is null
+                        ? null
+                        : router.Rules.FirstOrDefault(rule => rule.Name == ruleName)?.ActionExpression;
+                    tracker.Record(new Broker.Diagnostics.MessageFlowRecord(
+                        routedFlowId,
+                        Broker.Diagnostics.MessageFlowStepKind.RuleMatched,
+                        sourceMessageId,
+                        sourceCorrelationId,
+                        _name,
+                        queue.Name,
+                        _name,
+                        subscriptionName,
+                        ruleName,
+                        action,
+                        null,
+                        null,
+                        action));
+                }
+
                 string? sessionId = StringProperty(routed.SystemProperties, "SessionId");
                 if (queue.RequiresSession && string.IsNullOrWhiteSpace(sessionId))
                 {
@@ -382,7 +419,7 @@ internal sealed class NativeTopicPublisher
                 prepared.Add((queue, new Broker.Message
                 {
                     PayloadMemory = payload,
-                    CopyRule = rules[index],
+                    CopyRule = ruleName ?? rules[index],
                     TopicCopy = true,
                     DiagnosticBody = body,
                     MessageId = StringProperty(routed.SystemProperties, "MessageId"),
@@ -393,7 +430,9 @@ internal sealed class NativeTopicPublisher
                     SessionId = sessionId,
                     TimeToLive = copyTimeToLive,
                     DuplicateChecks = checks,
-                    UserProperties = CloneProperties(routed.ApplicationProperties)
+                    UserProperties = CloneProperties(routed.ApplicationProperties),
+                    FlowId = flowId,
+                    FlowStarted = true
                 }, scheduledFor));
             }
         }
@@ -564,6 +603,7 @@ internal sealed class NativeTopicPublisher
                 return [];
             }
 
+            MessageQueue.StartFlow(_scheduled, pending);
             ReadOnlyMemory<byte> bytes = pending.PayloadMemory;
             AmqpEnvelope envelope = AmqpMessageParser.Parse(bytes);
             var prepared = new List<(MessageQueue Queue, Broker.Message Message, DateTimeOffset? ScheduledFor)>();
@@ -576,7 +616,8 @@ internal sealed class NativeTopicPublisher
                 scheduledFor: null,
                 readScheduledTime: true,
                 baseChecks: null,
-                topicCheck: null);
+                topicCheck: null,
+                flowId: pending.FlowId);
             return prepared;
         });
     }

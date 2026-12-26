@@ -64,6 +64,8 @@ public sealed class Message
             property => property.Value is byte[] bytes ? bytes.ToArray() : property.Value);
         DeadLetterReason = source.DeadLetterReason;
         DeadLetterDescription = source.DeadLetterDescription;
+        FlowId = source.FlowId;
+        FlowStarted = source.FlowStarted;
     }
 
     public byte[] Payload
@@ -105,6 +107,8 @@ public sealed class Message
             DuplicateChecks = DuplicateChecks,
             DeadLetterReason = DeadLetterReason,
             DeadLetterDescription = DeadLetterDescription,
+            FlowId = FlowId,
+            FlowStarted = FlowStarted,
         };
     }
 
@@ -158,13 +162,19 @@ public sealed class Message
             DiagnosticBody = DiagnosticBody,
             DuplicateChecks = checks,
             DeadLetterReason = DeadLetterReason,
-            DeadLetterDescription = DeadLetterDescription
+            DeadLetterDescription = DeadLetterDescription,
+            FlowId = FlowId,
+            FlowStarted = FlowStarted
         };
     }
 
     // Set by the dead-letter path so the DLQ can surface the reason.
     internal string? DeadLetterReason { get; set; }
     internal string? DeadLetterDescription { get; set; }
+
+    // In-memory correlation state for optional message flow tracing.
+    internal Guid? FlowId { get; set; }
+    internal bool FlowStarted { get; set; }
 }
 
 /// <summary>Snapshot of a message handed to a receiver, including lock metadata.</summary>
@@ -578,6 +588,9 @@ public sealed partial class MessageQueue : IDisposable
 
     /// <summary>Optional broker-lifetime history shared by related queues and their dead letters.</summary>
     public DiagnosticHistory? History { get; init; }
+
+    /// <summary>Optional broker-lifetime flow tracer shared by related queues and their dead letters.</summary>
+    internal MessageFlowTracker? FlowTracker { get; init; }
     internal string? TopicName { get; init; }
 
     /// <summary>Optional notification used by the host to re-arm scheduled topic delivery.</summary>
@@ -706,7 +719,7 @@ public sealed partial class MessageQueue : IDisposable
                     new QueueOptions { MaxDeliveryCount = int.MaxValue, DeadLetterOnExpiration = false },
                      _time, _sync, this, _store, loadFromStore: _loadFromStore,
                      lockKey: _lockKey, lockId: _lockId)
-                { IsDeadLetterQueue = true, History = History };
+                { IsDeadLetterQueue = true, History = History, FlowTracker = FlowTracker };
             }
         }
     }
@@ -741,6 +754,7 @@ public sealed partial class MessageQueue : IDisposable
         {
             ThrowIfDisposed();
             var now = _time.GetUtcNow();
+            StartFlow(this, message);
             var entry = NewEntry(message, now, null, clonePayload);
             if (!TryAllocateSequence(entry, message, now, out var sequence))
             {
@@ -762,6 +776,7 @@ public sealed partial class MessageQueue : IDisposable
         {
             ThrowIfDisposed();
             var now = _time.GetUtcNow();
+            StartFlow(this, message);
             // A schedule at or before now is already due: keep the requested time as the
             // activation deadline, but never let the message be enqueued with an expired
             // timestamp that a receiver could never observe.
@@ -785,6 +800,41 @@ public sealed partial class MessageQueue : IDisposable
     /// past (or <see cref="DateTimeOffset.MinValue"/>) annotation is routed and forwarded as an
     /// immediate send rather than a scheduled one.
     /// </summary>
+    internal static void StartFlow(MessageQueue queue, Message message)
+    {
+        if (queue.FlowTracker is not { } tracker)
+        {
+            return;
+        }
+
+        if (message.FlowId is not { } flowId)
+        {
+            flowId = MessageFlowTracker.NewFlowId();
+            message.FlowId = flowId;
+        }
+
+        if (message.FlowStarted)
+        {
+            return;
+        }
+
+        message.FlowStarted = true;
+        tracker.Record(new MessageFlowRecord(
+            flowId,
+            MessageFlowStepKind.Published,
+            message.MessageId,
+            message.CorrelationId,
+            null,
+            queue.TopicName ?? queue.Name,
+            queue.TopicName,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null));
+    }
+
     internal static DateTimeOffset? EffectiveSchedule(DateTimeOffset? scheduledFor, DateTimeOffset now) =>
         scheduledFor is { } schedule && schedule > now ? schedule : null;
 
@@ -831,6 +881,14 @@ public sealed partial class MessageQueue : IDisposable
         IReadOnlyList<(MessageQueue Queue, Message Message, DateTimeOffset? ScheduledFor)> batch)
     {
         var expanded = new List<(MessageQueue Queue, Message Message, DateTimeOffset? ScheduledFor)>(batch.Count);
+        foreach (var item in batch)
+        {
+            if (item.Message.PublishTopic is null && item.Message.CopyRule is null)
+            {
+                StartFlow(item.Queue, item.Message);
+            }
+        }
+
         foreach (var item in batch)
         {
             if (item.Message.PublishTopic is not null)
@@ -2821,7 +2879,7 @@ public sealed partial class MessageQueue : IDisposable
             Record(entry, Expired, sequence: sourceSequence);
         }
 
-        dlq.Record(entry, DeadLettered);
+        dlq.Record(entry, DeadLettered, reason: reason, detail: description);
     }
 
     private bool TransferToForwardedDeadLetter(Entry sourceEntry,
@@ -2850,6 +2908,12 @@ public sealed partial class MessageQueue : IDisposable
                 if (!_messages.ContainsKey(entry.SequenceNumber))
                 {
                     continue;
+                }
+
+                if (FlowTracker is { } flowTracker && entry.Message.FlowId is null)
+                {
+                    entry.Message.FlowId = MessageFlowTracker.NewFlowId();
+                    entry.Message.FlowStarted = true;
                 }
 
                 IReadOnlyList<(MessageQueue Queue, Message Message, DateTimeOffset? ScheduledFor)> targets;
@@ -2970,6 +3034,30 @@ public sealed partial class MessageQueue : IDisposable
         }
 
         TrackRemove(sourceSequence);
+        Guid? flowId = null;
+        if (FlowTracker is { } tracker)
+        {
+            flowId = sourceEntry.Message.FlowId ??= MessageFlowTracker.NewFlowId();
+            sourceEntry.Message.FlowStarted = true;
+            if (deadLetter)
+            {
+                tracker.Record(new MessageFlowRecord(
+                    flowId.Value,
+                    MessageFlowStepKind.DeadLettered,
+                    sourceEntry.Message.MessageId,
+                    sourceEntry.Message.CorrelationId,
+                    null,
+                    Name,
+                    TopicName,
+                    null,
+                    null,
+                    null,
+                    sourceSequence,
+                    reason,
+                    description));
+            }
+        }
+
         for (var index = 0; index < targetEntries.Count; index++)
         {
             var (queue, entry, probe) = targetEntries[index];
@@ -2984,13 +3072,38 @@ public sealed partial class MessageQueue : IDisposable
             }
 
             entry.SequenceNumber = sequences[index];
+            if (flowId is { } movedFlowId)
+            {
+                entry.Message.FlowId = movedFlowId;
+                entry.Message.FlowStarted = true;
+            }
+
             queue.TrackAdd(entry);
             queue._sequence = Math.Max(queue._sequence, entry.SequenceNumber);
+            if (deadLetter && flowId is { } forwardedFlowId && (queue.FlowTracker ?? FlowTracker) is { } targetTracker)
+            {
+                targetTracker.Record(new MessageFlowRecord(
+                    forwardedFlowId,
+                    MessageFlowStepKind.DeadLetterForwarded,
+                    entry.Message.MessageId,
+                    entry.Message.CorrelationId,
+                    Name,
+                    queue.Name,
+                    queue.TopicName,
+                    null,
+                    null,
+                    null,
+                    entry.SequenceNumber,
+                    reason,
+                    description));
+            }
+
             queue.Record(entry, entry.State == MessageState.Scheduled ? Scheduled : Published);
         }
         if (deadLetter)
         {
-            Record(sourceEntry, DeadLettered, sequence: sourceSequence);
+            Record(sourceEntry, DeadLettered, sequence: sourceSequence, reason: reason, detail: description,
+                recordFlow: false);
             if (release.HasValue)
             {
                 Record(sourceEntry, release.Value, sequence: sourceSequence);
@@ -3094,18 +3207,79 @@ public sealed partial class MessageQueue : IDisposable
     }
 
     private void Record(Entry entry, DiagnosticEventKind kind, string? rule = null, bool nextAttempt = false,
-        long? sequence = null, byte[]? body = null)
+        long? sequence = null, byte[]? body = null, string? reason = null, string? detail = null, bool recordFlow = true)
     {
-        if (History is null)
+        if (History is null && FlowTracker is null)
         {
             return;
         }
 
         entry.Identity ??= new DiagnosticMessage(entry.Message.MessageId, entry.Message.CorrelationId);
-        var attempt = entry.PriorAttempts + entry.DeliveryCount + (nextAttempt ? 1 : 0);
-        History.Record(kind, entry.Identity, TopicName ?? Name, sequence ?? entry.SequenceNumber,
-            attempt == 0 ? null : attempt, rule, body);
+        if (History is { } history)
+        {
+            var attempt = entry.PriorAttempts + entry.DeliveryCount + (nextAttempt ? 1 : 0);
+            history.Record(kind, entry.Identity, TopicName ?? Name, sequence ?? entry.SequenceNumber,
+                attempt == 0 ? null : attempt, rule, body);
+        }
+
+        if (recordFlow)
+        {
+            RecordFlow(entry, kind, rule, sequence, reason, detail);
+        }
     }
+
+    private void RecordFlow(Entry entry, DiagnosticEventKind kind, string? rule, long? sequence,
+        string? reason, string? detail)
+    {
+        if (FlowTracker is not { } tracker || MapFlowKind(kind) is not { } flowKind)
+        {
+            return;
+        }
+
+        Message message = entry.Message;
+        if (message.FlowId is not { } flowId)
+        {
+            flowId = MessageFlowTracker.NewFlowId();
+            message.FlowId = flowId;
+            message.FlowStarted = true;
+        }
+
+        tracker.Record(new MessageFlowRecord(
+            flowId,
+            flowKind,
+            message.MessageId,
+            message.CorrelationId,
+            IsDeadLetterQueue ? RootQueue.Name : null,
+            TopicName ?? Name,
+            TopicName,
+            null,
+            kind is DiagnosticEventKind.Copied ? rule : null,
+            null,
+            sequence ?? entry.SequenceNumber,
+            reason ?? message.DeadLetterReason,
+            detail ?? message.DeadLetterDescription));
+    }
+
+    private static MessageFlowStepKind? MapFlowKind(DiagnosticEventKind kind) => kind switch
+    {
+        Published => MessageFlowStepKind.Enqueued,
+        Copied => MessageFlowStepKind.Enqueued,
+        Scheduled => MessageFlowStepKind.Scheduled,
+        Activated => MessageFlowStepKind.Activated,
+        Cancelled => MessageFlowStepKind.Cancelled,
+        Delivered => MessageFlowStepKind.Received,
+        LockRenewed => MessageFlowStepKind.LockRenewed,
+        Abandoned => MessageFlowStepKind.Abandoned,
+        LockExpired => MessageFlowStepKind.LockExpired,
+        Deferred => MessageFlowStepKind.Deferred,
+        DeferredRetrieved => MessageFlowStepKind.DeferredRetrieved,
+        Completed => MessageFlowStepKind.Completed,
+        ReceivedAndDeleted => MessageFlowStepKind.ReceivedAndDeleted,
+        Expired => MessageFlowStepKind.Expired,
+        DeadLettered => MessageFlowStepKind.DeadLettered,
+        Removed => MessageFlowStepKind.Removed,
+        _ => null,
+    };
 
     private void RecordRemovals()
     {

@@ -7,6 +7,7 @@ public sealed class Rule
     public string Name { get; }
     public Func<IReadOnlyDictionary<string, object?>, IReadOnlyDictionary<string, object?>, bool> Filter { get; }
     public Action<Dictionary<string, object?>, Dictionary<string, object?>>? Action { get; }
+    internal string? ActionExpression { get; init; }
     internal bool ModifiesSystemProperties { get; init; }
 
     public Rule(

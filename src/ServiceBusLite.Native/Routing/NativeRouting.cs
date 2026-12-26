@@ -25,6 +25,7 @@ internal sealed partial class NativeRouting : IDisposable
     private readonly TimeProvider _time;
     private readonly SqlOptions _sqlOptions;
     private readonly Lock _topologySync;
+    private readonly Broker.Diagnostics.MessageFlowTracker? _flowTracker;
     private volatile Dictionary<string, NativeTopicRuntime> _topics =
         [with(StringComparer.OrdinalIgnoreCase)];
     private readonly Action<TopicMetadata> _topicAddedHandler;
@@ -39,8 +40,9 @@ internal sealed partial class NativeRouting : IDisposable
         NativeEntityRegistry registry,
         SqliteQueueStore? sharedStorage,
         TimeProvider? timeProvider = null,
-        SqlOptions? sqlOptions = null)
-        : this(metadata, registry, sharedStorage, timeProvider, sqlOptions, ownsStorage: false)
+        SqlOptions? sqlOptions = null,
+        Broker.Diagnostics.MessageFlowTracker? flowTracker = null)
+        : this(metadata, registry, sharedStorage, timeProvider, sqlOptions, ownsStorage: false, flowTracker)
     {
     }
 
@@ -49,14 +51,16 @@ internal sealed partial class NativeRouting : IDisposable
         NativeEntityRegistry registry,
         string databasePath,
         TimeProvider? timeProvider = null,
-        SqlOptions? sqlOptions = null)
+        SqlOptions? sqlOptions = null,
+        Broker.Diagnostics.MessageFlowTracker? flowTracker = null)
         : this(
             metadata,
             registry,
             CreateSharedStorage(metadata, databasePath),
             timeProvider,
             sqlOptions,
-            ownsStorage: true)
+            ownsStorage: true,
+            flowTracker)
     {
     }
 
@@ -66,7 +70,8 @@ internal sealed partial class NativeRouting : IDisposable
         SqliteQueueStore? sharedStorage,
         TimeProvider? timeProvider,
         SqlOptions? sqlOptions,
-        bool ownsStorage)
+        bool ownsStorage,
+        Broker.Diagnostics.MessageFlowTracker? flowTracker = null)
     {
         ArgumentNullException.ThrowIfNull(metadata);
         ArgumentNullException.ThrowIfNull(registry);
@@ -77,6 +82,7 @@ internal sealed partial class NativeRouting : IDisposable
         _sqlOptions = sqlOptions ?? metadata.SqlOptions;
         _topologySync = metadata.QueueSync;
         _ownsStorage = ownsStorage;
+        _flowTracker = flowTracker;
         _topicAddedHandler = AddTopic;
         _topicRemovedHandler = RemoveTopicAfterEvent;
         _topicUpdatedHandler = UpdateTopic;
@@ -425,6 +431,7 @@ internal sealed partial class NativeRouting : IDisposable
         var queue = new MessageQueue(name, options, _sharedStorage, null, loadFromStore, _time)
         {
             History = _registry.History,
+            FlowTracker = _flowTracker,
             TopicName = topicName,
             Forwarder = ForwardQueueMessage,
             DeadLetterForwarder = TryForwardDeadLetter

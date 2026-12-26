@@ -25,6 +25,7 @@
     <Using Include="Microsoft.AspNetCore.Routing" />
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <InternalsVisibleTo Include="ServiceBusLite.Conformance" />
+    <InternalsVisibleTo Include="ServiceBusLite.Testing" />
     <InternalsVisibleTo Include="ServiceBusLite.UI.Tests" />
     <InternalsVisibleTo Include="ServiceBusLite.Aspire.Hosting.InProcess" />
     <ProjectReference Include="../ServiceBusLite.Broker/ServiceBusLite.Broker.csproj" />
