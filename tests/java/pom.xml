@@ -17,6 +17,7 @@
     <junit.version>5.11.4</junit.version>
     <maven.surefire.version>3.5.4</maven.surefire.version>
     <maven.compiler.version>3.13.0</maven.compiler.version>
+    <surefire.jvmArgs></surefire.jvmArgs>
   </properties>
 
   <dependencies>
@@ -45,7 +46,7 @@
         <artifactId>maven-surefire-plugin</artifactId>
         <version>${maven.surefire.version}</version>
         <configuration>
-          <argLine>-Djava.security.manager=allow</argLine>
+          <argLine>-Djava.security.manager=allow ${surefire.jvmArgs}</argLine>
           <trimStackTrace>true</trimStackTrace>
           <redirectTestOutputToFile>true</redirectTestOutputToFile>
         </configuration>

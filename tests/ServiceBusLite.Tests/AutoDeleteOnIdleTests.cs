@@ -1,3 +1,4 @@
+using System.Xml;
 using ServiceBusLite.Broker;
 using ServiceBusLite.Broker.Configuration;
 using Xunit;
@@ -37,6 +38,10 @@ public sealed class AutoDeleteOnIdleTests
         Assert.False(AutoDeleteOnIdlePolicy.IsEnabled((TimeSpan?)null));
         Assert.False(AutoDeleteOnIdlePolicy.IsEnabled(TimeSpan.MaxValue));
         Assert.False(AutoDeleteOnIdlePolicy.IsEnabled((TimeSpan?)TimeSpan.MaxValue));
+        var javaRoundedMax = XmlConvert.ToTimeSpan("P10675199DT2H48M5.477S");
+        Assert.NotEqual(TimeSpan.MaxValue, javaRoundedMax);
+        Assert.True(AutoDeleteOnIdlePolicy.IsValid(javaRoundedMax));
+        Assert.False(AutoDeleteOnIdlePolicy.IsEnabled(javaRoundedMax));
         Assert.True(AutoDeleteOnIdlePolicy.IsEnabled(TimeSpan.FromMinutes(5)));
         Assert.False(AutoDeleteOnIdlePolicy.IsValid(TimeSpan.FromSeconds(299)));
         Assert.True(AutoDeleteOnIdlePolicy.IsValid(TimeSpan.FromMinutes(5)));
