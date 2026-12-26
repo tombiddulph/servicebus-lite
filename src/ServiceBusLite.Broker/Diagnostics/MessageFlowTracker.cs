@@ -36,7 +36,10 @@ internal readonly record struct MessageFlowRecord(
     string? Action,
     long? SequenceNumber,
     string? Reason,
-    string? Detail);
+    string? Detail,
+    Guid? BranchId = null,
+    Guid? ParentBranchId = null,
+    string? Subject = null);
 
 /// <summary>
 /// Optional bounded in-memory message flow trace used by the embedded testing host.
@@ -46,6 +49,12 @@ internal sealed class MessageFlowTracker
 {
     private const int MaxTraces = 4096;
     private const int MaxStepsPerTrace = 512;
+
+    internal interface IMessageFlowSink
+    {
+        void OnStep(FlowStep step);
+        void OnInvalidated(string reason);
+    }
 
     internal sealed record FlowStep(
         DateTimeOffset TimestampUtc,
@@ -61,7 +70,10 @@ internal sealed class MessageFlowTracker
         string? Action,
         long? SequenceNumber,
         string? Reason,
-        string? Detail);
+        string? Detail,
+        Guid? BranchId = null,
+        Guid? ParentBranchId = null,
+        string? Subject = null);
 
     internal sealed record FlowTrace(
         Guid FlowId,
@@ -87,6 +99,7 @@ internal sealed class MessageFlowTracker
     private readonly Dictionary<string, TraceState> _byMessageId = [with(StringComparer.Ordinal)];
     private readonly Dictionary<string, TraceState> _byCorrelationId = [with(StringComparer.Ordinal)];
     private readonly HashSet<TaskCompletionSource> _waiters = [];
+    private readonly List<IMessageFlowSink> _sinks = [];
     private long _version;
 
     internal MessageFlowTracker(TimeProvider? timeProvider = null)
@@ -149,7 +162,7 @@ internal sealed class MessageFlowTracker
                 return;
             }
 
-            state.Steps.Add(new FlowStep(
+            var step = new FlowStep(
                 _time.GetUtcNow(),
                 record.Kind,
                 record.FlowId,
@@ -163,10 +176,22 @@ internal sealed class MessageFlowTracker
                 record.Action,
                 record.SequenceNumber,
                 record.Reason,
-                record.Detail));
+                record.Detail,
+                record.BranchId ?? record.FlowId,
+                record.ParentBranchId,
+                record.Subject);
+            state.Steps.Add(step);
             if (state.Steps.Count > MaxStepsPerTrace)
             {
                 state.Steps.RemoveAt(0);
+            }
+
+            if (_sinks.Count > 0)
+            {
+                foreach (IMessageFlowSink sink in _sinks)
+                {
+                    sink.OnStep(step);
+                }
             }
 
             _version++;
@@ -260,15 +285,66 @@ internal sealed class MessageFlowTracker
         }
     }
 
+    internal IDisposable RegisterSink(IMessageFlowSink sink)
+    {
+        ArgumentNullException.ThrowIfNull(sink);
+        lock (_sync)
+        {
+            _sinks.Add(sink);
+        }
+
+        return new SinkRegistration(this, sink);
+    }
+
+    internal void NotifyInvalidated(string reason)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(reason);
+        lock (_sync)
+        {
+            if (_sinks.Count == 0)
+            {
+                return;
+            }
+
+            foreach (IMessageFlowSink sink in _sinks)
+            {
+                sink.OnInvalidated(reason);
+            }
+        }
+    }
+
+    private void UnregisterSink(IMessageFlowSink sink)
+    {
+        lock (_sync)
+        {
+            _sinks.Remove(sink);
+        }
+    }
+
+    private sealed class SinkRegistration(MessageFlowTracker tracker, IMessageFlowSink sink) : IDisposable
+    {
+        private int _disposed;
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) == 0)
+            {
+                tracker.UnregisterSink(sink);
+            }
+        }
+    }
+
     private static bool IsRoutingStep(MessageFlowStepKind kind) =>
         kind is MessageFlowStepKind.RuleMatched or MessageFlowStepKind.Forwarded
             or MessageFlowStepKind.DeadLetterForwarded;
 
     private static bool HasEquivalentRoutingStep(TraceState state, MessageFlowRecord record)
     {
+        Guid branchId = record.BranchId ?? record.FlowId;
         foreach (FlowStep step in state.Steps)
         {
             if (step.Kind == record.Kind &&
+                step.BranchId == branchId &&
                 step.SourceEntity == record.SourceEntity &&
                 step.TargetEntity == record.TargetEntity &&
                 step.Topic == record.Topic &&

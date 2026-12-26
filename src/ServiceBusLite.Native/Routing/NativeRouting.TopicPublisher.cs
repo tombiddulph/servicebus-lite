@@ -224,6 +224,7 @@ internal sealed class NativeTopicPublisher
 
         MessageQueue.StartFlow(_scheduled, message);
         Guid? flowId = message.FlowId;
+        Guid? parentBranchId = message.BranchId ?? flowId;
         ReadOnlyMemory<byte> payload = message.PayloadMemory;
         AmqpEnvelope envelope = AmqpMessageParser.Parse(payload);
         if (PartitionKeyValidation.Exception(envelope.PartitionKey, envelope.SessionId, state.ValidatePartitionPair) is { } partitionError)
@@ -251,7 +252,8 @@ internal sealed class NativeTopicPublisher
                 PartitionKey = message.PartitionKey,
                 DuplicateChecks = checks,
                 FlowId = flowId,
-                FlowStarted = true
+                FlowStarted = true,
+                BranchId = parentBranchId
             }, due));
             return;
         }
@@ -264,7 +266,8 @@ internal sealed class NativeTopicPublisher
             CorrelationId = correlationId,
             DuplicateChecks = checks,
             FlowId = flowId,
-            FlowStarted = true
+            FlowStarted = true,
+            BranchId = parentBranchId
         }, null));
 
         PrepareRoutes(
@@ -277,7 +280,8 @@ internal sealed class NativeTopicPublisher
             readScheduledTime: true,
             baseChecks: null,
             topicCheck: check,
-            flowId: flowId);
+            flowId: flowId,
+            parentBranchId: parentBranchId);
     }
 
     internal void PrepareForwarded(
@@ -300,6 +304,7 @@ internal sealed class NativeTopicPublisher
 
         MessageQueue.StartFlow(_scheduled, message);
         Guid? flowId = message.FlowId;
+        Guid? parentBranchId = message.BranchId ?? flowId;
         DuplicateDetectionContext? duplicate = DuplicateContext(state);
         DuplicateCheck? topicCheck = duplicate is null ? null : new DuplicateCheck(duplicate);
         ReadOnlyMemory<byte> encoded = message.PayloadMemory;
@@ -313,7 +318,8 @@ internal sealed class NativeTopicPublisher
             CorrelationId = message.CorrelationId,
             DuplicateChecks = BuildChecks(message.DuplicateChecks, topicCheck),
             FlowId = flowId,
-            FlowStarted = true
+            FlowStarted = true,
+            BranchId = parentBranchId
         }, null));
 
         PrepareRoutes(
@@ -326,7 +332,8 @@ internal sealed class NativeTopicPublisher
             readScheduledTime: false,
             baseChecks: message.DuplicateChecks,
             topicCheck: topicCheck,
-            flowId: flowId);
+            flowId: flowId,
+            parentBranchId: parentBranchId);
         if (message.DeadLetterReason is { } reason)
         {
             for (int index = start; index < prepared.Count; index++)
@@ -352,7 +359,8 @@ internal sealed class NativeTopicPublisher
         bool readScheduledTime,
         IReadOnlyList<DuplicateCheck>? baseChecks,
         DuplicateCheck? topicCheck,
-        Guid? flowId)
+        Guid? flowId,
+        Guid? parentBranchId)
     {
         if (readScheduledTime)
         {
@@ -375,8 +383,10 @@ internal sealed class NativeTopicPublisher
             {
                 RoutedMessage routed = copies[index];
                 string? ruleName = index < rules.Count ? rules[index] : null;
+                Guid? branchId = null;
                 if (flowId is { } routedFlowId && _scheduled.FlowTracker is { } tracker)
                 {
+                    branchId = Broker.Diagnostics.MessageFlowTracker.NewFlowId();
                     string? action = ruleName is null
                         ? null
                         : router.Rules.FirstOrDefault(rule => rule.Name == ruleName)?.ActionExpression;
@@ -393,7 +403,10 @@ internal sealed class NativeTopicPublisher
                         action,
                         null,
                         null,
-                        action));
+                        action,
+                        BranchId: branchId,
+                        ParentBranchId: parentBranchId ?? routedFlowId,
+                        Subject: envelope.Properties?.Subject));
                 }
 
                 string? sessionId = StringProperty(routed.SystemProperties, "SessionId");
@@ -442,7 +455,8 @@ internal sealed class NativeTopicPublisher
                     DuplicateChecks = checks,
                     UserProperties = CloneProperties(routed.ApplicationProperties),
                     FlowId = flowId,
-                    FlowStarted = true
+                    FlowStarted = true,
+                    BranchId = branchId ?? parentBranchId ?? flowId
                 }, scheduledFor));
             }
         }
@@ -627,7 +641,8 @@ internal sealed class NativeTopicPublisher
                 readScheduledTime: true,
                 baseChecks: null,
                 topicCheck: null,
-                flowId: pending.FlowId);
+                flowId: pending.FlowId,
+                parentBranchId: pending.BranchId ?? pending.FlowId);
             return prepared;
         });
     }
