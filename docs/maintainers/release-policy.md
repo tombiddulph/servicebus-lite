@@ -4,11 +4,12 @@ This document defines versioning, changelog, approval, and rollback policy for S
 
 ## Versioning policy
 
-The four registry artefacts and all GitHub Release downloads share one Semantic Versioning 2.0.0 version built from a single clean commit. Registry artefacts:
+The five registry artefacts and all GitHub Release downloads share one Semantic Versioning 2.0.0 version built from a single clean commit. Registry artefacts:
 
 - .NET tool package `ServiceBusLite` (`PackageVersion`)
 - Aspire NuGet package `ServiceBusLite.Aspire.Hosting` (`PackageVersion`)
 - Embedded host NuGet package `ServiceBusLite.Testing` (`PackageVersion`)
+- Read-only MCP .NET tool `ServiceBusLite.Mcp` (`PackageVersion`, starting with `0.2.0-preview.2`)
 - Headless Native AOT OCI image `servicebus-lite` (`org.opencontainers.image.version` label)
 
 The `0.1.1` GitHub Release adds an Apple Silicon broker to the `0.1.0`
@@ -37,12 +38,12 @@ Releases are event-driven with no promised calendar dates. A release candidate i
 3. **Integration and Native AOT green:** Browser safety, manual accessibility, OCI persistence and negative version checks, Aspire isolated AppHosts, and native ARM64 checks pass for the candidate SHA (with any skips recorded explicitly). All distributed broker platforms must pass in one Native AOT `main` push run on that SHA; the macOS archive must come from the successful verified hybrid upload. Only `0.1.0` defers `osx-arm64` due to historical hosted runner capacity, and its macOS CI job remains advisory. Other versions require all five platforms and a successful run.
 4. **Offline rehearsal verified:** `private_rehearsal.py verify` and its negative cases pass (rejecting version mismatches, checksum tampering, missing notices, invalid approval config, failing tests, and unsafe workflow changes).
 5. **Licensing and notices approved:** Licence expressions (`Apache-2.0`), bundled `LICENSE` / `THIRD-PARTY-NOTICES.md` / `README.md`, base-image terms, and package contents have recorded owner review.
-6. **Separate registry approvals:** NuGet.org and GitHub Packages each require one approval covering the .NET tool, Aspire and Testing packages. Docker Hub and GHCR each require a separate image approval. The final GitHub release requires its own approval after all four registry jobs succeed.
+6. **Separate registry approvals:** NuGet.org and GitHub Packages each require one approval covering both .NET tools and the Aspire and Testing libraries. Docker Hub and GHCR each require a separate image approval. The final GitHub release requires its own approval after all four registry jobs succeed.
 
 ## Artefact, notice, and workflow invariants
 
 - **Checksums and inventories:** Local `checksums.sha256` covers staged artefacts, inventories, notices, provenance and release notes. For `0.1.1`, GitHub Release `SHA256SUMS` covers the other 14 assets, including five native archives and Explorer (15 assets total). Verify exact inventories and reject runtime data, unintended build outputs and prerelease dependencies.
-- **Licences and notices:** All three NuGet packages declare `Apache-2.0` and ship root `README.md`, `LICENSE`, and `THIRD-PARTY-NOTICES.md`. The OCI image carries matching `LICENSE` and `THIRD-PARTY-NOTICES.md` under `/app` plus the candidate `org.opencontainers.image.revision` label.
+- **Licences and notices:** All four NuGet packages declare `Apache-2.0` and ship root `README.md`, `LICENSE`, and `THIRD-PARTY-NOTICES.md`. The OCI image carries matching `LICENSE` and `THIRD-PARTY-NOTICES.md` under `/app` plus the candidate `org.opencontainers.image.revision` label.
 - **Provenance:** Local `provenance.json` records commit, tree, versions, SDK, input/artefact hashes, and `publicationAuthorized: false`. It is local evidence, not a hosted attestation.
 - **Workflow safety:** Pull requests use read-only permissions. Only manually dispatched promotion and registry-check workflows may access registry credentials. The reviewed Pages workflow can deploy documentation from `main` to the `github-pages` environment. The hybrid reader has read access to private Actions artifacts on trusted `main` only. Review changes to all workflows in `PROTECTED_WORKFLOW_SHA256` before updating their hashes in `private_rehearsal.py`.
 - **Build inputs:** Only successful `main` pushes for the candidate commit can supply release packages and native downloads. Preserve the artifact IDs and checksums of the approved preparation through promotion and recovery. An expired or unverifiable input stops preparation. A new preparation requires a fresh approval.

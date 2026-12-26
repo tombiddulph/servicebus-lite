@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
-"""Pack and verify the optional ServiceBusLite.Mcp .NET tool package.
+"""Pack and verify the ServiceBusLite.Mcp .NET tool package.
 
-This script is local-only and never publishes. It provides the manual release
-check for the optional MCP package, which stays outside the existing managed
-release feed and registry publication workflow.
+This script is local-only and never publishes. The managed build also uses
+its package checks on the MCP and broker packages it produces.
 """
 
 from __future__ import annotations
@@ -75,7 +74,7 @@ Runner = Callable[[list[str], Path, dict[str, str] | None], str]
 
 
 class McpPackageError(Exception):
-    """Raised when packing or verifying the optional MCP tool package fails."""
+    """Raised when packing or verifying the MCP tool package fails."""
 
 
 def sha256_bytes(data: bytes) -> str:
@@ -365,7 +364,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
 
-    pack_p = sub.add_parser("pack", help="Pack the optional MCP tool package into a local feed")
+    pack_p = sub.add_parser("pack", help="Pack the MCP tool package into a local feed")
     pack_p.add_argument("--repo", default=str(ROOT))
     pack_p.add_argument("--feed", required=True, help="Local feed directory for the .nupkg")
     pack_p.add_argument("--work", required=True, help="Directory for restore/build intermediates")
@@ -391,7 +390,7 @@ def main(argv: list[str] | None = None) -> int:
                 version=args.version,
                 nuget_config=Path(args.nuget_config) if args.nuget_config else None,
             )
-            print(f"Packed optional MCP tool package at {package}")
+            print(f"Packed MCP tool package at {package}")
         else:
             result = verify_mcp_package(Path(args.package), Path(args.repo), args.version)
             if args.broker_package:
@@ -399,7 +398,7 @@ def main(argv: list[str] | None = None) -> int:
                     Path(args.broker_package), Path(args.repo), args.version
                 )
             print(
-                f"Verified optional MCP tool package {result['id']} {result['version']} "
+                f"Verified MCP tool package {result['id']} {result['version']} "
                 f"(command={result['command']}, entries={result['entries']}, sha256={result['sha256']})"
             )
     except McpPackageError as error:

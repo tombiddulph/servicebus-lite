@@ -50,7 +50,8 @@ def check_ci(commit, version, *, include_integration=True):
         native_jobs.add(HYBRID_MACOS_JOB)
     required = {
         ("native-aot.yml", "push"): native_jobs,
-        ("test.yml", "push"): {"dotnet", "Java SDK live suite", "Python SDK smoke",
+        ("test.yml", "push"): {"dotnet", "MCP tool package (ubuntu-24.04)", "MCP tool package (windows-2025)",
+                               "Java SDK live suite", "Python SDK smoke",
                                "JavaScript SDK smoke", "Go SDK smoke", "Rust SDK smoke"},
     }
     if include_integration:
@@ -247,7 +248,8 @@ def verify(directory, version, commit, expected):
                 or release.package_repository_diagnostics(name, meta, commit)
                 or release.package_license_diagnostics(name, meta)
                 or release.package_root_file_diagnostics(path, release.ROOT)
-                or release.package_payload_diagnostics(path, key, names)):
+                or release.package_payload_diagnostics(path, key, names)
+                or (key == "mcp" and release.mcp_package_diagnostics(path, release.ROOT, version))):
             raise release.CheckError("Package identity or metadata mismatch")
     return report["index"]
 

@@ -23,8 +23,13 @@ never accepts endpoints or credentials from tool arguments.
 
 ## Install and configure
 
-This preview is distributed as a local build. From the repository root, pack
-and install the exact version from a trusted local feed:
+Pin the tool to the same version as your broker. For example:
+
+```sh
+dotnet tool install ServiceBusLite.Mcp --version 0.2.0-preview.2 --tool-path "./local tools"
+```
+
+Alternatively, from the repository root, pack and install a local build:
 
 ```sh
 dotnet pack src/ServiceBusLite.Mcp/ServiceBusLite.Mcp.csproj -c Release -o "./local feed" -p:Version=0.1.1-local.1

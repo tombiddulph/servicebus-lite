@@ -6,19 +6,25 @@ import json
 import re
 import subprocess
 import sys
+import urllib.error
 import urllib.request
 from pathlib import Path
 
+import managed
 import private_rehearsal
 
 ROOT = Path(__file__).resolve().parents[2]
 OWNER = "tombiddulph"
 REPO = "servicebus-lite"
-PACKAGES = ("ServiceBusLite", "ServiceBusLite.Aspire.Hosting", "ServiceBusLite.Testing")
+PACKAGES = tuple(managed.PACKAGE_IDS[key] for key in managed.PACKAGE_KEYS)
 RECOVERY = "See docs/maintainers/release-runbook.md for recovery."
 
 
 class DiscoveryError(Exception):
+    pass
+
+
+class NotFound(DiscoveryError):
     pass
 
 
@@ -27,6 +33,8 @@ def run(*args, cwd=ROOT):
         return subprocess.check_output(args, cwd=cwd, text=True, stderr=subprocess.PIPE).strip()
     except (subprocess.CalledProcessError, OSError) as exc:
         if args[0] == "gh" and "/packages/" in args[-1]:
+            if isinstance(exc, subprocess.CalledProcessError) and "(HTTP 404)" in (exc.stderr or ""):
+                raise NotFound(f"No package at {args[-1]}") from exc
             raise DiscoveryError(f"Cannot read {args[-1]}; check GitHub Packages access (read:packages)") from exc
         raise DiscoveryError(f"Command failed: {args[0]}: {exc}") from exc
 
@@ -35,6 +43,9 @@ def http_json(url):
     try:
         with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "servicebus-lite-preview"}), timeout=30) as response:
             return json.load(response)
+    except urllib.error.HTTPError as exc:
+        error = NotFound if exc.code == 404 else DiscoveryError
+        raise error(f"Unable to read {url}: {exc}") from exc
     except (OSError, ValueError) as exc:
         raise DiscoveryError(f"Unable to read {url}: {exc}") from exc
 
@@ -101,13 +112,23 @@ def discover(repo, base):
             raise DiscoveryError(f"Conflicting open PR #{pr.get('number')}; resolve it first")
     registries = {}
     for package in PACKAGES:
-        data = http_json(f"https://api.nuget.org/v3-flatcontainer/{package.lower()}/index.json")
+        try:
+            data = http_json(f"https://api.nuget.org/v3-flatcontainer/{package.lower()}/index.json")
+        except NotFound:
+            if package != managed.MCP_ID:
+                raise
+            data = {"versions": []}
         if (not isinstance(data, dict) or not isinstance(data.get("versions"), list)
                 or not all(isinstance(v, str) for v in data["versions"])):
             raise DiscoveryError(f"Invalid NuGet response for {package}")
         registries[f"nuget:{package}"] = set(data["versions"])
         # The endpoint requires a token with package access even for some public packages.
-        versions = gh_pages(f"users/{OWNER}/packages/nuget/{package}/versions?per_page=100")
+        try:
+            versions = gh_pages(f"users/{OWNER}/packages/nuget/{package}/versions?per_page=100")
+        except NotFound:
+            if package != managed.MCP_ID:
+                raise
+            versions = []
         if any(not isinstance(v, dict) or not isinstance(v.get("name"), str) for v in versions):
             raise DiscoveryError(f"Invalid GitHub Packages response for {package}")
         registries[f"github:{package}"] = {v["name"] for v in versions}
@@ -145,12 +166,16 @@ def discover(repo, base):
             raise DiscoveryError(f"Duplicate tags for {version}; {RECOVERY}")
     candidates = {v for v in all_versions if re.fullmatch(re.escape(base) + r"-preview\.[1-9][0-9]*", v)}
     for version in sorted(candidates):
-        present = [name for name, values in registries.items() if version in values]
-        if present and len(present) != len(registries):
-            raise DiscoveryError(f"Partial release {version}: present in {', '.join(present)}. {RECOVERY}")
+        # Preview 1 shipped before the MCP tool joined the public feed.
+        missing = {name for name, values in registries.items() if version not in values}
+        present = set(registries) - missing
+        if version == "0.2.0-preview.1":
+            missing -= {f"nuget:{managed.MCP_ID}", f"github:{managed.MCP_ID}"}
+        if present and missing:
+            raise DiscoveryError(f"Partial release {version}: missing from {', '.join(sorted(missing))}. {RECOVERY}")
         if present and version not in tag_versions:
             raise DiscoveryError(f"Published release {version} has no tag. {RECOVERY}")
-        if version in tag_versions and len(present) != len(registries):
+        if version in tag_versions and missing:
             raise DiscoveryError(f"Unresolved tagged release {version}. {RECOVERY}")
     n = max((int(v.rsplit(".", 1)[1]) for v in candidates), default=0) + 1
     return sha, f"{base}-preview.{n}", sorted(candidates)

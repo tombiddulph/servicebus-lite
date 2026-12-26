@@ -32,15 +32,18 @@ from xml.sax.saxutils import escape as xml_escape
 
 try:
     import managed as managed_mod
+    import mcp_tool
 except ImportError:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import managed as managed_mod
+    import mcp_tool
 
 ROOT = Path(__file__).resolve().parents[2]
 TOOL_ID = "ServiceBusLite"
 ASPIRE_ID = "ServiceBusLite.Aspire.Hosting"
 TESTING_ID = "ServiceBusLite.Testing"
-PACKAGE_KEYS = ("tool", "aspire", "testing")
+MCP_ID = mcp_tool.MCP_ID
+PACKAGE_KEYS = ("tool", "aspire", "testing", "mcp")
 # Source label expected in the Dockerfile, packages and OCI image for this candidate.
 # Approval record locations are deliberately not hard-coded; see load_approval_record_config.
 REPO_URL = "https://github.com/tombiddulph/servicebus-lite"
@@ -84,6 +87,7 @@ PROJECTS = {
     "tool": "src/ServiceBusLite.Tool/ServiceBusLite.Tool.csproj",
     "aspire": "src/ServiceBusLite.Aspire.Hosting/ServiceBusLite.Aspire.Hosting.csproj",
     "testing": "src/ServiceBusLite.Testing/ServiceBusLite.Testing.csproj",
+    "mcp": mcp_tool.MCP_PROJECT,
 }
 NATIVE_PROJECT = "src/ServiceBusLite.Native/ServiceBusLite.Native.csproj"
 EXPLORER_HOST_PROJECT = "src/ServiceBusLite.Explorer.Host/ServiceBusLite.Explorer.Host.csproj"
@@ -93,6 +97,7 @@ RELEASE_PROJECTS = (
     PROJECTS["tool"],
     PROJECTS["aspire"],
     PROJECTS["testing"],
+    PROJECTS["mcp"],
     NATIVE_PROJECT,
     EXPLORER_HOST_PROJECT,
     ASPIRE_AZURE_PROJECT,
@@ -179,6 +184,12 @@ ARTIFACTS = {
         "kind": "testing-nuget-package",
         "destination": "nuget-testing",
         "filename": f"{TESTING_ID}.{{version}}.nupkg",
+    },
+    "mcp": {
+        "id": MCP_ID,
+        "kind": "dotnet-tool",
+        "destination": "nuget-mcp",
+        "filename": f"{MCP_ID}.{{version}}.nupkg",
     },
     "oci": {
         "id": "servicebus-lite",
@@ -369,11 +380,14 @@ def source_inputs(repo: Path) -> dict[str, str]:
         PROJECTS["tool"],
         PROJECTS["aspire"],
         PROJECTS["testing"],
+        PROJECTS["mcp"],
         NATIVE_PROJECT,
         EXPLORER_HOST_PROJECT,
         "docs/testing.md",
         "src/ServiceBusLite.Tool/README.md",
         "src/ServiceBusLite.Aspire.Hosting/README.md",
+        mcp_tool.MCP_README,
+        "tools/release/mcp_tool.py",
         "src/ServiceBusLite.Native/Program.cs",
         "src/ServiceBusLite.Explorer.Host/Program.cs",
         "src/ServiceBusLite.Explorer/ServiceBusLite.Explorer.csproj",
@@ -689,6 +703,7 @@ def package_payload_diagnostics(path: Path, artifact: str, names: list[str] | No
         "tool": TOOL_REQUIRED_FILES,
         "aspire": ASPIRE_REQUIRED_FILES,
         "testing": TESTING_REQUIRED_FILES,
+        "mcp": mcp_tool.REQUIRED_MCP_FILES,
     }[artifact]
     for name in required:
         if name not in names:
@@ -734,6 +749,14 @@ def package_payload_diagnostics(path: Path, artifact: str, names: list[str] | No
     return diagnostics
 
 
+def mcp_package_diagnostics(path: Path, repo: Path, version: str) -> list[str]:
+    try:
+        mcp_tool.verify_mcp_package(path, repo, version)
+    except (mcp_tool.McpPackageError, OSError, zipfile.BadZipFile, ET.ParseError) as error:
+        return [diagnostic("package-invalid", str(error))]
+    return []
+
+
 def inspect_package(
     path: Path,
     artifact: str,
@@ -757,6 +780,8 @@ def inspect_package(
     if artifact == "tool" and "DotnetTool" not in meta["packageTypes"]:
         diagnostics.append(diagnostic("package-incomplete", f"{path.name} is not a DotnetTool package"))
     diagnostics.extend(package_payload_diagnostics(path, artifact, names))
+    if artifact == "mcp":
+        diagnostics.extend(mcp_package_diagnostics(path, repo, expected_version))
 
     notice_paths = sorted(e["path"] for e in entries if NOTICE_NAME_RE.match(Path(e["path"]).name))
     forbidden = sorted(e["path"] for e in entries if FORBIDDEN_PACKAGE_RE.search(Path(e["path"]).name))
@@ -1220,7 +1245,7 @@ def write_notice_files(staging: Path, inventories: dict[str, dict]) -> None:
         license_counts: dict[str, int] = {}
         unresolved: list[str] = []
         deps = inventory.get("dependencies", [])
-        if deps:
+        if "dependencies" in inventory:
             lines.append(f"Third-party dependencies ({len(deps)}):")
             for dep in deps:
                 label = dep["license"]
@@ -1380,7 +1405,7 @@ def write_release_notes(
         lines.append(f"  - {item['artifact']}: {status}")
     lines.extend(
         [
-            "- Manual promotion is separate for the .NET tool, Aspire and Testing NuGet packages "
+            "- Manual promotion is separate for the broker tool, Aspire, Testing and MCP NuGet packages "
             "and the OCI image, and only after `gate` passes with separate owner approvals.",
             "- PR and ordinary push workflows cannot publish release assets. Pages deployment is separate.",
             "",
@@ -1585,6 +1610,8 @@ def prepare(
     restore(PROJECTS["aspire"], build_aspire)
     build_testing = staging / "build-testing"
     restore(PROJECTS["testing"], build_testing)
+    build_mcp = staging / "build-mcp"
+    restore(PROJECTS["mcp"], build_mcp)
 
     # Restore the separate managed Explorer host assets for notice and boundary checks.
     build_explorer = staging / "build-explorer-host"
@@ -1596,7 +1623,7 @@ def prepare(
         except managed_mod.ManagedError as error:
             raise CheckError(f"invalid-managed: {error}") from error
     else:
-        for key, build in (("tool", build_tool), ("aspire", build_aspire), ("testing", build_testing)):
+        for key, build in (("tool", build_tool), ("aspire", build_aspire), ("testing", build_testing), ("mcp", build_mcp)):
             managed_mod.pack_project(
                 dotnet,
                 repo,
@@ -1618,9 +1645,11 @@ def prepare(
     if explorer_diagnostics:
         raise CheckError("; ".join(explorer_diagnostics))
     explorer_assets = build_explorer / "obj" / Path(EXPLORER_HOST_PROJECT).stem / "project.assets.json"
+    mcp_assets = build_mcp / "obj" / Path(PROJECTS["mcp"]).stem / "project.assets.json"
     run(
         [sys.executable, "tools/release/generate_notices.py", "--check", "--assets", str(notice_assets),
          "--explorer-assets", str(explorer_assets), "--explorer-publish", str(explorer_publish),
+         "--mcp-assets", str(mcp_assets),
          "--explorer-version", version,
          "--packages", json.loads(notice_assets.read_text(encoding="utf-8"))["project"]["restore"]["packagesPath"]],
         repo, env,
@@ -1848,7 +1877,7 @@ def verify_staging(staging: Path, repo: Path, expected_commit: str | None = None
 
     artifacts = provenance.get("artifacts", {})
     if set(artifacts) != set(ARTIFACTS):
-        diagnostics.append(diagnostic("provenance-invalid", "provenance must list exactly tool, aspire, testing and oci artifacts"))
+        diagnostics.append(diagnostic("provenance-invalid", "provenance must list exactly tool, aspire, testing, mcp and oci artifacts"))
     inventories: dict[str, dict] = {}
     for key, spec in ARTIFACTS.items():
         art = artifacts.get(key)
@@ -1904,6 +1933,8 @@ def verify_staging(staging: Path, repo: Path, expected_commit: str | None = None
             diagnostics.extend(package_repository_diagnostics(path.name, meta, commit))
             diagnostics.extend(package_root_file_diagnostics(path, repo))
             diagnostics.extend(package_payload_diagnostics(path, key, names))
+            if key == "mcp":
+                diagnostics.extend(mcp_package_diagnostics(path, repo, str(version or "")))
             if key == "tool" and "DotnetTool" not in meta["packageTypes"]:
                 diagnostics.append(diagnostic("package-incomplete", f"{path.name} is not a DotnetTool package"))
             if any(d.get("resolved") is not True for d in inventory.get("dependencies", [])):
@@ -1947,7 +1978,7 @@ def verify_staging(staging: Path, repo: Path, expected_commit: str | None = None
         else:
             reported = report.get("artifacts", {})
             if set(reported) != set(ARTIFACTS):
-                diagnostics.append(diagnostic("missing-notice", "notice-report must cover tool, aspire, testing and oci"))
+                diagnostics.append(diagnostic("missing-notice", "notice-report must cover tool, aspire, testing, mcp and oci"))
             for key, inventory in inventories.items():
                 item = reported.get(key, {})
                 artifact = inventory["artifact"]
@@ -1999,7 +2030,7 @@ PROTECTED_WORKFLOW_SHA256 = {
     "explorer-image.yml": "567737609b5566e2787ac3781563cd0e0b01d1d59bec1e27bfb4bbb647e7ad3c",
     "integration.yml": "721498e0ef4e3e6c769996e0d07fabac1799c6022e37bc42ca7595b012b0b53c",
     "native-aot.yml": "9ae5d3f67ae13633d2356fa91f4fdd895e647c0764ac7bd96d4261d3d1a1950d",
-    "nuget.yml": "9af7b0008022e83bacf82b1f9a471c04f496bc7e52a61ae03d6ba0a382b63fd4",
+    "nuget.yml": "4da5974f2ea10583141c6e06d6f309e899e7b0c51e596599f8c79e854897c55d",
     "preview.yml": "28e608ff89ca0928f08d5674520f15da01ace88b7814309b96c0f5d2a5293061",
     "registries.yml": "fc3c94ca63d920c5010aaa6a7fddca5f36e024ca8505e4ece55be19c36035e28",
 }

@@ -186,6 +186,8 @@ class PackageRecoveryUnitTests(unittest.TestCase):
                 return 200, json.dumps({"versions": ["0.1.0-preview.2"]}).encode(), {"Content-Type": "application/json"}
             if url.endswith("/servicebuslite.testing.1.0.0-preview.1.nupkg"):
                 return 404, b"BlobNotFound", {"Content-Type": "application/xml"}
+            if "/servicebuslite.mcp/" in url:
+                return 404, b"Not Found", {"Content-Type": "application/json"}
             raise AssertionError(f"Unexpected URL: {url}")
 
         opener = _FakeOpener(handler)
@@ -196,6 +198,7 @@ class PackageRecoveryUnitTests(unittest.TestCase):
             ("skip", "ServiceBusLite"),
             ("skip", "ServiceBusLite.Aspire.Hosting"),
             ("push", "ServiceBusLite.Testing"),
+            ("push", "ServiceBusLite.Mcp"),
         ])
 
     def test_nuget_rejects_any_non_signature_entry_difference_or_invalid_zip(self):
@@ -279,6 +282,7 @@ class PackageRecoveryUnitTests(unittest.TestCase):
             ("skip", "ServiceBusLite"),
             ("push", "ServiceBusLite.Aspire.Hosting"),
             ("push", "ServiceBusLite.Testing"),
+            ("push", "ServiceBusLite.Mcp"),
         ])
         blob_requests = [hdrs for url, hdrs in opener.requests if url == blob_url]
         self.assertEqual(len(blob_requests), 1)
@@ -737,7 +741,7 @@ class PushPackagesRecoveryShellTests(unittest.TestCase):
         calls = self.root / "calls"
         return calls.read_text().splitlines() if calls.exists() else []
 
-    def test_fresh_default_modes_do_not_query_registries_and_push_all_three(self):
+    def test_fresh_default_modes_do_not_query_registries_and_push_all_four(self):
         for recovery_value in (None, "", "false"):
             with self.subTest(recovery=recovery_value):
                 self.recorded_requests.clear()
@@ -786,6 +790,9 @@ class PushPackagesRecoveryShellTests(unittest.TestCase):
         self.routes[("api.nuget.org:443", f"/v3-flatcontainer/servicebuslite.testing/{VERSION}/servicebuslite.testing.{VERSION}.nupkg")] = (
             200, self.local_bytes["ServiceBusLite.Testing"], {"Content-Type": "application/octet-stream"}
         )
+        self.routes[("api.nuget.org:443", f"/v3-flatcontainer/servicebuslite.mcp/{VERSION}/servicebuslite.mcp.{VERSION}.nupkg")] = (
+            200, self.local_bytes["ServiceBusLite.Mcp"], {"Content-Type": "application/octet-stream"}
+        )
 
         result = self.run_push("nuget", recovery_env="true")
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -795,6 +802,7 @@ class PushPackagesRecoveryShellTests(unittest.TestCase):
         ])
         self.assertIn("Skipping ServiceBusLite ", result.stdout)
         self.assertIn("Skipping ServiceBusLite.Testing ", result.stdout)
+        self.assertIn("Skipping ServiceBusLite.Mcp ", result.stdout)
         for _, _, hdrs in self.recorded_requests:
             self.assertNotIn("authorization", hdrs)
 
@@ -869,6 +877,19 @@ class PushPackagesRecoveryShellTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(self.pushed_calls(), [])
 
+        # Even an error in the fourth package blocks the earlier absent packages.
+        self.routes[(
+            "nuget.pkg.github.com:443",
+            f"/tombiddulph/download/servicebuslite.testing/{VERSION}/servicebuslite.testing.{VERSION}.nupkg",
+        )] = (404, b"Not Found", {"Content-Type": "application/json"})
+        self.routes[(
+            "nuget.pkg.github.com:443",
+            f"/tombiddulph/download/servicebuslite.mcp/{VERSION}/servicebuslite.mcp.{VERSION}.nupkg",
+        )] = (200, make_nupkg("ServiceBusLite.Mcp", payload=b"tampered"), {"Content-Type": "application/octet-stream"})
+        result = self.run_push("github-packages", recovery_env="true")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.pushed_calls(), [])
+
     def test_recovery_stops_on_first_dotnet_push_failure(self):
         self.routes[("api.nuget.org:443", "/v3/index.json")] = (
             200, nuget_service_index(), {"Content-Type": "application/json"}
@@ -891,6 +912,8 @@ class PushPackagesRecoveryShellTests(unittest.TestCase):
         malformed_plans = (
             "",
             "skip ServiceBusLite\nskip ServiceBusLite.Aspire.Hosting",
+            "skip ServiceBusLite\nskip ServiceBusLite.Aspire.Hosting\nskip ServiceBusLite.Testing",
+            "skip ServiceBusLite\nskip ServiceBusLite.Aspire.Hosting\nskip ServiceBusLite.Testing\nskip ServiceBusLite.Mcp\nextra",
             "skip ServiceBusLite\nskip ServiceBusLite.Aspire.Hosting\nskip ServiceBusLite.Testing\nextra",
             "skip ServiceBusLite.Testing\nskip ServiceBusLite.Aspire.Hosting\nskip ServiceBusLite",
             "ignore ServiceBusLite\nskip ServiceBusLite.Aspire.Hosting\nskip ServiceBusLite.Testing",

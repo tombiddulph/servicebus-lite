@@ -147,7 +147,7 @@ The same connection string works across all [tested SDKs](docs/compatibility.md#
 | **Docker container** | `ghcr.io/tombiddulph/servicebus-lite:0.1.1` · `tombiddulph/servicebus-lite:0.1.1` | Headless Native AOT broker on Linux AMD64/ARM64 | [Docker guide](docs/docker.md) |
 | **Native broker** | Windows, Linux, and Apple Silicon macOS archives | Headless broker without Docker or .NET | [Native downloads](docs/native-binaries.md) |
 | **Explorer host** | Portable Explorer ZIP or source | Separate offline Blazor UI over the per-user local management channel | [Explorer guide](docs/management-ui.md) |
-| **MCP server (local preview)** | Build and install the separate .NET 11 tool | Read-only messaging diagnostics for MCP clients over stdio | [MCP guide](docs/mcp.md) |
+| **MCP server (preview)** | Install the separate `ServiceBusLite.Mcp` .NET 11 tool | Read-only messaging diagnostics for MCP clients over stdio | [MCP guide](docs/mcp.md) |
 | **In-process test host** | `ServiceBusLite.Testing` on NuGet.org | Fast, isolated .NET integration tests with dynamic ports and virtual time | [ServiceBusLite.Testing](docs/testing.md) |
 | **Aspire hosting** | `ServiceBusLite.Aspire.Hosting` on NuGet.org | Headless broker in a local Aspire AppHost | [Aspire hosting](src/ServiceBusLite.Aspire.Hosting/README.md) · [Orders sample](samples/Aspire/README.md) |
 
@@ -162,7 +162,7 @@ The optional `ServiceBusLite.Mcp` .NET 11 tool exposes ten read-only diagnostics
 stdio. It connects directly to a local broker with `SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED=true`.
 Explorer is optional. Use synthetic data: your client may send metadata to a remote model.
 
-The [MCP guide](docs/mcp.md) walks through building the preview from source, connecting
+The [MCP guide](docs/mcp.md) walks through installing the preview, connecting
 Claude Code, VS Code, Cursor or OpenCode, and trying the example with [samples/Config.json](samples/Config.json).
 The preview is separate from the published 0.1.1 downloads.
 

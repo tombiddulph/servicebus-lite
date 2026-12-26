@@ -168,6 +168,7 @@ jobs:
           dotnet restore src/ServiceBusLite.Tool/ServiceBusLite.Tool.csproj
           dotnet restore src/ServiceBusLite.Aspire.Hosting/ServiceBusLite.Aspire.Hosting.csproj
           dotnet restore src/ServiceBusLite.Testing/ServiceBusLite.Testing.csproj
+          dotnet restore src/ServiceBusLite.Mcp/ServiceBusLite.Mcp.csproj
           dotnet restore src/ServiceBusLite.Native/ServiceBusLite.Native.csproj
           dotnet restore src/ServiceBusLite.Explorer.Host/ServiceBusLite.Explorer.Host.csproj
       - name: Verify packages, image, notices and negative cases
@@ -268,7 +269,7 @@ jobs:
         id: auth
         with:
           user: ${{ secrets.NUGET_USER }}
-      - name: Publish all three packages to NuGet.org
+      - name: Publish all four packages to NuGet.org
         env:
           VERSION: ${{ inputs.version }}
           KEY: ${{ steps.auth.outputs.NUGET_API_KEY }}
@@ -290,7 +291,7 @@ jobs:
       - *download-release
       - *verify-release
       - *package-sdk
-      - name: Publish all three packages to GitHub Packages
+      - name: Publish all four packages to GitHub Packages
         env:
           VERSION: ${{ inputs.version }}
           KEY: ${{ github.token }}

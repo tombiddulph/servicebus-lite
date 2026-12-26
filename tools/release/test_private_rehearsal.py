@@ -31,6 +31,7 @@ RELEASE_PROJECTS = (
     rehearsal.PROJECTS["tool"],
     rehearsal.PROJECTS["aspire"],
     rehearsal.PROJECTS["testing"],
+    rehearsal.PROJECTS["mcp"],
     rehearsal.NATIVE_PROJECT,
     rehearsal.EXPLORER_HOST_PROJECT,
     "src/ServiceBusLite.Aspire.Hosting.Azure/ServiceBusLite.Aspire.Hosting.Azure.csproj",
@@ -69,14 +70,14 @@ class DirectoryBuildVersionTests(unittest.TestCase):
             repo = make_version_repo(Path(tmp), "0.1.1")
             self.assertEqual(
                 rehearsal.read_versions(repo),
-                ("0.1.1", "0.1.1", "0.1.1", "0.1.1"),
+                ("0.1.1", "0.1.1", "0.1.1", "0.1.1", "0.1.1"),
             )
 
         with tempfile.TemporaryDirectory() as tmp:
             repo = make_version_repo(Path(tmp), "0.1.1", dockerfile_version="0.1.0")
             self.assertEqual(
                 rehearsal.read_versions(repo),
-                ("0.1.1", "0.1.1", "0.1.1", "0.1.0"),
+                ("0.1.1", "0.1.1", "0.1.1", "0.1.1", "0.1.0"),
             )
 
     def test_missing_invalid_or_ambiguous_central_version_fails(self) -> None:
@@ -212,6 +213,7 @@ TRUSTED_URLS = {
     "nuget-tool": TRUSTED,
     "nuget-aspire": f"{TRUSTED}/aspire",
     "nuget-testing": f"{TRUSTED}/testing",
+    "nuget-mcp": f"{TRUSTED}/mcp",
     "oci-image": f"{TRUSTED}/oci",
 }
 
@@ -405,6 +407,10 @@ class PackageVerificationTests(unittest.TestCase):
         self.notices_bytes = b"# Third-party notices\nfixture notices\n"
         (self.repo / "LICENSE").write_bytes(self.license_bytes)
         (self.repo / "THIRD-PARTY-NOTICES.md").write_bytes(self.notices_bytes)
+        make_version_repo(self.repo, VERSION)
+        readme = self.repo / rehearsal.mcp_tool.MCP_README
+        readme.parent.mkdir(parents=True, exist_ok=True)
+        readme.write_text("# Service Bus Lite\nPopulated package readme.\n")
         self.assets = self.root / "project.assets.json"
         self.assets.write_text(
             json.dumps(
@@ -435,6 +441,13 @@ class PackageVerificationTests(unittest.TestCase):
                     "tools/net11.0/any/ServiceBusLite.Management.dll": b"management",
                     "tools/net11.0/any/DotnetToolSettings.xml": b'<tool Name="servicebus-lite" />',
                 }
+            )
+        elif artifact == "mcp":
+            for name in rehearsal.mcp_tool.REQUIRED_MCP_FILES:
+                files[name] = b"fixture"
+            files["tools/net11.0/any/DotnetToolSettings.xml"] = (
+                '<DotNetCliTool><Commands><Command Name="servicebus-lite-mcp" '
+                'EntryPoint="ServiceBusLite.Mcp.dll" Runner="dotnet" /></Commands></DotNetCliTool>'
             )
         elif artifact == "testing":
             for name in ("ServiceBusLite.Testing", "ServiceBusLite.Native",
@@ -467,7 +480,7 @@ class PackageVerificationTests(unittest.TestCase):
             )
         package_types = (
             "<packageTypes><packageType name=\"DotnetTool\" /></packageTypes>"
-            if artifact == "tool"
+            if artifact in ("tool", "mcp")
             else ""
         )
         metadata = [
@@ -512,6 +525,18 @@ class PackageVerificationTests(unittest.TestCase):
         del files["lib/net11.0/ServiceBusLite.Native.dll"]
         package = self.write_package(artifact="testing", files=files)
         self.assertTrue(rehearsal.has_diagnostic(self.inspect(package, "testing"), "package-incomplete"))
+
+    def test_mcp_verifier_rejects_invalid_settings_and_broker_payload(self):
+        for name, content in (
+            ("tools/net11.0/any/DotnetToolSettings.xml", "<Commands />"),
+            ("tools/net11.0/any/ServiceBusLite.Broker.dll", b"broker"),
+            ("README.md", b"not the source readme"),
+        ):
+            with self.subTest(name=name):
+                files = self.base_files("mcp")
+                files[name] = content
+                diagnostics = self.inspect(self.write_package(artifact="mcp", files=files), "mcp")
+                self.assertTrue(rehearsal.has_diagnostic(diagnostics, "package-invalid"), diagnostics)
 
     def test_tool_package_needs_native_broker_assemblies(self):
         for missing in (
@@ -1234,7 +1259,7 @@ class ManagedReusePrepareTests(unittest.TestCase):
         commands = self._run_prepare(staging, managed_dir)
 
         verbs = [cmd[1] for cmd in commands if cmd[0] == "/fake/dotnet"]
-        self.assertEqual(verbs.count("restore"), 5)
+        self.assertEqual(verbs.count("restore"), 6)
         self.assertEqual(verbs.count("pack"), 0)
         self.assertEqual(verbs.count("publish"), 0)
         self.assertTrue(any(cmd[0] == "/fake/docker" and cmd[1] == "build" and "--pull=false" in cmd for cmd in commands))
@@ -1244,6 +1269,8 @@ class ManagedReusePrepareTests(unittest.TestCase):
         self.assertIn("--explorer-publish", notice_cmds[0])
         self.assertIn(str(staging / "publish-explorer-host"), notice_cmds[0])
         self.assertIn("--explorer-assets", notice_cmds[0])
+        self.assertIn("--mcp-assets", notice_cmds[0])
+        self.assertIn(str(staging / "build-mcp" / "obj" / "ServiceBusLite.Mcp" / "project.assets.json"), notice_cmds[0])
         self.assertEqual(
             (staging / "artifacts" / rehearsal.format_version("tool", self.version)).read_bytes(),
             b"pkg-tool",
@@ -1254,6 +1281,8 @@ class ManagedReusePrepareTests(unittest.TestCase):
         )
         provenance = json.loads((staging / "provenance.json").read_text(encoding="utf-8"))
         self.assertEqual(provenance["build"]["managedArtifacts"], "prebuilt")
+        self.assertEqual(set(provenance["artifacts"]), set(rehearsal.ARTIFACTS))
+        self.assertTrue((staging / "notices" / f"{rehearsal.MCP_ID}.NOTICE.txt").is_file())
         self.assertNotIn(str(managed_dir), json.dumps(provenance))
 
     def test_prepare_without_managed_keeps_local_build_default(self) -> None:
@@ -1261,8 +1290,8 @@ class ManagedReusePrepareTests(unittest.TestCase):
         commands = self._run_prepare(staging, None)
 
         verbs = [cmd[1] for cmd in commands if cmd[0] == "/fake/dotnet"]
-        self.assertEqual(verbs.count("restore"), 5)
-        self.assertEqual(verbs.count("pack"), 3)
+        self.assertEqual(verbs.count("restore"), 6)
+        self.assertEqual(verbs.count("pack"), 4)
         self.assertEqual(verbs.count("publish"), 1)
         self.assertEqual(
             (staging / "artifacts" / rehearsal.format_version("tool", self.version)).read_bytes(),
@@ -1283,6 +1312,18 @@ class ManagedReusePrepareTests(unittest.TestCase):
         ):
             with self.assertRaisesRegex(rehearsal.CheckError, "invalid-managed"):
                 rehearsal.prepare(staging, self.repo, expected_commit=self.commit, managed=self.root / "missing")
+        self.assertFalse(staging.exists())
+
+    def test_prepare_rejects_managed_feed_missing_mcp(self) -> None:
+        managed = self.make_managed_dir()
+        (managed / "feed" / rehearsal.format_version("mcp", self.version)).unlink()
+        staging = self.root / "staging-missing-mcp"
+        with (
+            mock.patch.object(rehearsal, "configure_network_isolation"),
+            mock.patch.object(rehearsal, "repo_state", return_value=(self.commit, self.tree, True)),
+        ):
+            with self.assertRaisesRegex(rehearsal.CheckError, "invalid-managed"):
+                rehearsal.prepare(staging, self.repo, expected_commit=self.commit, managed=managed)
         self.assertFalse(staging.exists())
 
     def test_cli_prepare_passes_managed_flag(self) -> None:

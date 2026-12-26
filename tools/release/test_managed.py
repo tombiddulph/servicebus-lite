@@ -46,6 +46,7 @@ RELEASE_PROJECTS = (
     managed.PROJECTS["tool"],
     managed.PROJECTS["aspire"],
     managed.PROJECTS["testing"],
+    managed.PROJECTS["mcp"],
     managed.EXPLORER_HOST_PROJECT,
     managed.NATIVE_PROJECT,
 )
@@ -183,6 +184,11 @@ class ManagedValidationTests(unittest.TestCase):
         with self.assertRaisesRegex(managed.ManagedError, "exactly"):
             managed.validate_managed_dir(src, VERSION)
 
+        src = make_managed_tree(self.root / "missing-mcp")
+        (src / "feed" / managed.package_filenames(VERSION)["mcp"]).unlink()
+        with self.assertRaisesRegex(managed.ManagedError, "exactly"):
+            managed.validate_managed_dir(src, VERSION)
+
         src = make_managed_tree(self.root / "extra")
         (src / "feed" / "Extra.0.1.1.nupkg").write_bytes(b"extra")
         with self.assertRaisesRegex(managed.ManagedError, "exactly"):
@@ -269,19 +275,23 @@ class ManagedBuildCommandTests(unittest.TestCase):
                     (explorer / "ServiceBusLite.Explorer.Host.dll").write_bytes(b"host")
                 return ""
 
-            managed.build_managed(
-                rehearsal.ROOT,
-                output,
-                work,
-                version=version,
-                dotnet="/fake/dotnet",
-                run_fn=fake_run,
-            )
+            with mock.patch.object(managed.mcp_tool, "verify_mcp_package") as verify_mcp, \
+                 mock.patch.object(managed.mcp_tool, "verify_broker_package_independent") as verify_broker:
+                packages, _ = managed.build_managed(
+                    rehearsal.ROOT,
+                    output,
+                    work,
+                    version=version,
+                    dotnet="/fake/dotnet",
+                    run_fn=fake_run,
+                )
+            verify_mcp.assert_called_once_with(packages["mcp"], rehearsal.ROOT.resolve(), version)
+            verify_broker.assert_called_once_with(packages["tool"], rehearsal.ROOT.resolve(), version)
 
-            self.assertEqual(len(commands), 8)
+            self.assertEqual(len(commands), 10)
             packs = [c for c in commands if c[1] == "pack"]
             publishes = [c for c in commands if c[1] == "publish"]
-            self.assertEqual(len(packs), 3)
+            self.assertEqual(len(packs), 4)
             self.assertEqual(len(publishes), 1)
             for pack_cmd in packs:
                 self.assertIn("--no-restore", pack_cmd)
@@ -290,7 +300,7 @@ class ManagedBuildCommandTests(unittest.TestCase):
                 self.assertIn("--disable-build-servers", pack_cmd)
                 self.assertIn("-p:DebugType=None", pack_cmd)
                 self.assertIn("-p:ContinuousIntegrationBuild=true", pack_cmd)
-                if pack_cmd[2] != managed.PROJECTS["tool"]:
+                if pack_cmd[2] in (managed.PROJECTS["aspire"], managed.PROJECTS["testing"]):
                     self.assertIn("-p:IncludeContentInPack=true", pack_cmd)
                 else:
                     self.assertNotIn("-p:IncludeContentInPack=true", pack_cmd)

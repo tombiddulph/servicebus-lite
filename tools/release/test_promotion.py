@@ -47,6 +47,10 @@ def make_jobs(names):
     return [dict(name=n, conclusion="success") for n in names]
 
 
+TEST_JOBS = ["dotnet", "MCP tool package (ubuntu-24.04)", "MCP tool package (windows-2025)",
+             "Java SDK live suite", "Python SDK smoke", "JavaScript SDK smoke", "Go SDK smoke", "Rust SDK smoke"]
+
+
 class PromotionTests(unittest.TestCase):
     def test_recovery_requires_explicit_approved_inputs_and_never_rebuilds(self):
         inputs = dict(PUBLISH, mode="recover", original_run="123")
@@ -226,11 +230,12 @@ class PromotionTests(unittest.TestCase):
             sums.write_text(p.checksums(root, VERSION))
             digest = p.release.sha256_file(sums)
             assets, _ = github_release.inspect_directory(root, VERSION)
-            self.assertEqual(len(assets), 14)
+            self.assertEqual(len(assets), 15)
             self.assertNotIn(f"servicebus-lite-{VERSION}-osx-arm64.tar.gz", assets)
             self.assertIn(f"servicebus-lite-{VERSION}-explorer.zip", assets)
             self.assertIn(f"servicebus-lite-{VERSION}-win-arm64.zip", assets)
             self.assertIn(f"ServiceBusLite.Testing.{VERSION}.nupkg", assets)
+            self.assertIn(f"ServiceBusLite.Mcp.{VERSION}.nupkg", assets)
             (root / "extra").touch()
             with self.assertRaisesRegex(p.release.CheckError, "Unexpected"):
                 p.verify(root, VERSION, COMMIT, digest)
@@ -249,13 +254,13 @@ class PromotionTests(unittest.TestCase):
                 if version != "0.1.0":
                     rids.add("osx-arm64")
                 self.assertCountEqual(p.downloads.release_rids(version), rids)
-                self.assertEqual(len(p.filenames(version)), len(rids) + 9)
+                self.assertEqual(len(p.filenames(version)), len(rids) + 10)
                 self.assertEqual(f"servicebus-lite-{version}-osx-arm64.tar.gz" in p.filenames(version),
                                  "osx-arm64" in rids)
 
     def test_ci_requires_every_lane_on_current_commit(self):
         jobs = {
-            1: ["dotnet", "Java SDK live suite", "Python SDK smoke", "JavaScript SDK smoke", "Go SDK smoke", "Rust SDK smoke"],
+            1: TEST_JOBS.copy(),
             2: [f"{job} integration (x64)" for job in ["oci", "browser", "aspire", "masstransit"]],
             3: [f"{job} integration (arm64)" for job in ["oci", "browser", "aspire", "conformance"]],
             4: [f"Native AOT ({rid})" for rid in ("linux-x64", "linux-arm64", "osx-arm64", "win-x64", "win-arm64")]
@@ -303,10 +308,11 @@ class PromotionTests(unittest.TestCase):
                 with self.subTest(name=name), self.assertRaisesRegex(p.release.CheckError, "native-aot"):
                     p.check_ci(COMMIT, "0.1.1" if name in (mac, hybrid) else VERSION)
                 jobs[4].append(name)
-            rust = jobs[1].pop()
-            with self.assertRaises(p.release.CheckError):
-                p.check_ci(COMMIT, VERSION)
-            jobs[1].append(rust)
+            for job in TEST_JOBS:
+                jobs[1].remove(job)
+                with self.subTest(missing=job), self.assertRaises(p.release.CheckError):
+                    p.check_ci(COMMIT, VERSION)
+                jobs[1].append(job)
             jobs[3].pop()
             with self.assertRaises(p.release.CheckError):
                 p.check_ci(COMMIT, VERSION)
@@ -315,7 +321,7 @@ class PromotionTests(unittest.TestCase):
 
     def test_check_ci_can_defer_integration_only_when_requested(self):
         jobs = {
-            1: ["dotnet", "Java SDK live suite", "Python SDK smoke", "JavaScript SDK smoke", "Go SDK smoke", "Rust SDK smoke"],
+            1: TEST_JOBS.copy(),
             4: [f"Native AOT ({rid})" for rid in ("linux-x64", "linux-arm64", "osx-arm64", "win-x64", "win-arm64")]
                + [p.HYBRID_MACOS_JOB],
         }
@@ -343,7 +349,7 @@ class PromotionTests(unittest.TestCase):
 
     def test_ci_requires_verified_hybrid_macos_job_for_new_versions(self):
         jobs = {
-            1: ["dotnet", "Java SDK live suite", "Python SDK smoke", "JavaScript SDK smoke", "Go SDK smoke", "Rust SDK smoke"],
+            1: TEST_JOBS.copy(),
             4: [f"Native AOT ({rid})" for rid in ("linux-x64", "linux-arm64", "osx-arm64", "win-x64", "win-arm64")]
                + [p.HYBRID_MACOS_JOB],
         }
