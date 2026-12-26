@@ -6,6 +6,10 @@ Run the unit tests (resource model, reference injection and publish rejection; n
 dotnet test tests/ServiceBusLite.Aspire.Hosting.Tests -c Release -warnaserror
 ```
 
+To additionally exercise the bundled Explorer, set
+`SERVICEBUSLITE_TEST_EXPLORER_IMAGE` to the name of a locally built image tagged
+`latest` and provide the same Aspire bundle paths above.
+
 ## Docker integration tests
 
 **Preferred:** run the integration harness from the repository root to pack and test the library with Docker using a temporary feed, package cache and image tag:

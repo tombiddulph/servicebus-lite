@@ -1996,6 +1996,7 @@ def verify_staging(staging: Path, repo: Path, expected_commit: str | None = None
 PROTECTED_WORKFLOW_SHA256 = {
     "artifact-retention.yml": "a3505043934bfc478444e5226d01c125b7beba6156e89d33590e5b1813229ebd",
     "docs.yml": "78d99d4fbceb2002aac411031c471025d3fa5a39879a5e4986d767592bd36966",
+    "explorer-image.yml": "567737609b5566e2787ac3781563cd0e0b01d1d59bec1e27bfb4bbb647e7ad3c",
     "integration.yml": "721498e0ef4e3e6c769996e0d07fabac1799c6022e37bc42ca7595b012b0b53c",
     "native-aot.yml": "9ae5d3f67ae13633d2356fa91f4fdd895e647c0764ac7bd96d4261d3d1a1950d",
     "nuget.yml": "9af7b0008022e83bacf82b1f9a471c04f496bc7e52a61ae03d6ba0a382b63fd4",

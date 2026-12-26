@@ -24,6 +24,7 @@ public sealed class ServiceBusLiteResource : ContainerResource, IServiceBusLiteB
     {
         AmqpEndpoint = new(this, "amqp");
         HttpEndpoint = new(this, "http");
+        ExplorerEndpoint = new(this, "explorer");
     }
 
     /// <summary>AMQP listener for sending and receiving messages.</summary>
@@ -31,6 +32,9 @@ public sealed class ServiceBusLiteResource : ContainerResource, IServiceBusLiteB
 
     /// <summary>HTTP listener for administration and readiness.</summary>
     public EndpointReference HttpEndpoint { get; }
+
+    /// <summary>The optional bundled Explorer endpoint.</summary>
+    public EndpointReference ExplorerEndpoint { get; }
 
     /// <summary>The default connection string supplied by WithReference for ServiceBusClient.</summary>
     public ReferenceExpression ConnectionStringExpression => ConnectionString(AmqpEndpoint);

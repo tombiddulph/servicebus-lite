@@ -11,6 +11,18 @@ Configure [NuGet trusted publishing](https://www.nuget.org/account/trustedpublis
 - Restrict the `nuget` environment to `main`, require owner review (self-review enabled for sole maintainer), and disable administrator bypass.
 - Test authentication by dispatching **Release** on `main` in `login` mode. It requests `id-token: write` without checkout, build, or upload, and issues a one-hour temporary key. Authentication alone does not establish package ownership or authorise a release.
 
+## Optional Explorer image
+
+After publishing an immutable GitHub release that includes `Dockerfile.explorer`,
+dispatch [Explorer image](../../.github/workflows/explorer-image.yml) on `main`.
+Enter its version without the `v` prefix. An empty version runs smoke tests only.
+The workflow resolves the released commit, builds and tests on native Linux
+AMD64 and ARM64 runners, and requires `ghcr` approval to publish the tested
+images as `ghcr.io/tombiddulph/servicebus-lite-explorer:<version>`. It refuses
+to overwrite an existing version. This is a separate publication from the
+headless broker release. Check package visibility on first publication and
+verify an anonymous pull on both platforms before announcing availability.
+
 ## Registry mirrors
 
 Run **Verify registry access** ([`registries.yml`](../../.github/workflows/registries.yml)) on `main` for one destination at a time. Require owner review and disable administrator bypass on each environment.

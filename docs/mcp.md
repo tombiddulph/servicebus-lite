@@ -23,6 +23,11 @@ See [SECURITY.md](../SECURITY.md) before connecting an agent.
 
 ## Install from a local build
 
+For a running bundled Explorer container, an MCP client can instead launch
+`docker exec -i servicebus-lite dotnet /app/mcp/ServiceBusLite.Mcp.dll`
+(no TTY). This runs as the broker's user in its IPC namespace. Docker access is
+privileged; the MCP server itself remains read-only and opens no listener.
+
 These commands use the [.NET 11 SDK](../global.json) from the repository root. They
 build a local preview with a fixed version so the client always runs the same package.
 The preview is built from source. Use a private directory that will persist across
