@@ -298,7 +298,8 @@ internal sealed partial class NativeReader(
             DiagnosticBody = diagnosticBody ?? message.DiagnosticBody,
             DuplicateChecks = message.DuplicateChecks,
             FlowId = message.FlowId,
-            FlowStarted = message.FlowStarted
+            FlowStarted = message.FlowStarted,
+            BranchId = message.BranchId
         };
 
     private SendResult SendCore(EntityId destination, Broker.Message message, SendRequest request,

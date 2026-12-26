@@ -268,6 +268,7 @@ public sealed class ServiceBusLiteHost : IAsyncDisposable
     public async Task RestoreAsync(string name, CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(_disposed != 0, this);
+        _broker.FlowTracker?.NotifyInvalidated("Broker state was restored while flow recording was active.");
         await _broker.RestoreSnapshotAsync(name, cancellationToken).ConfigureAwait(false);
     }
 
@@ -552,6 +553,18 @@ public sealed class ServiceBusLiteHost : IAsyncDisposable
         CancellationToken cancellationToken = default) =>
         TraceMessageFlowAsync(messageId, predicate: null, timeout, cancellationToken);
 
+    /// <summary>
+    /// Starts an opt-in, bounded recording scope that captures normalized message flows occurring
+    /// while the scope is active. Flow recordings exclude message payloads and are separate from
+    /// restorable broker snapshots.
+    /// </summary>
+    public MessageFlowRecordingScope StartFlowRecording(MessageFlowRecordingOptions? options = null)
+    {
+        ObjectDisposedException.ThrowIf(_disposed != 0, this);
+        ServiceBusLite.Broker.Diagnostics.MessageFlowTracker tracker = RequireFlowTracker();
+        return new MessageFlowRecordingScope(tracker, options ?? new MessageFlowRecordingOptions());
+    }
+
     public async ValueTask DisposeAsync()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
@@ -559,6 +572,7 @@ public sealed class ServiceBusLiteHost : IAsyncDisposable
             return;
         }
 
+        _broker.FlowTracker?.NotifyInvalidated("Host was disposed before the flow recording was stopped.");
         _configurationWatcher?.Dispose();
         using var store = _server.Store;
         using var broker = _broker;

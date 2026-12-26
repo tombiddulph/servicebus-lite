@@ -105,6 +105,7 @@ internal sealed partial class NativeRouting
                 message.FlowId = flowId;
             }
 
+            Guid branchId = message.BranchId ??= flowId;
             string? targetTopic = _topics.ContainsKey(target) ? target : null;
             tracker.Record(new Broker.Diagnostics.MessageFlowRecord(
                 flowId,
@@ -119,7 +120,9 @@ internal sealed partial class NativeRouting
                 null,
                 null,
                 null,
-                null));
+                null,
+                BranchId: branchId,
+                Subject: message.Subject));
         }
 
         return ResolveForwarding(message, scheduledFor, target, path);
@@ -164,7 +167,8 @@ internal sealed partial class NativeRouting
                 DeadLetterReason = reason,
                 DeadLetterDescription = description,
                 FlowId = message.FlowId,
-                FlowStarted = message.FlowStarted
+                FlowStarted = message.FlowStarted,
+                BranchId = message.BranchId
             };
             IReadOnlyList<(MessageQueue Queue, BrokerMessage Message, DateTimeOffset? ScheduledFor)> targets =
                 ResolveForwarding(copy, null, target, path);

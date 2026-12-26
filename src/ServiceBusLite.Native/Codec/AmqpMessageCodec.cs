@@ -768,7 +768,8 @@ public static class AmqpMessageCodec
             DeadLetterReason = message.DeadLetterReason,
             DeadLetterDescription = message.DeadLetterDescription,
             FlowId = message.FlowId,
-            FlowStarted = message.FlowStarted
+            FlowStarted = message.FlowStarted,
+            BranchId = message.BranchId
         };
     }
 

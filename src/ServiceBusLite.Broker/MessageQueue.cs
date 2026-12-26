@@ -66,6 +66,7 @@ public sealed class Message
         DeadLetterDescription = source.DeadLetterDescription;
         FlowId = source.FlowId;
         FlowStarted = source.FlowStarted;
+        BranchId = source.BranchId;
     }
 
     public byte[] Payload
@@ -109,6 +110,7 @@ public sealed class Message
             DeadLetterDescription = DeadLetterDescription,
             FlowId = FlowId,
             FlowStarted = FlowStarted,
+            BranchId = BranchId,
         };
     }
 
@@ -164,7 +166,8 @@ public sealed class Message
             DeadLetterReason = DeadLetterReason,
             DeadLetterDescription = DeadLetterDescription,
             FlowId = FlowId,
-            FlowStarted = FlowStarted
+            FlowStarted = FlowStarted,
+            BranchId = BranchId
         };
     }
 
@@ -175,6 +178,7 @@ public sealed class Message
     // In-memory correlation state for optional message flow tracing.
     internal Guid? FlowId { get; set; }
     internal bool FlowStarted { get; set; }
+    internal Guid? BranchId { get; set; }
 }
 
 /// <summary>Snapshot of a message handed to a receiver, including lock metadata.</summary>
@@ -816,6 +820,7 @@ public sealed partial class MessageQueue : IDisposable
             message.FlowId = flowId;
         }
 
+        Guid branchId = message.BranchId ??= flowId;
         if (message.FlowStarted)
         {
             return;
@@ -835,7 +840,9 @@ public sealed partial class MessageQueue : IDisposable
             null,
             null,
             null,
-            null));
+            null,
+            BranchId: branchId,
+            Subject: message.Subject));
     }
 
     internal static DateTimeOffset? EffectiveSchedule(DateTimeOffset? scheduledFor, DateTimeOffset now) =>
@@ -2913,9 +2920,11 @@ public sealed partial class MessageQueue : IDisposable
                     continue;
                 }
 
-                if (FlowTracker is { } flowTracker && entry.Message.FlowId is null)
+                if (FlowTracker is not null && entry.Message.FlowId is null)
                 {
-                    entry.Message.FlowId = MessageFlowTracker.NewFlowId();
+                    Guid flowId = MessageFlowTracker.NewFlowId();
+                    entry.Message.FlowId = flowId;
+                    entry.Message.BranchId ??= flowId;
                     entry.Message.FlowStarted = true;
                 }
 
@@ -3038,9 +3047,11 @@ public sealed partial class MessageQueue : IDisposable
 
         TrackRemove(sourceSequence);
         Guid? flowId = null;
+        Guid? sourceBranchId = null;
         if (FlowTracker is { } tracker)
         {
             flowId = sourceEntry.Message.FlowId ??= MessageFlowTracker.NewFlowId();
+            sourceBranchId = sourceEntry.Message.BranchId ??= flowId.Value;
             sourceEntry.Message.FlowStarted = true;
             if (deadLetter)
             {
@@ -3057,7 +3068,9 @@ public sealed partial class MessageQueue : IDisposable
                     null,
                     sourceSequence,
                     reason,
-                    description));
+                    description,
+                    BranchId: sourceBranchId,
+                    Subject: sourceEntry.Message.Subject));
             }
         }
 
@@ -3078,6 +3091,7 @@ public sealed partial class MessageQueue : IDisposable
             if (flowId is { } movedFlowId)
             {
                 entry.Message.FlowId = movedFlowId;
+                entry.Message.BranchId ??= sourceBranchId ?? movedFlowId;
                 entry.Message.FlowStarted = true;
             }
 
@@ -3085,6 +3099,8 @@ public sealed partial class MessageQueue : IDisposable
             queue._sequence = Math.Max(queue._sequence, entry.SequenceNumber);
             if (deadLetter && flowId is { } forwardedFlowId && (queue.FlowTracker ?? FlowTracker) is { } targetTracker)
             {
+                Guid targetBranchId = entry.Message.BranchId ?? sourceBranchId ?? forwardedFlowId;
+                Guid? parentBranchId = targetBranchId == sourceBranchId ? null : sourceBranchId;
                 targetTracker.Record(new MessageFlowRecord(
                     forwardedFlowId,
                     MessageFlowStepKind.DeadLetterForwarded,
@@ -3098,7 +3114,10 @@ public sealed partial class MessageQueue : IDisposable
                     null,
                     entry.SequenceNumber,
                     reason,
-                    description));
+                    description,
+                    BranchId: targetBranchId,
+                    ParentBranchId: parentBranchId,
+                    Subject: entry.Message.Subject));
             }
 
             queue.Record(entry, entry.State == MessageState.Scheduled ? Scheduled : Published);
@@ -3247,6 +3266,7 @@ public sealed partial class MessageQueue : IDisposable
             message.FlowStarted = true;
         }
 
+        Guid branchId = message.BranchId ??= flowId;
         tracker.Record(new MessageFlowRecord(
             flowId,
             flowKind,
@@ -3260,7 +3280,9 @@ public sealed partial class MessageQueue : IDisposable
             null,
             sequence ?? entry.SequenceNumber,
             reason ?? message.DeadLetterReason,
-            detail ?? message.DeadLetterDescription));
+            detail ?? message.DeadLetterDescription,
+            BranchId: branchId,
+            Subject: message.Subject));
     }
 
     private static MessageFlowStepKind? MapFlowKind(DiagnosticEventKind kind) => kind switch
