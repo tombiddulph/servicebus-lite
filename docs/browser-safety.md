@@ -98,20 +98,22 @@ queue named `metrics` keeps its normal Atom route.
 
 ## Mapped endpoints and container limits
 
+The optional bundled Explorer image listens on container interfaces so Docker
+can publish its UI. Publish port 5301 on host loopback only, and use a trusted
+container network: Host and Origin checks are browser protections, not peer
+authentication. See [management-ui.md](management-ui.md#bundled-docker-image).
+
 - **[Docker](docker.md):** Publish AMQP and administration ports on host
   loopback only. With `-p 127.0.0.1:15300:5300`, the broker administration
   listener accepts the mapped loopback authority `Host: 127.0.0.1:15300` for
   SDK Atom traffic; `0.0.0.0`, container DNS names without the explicit alias,
   and `host.docker.internal` are rejected as browser hosts. The image is
-  headless and never serves Explorer or the JSON API. The per-user local
-  management channel does not cross the container boundary; run Explorer only
-  against a host-process broker on the same OS user and namespace.
-- **Aspire:** [`.WithManagementUi()`](aspire-dashboard.md) only sets
-  `SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED=true` on the headless container
-  broker (or `false` when disabled). It adds no Explorer URL or dashboard link
-  and does not start Explorer; `WithExplorerLink()` is a source-compatibility
-  no-op. The named pipe cannot reach a host Explorer across the container
-  boundary. On host-process [`AddServiceBusLiteTool`](aspire-tool.md) resources,
+  default image is headless and never serves Explorer or the JSON API. The
+  per-user local management channel does not cross the container boundary;
+  the optional bundled image runs Explorer in the broker's namespace.
+- **Aspire:** The named pipe cannot reach a host Explorer across the container
+  boundary; the opt-in bundled image runs both in the container. On host-process
+  [`AddServiceBusLiteTool`](aspire-tool.md) resources,
   `.WithManagementUi(true, explorerPath)` scopes an isolated
   `SERVICEBUSLITE_LOCAL_MANAGEMENT_INSTANCE` channel and pins
   `SERVICEBUSLITE_EXPLORER_ORIGIN` on the companion Explorer host. See
