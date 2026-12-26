@@ -408,7 +408,9 @@ internal sealed class NativeQueues : IDisposable
         return new RuntimeCounts(main, dead, states.Scheduled);
     }
 
-    private void Add(QueueMetadata metadata)
+    private void Add(QueueMetadata metadata) => AddCore(metadata, null);
+
+    private void AddCore(QueueMetadata metadata, IReadOnlyDictionary<string, MessageQueueSnapshot>? restoreStates)
     {
         lock (_metadata.QueueSync)
         {
@@ -434,6 +436,8 @@ internal sealed class NativeQueues : IDisposable
             Routing.ConfigureQueueForwarding(queue);
             try
             {
+                ApplyRestoredState(queue, restoreStates);
+                ApplyRestoredState(queue.DeadLetterQueue, restoreStates);
                 _queues.Add(metadata.Name, Registry.Register(metadata.Name, queue));
             }
             catch
@@ -445,6 +449,92 @@ internal sealed class NativeQueues : IDisposable
         if (_autoDeleteStarted && !_disposed)
         {
             RescheduleAutoDeleteTimer();
+        }
+    }
+
+    internal IReadOnlyList<MessageQueue> GetLiveRootQueues()
+    {
+        lock (_metadata.QueueSync)
+        {
+            var roots = new List<MessageQueue>();
+            foreach (var binding in _queues.Values)
+            {
+                roots.Add(binding.RootQueue);
+            }
+
+            foreach (var topic in Routing.GetTopics())
+            {
+                roots.Add(topic.Scheduled);
+                roots.AddRange(topic.Subscriptions.Values);
+            }
+
+            return roots;
+        }
+    }
+
+    internal T WithStorageExclusive<T>(Func<T> action)
+    {
+        ArgumentNullException.ThrowIfNull(action);
+        return Storage is { } storage ? storage.WithExclusive(action) : action();
+    }
+
+    /// <summary>Disposes the current runtime queues, clears routing, and closes links via registry deletion.</summary>
+    internal void DisposeRuntimeForRestore(IReadOnlyList<MessageQueue> roots)
+    {
+        ArgumentNullException.ThrowIfNull(roots);
+        lock (_metadata.QueueSync)
+        {
+            var names = Registry.Snapshot()
+                .Select(binding => binding.EntityName)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+            foreach (var root in roots)
+            {
+                root.Dispose();
+            }
+
+            _queues.Clear();
+            Routing.ClearRuntimeForRestore();
+            foreach (var name in names)
+            {
+                Registry.Delete(name);
+            }
+        }
+    }
+
+    /// <summary>Rebuilds queues and topic runtimes from restored metadata and durable storage.</summary>
+    internal void RebuildRuntimeAfterRestore(IReadOnlyDictionary<string, MessageQueueSnapshot> restoreStates)
+    {
+        ArgumentNullException.ThrowIfNull(restoreStates);
+        lock (_metadata.QueueSync)
+        {
+            Routing.RegisterAllTopicsForRestore(restoreStates);
+            foreach (var queue in _metadata.GetAll())
+            {
+                AddCore(queue, restoreStates);
+            }
+        }
+
+        if (_autoDeleteStarted && !_disposed)
+        {
+            RescheduleAutoDeleteTimer();
+        }
+    }
+
+    private void ApplyRestoredState(MessageQueue queue, IReadOnlyDictionary<string, MessageQueueSnapshot>? states)
+    {
+        if (states is null || !states.TryGetValue(queue.StorageKey, out var state))
+        {
+            return;
+        }
+
+        if (Storage is null)
+        {
+            queue.RestoreSnapshot(state);
+        }
+        else
+        {
+            queue.SeedLastActivity(state.LastActivityUtc);
         }
     }
 

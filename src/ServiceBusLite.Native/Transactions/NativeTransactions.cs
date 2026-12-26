@@ -35,6 +35,22 @@ internal sealed partial class NativeTransactions : NativeEndpointHook, IDisposab
         _time = _options.TimeProvider;
     }
 
+    /// <summary>Holds the coordinator gate while running a broker-wide restore.</summary>
+    internal T WithExclusiveLock<T>(Func<T> action)
+    {
+        ArgumentNullException.ThrowIfNull(action);
+        lock (_gate)
+        {
+            return action();
+        }
+    }
+
+    /// <summary>Discards every pending transaction. Caller must hold the coordinator gate.</summary>
+    internal void RollbackAllLocked()
+    {
+        _transactionsByConnection.Clear();
+    }
+
     internal int PendingTransactionCount
     {
         get

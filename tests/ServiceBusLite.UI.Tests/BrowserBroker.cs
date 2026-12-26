@@ -92,7 +92,8 @@ internal sealed record BrowserBroker(
             EntityManager = reader as IEntityManager ?? (store is null ? null : new EntityManager(store)),
             RuleManager = reader as IRuleManager ?? (store is null ? null : new RuleManager(store)),
             ConfigurationPreview = reader as IConfigurationPreview ??
-                (store is null ? null : new ConfigurationPreview(store))
+                (store is null ? null : new ConfigurationPreview(store)),
+            SnapshotManager = reader as ISnapshotManager
         };
         return LocalManagementServer.StartAsync(options);
     }

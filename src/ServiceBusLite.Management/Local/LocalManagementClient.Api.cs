@@ -5,7 +5,7 @@ namespace ServiceBusLite.Management.Local;
 
 public sealed partial class LocalManagementClient : IMessageSender, IRedrive, IRoutingPreview,
     IActivityReader, IActivityCapture, IMetricReader, IConfigurationPreview, IEntityManager, IRuleManager,
-    IManagementReceiver, IMessageRemoval
+    IManagementReceiver, IMessageRemoval, ISnapshotManager
 {
     public Task<BrokerSummary> GetBrokerAsync(CancellationToken cancellationToken) =>
         InvokeAsync(LocalOperation.GetBroker, null, LocalManagementJsonContext.Default.BrokerSummary, cancellationToken);
@@ -219,4 +219,23 @@ public sealed partial class LocalManagementClient : IMessageSender, IRedrive, IR
         EnsureCapability(LocalManagementCapabilities.Removal);
         return new LocalRemovalSession(this);
     }
+
+    public Task<IReadOnlyList<SnapshotInfo>> ListSnapshotsAsync(CancellationToken cancellationToken) =>
+        InvokeAsync(LocalOperation.SnapshotList, null,
+            LocalManagementJsonContext.Default.SnapshotList, cancellationToken);
+
+    public Task<SnapshotInfo> SaveSnapshotAsync(SnapshotRequest request, CancellationToken cancellationToken) =>
+        InvokeAsync(LocalOperation.SnapshotSave,
+            LocalPayload.Encode(request, LocalManagementJsonContext.Default.SnapshotRequest),
+            LocalManagementJsonContext.Default.SnapshotInfo, cancellationToken);
+
+    public Task RestoreSnapshotAsync(RestoreSnapshotRequest request, CancellationToken cancellationToken) =>
+        InvokeVoidAsync(LocalOperation.SnapshotRestore,
+            LocalPayload.Encode(request, LocalManagementJsonContext.Default.RestoreSnapshotRequest),
+            cancellationToken);
+
+    public Task DeleteSnapshotAsync(DeleteSnapshotRequest request, CancellationToken cancellationToken) =>
+        InvokeVoidAsync(LocalOperation.SnapshotDelete,
+            LocalPayload.Encode(request, LocalManagementJsonContext.Default.DeleteSnapshotRequest),
+            cancellationToken);
 }

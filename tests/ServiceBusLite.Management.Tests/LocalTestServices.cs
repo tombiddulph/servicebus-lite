@@ -8,7 +8,7 @@ namespace ServiceBusLite.Management.Tests;
 
 internal sealed class LocalTestServices : IManagementReader, IMessageSender, IRedrive, IRoutingPreview,
     IActivityReader, IActivityCapture, IMetricReader, IConfigurationPreview, IEntityManager, IRuleManager,
-    IManagementReceiver, IMessageRemoval
+    IManagementReceiver, IMessageRemoval, ISnapshotManager
 {
     private readonly List<LocalTestReceiveSession> _sessions = [];
     private readonly List<LocalTestRemovalSession> _removalSessions = [];
@@ -38,6 +38,9 @@ internal sealed class LocalTestServices : IManagementReader, IMessageSender, IRe
     public RuleTrial? LastTrial { get; set; }
     public int SaveRuleCalls { get; set; }
     public int DeleteRuleCalls { get; set; }
+    public List<SnapshotInfo> Snapshots { get; } = [];
+    public List<string> SnapshotCalls { get; } = [];
+    public SnapshotInfo? LastSnapshot { get; set; }
 
     public IReadOnlyList<LocalTestReceiveSession> Sessions
     {
@@ -256,6 +259,62 @@ internal sealed class LocalTestServices : IManagementReader, IMessageSender, IRe
         }
 
         return session;
+    }
+
+    public Task<IReadOnlyList<SnapshotInfo>> ListSnapshotsAsync(CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        SnapshotCalls.Add("list");
+        lock (_gate)
+        {
+            IReadOnlyList<SnapshotInfo> result = [.. Snapshots.OrderBy(item => item.Name, StringComparer.Ordinal)];
+            return Task.FromResult(result);
+        }
+    }
+
+    public Task<SnapshotInfo> SaveSnapshotAsync(SnapshotRequest request, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        SnapshotCalls.Add($"save:{request.Name}");
+        lock (_gate)
+        {
+            var info = new SnapshotInfo(request.Name, ManagementExamples.Now, 1, 1, 2, 3);
+            Snapshots.RemoveAll(item => item.Name == request.Name);
+            Snapshots.Add(info);
+            LastSnapshot = info;
+            return Task.FromResult(info);
+        }
+    }
+
+    public Task RestoreSnapshotAsync(RestoreSnapshotRequest request, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        SnapshotCalls.Add($"restore:{request.Name}");
+        lock (_gate)
+        {
+            if (!Snapshots.Any(item => item.Name == request.Name))
+            {
+                throw new ManagementException(ManagementError.NotFound, "Snapshot was not found.");
+            }
+
+            LastSnapshot = Snapshots.First(item => item.Name == request.Name);
+            return Task.CompletedTask;
+        }
+    }
+
+    public Task DeleteSnapshotAsync(DeleteSnapshotRequest request, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        SnapshotCalls.Add($"delete:{request.Name}");
+        lock (_gate)
+        {
+            if (Snapshots.RemoveAll(item => item.Name == request.Name) == 0)
+            {
+                throw new ManagementException(ManagementError.NotFound, "Snapshot was not found.");
+            }
+
+            return Task.CompletedTask;
+        }
     }
 }
 

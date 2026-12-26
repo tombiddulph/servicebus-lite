@@ -24,6 +24,7 @@ public sealed partial class LocalManagementServer : IAsyncDisposable
     private readonly IActivityCapture? _activityCapture;
     private readonly IMetricReader? _metricReader;
     private readonly IConfigurationPreview? _configurationPreview;
+    private readonly ISnapshotManager? _snapshots;
     private readonly TimeProvider _timeProvider;
     private readonly LocalManagementCapabilities _capabilities;
     private readonly string _capability;
@@ -54,6 +55,7 @@ public sealed partial class LocalManagementServer : IAsyncDisposable
         _activityCapture = options.ActivityCapture ?? _reader as IActivityCapture;
         _metricReader = options.MetricReader ?? _reader as IMetricReader;
         _configurationPreview = options.ConfigurationPreview ?? _reader as IConfigurationPreview;
+        _snapshots = options.SnapshotManager ?? _reader as ISnapshotManager;
         _timeProvider = options.TimeProvider;
         _capability = LocalEndpointStore.NewCapability();
         _capabilityHash = SHA256.HashData(Encoding.UTF8.GetBytes(_capability));
@@ -108,6 +110,7 @@ public sealed partial class LocalManagementServer : IAsyncDisposable
         if (_removal is not null) { capabilities |= LocalManagementCapabilities.Removal; }
         if (_entityManager is not null) { capabilities |= LocalManagementCapabilities.EntityManager; }
         if (_ruleManager is not null) { capabilities |= LocalManagementCapabilities.RuleManager; }
+        if (_snapshots is not null) { capabilities |= LocalManagementCapabilities.Snapshots; }
         return capabilities;
     }
 

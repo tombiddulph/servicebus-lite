@@ -13,7 +13,7 @@ using ServiceBusLite.Security;
 
 namespace ServiceBusLite;
 
-public sealed class AmqpHost : IDisposable
+public sealed partial class AmqpHost : IDisposable
 {
     private readonly QueueMetadataStore? _ownedStore;
     private readonly NativeQueues _queues;

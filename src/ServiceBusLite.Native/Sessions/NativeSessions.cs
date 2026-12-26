@@ -34,6 +34,8 @@ internal sealed class NativeSessions : NativeSessionAttachHook, IDisposable
     private readonly Dictionary<long, NativeSessionLease> _leasesByLink = [];
     private readonly Dictionary<long, Dictionary<string, NativeSessionLease>> _linksByConnection = [];
     private readonly CancellationTokenSource _disposeCts = new();
+    private readonly List<CancellationTokenSource> _retiredInvalidationSources = [];
+    private CancellationTokenSource _invalidateCts = new();
     private int _disposed;
 
     internal NativeSessions(
@@ -464,6 +466,31 @@ internal sealed class NativeSessions : NativeSessionAttachHook, IDisposable
         return true;
     }
 
+    /// <summary>
+    /// Drops every live session lease and wakes waiting attaches after a broker restore.
+    /// Old queues are discarded, so pre-restore owner tokens can never settle restored state.
+    /// </summary>
+    internal void InvalidateForRestore()
+    {
+        CancellationTokenSource previous;
+        lock (_gate)
+        {
+            _leasesByLink.Clear();
+            _linksByConnection.Clear();
+            previous = _invalidateCts;
+            _invalidateCts = new CancellationTokenSource();
+            _retiredInvalidationSources.Add(previous);
+        }
+
+        try
+        {
+            previous.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+    }
+
     public void Dispose()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
@@ -480,11 +507,28 @@ internal sealed class NativeSessions : NativeSessionAttachHook, IDisposable
         }
 
         NativeSessionLease[] leases;
+        CancellationTokenSource[] retired;
         lock (_gate)
         {
             leases = [.. _leasesByLink.Values];
             _leasesByLink.Clear();
             _linksByConnection.Clear();
+            retired = [.. _retiredInvalidationSources];
+            _retiredInvalidationSources.Clear();
+            retired = [.. retired, _invalidateCts];
+            _invalidateCts = new CancellationTokenSource();
+        }
+
+        foreach (CancellationTokenSource source in retired)
+        {
+            try
+            {
+                source.Cancel();
+                source.Dispose();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
         }
 
         foreach (NativeSessionLease lease in leases)
@@ -516,13 +560,25 @@ internal sealed class NativeSessions : NativeSessionAttachHook, IDisposable
         CancellationToken cancellationToken)
     {
         long started = _time.GetTimestamp();
-        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _disposeCts.Token);
+        CancellationToken invalidateToken;
+        lock (_gate)
+        {
+            invalidateToken = _invalidateCts.Token;
+        }
+
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(
+            cancellationToken, _disposeCts.Token, invalidateToken);
         CancellationToken token = linked.Token;
         while (true)
         {
             if (Volatile.Read(ref _disposed) != 0)
             {
                 return Reject(DetachForced("The listener is shutting down."));
+            }
+
+            if (invalidateToken.IsCancellationRequested)
+            {
+                return Reject(DetachForced("The broker state was restored."));
             }
 
             token.ThrowIfCancellationRequested();
@@ -615,6 +671,11 @@ internal sealed class NativeSessions : NativeSessionAttachHook, IDisposable
                 if (Volatile.Read(ref _disposed) != 0)
                 {
                     return Reject(DetachForced("The listener is shutting down."));
+                }
+
+                if (invalidateToken.IsCancellationRequested)
+                {
+                    return Reject(DetachForced("The broker state was restored."));
                 }
 
                 token.ThrowIfCancellationRequested();

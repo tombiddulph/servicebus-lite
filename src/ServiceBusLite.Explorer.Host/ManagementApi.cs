@@ -43,6 +43,11 @@ internal static class ManagementApi
                 return Results.Json(await rules.GetAsync(target, ct), ManagementApiJsonContext.Default.RuleSet);
             });
         }
+        if ((capabilities & LocalManagementCapabilities.Snapshots) != 0)
+        {
+            reads.MapGet("/snapshots", async (ISnapshotManager snapshots, CancellationToken ct) =>
+                Results.Json(await snapshots.ListSnapshotsAsync(ct), ManagementApiJsonContext.Default.SnapshotList));
+        }
         reads.MapGet("/entities", async (HttpRequest request, IManagementReader reader, CancellationToken ct) =>
         {
             var q = request.Query;

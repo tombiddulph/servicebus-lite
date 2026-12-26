@@ -187,6 +187,33 @@ internal static class ManagementCommands
                     return Results.Json(await rules.DeleteAsync(request, ct), JsonContext.RuleSet);
                 }));
         }
+
+        if ((capabilities & LocalManagementCapabilities.Snapshots) != 0)
+        {
+            group.MapPost("/snapshots", (HttpContext context, IAntiforgery proof) =>
+                RunAsync<SnapshotRequest>(context, proof, JsonContext.SnapshotRequest, async (request, ct) =>
+                {
+                    var snapshots = context.RequestServices.GetRequiredService<ISnapshotManager>();
+                    return Results.Json(await snapshots.SaveSnapshotAsync(request, ct), JsonContext.SnapshotInfo,
+                        statusCode: 201);
+                }));
+            group.MapPost("/snapshots/restore", (HttpContext context, IAntiforgery proof) =>
+                RunAsync<RestoreSnapshotRequest>(context, proof, JsonContext.RestoreSnapshotRequest,
+                    async (request, ct) =>
+                    {
+                        var snapshots = context.RequestServices.GetRequiredService<ISnapshotManager>();
+                        await snapshots.RestoreSnapshotAsync(request, ct);
+                        return Results.NoContent();
+                    }));
+            group.MapDelete("/snapshots", (HttpContext context, IAntiforgery proof) =>
+                RunAsync<DeleteSnapshotRequest>(context, proof, JsonContext.DeleteSnapshotRequest,
+                    async (request, ct) =>
+                    {
+                        var snapshots = context.RequestServices.GetRequiredService<ISnapshotManager>();
+                        await snapshots.DeleteSnapshotAsync(request, ct);
+                        return Results.NoContent();
+                    }));
+        }
     }
 
     private static IRemovalSession RequireRemoval(HttpContext context) =>

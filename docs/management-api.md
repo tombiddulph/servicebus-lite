@@ -32,6 +32,7 @@ Send no body; URL-encode query values and supply each field once (case-insensiti
 | `/entities` | `kind` (`Queue`, `Topic`, `Subscription`), optional `search`, `exactName` (`true` for exact case-insensitive name lookup), `continuation`, `limit` | `items` (`id`, settings, ownership, allowed actions) and `continuation`. Subscriptions also require `topic` and `topicInstanceId`. |
 | `/entity` | `kind`, `name` (plus `topic` for subscriptions) | Metadata `target`, `settings`, `configurationOwned`, `version`, subscription rules. |
 | `/rules` | `topic`, `subscription` | Editable target, `version`, rules, implicit default, SQL limits. |
+| `/snapshots` | None | Saved named snapshots: `name`, `createdAtUtc`, `queueCount`, `topicCount`, `subscriptionCount`, `messageCount`. Requires the `Snapshots` capability. |
 | `/counts` | Target | `active`, `locked`, `deferred`, `scheduled`, `deadLetter`, `observedAt` (topics report pending publishes). |
 | `/messages` | Target, `subqueue` (`Main`\|`DeadLetter`), optional `state` (`Active`\|`Locked`\|`Deferred`\|`Scheduled`), `fromSequence`, `limit` | Summary `items` and `nextSequence` (topics support `Main` schedules only). |
 | `/message` | Target, `subqueue`, positive `sequenceNumber` | `summary`, base64 `body`, body kind, section lengths, typed properties. |
@@ -124,6 +125,14 @@ A **draft** takes `destination` (queue/topic), base64 `body`, and optional `mess
 | `/redrive-batch` | `reviewId`, `entity`, `subqueue`, `confirmation` (exact source name). Single-use move of unchanged DLQ items; zero matches skip. |
 | `/preview-removal` | `entity`, `subqueue`, `sequenceNumbers`. Returns `eligible`, `skipped`, `stale`, `expiresAt`; replaces any prior review. |
 | `/remove` | `reviewId`, `entity`, `subqueue`, `confirmation` (exact entity name). Single-use removal of unchanged available items. |
+| `POST /snapshots` | `name` (1–64 ASCII letters, digits, hyphens or underscores). Saves topology, messages, session state, duplicate history and activity in broker memory; overwrites an existing name; returns `201` and summary (`SnapshotInfo`). |
+| `POST /snapshots/restore` | `name`, `confirmation` (exact snapshot name). Replaces live state, discards pending transactions, closes entity links and invalidates handles/versions; returns `204`. |
+| `DELETE /snapshots` | `name`. Deletes a saved snapshot; returns `204`. |
+
+Snapshots are process-local and contain message payloads in broker memory only;
+use synthetic data only. At most 32 snapshots are retained and a further new name
+returns `InvalidRequest`. Restoring SQLite state persists durably to the
+database.
 
 Dropping the cookie or rotating proof forfeits owned lock handles (locks expire normally). Never infer ownership from a peeked sequence.
 
@@ -149,6 +158,7 @@ Pass metadata `target` (`kind`, `name`, plus `topic` for subscriptions) and `ver
 | `/preview-routing` / `/preview-redrive` rules | 500 / 100 rules (empty subscriptions count as 1) |
 | `/receive` / batch sequences | `maxMessages` 1–100, `waitSeconds` 0–30; 1–100 distinct sequences on `/receive-deferred` and `/preview-*` |
 | Review TTL / interactions / lock handles | 2 min single-use review; up to 64 interactions (10 min idle), 1,000 handles each |
+| Snapshots | 1–64 ASCII letters, digits, hyphens or underscores; up to 32 retained snapshots per broker |
 
 ## Errors
 

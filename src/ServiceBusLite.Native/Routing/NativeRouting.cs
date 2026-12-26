@@ -128,6 +128,30 @@ internal sealed partial class NativeRouting : IDisposable
         return [.. _topics.Values.OrderBy(topic => topic.Name, StringComparer.OrdinalIgnoreCase)];
     }
 
+    internal void ClearRuntimeForRestore()
+    {
+        lock (_topologySync)
+        {
+            _topics = [with(StringComparer.OrdinalIgnoreCase)];
+        }
+    }
+
+    internal void RegisterAllTopicsForRestore(IReadOnlyDictionary<string, MessageQueueSnapshot> states)
+    {
+        lock (_topologySync)
+        {
+            foreach (TopicMetadata topic in _metadata.GetTopics())
+            {
+                RegisterTopic(topic, states);
+            }
+
+            if (_started)
+            {
+                RescheduleTopicScheduler();
+            }
+        }
+    }
+
     internal NativeTopicRuntime GetTopic(string name) =>
         TryGetTopic(name, out NativeTopicRuntime runtime)
             ? runtime
@@ -152,7 +176,9 @@ internal sealed partial class NativeRouting : IDisposable
         }
     }
 
-    private void RegisterTopic(TopicMetadata metadata)
+    private void RegisterTopic(
+        TopicMetadata metadata,
+        IReadOnlyDictionary<string, MessageQueueSnapshot>? restoreStates = null)
     {
         ArgumentNullException.ThrowIfNull(metadata);
         TopicConfiguration configuration = metadata.Configuration;
@@ -176,6 +202,7 @@ internal sealed partial class NativeRouting : IDisposable
                 subscriptions.Add(subscription.Name, queue);
                 registeredQueues.Add(queueName);
                 _registry.Register(queueName, queue, allowSend: false);
+                ApplyRestoredState(queue, restoreStates);
             }
 
             scheduled = CreateQueue(
@@ -189,6 +216,7 @@ internal sealed partial class NativeRouting : IDisposable
             }
             scheduled.ScheduleChanged = RescheduleTopicScheduler;
             _registry.Register(configuration.Name, scheduled, allowSend: true);
+            ApplyRestoredState(scheduled, restoreStates);
 
             var publisher = new NativeTopicPublisher(
                 configuration.Name,
@@ -414,6 +442,36 @@ internal sealed partial class NativeRouting : IDisposable
     {
         _registry.Delete(queue.Name);
         queue.DeleteEntity(static () => true);
+    }
+
+    private void ApplyRestoredState(MessageQueue queue, IReadOnlyDictionary<string, MessageQueueSnapshot>? states)
+    {
+        if (states is null)
+        {
+            return;
+        }
+
+        ApplyOneRestoredState(queue, states);
+        ApplyOneRestoredState(queue.DeadLetterQueue, states);
+    }
+
+    private void ApplyOneRestoredState(
+        MessageQueue target,
+        IReadOnlyDictionary<string, MessageQueueSnapshot> states)
+    {
+        if (!states.TryGetValue(target.StorageKey, out var state))
+        {
+            return;
+        }
+
+        if (_sharedStorage is null)
+        {
+            target.RestoreSnapshot(state);
+        }
+        else
+        {
+            target.SeedLastActivity(state.LastActivityUtc);
+        }
     }
 
     private MessageQueue CreateQueue(
