@@ -320,6 +320,13 @@ internal sealed partial class NativeReader(
     private List<(MessageQueue Queue, Broker.Message Message, DateTimeOffset? ScheduledFor)> Prepare(
         EntityId destination, Broker.Message message, DateTimeOffset? scheduledFor)
     {
+        if (PartitionKeyValidation.Exception(message.PartitionKey, message.SessionId, requireSessionMatch: true)
+            is { } partitionError)
+        {
+            throw new ManagementException(ManagementError.InvalidRequest,
+                partitionError.Error.Description ?? "Invalid PartitionKey.");
+        }
+
         var queue = Resolve(destination);
         if (destination.Kind == EntityKind.Subscription || !queue.CanSend)
         {

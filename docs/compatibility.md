@@ -128,8 +128,18 @@ Explorer has its own HTTPS switch on port `5301`.
 
 - Single local namespace with unvalidated placeholder credentials by default
   (see [SECURITY.md](../SECURITY.md)).
-- Unsupported: AMQP over WebSockets, partitioned entities, JMS, Entra ID / RBAC,
-  and ARM management. See [scope](scope.md).
+- Unsupported: AMQP over WebSockets, partitioned entities (no partitioning is
+  simulated), JMS, Entra ID / RBAC, and ARM management. See [scope](scope.md).
+- Partitioning compatibility metadata: queue and topic descriptions accept and
+  round-trip immutable `EnablePartitioning` (including `Config.json` and SQLite
+  persistence; changing it after creation returns HTTP `400`). Messages
+  preserve `PartitionKey` and `ViaPartitionKey` across sends, receives, peeks,
+  forwarding, and transactions. `PartitionKey` is limited to 128 characters and
+  must match `SessionId` when both are set on partitioned or session-enabled
+  entities (mismatch is rejected with `amqp:invalid-field`; local management
+  sends return `InvalidRequest`).
+  Partitioned queues, topics, and startup `Config.json` entries log a concise
+  warning that partitioning is not simulated.
 - Packaging: the headless broker uses Native AOT on Windows, Linux and macOS and `Microsoft.Azure.Amqp`;
   the broker and `.NET` tool ship no AMQPNetLite dependency. Explorer is a
   separate managed process, not part of the broker image or tool.

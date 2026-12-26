@@ -5,6 +5,7 @@ using Microsoft.Azure.Amqp.Encoding;
 using Microsoft.Data.Sqlite;
 using ServiceBusLite.Broker;
 using ServiceBusLite.Native.Codec;
+using ServiceBusLite.Native.Routing;
 using ServiceBusLite.Native.Transport;
 
 namespace ServiceBusLite.Native.Management;
@@ -338,6 +339,11 @@ internal sealed partial class NativeManagementEndpoint
             Broker.Message ensured = AmqpMessageCodec.DecodeSend(payload, AmqpMessageCodec.MessageFormat)[0];
             byte[] storedPayload = ensured.Payload;
             AmqpEnvelope decoded = AmqpMessageCodec.DecodeEnvelope(storedPayload);
+            if (PartitionKeyValidation.Exception(decoded.PartitionKey, decoded.SessionId, requireSessionMatch: true) is { } partitionError)
+            {
+                throw partitionError;
+            }
+
             if (queue.RequiresSession && string.IsNullOrWhiteSpace(decoded.Properties?.GroupId))
             {
                 throw new ArgumentException("SessionId is required when scheduling to a session-enabled entity.");

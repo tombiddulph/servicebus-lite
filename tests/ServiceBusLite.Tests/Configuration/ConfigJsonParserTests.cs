@@ -252,6 +252,48 @@ public sealed class ConfigJsonParserTests
         Assert.True(result.Topics[0].Subscriptions[0].Properties.RequiresSession);
     }
 
+    [Fact]
+    public void ParsesPartitioningCompatibilityMetadataForQueuesAndTopics()
+    {
+        const string json = """
+            {"UserConfig":{"Namespaces":[{"Name":"local",
+              "Queues":[{"Name":"partitioned-queue","Properties":{"EnablePartitioning":true}}],
+              "Topics":[{"Name":"partitioned-topic","Properties":{"EnablePartitioning":true},
+                "Subscriptions":[{"Name":"all"}]}]}]}}
+            """;
+
+        var result = ConfigJsonParser.Parse(json);
+
+        Assert.True(result.Queues.Single().Properties.EnablePartitioning);
+        Assert.True(result.Topics.Single().Properties.EnablePartitioning);
+        Assert.Null(result.Queues.Single().Properties.RequiresSession);
+    }
+
+    [Theory]
+    [InlineData("""{"UserConfig":{"Namespaces":[{"Name":"local","Queues":[{"Name":"q","Properties":{"EnablePartitioning":"yes"}}]}]}}""")]
+    [InlineData("""{"UserConfig":{"Namespaces":[{"Name":"local","Topics":[{"Name":"t","Properties":{"EnablePartitioning":1}}]}]}}""")]
+    public void RejectsNonBooleanPartitioningCompatibilityMetadata(string json)
+    {
+        var exception = Assert.Throws<ConfigurationParseException>(() => ConfigJsonParser.Parse(json));
+
+        Assert.Contains("EnablePartitioning", exception.Message);
+        Assert.Contains("must be true or false", exception.Message);
+    }
+
+    [Fact]
+    public void RejectsEnablePartitioningOnSubscriptions()
+    {
+        const string json = """
+            {"UserConfig":{"Namespaces":[{"Name":"local","Topics":[{"Name":"events",
+              "Subscriptions":[{"Name":"sub","Properties":{"EnablePartitioning":true}}]}]}]}}
+            """;
+
+        var exception = Assert.Throws<ConfigurationParseException>(() => ConfigJsonParser.Parse(json));
+
+        Assert.Contains("EnablePartitioning", exception.Message);
+        Assert.Contains("unsupported property", exception.Message);
+    }
+
     [Theory]
     [InlineData("\"LockDuration\":\"not-a-duration\"", "LockDuration")]
     [InlineData("\"Unexpected\":true", "Unexpected")]

@@ -20,6 +20,7 @@ internal sealed class NativeTopicPublisher
         IReadOnlyList<(MessageQueue Queue, SubscriptionRouter Router)> Subscriptions,
         bool RequiresDuplicateDetection,
         TimeSpan DuplicateWindow,
+        bool ValidatePartitionPair,
         bool Deleted);
 
     private readonly Lock _sync = new();
@@ -58,8 +59,12 @@ internal sealed class NativeTopicPublisher
             routesByQueue.Add((queue, router));
         }
 
-        _state = new(routesByQueue, duplicate.Required, duplicate.Window, false);
+        _state = new(routesByQueue, duplicate.Required, duplicate.Window, ValidatesPartitionPair(configuration), false);
     }
+
+    private static bool ValidatesPartitionPair(TopicConfiguration configuration) =>
+        configuration.Properties.EnablePartitioning == true ||
+        configuration.Subscriptions.Any(subscription => subscription.Properties.RequiresSession == true);
 
     internal Lock SyncRoot => _sync;
 
@@ -90,7 +95,7 @@ internal sealed class NativeTopicPublisher
         {
             // Keep the old routes and queues usable if the metadata transaction fails.
             commit();
-            _state = new(routes, duplicate.Required, duplicate.Window, _state.Deleted);
+            _state = new(routes, duplicate.Required, duplicate.Window, ValidatesPartitionPair(configuration), _state.Deleted);
         }
     }
 
@@ -98,7 +103,7 @@ internal sealed class NativeTopicPublisher
     {
         lock (_sync)
         {
-            _state = new([], false, _state.DuplicateWindow, true);
+            _state = new([], false, _state.DuplicateWindow, _state.ValidatePartitionPair, true);
             _scheduled.DuplicateHistory.Clear();
         }
     }
@@ -219,6 +224,11 @@ internal sealed class NativeTopicPublisher
 
         ReadOnlyMemory<byte> payload = message.PayloadMemory;
         AmqpEnvelope envelope = AmqpMessageParser.Parse(payload);
+        if (PartitionKeyValidation.Exception(envelope.PartitionKey, envelope.SessionId, state.ValidatePartitionPair) is { } partitionError)
+        {
+            throw partitionError;
+        }
+
         var duplicate = DuplicateContext(state);
         DuplicateCheck? check = duplicate is null ? null : new DuplicateCheck(duplicate);
         IReadOnlyList<DuplicateCheck> checks = BuildChecks(null, check);
