@@ -132,7 +132,7 @@ public sealed class DiagnosticHistory
     /// </summary>
     public void Record(DiagnosticEventKind kind, DiagnosticMessage message, string entityPath,
         long? sequenceNumber = null, int? deliveryAttempt = null, string? ruleName = null, byte[]? body = null,
-        string? faultType = null, string? faultRuleId = null)
+        string? faultType = null, string? faultRuleId = null, string? sourceEntityPath = null)
     {
         lock (_sync)
         {
@@ -161,7 +161,8 @@ public sealed class DiagnosticHistory
                 entityPath is { Length: <= 512 } ? entityPath : null, sequenceNumber, deliveryAttempt,
                 ruleName is { Length: <= 128 } ? ruleName : null, body?.Length,
                 faultType is { Length: <= 64 } ? faultType : null,
-                faultRuleId is { Length: <= 64 } ? faultRuleId : null);
+                faultRuleId is { Length: <= 64 } ? faultRuleId : null,
+                sourceEntityPath is { Length: <= 512 } ? sourceEntityPath : null);
             _entries[Index(_last)] = new Entry(item, body?.ToArray());
             _bodyBytes += size;
         }
@@ -195,6 +196,25 @@ public sealed class DiagnosticHistory
             }
 
             return new(events, new(BrokerInstanceId, start + count - 1), gap, changed, _enabled);
+        }
+    }
+
+    /// <summary>Takes a consistent metadata-only snapshot of all retained events in chronological order.</summary>
+    public DiagnosticSnapshot Snapshot()
+    {
+        var now = _time.GetUtcNow();
+        lock (_sync)
+        {
+            Expire(now);
+            long missingThrough = _first - 1;
+            int count = _last >= _first ? (int)(_last - _first + 1) : 0;
+            var events = new DiagnosticEvent[count];
+            for (int i = 0; i < count; i++)
+            {
+                events[i] = _entries[Index(_first + i)]!.Event;
+            }
+
+            return new DiagnosticSnapshot(BrokerInstanceId, Math.Max(_last, missingThrough), missingThrough, _enabled, events);
         }
     }
 

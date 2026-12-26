@@ -2,6 +2,7 @@ using Microsoft.Azure.Amqp;
 using Microsoft.Azure.Amqp.Framing;
 using ServiceBusLite.Broker;
 using ServiceBusLite.Broker.Configuration;
+using ServiceBusLite.Broker.Diagnostics;
 using ServiceBusLite.Broker.Filters;
 using ServiceBusLite.Broker.Routing;
 using ServiceBusLite.Native.Codec;
@@ -258,12 +259,18 @@ internal sealed class NativeTopicPublisher
             return;
         }
 
+        DiagnosticMessage? topicIdentity = _scheduled.History is not null
+            ? MessageQueue.CreateDiagnosticMessage(message)
+            : null;
         prepared.Add((_scheduled, new Broker.Message
         {
             PublishTopic = _name,
             DiagnosticBody = message.DiagnosticBody,
+            DiagnosticIdentity = topicIdentity,
             MessageId = messageId,
             CorrelationId = correlationId,
+            Subject = envelope.Subject,
+            UserProperties = message.UserProperties,
             DuplicateChecks = checks,
             FlowId = flowId,
             FlowStarted = true,
@@ -281,7 +288,8 @@ internal sealed class NativeTopicPublisher
             baseChecks: null,
             topicCheck: check,
             flowId: flowId,
-            parentBranchId: parentBranchId);
+            parentBranchId: parentBranchId,
+            diagnosticParent: topicIdentity);
     }
 
     internal void PrepareForwarded(
@@ -310,12 +318,28 @@ internal sealed class NativeTopicPublisher
         ReadOnlyMemory<byte> encoded = message.PayloadMemory;
         AmqpEnvelope envelope = AmqpMessageParser.Parse(encoded);
         int start = prepared.Count;
+        DiagnosticMessage? topicIdentity = null;
+        if (_scheduled.History is not null)
+        {
+            DiagnosticMessage? prior = message.ForwardHops.Count > 0
+                ? message.ForwardHops[^1].StepIdentity
+                : message.DiagnosticIdentity ?? message.DiagnosticParent;
+            topicIdentity = prior is not null
+                ? MessageQueue.CreateDiagnosticChild(prior, message)
+                : MessageQueue.CreateDiagnosticMessage(message);
+        }
+
         prepared.Add((_scheduled, new Broker.Message
         {
             PublishTopic = _name,
             DiagnosticBody = message.DiagnosticBody,
+            DiagnosticIdentity = topicIdentity,
+            DiagnosticParent = message.DiagnosticParent,
+            ForwardHops = message.ForwardHops,
             MessageId = message.MessageId,
             CorrelationId = message.CorrelationId,
+            Subject = message.Subject,
+            UserProperties = message.UserProperties,
             DuplicateChecks = BuildChecks(message.DuplicateChecks, topicCheck),
             FlowId = flowId,
             FlowStarted = true,
@@ -333,7 +357,8 @@ internal sealed class NativeTopicPublisher
             baseChecks: message.DuplicateChecks,
             topicCheck: topicCheck,
             flowId: flowId,
-            parentBranchId: parentBranchId);
+            parentBranchId: parentBranchId,
+            diagnosticParent: topicIdentity);
         if (message.DeadLetterReason is { } reason)
         {
             for (int index = start; index < prepared.Count; index++)
@@ -360,7 +385,8 @@ internal sealed class NativeTopicPublisher
         IReadOnlyList<DuplicateCheck>? baseChecks,
         DuplicateCheck? topicCheck,
         Guid? flowId,
-        Guid? parentBranchId)
+        Guid? parentBranchId,
+        DiagnosticMessage? diagnosticParent = null)
     {
         if (readScheduledTime)
         {
@@ -445,6 +471,7 @@ internal sealed class NativeTopicPublisher
                     CopyRule = ruleName ?? rules[index],
                     TopicCopy = true,
                     DiagnosticBody = body,
+                    DiagnosticParent = diagnosticParent,
                     MessageId = StringProperty(routed.SystemProperties, "MessageId"),
                     ContentType = StringProperty(routed.SystemProperties, "ContentType"),
                     CorrelationId = StringProperty(routed.SystemProperties, "CorrelationId"),
@@ -642,7 +669,8 @@ internal sealed class NativeTopicPublisher
                 baseChecks: null,
                 topicCheck: null,
                 flowId: pending.FlowId,
-                parentBranchId: pending.BranchId ?? pending.FlowId);
+                parentBranchId: pending.BranchId ?? pending.FlowId,
+                diagnosticParent: pending.DiagnosticIdentity);
             return prepared;
         });
     }

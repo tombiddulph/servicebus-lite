@@ -13,6 +13,10 @@ public interface IActivityReader
     /// <summary>The captured body of one event, or null when consent was never granted, the body
     /// was oversized, or it expired, was cleared or belonged to a previous broker run.</summary>
     byte[]? ReadCapturedBody(Guid brokerInstanceId, long position);
+
+    /// <summary>Traces an observed message across broker-observed copies, forwarding and settlements,
+    /// and reports related separate sends linked by retained correlation or W3C trace metadata.</summary>
+    MessageTraceResult TraceMessage(MessageTraceQuery query);
 }
 
 public interface IActivityCapture

@@ -125,7 +125,24 @@ internal sealed partial class NativeRouting
                 Subject: message.Subject));
         }
 
-        return ResolveForwarding(message, scheduledFor, target, path);
+        BrokerMessage forwardedMessage = message;
+        if (source.History is not null)
+        {
+            DiagnosticMessage stepIdentity = message.ForwardHops.Count > 0 && message.ForwardHops[^1].StepIdentity is { } prior
+                ? MessageQueue.CreateDiagnosticChild(prior, message)
+                : message.DiagnosticParent is { } parent
+                    ? MessageQueue.CreateDiagnosticChild(parent, message)
+                    : message.DiagnosticIdentity ?? MessageQueue.CreateDiagnosticMessage(message);
+            var hop = new DiagnosticForwardHop(
+                source.Name,
+                target,
+                CopyRule: message.CopyRule,
+                IsDeadLetter: false,
+                StepIdentity: stepIdentity);
+            forwardedMessage = message.WithForwardHop(hop, message.DiagnosticParent);
+        }
+
+        return ResolveForwarding(forwardedMessage, scheduledFor, target, path);
     }
 
     internal IReadOnlyList<(MessageQueue Queue, BrokerMessage Message, DateTimeOffset? ScheduledFor)> TryForwardDeadLetter(
@@ -150,6 +167,12 @@ internal sealed partial class NativeRouting
                 message.PayloadMemory,
                 AmqpMessageCodec.DeadLetterSourceAnnotation,
                 source.Name);
+            DiagnosticMessage? sourceIdentity = source.History is not null
+                ? message.DiagnosticIdentity ?? MessageQueue.CreateDiagnosticMessage(message)
+                : null;
+            IReadOnlyList<DiagnosticForwardHop> deadLetterHops = sourceIdentity is not null
+                ? [new DiagnosticForwardHop(source.Name, target, IsDeadLetter: true, StepIdentity: sourceIdentity)]
+                : [];
             var copy = new BrokerMessage
             {
                 PayloadMemory = annotatedPayload,
@@ -164,6 +187,8 @@ internal sealed partial class NativeRouting
                     property => property.Key,
                     property => property.Value is byte[] bytes ? bytes.ToArray() : property.Value),
                 DiagnosticBody = message.DiagnosticBody,
+                DiagnosticParent = sourceIdentity,
+                ForwardHops = deadLetterHops,
                 DeadLetterReason = reason,
                 DeadLetterDescription = description,
                 FlowId = message.FlowId,

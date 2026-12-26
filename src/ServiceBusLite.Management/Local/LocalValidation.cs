@@ -353,6 +353,62 @@ internal static class LocalValidation
         }
     }
 
+    public static void Validate(MessageTraceQuery? query)
+    {
+        if (query is null ||
+            query.MaxEvents is < 1 or > 256 ||
+            query.MaxRelated is < 1 or > 50 ||
+            query.MaxCandidates is < 1 or > 50 ||
+            query.EntityPath is { Length: > 512 } ||
+            query.MessageId is { Length: > 128 } ||
+            query.CorrelationId is { Length: > 128 } ||
+            query.TraceId is { Length: > 64 })
+        {
+            throw Invalid();
+        }
+
+        if (query.EntityPath is not null && string.IsNullOrWhiteSpace(query.EntityPath))
+        {
+            throw Invalid();
+        }
+
+        if (query.MessageId is not null && string.IsNullOrWhiteSpace(query.MessageId))
+        {
+            throw Invalid();
+        }
+
+        if (query.CorrelationId is not null && string.IsNullOrWhiteSpace(query.CorrelationId))
+        {
+            throw Invalid();
+        }
+
+        if (query.TraceId is not null && string.IsNullOrWhiteSpace(query.TraceId))
+        {
+            throw Invalid();
+        }
+
+        if (query.SequenceNumber is { } sequence &&
+            (sequence <= 0 || string.IsNullOrWhiteSpace(query.EntityPath)))
+        {
+            throw Invalid();
+        }
+
+        if (query.PublicationId == Guid.Empty)
+        {
+            throw Invalid();
+        }
+
+        bool hasSelector = query.SequenceNumber.HasValue ||
+            query.PublicationId.HasValue ||
+            !string.IsNullOrWhiteSpace(query.MessageId) ||
+            !string.IsNullOrWhiteSpace(query.CorrelationId) ||
+            !string.IsNullOrWhiteSpace(query.TraceId);
+        if (!hasSelector)
+        {
+            throw Invalid();
+        }
+    }
+
     private static void ValidateSettings(EntitySettings? settings)
     {
         if (settings is null)

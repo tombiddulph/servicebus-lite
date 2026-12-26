@@ -4,3 +4,8 @@
 .activity .message-rows small { display: block; margin: 0; }
 .activity .message-rows td:first-child { min-width: 7rem; }
 .activity .captured-body { width: 100%; resize: vertical; font: .8125rem/1.5 var(--font-mono); }
+.trace-section { margin-block: var(--space-3); }
+.trace-gaps, .trace-related-card { border: 1px solid var(--border); border-radius: .375rem; padding: .75rem; margin-block: .5rem; }
+.trace-gap, .trace-note { margin-block: .25rem; }
+.trace-evidence { margin-block: .5rem; }
+.trace-evidence ul { margin: .25rem 0 0 1.25rem; padding: 0; }
