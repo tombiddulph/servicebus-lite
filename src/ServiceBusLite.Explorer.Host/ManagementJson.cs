@@ -32,6 +32,7 @@ internal sealed partial class ManagementApiJsonContext : JsonSerializerContext;
 [JsonSerializable(typeof(ManagementCommands.CancelRequest), TypeInfoPropertyName = "CancelRequest")]
 [JsonSerializable(typeof(ManagementCommands.SearchRequest), TypeInfoPropertyName = "SearchRequest")]
 [JsonSerializable(typeof(ManagementCommands.ClearFaultsRequest), TypeInfoPropertyName = "ClearFaultsRequest")]
+[JsonSerializable(typeof(ManagementCommands.PreviewRoutingRequest), TypeInfoPropertyName = "PreviewRoutingRequest")]
 [JsonSerializable(typeof(SaveFaultRule))]
 [JsonSerializable(typeof(FaultRuleSet))]
 [JsonSerializable(typeof(SendRequest))]

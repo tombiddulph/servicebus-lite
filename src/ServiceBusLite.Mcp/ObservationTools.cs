@@ -25,13 +25,20 @@ internal sealed partial class DiagnosticTools
         ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false,
         UseStructuredContent = true)]
     [Description("Evaluates synthetic string application properties against the current rules of a topic " +
-        "without publishing a message. Returns predicted subscription copies, matched rules and rule " +
-        "property changes. Read-only; never sends, schedules or mutates broker state, and never returns " +
-        "message bodies, message previews, descriptions or arbitrary application properties.")]
+        "without publishing a message. Returns predicted subscription copies, matched and rejected rules, " +
+        "rule actions and property changes. Set recursive=true to follow forwarding hops across chained " +
+        "topics and queues using post-action properties, reporting final copy counts plus missing " +
+        "destinations, cycles and exceeded limits. Uses current rules and forwarding settings and cannot " +
+        "predict what consumers will publish. Read-only; never sends, schedules or mutates broker state, " +
+        "and never returns message bodies, message previews, descriptions or arbitrary application properties.")]
     public Task<CallToolResult> PreviewRoutingAsync(
         [Description("Exact topic name.")] string topic,
         [Description("Optional synthetic string application properties used only for rule evaluation.")]
         Dictionary<string, string>? properties = null,
+        [Description("When true, follows forwarding hops across chained topics and queues using post-action properties. Defaults to false.")]
+        bool recursive = false,
+        [Description("Optional maximum forwarding hop depth when recursive is true (1 to 16).")]
+        int? maxDepth = null,
         CancellationToken cancellationToken = default)
     {
         return RunAsync(async (client, ct) =>
@@ -46,55 +53,164 @@ internal sealed partial class DiagnosticTools
                 throw new ArgumentException("topic is too long.", nameof(topic));
             }
 
+            if (maxDepth is not null)
+            {
+                if (!recursive)
+                {
+                    throw new ArgumentException("maxDepth is only valid when recursive is true.", nameof(maxDepth));
+                }
+
+                if (maxDepth is < 1 or > RoutingPreviewOptions.MaxAllowedDepth)
+                {
+                    throw new ArgumentException(
+                        $"maxDepth must be between 1 and {RoutingPreviewOptions.MaxAllowedDepth}.", nameof(maxDepth));
+                }
+            }
+
             var synthetic = ObservationProperties(properties);
             var destination = await ResolveAsync(client, nameof(EntityKind.Topic), topic, null, ct)
                 .ConfigureAwait(false);
             var request = new SendRequest(destination, ReadOnlyMemory<byte>.Empty, synthetic);
-            var preview = await Task.Run(() => client.Preview(request, ct), ct).ConfigureAwait(false);
+            var preview = await Task.Run(
+                () => recursive
+                    ? client.Preview(request, new RoutingPreviewOptions(Recursive: true, MaxDepth: maxDepth), ct)
+                    : client.Preview(request, ct),
+                ct).ConfigureAwait(false);
             var observedAt = ObservationUtc(preview.ObservedAt);
+            var note = preview.Note ?? RoutingPreview.DefaultNote;
 
-            object Build(int subscriptionCount, int ruleLimit)
+            if (!recursive)
+            {
+                object BuildFlat(int subscriptionCount, int ruleLimit)
+                {
+                    var subscriptions = preview.Subscriptions.Take(subscriptionCount)
+                        .Select(subscription => ObservationSubscription(subscription, ruleLimit))
+                        .ToArray();
+                    return new
+                    {
+                        topic = destination.Name,
+                        observedAt,
+                        note,
+                        subscriptionCount = preview.Subscriptions.Count,
+                        subscriptionsTruncated = subscriptionCount < preview.Subscriptions.Count,
+                        subscriptions
+                    };
+                }
+
+                var flatSubscriptions = Math.Min(100, preview.Subscriptions.Count);
+                var flatRules = Math.Min(100, 200 / Math.Max(1, flatSubscriptions));
+                var flatResult = BuildFlat(flatSubscriptions, flatRules);
+                while (!Fits(flatResult) && flatSubscriptions > 0)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    if (flatRules > 0)
+                    {
+                        flatRules /= 2;
+                    }
+                    else
+                    {
+                        flatSubscriptions /= 2;
+                    }
+
+                    flatResult = BuildFlat(flatSubscriptions, flatRules);
+                }
+
+                return flatResult;
+            }
+
+            IReadOnlyList<RoutingHop> allHops = preview.Hops ?? [];
+            IReadOnlyList<RoutingDelivery> allDeliveries = preview.FinalDeliveries ?? [];
+            IReadOnlyList<RoutingPreviewIssue> allIssues = preview.Issues ?? [];
+
+            object BuildRecursive(int subscriptionCount, int hopCount, int hopSubLimit, int ruleLimit,
+                int deliveryCount, int issueCount)
             {
                 var subscriptions = preview.Subscriptions.Take(subscriptionCount)
-                    .Select(subscription => new
-                    {
-                        name = subscription.Name,
-                        copies = subscription.Copies,
-                        rulesTruncated = subscription.Rules.Count > ruleLimit,
-                        rules = subscription.Rules.Take(ruleLimit)
-                            .Select(ObservationRule)
-                            .ToArray()
-                    })
+                    .Select(subscription => ObservationSubscription(subscription, ruleLimit))
                     .ToArray();
+                var hops = allHops.Take(hopCount)
+                    .Select(hop => ObservationHop(hop, hopSubLimit, ruleLimit))
+                    .ToArray();
+                var finalDeliveries = allDeliveries.Take(deliveryCount)
+                    .Select(ObservationDelivery)
+                    .ToArray();
+                var issues = allIssues.Take(issueCount)
+                    .Select(ObservationIssue)
+                    .ToArray();
+                bool subscriptionsTruncated = subscriptionCount < preview.Subscriptions.Count;
+                bool hopsTruncated = hopCount < allHops.Count;
+                bool finalDeliveriesTruncated = deliveryCount < allDeliveries.Count;
+                bool issuesTruncated = issueCount < allIssues.Count;
+                bool anyRulesTruncated = preview.Subscriptions.Take(subscriptionCount)
+                    .Any(sub => sub.Rules.Count > ruleLimit) ||
+                    allHops.Take(hopCount).Any(hop => hop.Subscriptions is not null &&
+                        (hop.Subscriptions.Count > hopSubLimit ||
+                         hop.Subscriptions.Take(hopSubLimit).Any(sub => sub.Rules.Count > ruleLimit)));
+
                 return new
                 {
                     topic = destination.Name,
                     observedAt,
+                    recursive = true,
+                    note,
+                    truncated = preview.Truncated || subscriptionsTruncated || hopsTruncated ||
+                        finalDeliveriesTruncated || issuesTruncated || anyRulesTruncated,
                     subscriptionCount = preview.Subscriptions.Count,
-                    subscriptionsTruncated = subscriptionCount < preview.Subscriptions.Count,
-                    subscriptions
+                    subscriptionsTruncated,
+                    subscriptions,
+                    hopCount = allHops.Count,
+                    hopsTruncated,
+                    hops,
+                    finalDeliveryCount = allDeliveries.Count,
+                    finalDeliveriesTruncated,
+                    finalDeliveries,
+                    issueCount = allIssues.Count,
+                    issuesTruncated,
+                    issues
                 };
             }
 
-            var subscriptions = Math.Min(100, preview.Subscriptions.Count);
-            var rules = Math.Min(100, 200 / Math.Max(1, subscriptions));
-            var result = Build(subscriptions, rules);
-            while (!Fits(result) && subscriptions > 0)
+            var recSubscriptions = Math.Min(100, preview.Subscriptions.Count);
+            var recHops = Math.Min(64, allHops.Count);
+            var recHopSubs = 50;
+            var recRules = Math.Min(100, 200 / Math.Max(1, recSubscriptions + recHops));
+            var recDeliveries = Math.Min(100, allDeliveries.Count);
+            var recIssues = Math.Min(64, allIssues.Count);
+            var recResult = BuildRecursive(recSubscriptions, recHops, recHopSubs, recRules, recDeliveries, recIssues);
+            while (!Fits(recResult) &&
+                (recRules > 0 || recHopSubs > 0 || recHops > 0 || recSubscriptions > 0 ||
+                 recDeliveries > 0 || recIssues > 0))
             {
                 ct.ThrowIfCancellationRequested();
-                if (rules > 0)
+                if (recRules > 0)
                 {
-                    rules /= 2;
+                    recRules /= 2;
+                }
+                else if (recHopSubs > 0)
+                {
+                    recHopSubs /= 2;
+                }
+                else if (recHops > 0)
+                {
+                    recHops /= 2;
+                }
+                else if (recSubscriptions > 0)
+                {
+                    recSubscriptions /= 2;
+                }
+                else if (recDeliveries > 0)
+                {
+                    recDeliveries /= 2;
                 }
                 else
                 {
-                    subscriptions /= 2;
+                    recIssues /= 2;
                 }
 
-                result = Build(subscriptions, rules);
+                recResult = BuildRecursive(recSubscriptions, recHops, recHopSubs, recRules, recDeliveries, recIssues);
             }
 
-            return result;
+            return recResult;
         }, cancellationToken);
     }
 
@@ -273,17 +389,69 @@ internal sealed partial class DiagnosticTools
         return mapped;
     }
 
+    private static object ObservationSubscription(SubscriptionResult subscription, int ruleLimit) => new
+    {
+        name = subscription.Name,
+        copies = subscription.Copies,
+        forwardTo = subscription.ForwardTo,
+        rulesTruncated = subscription.Rules.Count > ruleLimit,
+        rules = subscription.Rules.Take(ruleLimit)
+            .Select(ObservationRule)
+            .ToArray()
+    };
+
     private static object ObservationRule(RuleResult rule) => new
     {
         name = rule.Name,
         implicitDefault = rule.ImplicitDefault,
+        matched = rule.CopyIndex.HasValue,
         copyIndex = rule.CopyIndex,
+        action = rule.Action,
         changes = rule.Changes.Select(change => new
         {
             name = change.Name,
             before = ObservationPropertyValue(change.Before),
             after = ObservationPropertyValue(change.After)
         }).ToArray()
+    };
+
+    private static object ObservationHop(RoutingHop hop, int subscriptionLimit, int ruleLimit) => new
+    {
+        depth = hop.Depth,
+        from = ObservationEntityRef(hop.From),
+        sourceCopyIndex = hop.SourceCopyIndex,
+        toName = hop.ToName,
+        toKind = hop.ToKind?.ToString(),
+        outcome = hop.Outcome.ToString(),
+        forwardTo = hop.ForwardTo,
+        detail = hop.Detail,
+        subscriptionsTruncated = hop.Subscriptions is not null && subscriptionLimit < hop.Subscriptions.Count,
+        subscriptions = hop.Subscriptions?.Take(subscriptionLimit)
+            .Select(sub => ObservationSubscription(sub, ruleLimit))
+            .ToArray()
+    };
+
+    private static object ObservationDelivery(RoutingDelivery delivery) => new
+    {
+        kind = delivery.Kind.ToString(),
+        name = delivery.Name,
+        topic = delivery.Topic,
+        copies = delivery.Copies
+    };
+
+    private static object ObservationIssue(RoutingPreviewIssue issue) => new
+    {
+        kind = issue.Kind.ToString(),
+        source = ObservationEntityRef(issue.Source),
+        target = issue.Target,
+        message = issue.Message
+    };
+
+    private static object ObservationEntityRef(RoutingEntityRef entity) => new
+    {
+        kind = entity.Kind.ToString(),
+        name = entity.Name,
+        topic = entity.Topic
     };
 
     private static object? ObservationPropertyValue(PropertyValue? value) =>

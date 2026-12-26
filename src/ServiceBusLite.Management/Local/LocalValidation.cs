@@ -142,6 +142,28 @@ internal static class LocalValidation
         }
     }
 
+    public static void Validate(LocalRoutingPreviewRequest? request)
+    {
+        if (request is null || request.Options is null)
+        {
+            throw Invalid();
+        }
+
+        Validate(request.Request);
+        Validate(request.Options);
+    }
+
+    public static void Validate(RoutingPreviewOptions options)
+    {
+        if (options.MaxDepth is < 1 or > RoutingPreviewOptions.MaxAllowedDepth ||
+            options.MaxHops is < 1 or > RoutingPreviewOptions.MaxAllowedHops ||
+            options.MaxEvaluatedRules is < 1 or > RoutingPreviewOptions.MaxAllowedEvaluatedRules ||
+            options.MaxCopies is < 1 or > RoutingPreviewOptions.MaxAllowedCopies)
+        {
+            throw Invalid();
+        }
+    }
+
     public static void Validate(RedriveRequest? request)
     {
         if (request is null || request.Replacement is null)

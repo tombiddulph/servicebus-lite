@@ -145,6 +145,21 @@ public sealed partial class LocalManagementClient : IMessageSender, IRedrive, IR
             LocalPayload.Encode(request, LocalManagementJsonContext.Default.SendRequest),
             LocalManagementJsonContext.Default.RoutingPreview, cancellationToken).GetAwaiter().GetResult();
 
+    public RoutingPreview Preview(SendRequest request, RoutingPreviewOptions options,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        if (options.IsDefaultFlat)
+        {
+            return Preview(request, cancellationToken);
+        }
+
+        return InvokeAsync(LocalOperation.PreviewRoutingRecursive,
+            LocalPayload.Encode(new LocalRoutingPreviewRequest(request, options),
+                LocalManagementJsonContext.Default.LocalRoutingPreviewRequest),
+            LocalManagementJsonContext.Default.RoutingPreview, cancellationToken).GetAwaiter().GetResult();
+    }
+
     Task<EntitySnapshot> IEntityManager.GetAsync(EntityTarget target, CancellationToken cancellationToken) =>
         InvokeAsync(LocalOperation.EntityGet,
             LocalPayload.Encode(target, LocalManagementJsonContext.Default.EntityTarget),

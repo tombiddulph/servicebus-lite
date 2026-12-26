@@ -22,7 +22,8 @@ public sealed record RulePreview(
     bool HasAction,
     int? CopyIndex,
     IReadOnlyList<FilterPropertyRead> FilterReads,
-    IReadOnlyList<ApplicationPropertyChange> Changes)
+    IReadOnlyList<ApplicationPropertyChange> Changes,
+    string? ActionExpression = null)
 {
     public bool Matched => CopyIndex.HasValue;
 }
@@ -57,7 +58,8 @@ public sealed partial class SubscriptionRouter
                 rules.Add(new RulePreview(rule.Name, rule == Rule.Default, rule.Action is not null, index,
                     [.. reads], copy is not null && rule.Action is not null
                         ? Changes(before, copy.ApplicationProperties)
-                        : []));
+                        : [],
+                    rule.ActionExpression));
                 reads.Clear();
             });
         return new SubscriptionPreview(subscription.Name, rules, copies);
