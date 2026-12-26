@@ -9,7 +9,6 @@ using Sdk = Azure.Messaging.ServiceBus.Administration;
 
 namespace ServiceBusLite.Conformance.Administration;
 
-[Collection("explorer-host")]
 public sealed class ConfigurationPreviewTests
 {
     private static string Sample => File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Config.json"));

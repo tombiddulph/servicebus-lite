@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Net.Sockets;
 using System.Net.WebSockets;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
 using Microsoft.AspNetCore.Components;
@@ -26,6 +27,7 @@ public sealed class ExplorerHostTests
     private const string Negotiate = Hub + "/negotiate?negotiateVersion=1";
     private const string Styles = Root + "_content/ServiceBusLite.Explorer/explorer.css";
     private const string Script = Root + "_framework/blazor.web.js";
+    private static readonly ConditionalWeakTable<LocalManagementServer, string> ServerInstances = [];
 
     [Theory]
     [InlineData("http://localhost:15401", true)]
@@ -333,7 +335,7 @@ public sealed class ExplorerHostTests
     public async Task Reduced_capabilities_hide_optional_views_and_routes()
     {
         var reader = new ManagementExamples();
-        await using var server = await LocalManagementServer.StartAsync(new LocalManagementServerOptions
+        await using var server = await StartScopedServerAsync(new LocalManagementServerOptions
         {
             Enabled = true,
             Reader = reader
@@ -441,7 +443,7 @@ public sealed class ExplorerHostTests
                 ExplorerHostServer.StartAsync(new ExplorerHostOptions
                 {
                     Port = 0,
-                    LocalManagement = new LocalManagementClientOptions { Capability = "not-the-capability" }
+                    LocalManagement = ClientOptions(wrongServer) with { Capability = "not-the-capability" }
                 }));
         }
         finally
@@ -514,7 +516,7 @@ public sealed class ExplorerHostTests
     [Fact]
     public async Task Repeated_review_disposal_releases_connections_and_preserves_other_pending_reviews()
     {
-        await using var server = await LocalManagementServer.StartAsync(new LocalManagementServerOptions
+        await using var server = await StartScopedServerAsync(new LocalManagementServerOptions
         {
             Enabled = true, Reader = new LocalTestServices(), MaxConnections = 5
         });
@@ -546,7 +548,7 @@ public sealed class ExplorerHostTests
     {
         using var release = new ManualResetEventSlim();
         var removal = new BlockingRemoval(release);
-        await using var server = await LocalManagementServer.StartAsync(new LocalManagementServerOptions
+        await using var server = await StartScopedServerAsync(new LocalManagementServerOptions
         {
             Enabled = true, Reader = new LocalTestServices(), Removal = removal
         });
@@ -580,19 +582,22 @@ public sealed class ExplorerHostTests
     [Fact]
     public async Task Concurrent_scoped_explorer_hosts_report_respective_brokers()
     {
-        var servicesA = new ScopedTestServices("exp-a");
-        var servicesB = new ScopedTestServices("exp-b");
+        var suffix = Guid.NewGuid().ToString("N")[..8];
+        var instanceA = $"exp-a-{suffix}";
+        var instanceB = $"exp-b-{suffix}";
+        var servicesA = new ScopedTestServices(instanceA);
+        var servicesB = new ScopedTestServices(instanceB);
 
         await using var serverA = await LocalManagementServer.StartAsync(new LocalManagementServerOptions
         {
             Enabled = true,
-            Instance = "exp-a",
+            Instance = instanceA,
             Reader = servicesA
         });
         await using var serverB = await LocalManagementServer.StartAsync(new LocalManagementServerOptions
         {
             Enabled = true,
-            Instance = "exp-b",
+            Instance = instanceB,
             Reader = servicesB
         });
 
@@ -601,7 +606,7 @@ public sealed class ExplorerHostTests
             Port = 0,
             LocalManagement = new LocalManagementClientOptions
             {
-                Instance = "exp-a",
+                Instance = instanceA,
                 ConnectTimeout = TimeSpan.FromSeconds(2),
                 RequestTimeout = TimeSpan.FromSeconds(10)
             }
@@ -611,7 +616,7 @@ public sealed class ExplorerHostTests
             Port = 0,
             LocalManagement = new LocalManagementClientOptions
             {
-                Instance = "exp-b",
+                Instance = instanceB,
                 ConnectTimeout = TimeSpan.FromSeconds(2),
                 RequestTimeout = TimeSpan.FromSeconds(10)
             }
@@ -624,22 +629,22 @@ public sealed class ExplorerHostTests
 
         using var nsA = await httpA.GetFromJsonAsync<JsonDocument>(Api + "namespace");
         using var nsB = await httpB.GetFromJsonAsync<JsonDocument>(Api + "namespace");
-        Assert.Equal("exp-a", nsA!.RootElement.GetProperty("version").GetString());
-        Assert.Equal("exp-b", nsB!.RootElement.GetProperty("version").GetString());
+        Assert.Equal(instanceA, nsA!.RootElement.GetProperty("version").GetString());
+        Assert.Equal(instanceB, nsB!.RootElement.GetProperty("version").GetString());
 
         var entitiesA = await httpA.GetFromJsonAsync<JsonElement>(Api + "entities?kind=Queue");
         var entitiesB = await httpB.GetFromJsonAsync<JsonElement>(Api + "entities?kind=Queue");
-        Assert.Equal("orders-exp-a", entitiesA.GetProperty("items")[0].GetProperty("id").GetProperty("name").GetString());
-        Assert.Equal("orders-exp-b", entitiesB.GetProperty("items")[0].GetProperty("id").GetProperty("name").GetString());
+        Assert.Equal($"orders-{instanceA}", entitiesA.GetProperty("items")[0].GetProperty("id").GetProperty("name").GetString());
+        Assert.Equal($"orders-{instanceB}", entitiesB.GetProperty("items")[0].GetProperty("id").GetProperty("name").GetString());
 
         var sessionA = await SessionAsync(hostA);
         using var clientA = sessionA.Client;
         var sessionB = await SessionAsync(hostB);
         using var clientB = sessionB.Client;
         using var sendA = await clientA.PostAsJsonAsync(Api + "send",
-            new { destination = new { kind = "Queue", name = "orders-exp-a", instanceId = servicesA.Queue.InstanceId }, body = "ZnJvbS1h" });
+            new { destination = new { kind = "Queue", name = $"orders-{instanceA}", instanceId = servicesA.Queue.InstanceId }, body = "ZnJvbS1h" });
         using var sendB = await clientB.PostAsJsonAsync(Api + "send",
-            new { destination = new { kind = "Queue", name = "orders-exp-b", instanceId = servicesB.Queue.InstanceId }, body = "ZnJvbS1i" });
+            new { destination = new { kind = "Queue", name = $"orders-{instanceB}", instanceId = servicesB.Queue.InstanceId }, body = "ZnJvbS1i" });
         sendA.EnsureSuccessStatusCode();
         sendB.EnsureSuccessStatusCode();
 
@@ -647,9 +652,9 @@ public sealed class ExplorerHostTests
         Assert.Equal("from-b"u8.ToArray(), Assert.Single(servicesB.Inner.Sends).Body.ToArray());
 
         using var receiveA = await clientA.PostAsJsonAsync(Api + "receive",
-            new { entity = new { kind = "Queue", name = "orders-exp-a", instanceId = servicesA.Queue.InstanceId }, maxMessages = 1 });
+            new { entity = new { kind = "Queue", name = $"orders-{instanceA}", instanceId = servicesA.Queue.InstanceId }, maxMessages = 1 });
         using var receiveB = await clientB.PostAsJsonAsync(Api + "receive",
-            new { entity = new { kind = "Queue", name = "orders-exp-b", instanceId = servicesB.Queue.InstanceId }, maxMessages = 1 });
+            new { entity = new { kind = "Queue", name = $"orders-{instanceB}", instanceId = servicesB.Queue.InstanceId }, maxMessages = 1 });
         receiveA.EnsureSuccessStatusCode();
         receiveB.EnsureSuccessStatusCode();
         Assert.Single(servicesA.Inner.Sessions);
@@ -815,15 +820,26 @@ public sealed class ExplorerHostTests
         Assert.False(SnapshotConfirmation.Matches(null, null));
     }
 
+    private static string NewInstance() => $"eh-{Guid.NewGuid():N}"[..16];
+
+    private static async Task<LocalManagementServer> StartScopedServerAsync(LocalManagementServerOptions options)
+    {
+        var instance = options.Instance ?? NewInstance();
+        var server = await LocalManagementServer.StartAsync(options with { Instance = instance });
+        ServerInstances.Add(server, instance);
+        return server;
+    }
+
     private static LocalManagementClientOptions ClientOptions(LocalManagementServer server) => new()
     {
+        Instance = ServerInstances.TryGetValue(server, out var instance) ? instance : null,
         Capability = server.Capability,
         ConnectTimeout = TimeSpan.FromSeconds(2),
         RequestTimeout = TimeSpan.FromSeconds(10)
     };
 
     private static Task<LocalManagementServer> StartServerAsync(LocalTestServices services) =>
-        LocalManagementServer.StartAsync(new LocalManagementServerOptions
+        StartScopedServerAsync(new LocalManagementServerOptions
         {
             Enabled = true,
             Reader = services,

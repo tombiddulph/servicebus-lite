@@ -8,7 +8,6 @@ using Xunit;
 
 namespace ServiceBusLite.Conformance.Administration;
 
-[Collection("explorer-host")]
 public sealed class ConfigurationEditExplorerTests
 {
     private const string Config = """

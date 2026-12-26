@@ -12,7 +12,6 @@ using AmqpMessage = Amqp.Message;
 
 namespace ServiceBusLite.Conformance;
 
-[Collection("sessions")]
 public sealed class SessionOwnershipTests
 {
     [Fact]

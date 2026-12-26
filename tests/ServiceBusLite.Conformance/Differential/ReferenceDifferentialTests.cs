@@ -3,6 +3,9 @@ using Xunit.Sdk;
 
 namespace ServiceBusLite.Conformance.Differential;
 
+[CollectionDefinition("differential-conformance", DisableParallelization = true)]
+public sealed class DifferentialConformanceCollectionDefinition;
+
 [Collection("differential-conformance")]
 public sealed class ReferenceDifferentialTests
 {

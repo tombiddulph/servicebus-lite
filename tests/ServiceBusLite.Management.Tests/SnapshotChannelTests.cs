@@ -6,22 +6,26 @@ using static ServiceBusLite.Fixtures.ManagementExamples;
 
 namespace ServiceBusLite.Management.Tests;
 
-[Collection("local-management-channel")]
 public sealed class SnapshotChannelTests
 {
+    private static string NewInstance() => $"sc-{Guid.NewGuid():N}"[..16];
+
     [Fact]
     public async Task Snapshot_commands_round_trip_and_validate_names_and_confirmation()
     {
+        var instance = NewInstance();
         var services = new LocalTestServices();
         services.Snapshots.Add(new SnapshotInfo("existing", Now, 2, 1, 3, 4));
         var server = await LocalManagementServer.StartAsync(new LocalManagementServerOptions
         {
             Enabled = true,
+            Instance = instance,
             Reader = services
         });
         await using (server)
         {
-            await using var client = await LocalManagementClient.ConnectAsync();
+            await using var client = await LocalManagementClient.ConnectAsync(
+                new LocalManagementClientOptions { Instance = instance });
             Assert.True(client.Capabilities.HasFlag(LocalManagementCapabilities.Snapshots));
 
             var listed = await client.ListSnapshotsAsync(default);
@@ -71,12 +75,15 @@ public sealed class SnapshotChannelTests
     [Fact]
     public async Task Snapshot_capability_is_absent_without_a_snapshot_manager()
     {
+        var instance = NewInstance();
         await using var server = await LocalManagementServer.StartAsync(new LocalManagementServerOptions
         {
             Enabled = true,
+            Instance = instance,
             Reader = new ManagementExamples()
         });
-        await using var client = await LocalManagementClient.ConnectAsync();
+        await using var client = await LocalManagementClient.ConnectAsync(
+            new LocalManagementClientOptions { Instance = instance });
         Assert.False(client.Capabilities.HasFlag(LocalManagementCapabilities.Snapshots));
         await Assert.ThrowsAsync<NotSupportedException>(() => client.ListSnapshotsAsync(default));
         await Assert.ThrowsAsync<NotSupportedException>(() =>

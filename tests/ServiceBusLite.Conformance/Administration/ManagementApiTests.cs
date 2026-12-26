@@ -6,7 +6,6 @@ using Xunit;
 
 namespace ServiceBusLite.Conformance.Administration;
 
-[Collection("explorer-host")]
 public sealed class ManagementApiTests
 {
     private const string Api = "/$explorer/api/v1/";

@@ -7,16 +7,25 @@ using static ServiceBusLite.Fixtures.ManagementExamples;
 
 namespace ServiceBusLite.Management.Tests;
 
-[Collection("local-management-channel")]
 public sealed class LocalManagementChannelTests
 {
+    private static string NewInstance() => $"lm-{Guid.NewGuid():N}"[..16];
+
     private static Task<LocalManagementServer> StartAsync(IManagementReader reader,
-        int? maxOwnerLeases = null, TimeSpan? requestTimeout = null) =>
+        string? instance = null, int? maxOwnerLeases = null, TimeSpan? requestTimeout = null) =>
         LocalManagementServer.StartAsync(new LocalManagementServerOptions
         {
             Enabled = true,
+            Instance = instance,
             Reader = reader,
             MaxOwnerLeases = maxOwnerLeases ?? LocalManagementChannel.DefaultMaxOwnerLeases,
+            RequestTimeout = requestTimeout ?? TimeSpan.FromSeconds(45)
+        });
+
+    private static Task<LocalManagementClient> ConnectAsync(string instance, TimeSpan? requestTimeout = null) =>
+        LocalManagementClient.ConnectAsync(new LocalManagementClientOptions
+        {
+            Instance = instance,
             RequestTimeout = requestTimeout ?? TimeSpan.FromSeconds(45)
         });
 
@@ -76,11 +85,12 @@ public sealed class LocalManagementChannelTests
     [Fact]
     public async Task Reads_round_trip_over_real_ipc_with_error_and_cancellation_mapping()
     {
+        var instance = NewInstance();
         var services = new LocalTestServices();
         var hugeSequence = 9_007_199_254_740_993L;
         services.Examples.Messages.Add(Example(Orders, hugeSequence));
-        await using var server = await StartAsync(services);
-        await using var client = await LocalManagementClient.ConnectAsync();
+        await using var server = await StartAsync(services, instance);
+        await using var client = await ConnectAsync(instance);
 
         var broker = await client.GetBrokerAsync(default);
         Assert.True(broker.Ready);
@@ -140,8 +150,9 @@ public sealed class LocalManagementChannelTests
     [Fact]
     public async Task Capability_negotiation_rejects_unavailable_commands()
     {
-        await using var server = await StartAsync(new ManagementExamples());
-        await using var client = await LocalManagementClient.ConnectAsync();
+        var instance = NewInstance();
+        await using var server = await StartAsync(new ManagementExamples(), instance);
+        await using var client = await ConnectAsync(instance);
         Assert.Equal(LocalManagementCapabilities.Reader, client.Capabilities);
         await Assert.ThrowsAsync<NotSupportedException>(
             () => ((IMessageSender)client).SendAsync(new SendRequest(Orders, "body"u8.ToArray()), default));
@@ -153,9 +164,10 @@ public sealed class LocalManagementChannelTests
     [Fact]
     public async Task Separate_commands_and_optional_read_contracts_round_trip()
     {
+        var instance = NewInstance();
         var services = new LocalTestServices();
-        await using var server = await StartAsync(services);
-        await using var client = await LocalManagementClient.ConnectAsync();
+        await using var server = await StartAsync(services, instance);
+        await using var client = await ConnectAsync(instance);
 
         Assert.True(client.Capabilities.HasFlag(LocalManagementCapabilities.Sender));
         Assert.True(client.Capabilities.HasFlag(LocalManagementCapabilities.Redrive));
@@ -271,9 +283,10 @@ public sealed class LocalManagementChannelTests
     [Fact]
     public async Task Owner_session_is_scoped_cancellable_and_released_on_dispose()
     {
+        var instance = NewInstance();
         var services = new LocalTestServices();
-        await using var server = await StartAsync(services);
-        await using var client = await LocalManagementClient.ConnectAsync();
+        await using var server = await StartAsync(services, instance);
+        await using var client = await ConnectAsync(instance);
 
         var session = client.CreateSession();
         var received = await session.ReceiveAsync(new ReceiveRequest(Orders, MaxMessages: 1), default);
@@ -315,12 +328,13 @@ public sealed class LocalManagementChannelTests
     [Fact]
     public async Task Idle_connection_releases_its_receive_owner_without_another_handshake()
     {
+        var instance = NewInstance();
         var services = new LocalTestServices();
         await using var server = await LocalManagementServer.StartAsync(new LocalManagementServerOptions
         {
-            Enabled = true, Reader = services, IdleTimeout = TimeSpan.FromMilliseconds(500)
+            Enabled = true, Instance = instance, Reader = services, IdleTimeout = TimeSpan.FromMilliseconds(500)
         });
-        await using var client = await LocalManagementClient.ConnectAsync();
+        await using var client = await ConnectAsync(instance);
         using var session = client.CreateSession();
         await session.ReceiveAsync(new ReceiveRequest(Orders), default);
         var owner = Assert.Single(services.Sessions);
@@ -331,19 +345,21 @@ public sealed class LocalManagementChannelTests
     [Fact]
     public async Task Owner_lease_limit_rejects_a_second_connection()
     {
+        var instance = NewInstance();
         var services = new LocalTestServices();
-        await using var server = await StartAsync(services, maxOwnerLeases: 1);
-        await using var first = await LocalManagementClient.ConnectAsync();
-        var busy = await Assert.ThrowsAsync<LocalChannelException>(() => LocalManagementClient.ConnectAsync());
+        await using var server = await StartAsync(services, instance, maxOwnerLeases: 1);
+        await using var first = await ConnectAsync(instance);
+        var busy = await Assert.ThrowsAsync<LocalChannelException>(() => ConnectAsync(instance));
         Assert.Equal(LocalChannelError.Busy, busy.Error);
     }
 
     [Fact]
     public async Task Cancellation_stops_only_the_request_and_never_retries_automatically()
     {
+        var instance = NewInstance();
         var services = new LocalTestServices { BlockSends = true };
-        await using var server = await StartAsync(services);
-        await using var client = await LocalManagementClient.ConnectAsync();
+        await using var server = await StartAsync(services, instance);
+        await using var client = await ConnectAsync(instance);
 
         using var cancellation = new CancellationTokenSource();
         var pending = ((IMessageSender)client).SendAsync(
@@ -363,9 +379,10 @@ public sealed class LocalManagementChannelTests
     [Fact]
     public async Task Bounded_payloads_are_validated_server_side_and_frame_limit_keeps_connection_alive()
     {
+        var instance = NewInstance();
         var services = new LocalTestServices();
-        await using var server = await StartAsync(services);
-        await using var client = await LocalManagementClient.ConnectAsync();
+        await using var server = await StartAsync(services, instance);
+        await using var client = await ConnectAsync(instance);
 
         var send = await Assert.ThrowsAsync<ManagementException>(
             () => ((IMessageSender)client).SendAsync(new SendRequest(Orders, new byte[300 * 1024]), default));
@@ -400,14 +417,12 @@ public sealed class LocalManagementChannelTests
     [Fact]
     public async Task Synchronous_operations_are_bounded_by_the_request_timeout()
     {
+        var instance = NewInstance();
         var services = new LocalTestServices();
         using var gate = new ManualResetEventSlim(false);
         services.MetricsGate = gate;
-        await using var server = await StartAsync(services, requestTimeout: TimeSpan.FromMilliseconds(150));
-        await using var client = await LocalManagementClient.ConnectAsync(new LocalManagementClientOptions
-        {
-            RequestTimeout = TimeSpan.FromSeconds(5)
-        });
+        await using var server = await StartAsync(services, instance, requestTimeout: TimeSpan.FromMilliseconds(150));
+        await using var client = await ConnectAsync(instance, requestTimeout: TimeSpan.FromSeconds(5));
 
         try
         {
@@ -426,11 +441,12 @@ public sealed class LocalManagementChannelTests
     [Fact]
     public async Task Transport_loss_reports_uncertain_for_mutations_and_does_not_retry()
     {
+        var instance = NewInstance();
         var services = new LocalTestServices { BlockSends = true };
-        var server = await StartAsync(services);
+        var server = await StartAsync(services, instance);
         try
         {
-            var client = await LocalManagementClient.ConnectAsync();
+            var client = await ConnectAsync(instance);
             try
             {
                 var pending = ((IMessageSender)client).SendAsync(new SendRequest(Orders, "one"u8.ToArray()), default);
@@ -498,24 +514,27 @@ public sealed class LocalManagementChannelTests
     [Fact]
     public async Task Scoped_instances_run_concurrently_alongside_default_without_crosstalk()
     {
-        var alphaServices = new InstanceReader("alpha");
-        var betaServices = new InstanceReader("beta");
+        var suffix = Guid.NewGuid().ToString("N")[..8];
+        var alphaId = $"alpha-{suffix}";
+        var betaId = $"beta-{suffix}";
+        var alphaServices = new InstanceReader(alphaId);
+        var betaServices = new InstanceReader(betaId);
         var defaultServices = new InstanceReader("default");
 
-        var alphaDescriptor = LocalManagementChannel.GetDescriptorPath("alpha");
-        var betaDescriptor = LocalManagementChannel.GetDescriptorPath("beta");
+        var alphaDescriptor = LocalManagementChannel.GetDescriptorPath(alphaId);
+        var betaDescriptor = LocalManagementChannel.GetDescriptorPath(betaId);
         var defaultDescriptor = LocalManagementChannel.DescriptorPath;
 
         var alpha = await LocalManagementServer.StartAsync(new LocalManagementServerOptions
         {
             Enabled = true,
-            Instance = "alpha",
+            Instance = alphaId,
             Reader = alphaServices
         });
         var beta = await LocalManagementServer.StartAsync(new LocalManagementServerOptions
         {
             Enabled = true,
-            Instance = "beta",
+            Instance = betaId,
             Reader = betaServices
         });
         var defaultServer = await LocalManagementServer.StartAsync(new LocalManagementServerOptions
@@ -535,7 +554,7 @@ public sealed class LocalManagementChannelTests
                 new LocalManagementServerOptions
                 {
                     Enabled = true,
-                    Instance = "alpha",
+                    Instance = alphaId,
                     Reader = alphaServices
                 }));
             Assert.Contains("already running", duplicate.Message, StringComparison.OrdinalIgnoreCase);
@@ -543,24 +562,24 @@ public sealed class LocalManagementChannelTests
             var wrongCapability = await Assert.ThrowsAsync<LocalChannelException>(() =>
                 LocalManagementClient.ConnectAsync(new LocalManagementClientOptions
                 {
-                    Instance = "alpha",
+                    Instance = alphaId,
                     Capability = beta.Capability
                 }));
             Assert.Equal(LocalChannelError.Unauthorized, wrongCapability.Error);
 
             await using var alphaClient = await LocalManagementClient.ConnectAsync(
-                new LocalManagementClientOptions { Instance = "alpha" });
+                new LocalManagementClientOptions { Instance = alphaId });
             await using var betaClient = await LocalManagementClient.ConnectAsync(
-                new LocalManagementClientOptions { Instance = "beta" });
+                new LocalManagementClientOptions { Instance = betaId });
             await using var defaultClient = await LocalManagementClient.ConnectAsync();
 
-            Assert.Equal("alpha", (await alphaClient.GetBrokerAsync(default)).Version);
-            Assert.Equal("beta", (await betaClient.GetBrokerAsync(default)).Version);
+            Assert.Equal(alphaId, (await alphaClient.GetBrokerAsync(default)).Version);
+            Assert.Equal(betaId, (await betaClient.GetBrokerAsync(default)).Version);
             Assert.Equal("default", (await defaultClient.GetBrokerAsync(default)).Version);
 
-            Assert.Equal("queue-alpha",
+            Assert.Equal($"queue-{alphaId}",
                 Assert.Single((await alphaClient.ListEntitiesAsync(new EntityQuery(EntityKind.Queue), default)).Items).Id.Name);
-            Assert.Equal("queue-beta",
+            Assert.Equal($"queue-{betaId}",
                 Assert.Single((await betaClient.ListEntitiesAsync(new EntityQuery(EntityKind.Queue), default)).Items).Id.Name);
             Assert.Equal("queue-default",
                 Assert.Single((await defaultClient.ListEntitiesAsync(new EntityQuery(EntityKind.Queue), default)).Items).Id.Name);
@@ -570,7 +589,7 @@ public sealed class LocalManagementChannelTests
             Assert.True(File.Exists(betaDescriptor));
             Assert.True(File.Exists(defaultDescriptor));
 
-            Assert.Equal("beta", (await betaClient.GetBrokerAsync(default)).Version);
+            Assert.Equal(betaId, (await betaClient.GetBrokerAsync(default)).Version);
             Assert.Equal("default", (await defaultClient.GetBrokerAsync(default)).Version);
         }
         finally

@@ -541,7 +541,6 @@ public class InProcessAspireTests
     private sealed class TestConsumerResource(string name) : Resource(name), IResourceWithEnvironment, IResourceWithWaitSupport;
 }
 
-[Collection("LocalManagement")]
 public class InProcessExplorerTests
 {
     [InProcessAspireTests.DcpFact]
