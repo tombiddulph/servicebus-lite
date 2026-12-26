@@ -8,6 +8,7 @@ on:
     paths:
       - 'src/**'
       - 'tests/native/**'
+      - 'tests/websockets/**'
       - 'tests/native-baseline/**'
       - 'tests/architecture/**'
       - 'tests/benchmarks/startup.cs'
@@ -116,6 +117,7 @@ jobs:
             dotnet "$probes/driver/driver.dll" --listener "$broker" -- dotnet "$probes/$client/$client.dll" '{port}'
           done
           dotnet run --file tests/native/security.cs -c Release -- "$broker"
+          bash tests/websockets/run.sh "$broker"
       - name: Verify durable messaging and the separate Explorer across restart
         run: |
           dotnet publish src/ServiceBusLite.Explorer.Host -c Release -warnaserror -o "$RUNNER_TEMP/explorer"

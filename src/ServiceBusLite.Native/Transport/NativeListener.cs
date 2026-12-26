@@ -24,6 +24,7 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
     private readonly NativeListenerHooks _hooks;
     private readonly TimeProvider _time;
     private readonly AmqpTransportListener _listener;
+    private readonly NativeWebSocketListener _webSocketListener;
     private readonly AmqpSettings _amqpSettings;
     private readonly AmqpConnectionSettings _connectionSettings;
     private readonly CancellationTokenSource _shutdownCts = new();
@@ -130,7 +131,8 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
             _connectionSettings.IdleTimeOut = (uint)idle.TotalMilliseconds;
         }
 
-        _listener = new AmqpTransportListener([transportListener], _amqpSettings);
+        _webSocketListener = new NativeWebSocketListener();
+        _listener = new AmqpTransportListener([transportListener, _webSocketListener], _amqpSettings);
         _registry.Changed += OnEntityChanged;
     }
 
@@ -138,6 +140,11 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
     internal NativeEntityRegistry Registry => _registry;
     internal bool IsStarted => Volatile.Read(ref _started) != 0 && Volatile.Read(ref _disposed) == 0;
     internal bool IsDisposed => Volatile.Read(ref _disposed) != 0;
+
+    internal Task AcceptWebSocketAsync(
+        System.Net.WebSockets.WebSocket socket, System.Net.EndPoint local, System.Net.EndPoint remote,
+        bool secure, CancellationToken cancellationToken) =>
+        _webSocketListener.AcceptAsync(socket, local, remote, secure, cancellationToken);
 
     internal void Start()
     {

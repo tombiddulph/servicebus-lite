@@ -19,6 +19,10 @@ guarantees.
 
 - **AMQP (`127.0.0.1:5672`):** plaintext by default. TLS and SAS validation are
   off, and development credentials are accepted without checking them.
+  Enabling `SERVICEBUSLITE_AMQP_WEBSOCKETS_ENABLED` also exposes messaging
+  on the administration port. It shares AMQP authentication settings and uses
+  the administration listener's certificate for WSS. Keep the default loopback
+  binding; browser header checks do not authenticate SDK clients.
 - **[Synthetic managed identity](docs/managed-identity.md):** disabled by default.
   Its dedicated HTTP listener is plaintext on loopback. Use isolated processes,
   synthetic headers and trusted test certificates. Never forward the port.

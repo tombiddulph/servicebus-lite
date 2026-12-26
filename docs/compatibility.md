@@ -13,8 +13,7 @@ Endpoint=sb://localhost;SharedAccessKeyName=RootManageSharedAccessKey;SharedAcce
 
 - **AMQP messaging (`127.0.0.1:5672`):** AMQP 1.0 over plain TCP by default,
   accepting placeholder credentials without validation. Use the default
-  `ServiceBusTransportType.AmqpTcp`; `AmqpWebSockets` is unsupported and fails
-  with `WebSocketException`.
+  `ServiceBusTransportType.AmqpTcp` or enable [AMQP over WebSockets](#amqp-over-websockets).
 - **HTTP administration (`127.0.0.1:5300`):** separate plaintext endpoint using
   `Endpoint=sb://localhost:5300;...;UseDevelopmentEmulator=true;`. The broker is
   headless and never serves Explorer or `/$explorer/api/v1` on this listener.
@@ -130,11 +129,51 @@ unverified. Explorer has its own HTTPS switch on port `5301`.
 | Apple Silicon (macOS ARM64 host) | [Native broker tarball](native-binaries.md) includes `libe_sqlite3.dylib`; the [.NET tool](dotnet-tool.md) and separate [Explorer host](management-ui.md) also run. Intel macOS has no native archive. Container images require a Linux VM. See [VoiceOver checks](maintainers/explorer-accessibility.md). |
 | Docker Desktop on Apple Silicon (`linux/arm64` VM) | Partial: targets the Linux `arm64` image, separate from native macOS execution. Explorer on the host cannot connect to a containerised broker across the private local channel boundary. The [Azure Functions Docker probe](../tests/functions/README.md) remains `linux/amd64`-only because its pinned Functions image publishes no `linux/arm64` image. |
 
+## AMQP over WebSockets
+
+Set `SERVICEBUSLITE_AMQP_WEBSOCKETS_ENABLED=true` on the broker to enable
+`/$servicebus/websocket` on the administration listener (default port `5300`).
+The default is off. The TCP listener remains available. Use `ws://` for a
+plaintext listener or `wss://` with [HTTPS](https.md). SDKs that always use
+WSS need a trusted local certificate even when using development credentials.
+If AMQP TLS is configured, the broker requires `SERVICEBUSLITE_ADMIN_HTTPS_PEM`
+for WebSockets too.
+
+The upgrade accepts `amqp` and `AMQPWSB10`, with or without a trailing slash
+on the endpoint. Binary traffic passes through the broker's
+normal SASL and CBS negotiation, connection limits and 256 KiB message limit.
+The HTTP administration API remains unauthenticated. Keep it on loopback
+and use synthetic data. This endpoint is for SDK processes; browser requests
+with Fetch Metadata or a foreign Origin are rejected.
+
+For .NET, use the emulator connection string above with these options for
+the default plaintext administration listener:
+
+```csharp
+var options = new ServiceBusClientOptions
+{
+    TransportType = ServiceBusTransportType.AmqpWebSockets,
+    CustomEndpointAddress = new Uri("ws://127.0.0.1:5300")
+};
+await using var client = new ServiceBusClient(connectionString, options);
+```
+
+For WSS, omit `UseDevelopmentEmulator=true` in .NET and change the custom
+endpoint to `wss://127.0.0.1:5300`. Trust the local certificate in the SDK
+process. The [live .NET probe](../tests/websockets/Program.cs) exercises
+abandon, redelivery and completion. The [JavaScript probe](../tests/javascript/websocket-smoke.js)
+uses `webSocketOptions` and a local CA with an explicit endpoint port.
+In [Python](../tests/python/websocket_smoke_test.py), set
+`TransportType.AmqpOverWebsocket`, `custom_endpoint_address` and
+`connection_verify` to use a custom port and local CA. The [Java live suite](../tests/java/run-https-admin.sh)
+uses `AmqpTransportType.AMQP_WEB_SOCKETS` on HTTPS port 443 with a test
+truststore when `SERVICEBUSLITE_AMQP_WEBSOCKETS_ENABLED=true` is exported.
+
 ## Differences from Azure
 
 - Single local namespace with unvalidated placeholder credentials by default
   (see [SECURITY.md](../SECURITY.md)).
-- Unsupported: AMQP over WebSockets, partitioned entities (no partitioning is
+- Unsupported: partitioned entities (no partitioning is
   simulated), JMS, Entra ID / RBAC, and ARM management. See [scope](scope.md).
 - Partitioning compatibility metadata: queue and topic descriptions accept and
   round-trip immutable `EnablePartitioning` (including `Config.json` and SQLite

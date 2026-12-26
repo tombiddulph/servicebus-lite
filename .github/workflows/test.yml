@@ -209,8 +209,9 @@ jobs:
         run: bash tests/java/run-live.sh
       - name: Allow unprivileged HTTPS port 443
         run: sudo sysctl -w net.ipv4.ip_unprivileged_port_start=443
-      - name: Run Java HTTPS 443 administration probe
+      - name: Run Java HTTPS 443 administration and WebSocket messaging probes
         env:
+          SERVICEBUSLITE_AMQP_WEBSOCKETS_ENABLED: 'true'
           MAVEN_ARGS: -ntp -C -s tests/java/ci-settings.xml
         run: bash tests/java/run-https-admin.sh
 
@@ -230,6 +231,7 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/python-venv"
           "$RUNNER_TEMP/python-venv/bin/pip" install -r tests/python/requirements.txt
       - run: bash .github/scripts/sdk-smoke.sh Python "$RUNNER_TEMP/python-venv/bin/python" tests/python/smoke_test.py
+      - run: bash tests/websockets/run.sh "$RUNNER_TEMP/servicebus-lite-tool/servicebus-lite" "$RUNNER_TEMP/python-venv/bin/python" tests/python/websocket_smoke_test.py
 
   javascript-sdk:
     name: JavaScript SDK smoke
@@ -245,6 +247,7 @@ jobs:
       - *install
       - run: npm ci --prefix tests/javascript --ignore-scripts --no-audit --no-fund
       - run: bash .github/scripts/sdk-smoke.sh JavaScript npm --prefix tests/javascript run smoke
+      - run: bash tests/websockets/run.sh "$RUNNER_TEMP/servicebus-lite-tool/servicebus-lite" node tests/javascript/websocket-smoke.js
 
   go-sdk:
     name: Go SDK smoke

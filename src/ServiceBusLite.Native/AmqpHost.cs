@@ -35,6 +35,7 @@ public sealed partial class AmqpHost : IDisposable
     private readonly TimeProvider _clock;
     private int _disposed;
 
+    internal NativeListener Listener => _listener;
     public bool IsReady => _listener.IsStarted;
     public bool IsTls => _listener.Options.TlsCertificate is not null;
     public bool IsSasValidationEnabled { get; }

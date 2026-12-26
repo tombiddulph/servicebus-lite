@@ -54,7 +54,7 @@ For staging directory guards, offline build boundaries, and the optional offline
 Every release note must include current upgrade guidance and compatibility notes:
 
 - **Upgrade notes:** Stop the broker before moving or backing up SQLite databases (keep `.db` and WAL sidecars together). Pin matching tool, Aspire package, and image digest versions. Use fresh storage or restore a backup across schema changes.
-- **Known compatibility differences:** Plaintext AMQP/TCP on loopback by default (optional local TLS/SAS; HTTP administration unauthenticated; no WebSockets), separate same-user Explorer with host/origin checks, documented SQL filter/action limits, no fixed quota ceilings, opt-in SQLite durability, and best-effort Java/Go coverage. See [compatibility.md](../compatibility.md) for the verified matrix, sessions, transactions, duplicate detection, and forwarding limits.
+- **Known compatibility differences:** Plaintext AMQP/TCP on loopback by default (optional local TLS/SAS and WebSockets; HTTP administration unauthenticated), separate same-user Explorer with host/origin checks, documented SQL filter/action limits, no fixed quota ceilings, opt-in SQLite durability, and best-effort Java/Go coverage. See [compatibility.md](../compatibility.md) for the verified matrix, sessions, transactions, duplicate detection, and forwarding limits.
 
 ## Rollback procedure
 

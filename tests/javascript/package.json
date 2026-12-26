@@ -5,9 +5,11 @@
   "description": "Live smoke test: official @azure/service-bus SDK against servicebus-lite on localhost:5672",
   "main": "smoke.js",
   "scripts": {
-    "smoke": "node smoke.js"
+    "smoke": "node smoke.js",
+    "smoke:websocket": "node websocket-smoke.js"
   },
   "dependencies": {
-    "@azure/service-bus": "7.10.0"
+    "@azure/service-bus": "7.10.0",
+    "ws": "8.23.4"
   }
 }

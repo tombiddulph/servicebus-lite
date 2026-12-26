@@ -9,6 +9,7 @@ persistence and local developer tooling.
 | Area | Feature | Notes |
 |---|---|---|
 | Transport & auth | AMQP 1.0 over TCP (`5672`) with `UseDevelopmentEmulator=true` | Plaintext and unvalidated by default; [optional TLS and local SAS policies](tls-and-sas.md) for AMQP only |
+| WebSockets | [AMQP 1.0 over WebSockets](compatibility.md#amqp-over-websockets) | Opt-in on the HTTP or HTTPS administration listener; disabled by default |
 | Local identity testing | [Synthetic managed identity](managed-identity.md) (experimental) | Opt-in loopback endpoint for .NET SDK messaging over AMQPS |
 | Entities | Queues, topics, and subscriptions | Single/batch send, peek-lock and receive-and-delete, basic prefetch, peek, settle, defer/retrieve, lock renewal, entity suspension |
 | Rules | Correlation and SQL filters and actions | See [filters](filters.md) for the supported syntax and parser limits |
@@ -31,7 +32,6 @@ is not yet implemented.
 - Production use, SLAs, high availability, autoscale, multi-tenancy, and geo-disaster recovery
 - Partitioned entities (no partitioning or partition routing is simulated). `EnablePartitioning` on queues/topics and message `PartitionKey` / `ViaPartitionKey` are accepted as compatibility metadata: descriptions round-trip the setting, messages preserve the properties, `PartitionKey` follows Azure's 128-character and `SessionId` match rules, and a startup or creation warning is emitted when partitioning is enabled.
 - JMS
-- AMQP over WebSockets
 - Encoded AMQP messages larger than 256 KiB
 - Microsoft Entra ID / RBAC, Azure Resource Manager (ARM), and Azure Activity Logs
 - Managing remote Azure namespaces or long-term message archives

@@ -274,7 +274,34 @@ public sealed class ServiceBusRoundTripTests
     }
 
     [Fact]
-    public async Task DevelopmentEndpointRejectsAmqpWebSockets()
+    public async Task WebSocketSenderSharesQueueWithTcpReceiver()
+    {
+        var port = GetFreeLoopbackPort();
+        using var host = new AmqpHost(port);
+        host.Start();
+        await using var server = await Native.Administration.NativeAdministrationServer.StartAsync(
+            host.Store, hooks: new Native.Administration.NativeAdministrationHooks { WebSocketListener = host.Listener });
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        await using var ws = new ServiceBusClient(ConnectionString(port), new ServiceBusClientOptions
+        {
+            TransportType = ServiceBusTransportType.AmqpWebSockets,
+            CustomEndpointAddress = new Uri($"ws://127.0.0.1:{server.Port}"),
+            WebProxy = new WebProxy(),
+            RetryOptions = new ServiceBusRetryOptions { MaxRetries = 0, TryTimeout = CallTimeout }
+        });
+        await using var tcp = new ServiceBusClient(ConnectionString(port));
+        await using var sender = ws.CreateSender("orders");
+        await using var receiver = tcp.CreateReceiver("orders");
+        var body = new string('x', 128 * 1024);
+        await sender.SendMessageAsync(new ServiceBusMessage(body), timeout.Token);
+        var received = await receiver.ReceiveMessageAsync(CallTimeout, timeout.Token);
+        Assert.NotNull(received);
+        Assert.Equal(body, received.Body.ToString());
+        await receiver.CompleteMessageAsync(received, timeout.Token);
+    }
+
+    [Fact]
+    public async Task TcpPortRejectsAmqpWebSockets()
     {
         var port = GetFreeLoopbackPort();
         using var host = new AmqpHost(port);
