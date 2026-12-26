@@ -156,8 +156,9 @@ internal sealed partial class DiagnosticTools
         ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false,
         UseStructuredContent = true)]
     [Description("Samples a bounded, non-consuming page of dead-letter message metadata and groups the " +
-        "sample by dead-letter reason with counts. Returns sampledCount, reasons and nextCursor; never " +
-        "returns bodies, previews, dead-letter descriptions or application properties.")]
+        "sample by dead-letter reason with counts and sample sequence numbers (which can be passed to " +
+        "inspect_dead_letter_attempts for delivery-attempt drill-down). Returns sampledCount, reasons and " +
+        "nextCursor; never returns bodies, previews, dead-letter descriptions or application properties.")]
     public Task<CallToolResult> InspectDeadLettersAsync(
         [Description("Entity kind: Queue or Subscription.")] string kind,
         [Description("Exact entity name.")] string name,
@@ -193,7 +194,11 @@ internal sealed partial class DiagnosticTools
                     {
                         reason = group.Key is { Length: > 1024 } ? null : group.Key,
                         reasonOmitted = group.Key is { Length: > 1024 },
-                        count = group.Count()
+                        count = group.Count(),
+                        sampleSequenceNumbers = group
+                            .Take(10)
+                            .Select(row => row.Key.SequenceNumber.ToString(CultureInfo.InvariantCulture))
+                            .ToArray()
                     })
                     .ToArray();
                 return new { sampledCount = count, reasons, nextCursor };

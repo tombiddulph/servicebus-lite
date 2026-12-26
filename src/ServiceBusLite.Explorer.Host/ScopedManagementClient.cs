@@ -138,6 +138,9 @@ internal sealed class ScopedManagementClient : IManagementReader, IMessageSender
     public MessageTraceResult TraceMessage(MessageTraceQuery query) =>
         RunSync(client => client.TraceMessage(query));
 
+    public DeadLetterDeliveryHistory GetDeadLetterDeliveryHistory(DeadLetterDeliveryQuery query) =>
+        RunSync(client => client.GetDeadLetterDeliveryHistory(query));
+
     public void SetCapture(bool enabled) => RunSyncAction(client => client.SetCapture(enabled));
 
     public void SetBodyCapture(bool enabled) => RunSyncAction(client => client.SetBodyCapture(enabled));

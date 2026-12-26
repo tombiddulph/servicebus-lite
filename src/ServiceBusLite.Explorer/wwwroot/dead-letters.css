@@ -5,3 +5,10 @@
 .dlq-group p { white-space: pre-wrap; }
 .dlq-group .message-actions { margin-top: .4rem; }
 .dlq-group a { padding-block: .25rem; }
+.dlq-history { margin-block: .75rem; }
+.dlq-history-meta, .dlq-history-caption { margin-block: .25rem; }
+.dlq-history-caption { color: var(--ink-muted); font-size: .875rem; }
+.dlq-gaps, .dlq-related-card { border: 1px solid var(--border); border-radius: .375rem; padding: .6rem .75rem; margin-block: .5rem; }
+.dlq-gap, .dlq-note { margin-block: .2rem; }
+.dlq-timeline { margin-block: .5rem; }
+.dlq-related ul { margin: .25rem 0 0 1.25rem; padding: 0; }

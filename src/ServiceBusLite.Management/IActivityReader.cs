@@ -17,6 +17,10 @@ public interface IActivityReader
     /// <summary>Traces an observed message across broker-observed copies, forwarding and settlements,
     /// and reports related separate sends linked by retained correlation or W3C trace metadata.</summary>
     MessageTraceResult TraceMessage(MessageTraceQuery query);
+
+    /// <summary>Links a sampled dead-lettered message to its retained delivery attempts and settlements,
+    /// distinguishing the original delivery from later redrives and flagging any missing history.</summary>
+    DeadLetterDeliveryHistory GetDeadLetterDeliveryHistory(DeadLetterDeliveryQuery query);
 }
 
 public interface IActivityCapture

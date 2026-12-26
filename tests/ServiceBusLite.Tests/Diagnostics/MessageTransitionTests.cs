@@ -157,4 +157,52 @@ public sealed class MessageTransitionTests : IDisposable
         Assert.NotEqual(before.Events[0].Message.InstanceId, recovered.Message.InstanceId);
         Assert.Equal(2, recovered.DeliveryAttempt);
     }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RedriveFromDeadLetterRecordsRedrivenAndCreatesDistinctChildInstance(bool durable)
+    {
+        using var queue = Open(durable, new QueueOptions
+        {
+            MaxDeliveryCount = 2,
+            LockDuration = TimeSpan.FromSeconds(30)
+        });
+        queue.Enqueue(MessageHelpers.New("label-job-1"));
+
+        var attempt1 = queue.Receive(PeekLock)!;
+        _clock.Advance(TimeSpan.FromSeconds(5));
+        Assert.Equal(SettlementResult.Success, queue.Abandon(attempt1.LockToken!));
+
+        var attempt2 = queue.Receive(PeekLock)!;
+        Assert.NotNull(attempt2);
+        _clock.Advance(TimeSpan.FromSeconds(31));
+        Assert.Equal(1, queue.DeadLetterQueue.Count);
+
+        var deadSnapshot = Assert.Single(queue.DeadLetterQueue.Inspect(maxMessages: 1).Messages);
+        var (status, sequences) = queue.DeadLetterQueue.Redrive(
+            deadSnapshot.SequenceNumber,
+            [(queue, MessageHelpers.New("label-job-1"), null)]);
+        Assert.Equal(RedriveStatus.Committed, status);
+        var redrivenSequence = Assert.Single(sequences);
+
+        var redrivenAttempt = queue.Receive(PeekLock)!;
+        Assert.Equal(redrivenSequence, redrivenAttempt.SequenceNumber);
+        Assert.Equal(SettlementResult.Success, queue.Complete(redrivenAttempt.LockToken!));
+
+        var events = queue.History!.ReadAfter().Events;
+        Assert.Equal(
+            [Published, Delivered, Abandoned, Delivered, LockExpired, DeadLettered, Redriven, Published, Delivered, Completed],
+            events.Select(e => e.Kind));
+        Assert.Equal([null, 1, 1, 2, 2, 2, 2, null, 1, 1], events.Select(e => e.DeliveryAttempt));
+
+        var originalInstance = events[0].Message;
+        var redrivenInstance = events[7].Message;
+        Assert.NotEqual(originalInstance.InstanceId, redrivenInstance.InstanceId);
+        Assert.Equal(originalInstance.InstanceId, redrivenInstance.ParentInstanceId);
+        Assert.Equal(originalInstance.RootInstanceId, redrivenInstance.RootInstanceId);
+        Assert.Equal(queue.DeadLetterQueue.Name, events[7].SourceEntityPath);
+        Assert.All(events.Take(7), e => Assert.Equal(originalInstance.InstanceId, e.Message.InstanceId));
+        Assert.All(events.Skip(7), e => Assert.Equal(redrivenInstance.InstanceId, e.Message.InstanceId));
+    }
 }

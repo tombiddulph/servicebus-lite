@@ -1,6 +1,7 @@
 @page "/dead-letters"
 @implements IDisposable
 @inject IManagementReader Reader
+@inject IServiceProvider Services
 
 <link rel="stylesheet" href="@Assets["_content/ServiceBusLite.Explorer/dead-letters.css"]" />
 <div class="heading">
@@ -88,6 +89,11 @@ else if (backlog is { } current)
                                             <div><dt>Dead-letter source</dt><dd>@source</dd></div>
                                         }
                                     </dl>
+                                    @if (ExplorerServices.Supports<IActivityReader>(Services, Reader))
+                                    {
+                                        <h4>Delivery attempts and settlements</h4>
+                                        <DeadLetterAttemptsView History="deliveryHistory" />
+                                    }
                                 }
                                 else if (!busy)
                                 {
@@ -132,6 +138,7 @@ else if (backlog is { } current)
     private bool busy, failure;
     private MessageKey? selected;
     private MessageDetail? detail;
+    private DeadLetterDeliveryHistory? deliveryHistory;
 
     private sealed class DeadLetterQueue(BacklogRow row)
     {
@@ -153,6 +160,7 @@ else if (backlog is { } current)
         queues.Clear();
         selected = null;
         detail = null;
+        deliveryHistory = null;
         try
         {
             var page = await BacklogPage.LoadAsync(Reader, cursor, lifetime.Token);
@@ -191,6 +199,7 @@ else if (backlog is { } current)
         busy = true;
         selected = null;
         detail = null;
+        deliveryHistory = null;
         try { await ReadAsync(queue, from); }
         finally { busy = false; }
     }
@@ -199,11 +208,30 @@ else if (backlog is { } current)
     {
         if (busy) return;
         detail = null;
+        deliveryHistory = null;
         selected = selected == key ? null : key;
         if (selected is null) return;
         busy = true;
-        try { detail = await Reader.GetMessageAsync(key, lifetime.Token); }
-        catch (ManagementException) { detail = null; }
+        try
+        {
+            detail = await Reader.GetMessageAsync(key, lifetime.Token);
+            if (ExplorerServices.Resolve<IActivityReader>(Services, Reader) is { } activity)
+            {
+                try
+                {
+                    var path = key.Entity.Kind == EntityKind.Subscription
+                        ? $"{key.Entity.Topic}/Subscriptions/{key.Entity.Name}"
+                        : key.Entity.Name;
+                    deliveryHistory = activity.GetDeadLetterDeliveryHistory(
+                        new DeadLetterDeliveryQuery(path, key.SequenceNumber));
+                }
+                catch (ManagementException)
+                {
+                    deliveryHistory = null;
+                }
+            }
+        }
+        catch (ManagementException) { detail = null; deliveryHistory = null; }
         finally { busy = false; }
     }
 

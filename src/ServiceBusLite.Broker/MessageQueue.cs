@@ -1313,6 +1313,8 @@ public sealed partial class MessageQueue : IDisposable
         if (first.History is { } history)
         {
             DiagnosticMessage? publication = null;
+            DiagnosticMessage? redriveParent = null;
+            string? redriveSource = null;
             HashSet<Guid>? recorded = null;
             if (consumed is { State: MessageState.Scheduled })
             {
@@ -1325,10 +1327,12 @@ public sealed partial class MessageQueue : IDisposable
             }
             else if (consumed is not null)
             {
-                first.Record(consumed, Removed);
-                if (consumed.Identity is { } removedId)
+                first.Record(consumed, Redriven);
+                redriveParent = consumed.Identity;
+                redriveSource = first.Name;
+                if (redriveParent is not null)
                 {
-                    (recorded ??= []).Add(removedId.InstanceId);
+                    (recorded ??= []).Add(redriveParent.InstanceId);
                 }
             }
 
@@ -1345,7 +1349,8 @@ public sealed partial class MessageQueue : IDisposable
                     if (message.ForwardHops.Count > 0)
                     {
                         recorded ??= [];
-                        var prior = RecordForwardChain(history, message, message.ForwardHops, publication, recorded);
+                        var prior = RecordForwardChain(history, message, message.ForwardHops,
+                            publication ?? redriveParent, recorded, redriveSource);
                         var topicIdentity = message.DiagnosticIdentity ?? CreateDiagnosticChild(prior, message);
                         if (recorded.Add(topicIdentity.InstanceId))
                         {
@@ -1359,17 +1364,22 @@ public sealed partial class MessageQueue : IDisposable
                     }
                     else
                     {
-                        publication = message.DiagnosticIdentity ?? CreateDiagnosticMessage(message);
+                        publication = message.DiagnosticIdentity ??
+                            (redriveParent is not null
+                                ? CreateDiagnosticChild(redriveParent, message)
+                                : CreateDiagnosticMessage(message));
                         if (recorded is null || recorded.Add(publication.InstanceId))
                         {
-                            history.Record(Published, publication, topic, body: message.DiagnosticBody);
+                            history.Record(Published, publication, topic, body: message.DiagnosticBody,
+                                sourceEntityPath: redriveSource);
                         }
                     }
                 }
                 else if (message.ForwardHops.Count > 0)
                 {
                     recorded ??= [];
-                    var prior = RecordForwardChain(history, message, message.ForwardHops, publication, recorded);
+                    var prior = RecordForwardChain(history, message, message.ForwardHops,
+                        publication ?? redriveParent, recorded, redriveSource);
                     var entry = entries[index]!;
                     entry.Identity = CreateDiagnosticChild(prior, entry.Message);
                     var lastHop = message.ForwardHops[^1];
@@ -1385,8 +1395,12 @@ public sealed partial class MessageQueue : IDisposable
                 else
                 {
                     var entry = entries[index]!;
-                    entry.Identity ??= message.DiagnosticIdentity ?? CreateDiagnosticMessage(entry.Message);
-                    queue.Record(entry, due.HasValue ? Scheduled : Published, body: message.DiagnosticBody);
+                    entry.Identity ??= message.DiagnosticIdentity ??
+                        (redriveParent is not null
+                            ? CreateDiagnosticChild(redriveParent, entry.Message)
+                            : CreateDiagnosticMessage(entry.Message));
+                    queue.Record(entry, due.HasValue ? Scheduled : Published, body: message.DiagnosticBody,
+                        sourceEntityPath: redriveSource);
                 }
             }
         }
@@ -1408,7 +1422,8 @@ public sealed partial class MessageQueue : IDisposable
         Message message,
         IReadOnlyList<DiagnosticForwardHop> hops,
         DiagnosticMessage? fallbackPublication,
-        HashSet<Guid> recorded)
+        HashSet<Guid> recorded,
+        string? fallbackSourceEntityPath = null)
     {
         var firstHop = hops[0];
         DiagnosticMessage current;
@@ -1426,10 +1441,14 @@ public sealed partial class MessageQueue : IDisposable
         }
         else
         {
-            current = firstHop.StepIdentity ?? message.DiagnosticParent ?? CreateDiagnosticMessage(message);
+            var parent = message.DiagnosticParent ?? fallbackPublication;
+            current = firstHop.StepIdentity ?? (parent is not null
+                ? CreateDiagnosticChild(parent, message)
+                : CreateDiagnosticMessage(message));
             if (recorded.Add(current.InstanceId))
             {
-                history.Record(Published, current, firstHop.SourceEntityPath, body: message.DiagnosticBody);
+                history.Record(Published, current, firstHop.SourceEntityPath, body: message.DiagnosticBody,
+                    sourceEntityPath: fallbackSourceEntityPath);
             }
         }
 
@@ -2039,7 +2058,8 @@ public sealed partial class MessageQueue : IDisposable
                     text?.MessageId, text?.Subject, text?.DeadLetterReason, text?.DeadLetterDescription,
                     text?.ContentType, text?.CorrelationId)
                 {
-                    PublicationId = entry.Identity?.RootInstanceId
+                    PublicationId = entry.Identity?.RootInstanceId,
+                    DiagnosticInstanceId = entry.Identity?.InstanceId
                 });
                 maxBytes -= (int)Math.Min(size, maxBytes);
             }
