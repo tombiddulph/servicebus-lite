@@ -114,7 +114,7 @@ jobs:
           python3 tools/release/preview.py --target-version "$TARGET_VERSION" \
             --github-output "$RUNNER_TEMP/applied-output" --apply \
             --expected-version "$VERSION" --expected-sha "$SOURCE_SHA"
-      - name: Create branch and PR
+      - name: Create verified commit and PR
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.inspect.outputs.version }}
@@ -123,11 +123,7 @@ jobs:
           set -euo pipefail
           branch="preview/$VERSION-$GITHUB_RUN_ID"
           git add -A
-          git diff --cached --quiet && { echo "No candidate changes"; exit 1; }
-          git -c user.name=github-actions[bot] -c user.email=41898282+github-actions[bot]@users.noreply.github.com \
-            commit -m "Prepare preview $VERSION"
+          python3 tools/release/preview_commit.py "$branch"
           test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$SOURCE_SHA"
-          git -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
-            push origin "HEAD:refs/heads/$branch"
           gh pr create --base main --head "$branch" --title "Prepare preview $VERSION" \
             --body "Review the candidate and release notes. Confirm all required CI checks start and pass. This PR does not publish a release."
