@@ -164,6 +164,8 @@ jobs:
       - name: Pack to a local feed and smoke-test installed tools
         shell: bash
         run: bash .github/scripts/mcp-package-smoke.sh
+      - name: Verify MCP notices against the platform checkout
+        run: python tools/release/generate_notices.py --check --mcp-assets src/ServiceBusLite.Mcp/obj/project.assets.json
 
   java-sdk:
     name: Java SDK live suite

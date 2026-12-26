@@ -1,1 +1,3 @@
 src/ServiceBusLite.Explorer/wwwroot/json-editor.js text eol=lf linguist-generated=true
+# The release verifier checks the original upstream licence bytes on every OS.
+tools/release/licenses/*.txt text eol=lf
