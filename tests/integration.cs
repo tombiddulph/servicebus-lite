@@ -206,8 +206,18 @@ try
             SetEnvironmentVariable("ASPIRE_DASHBOARD_PATH", Path.Combine(work, "aspire", "bundle", "dashboard"));
             SetEnvironmentVariable("SERVICEBUSLITE_TEST_IMAGE_TAG", tag);
             SetEnvironmentVariable("SERVICEBUSLITE_TEST_TOOL_FEED", Path.Combine(work, "tools"));
-            Test($"{hosting}.Tests", $"-p:HostingPackageVersion={version}",
-                $"-p:RestoreConfigFile={work}/NuGet.Config", $"-p:RestorePackagesPath={work}/packages");
+            // The dashboard test uses a local repository name with an implicit latest tag.
+            var explorerImage = $"servicebus-lite-explorer-{tag}";
+            Run("build bundled Explorer image", "docker", "build", "-q", "-f", "Dockerfile.explorer",
+                "--build-arg", $"VERSION={version}", "-t", explorerImage, ".");
+            try
+            {
+                ArchitectureGuard("--image", explorerImage);
+                SetEnvironmentVariable("SERVICEBUSLITE_TEST_EXPLORER_IMAGE", explorerImage);
+                Test($"{hosting}.Tests", $"-p:HostingPackageVersion={version}",
+                    $"-p:RestoreConfigFile={work}/NuGet.Config", $"-p:RestorePackagesPath={work}/packages");
+            }
+            finally { Run("remove bundled Explorer image", "docker", "image", "rm", explorerImage); }
             Test($"{hosting}.Azure.Tests");
             Test($"{hosting}.InProcess.Tests");
             var exports = Run("Aspire exports smoke", "bash", "tests/aspire-exports/smoke.sh", feed, version);
