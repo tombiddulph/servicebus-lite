@@ -113,6 +113,12 @@ internal static class NativeQueueAtomAdministration
                 return;
             }
 
+            if (!updating && options.EnablePartitioning)
+            {
+                TopicAdministration.WarnPartitioning(
+                    $"Queue '{name}' enables partitioning; partitioning is accepted as compatibility metadata and is not simulated.");
+            }
+
             await WriteEntryAsync(context, store, queue);
         }
         catch (Exception ex) when (ex is XmlException or FormatException or OverflowException or
@@ -188,6 +194,13 @@ internal static class NativeQueueAtomAdministration
         Default("EntityAvailabilityStatus", "Available");
         Default("EnablePartitioning", false);
         Default("EnableExpress", false);
+        Default("IsAnonymousAccessible", false);
+        if (description.Element(XName.Get("AuthorizationRules", ServiceBusNamespace)) is null)
+        {
+            description.Add(new XElement(XName.Get("AuthorizationRules", ServiceBusNamespace)));
+        }
+        Default("SupportOrdering", true);
+        Default("MaxMessageSizeInKilobytes", 256L);
         return description;
     }
 }

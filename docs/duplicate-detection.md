@@ -82,6 +82,6 @@ Enable duplicate detection in `Config.json` or via HTTP administration:
 - Only `MessageId` is evaluated; correlation IDs, bodies, and application
   properties are ignored.
 - Scoped to one entity in one broker process with no cross-process sharing.
-- No session-key or partition-key scoping (partitioned entities are unsupported).
+- No session-key or partition-key scoping (partitioned entities are not simulated; `EnablePartitioning` and `PartitionKey` are compatibility metadata only).
 - Window length is bounded only by the configured duration and available
   storage.

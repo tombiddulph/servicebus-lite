@@ -84,7 +84,14 @@ public sealed class ServiceBusLiteHost : IAsyncDisposable
             if (options.ConfigurationPath is { } path)
             {
                 var config = ConfigJsonParser.Parse(await File.ReadAllTextAsync(path, cancellationToken));
-                store.SeedQueues(config, message => throw new InvalidOperationException(message));
+                store.SeedQueues(config, message =>
+                {
+                    // Partitioning is accepted as compatibility metadata and warns by design.
+                    if (!message.Contains("is not simulated", StringComparison.Ordinal))
+                    {
+                        throw new InvalidOperationException(message);
+                    }
+                });
             }
 
             // The loopback listener requires an explicit port. Retry if another process wins the bind.
