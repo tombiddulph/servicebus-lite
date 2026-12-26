@@ -12,6 +12,10 @@ Unreleased entries describe work merged on `main`; published releases follow
   dead-letter diagnostics, metrics and activity. It uses stdio and the broker's
   opt-in local management channel. No MCP package has been published.
 
+## [0.2.0-preview.1](https://github.com/tombiddulph/servicebus-lite/releases/tag/v0.2.0-preview.1) - DRAFT
+
+Human review required: summarize changes since 0.1.1 in the [release notes](docs/release-notes/0.2.0-preview.1.md).
+
 ## [0.1.1](https://github.com/tombiddulph/servicebus-lite/releases/tag/v0.1.1) - 2026-12-24
 
 Published from [commit `d0e827e`](https://github.com/tombiddulph/servicebus-lite/commit/d0e827e766025ec3ecebe424aad72398605c6bc7).
