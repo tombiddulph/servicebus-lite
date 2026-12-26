@@ -103,6 +103,7 @@ else if (backlog is not null)
 {
     var rows = backlog.Rows;
     var partial = start is not null || backlog.Next.Length > 0;
+    var waitingRows = rows.Where(row => ReceiverDisplay.IsWaitingWithoutReceivers(row.Entity, row.Counts)).ToArray();
     @if (rows.Any(row => row.Counts.DeadLetter > 0) || unresolvedMissing.Count > 0)
     {
         <section class="attention" aria-label="Needs attention">
@@ -123,6 +124,17 @@ else if (backlog is not null)
             }
         </section>
     }
+    @if (waitingRows.Length > 0)
+    {
+        <section class="attention" aria-label="Waiting without attached receivers">
+            <h2>Waiting without attached receivers</h2>
+            <p>A detached receiver can be normal for polling consumers; paused entities reject new receivers.</p>
+            @foreach (var row in waitingRows)
+            {
+                <a @key="row.Entity.Id" href="@(row.Link)&subqueue=Main&state=Active">@row.Name · @ReceiverDisplay.FormatWaitingBadge(row.Entity, row.Counts)</a>
+            }
+        </section>
+    }
     <section aria-label="Message backlog">
         <div class="heading">
             <h2>Message backlog</h2>
@@ -138,12 +150,12 @@ else if (backlog is not null)
         }
         else
         {
-            <p>Topic counts show scheduled publishes. Each subscription counts its own copies.</p>
+            <p>Topic counts show scheduled publishes. Each subscription counts its own copies. Receiver counts show currently attached AMQP receivers.</p>
             <div class="backlog" tabindex="0" role="region" aria-label="Backlog by entity">
                 <table>
                     <thead>
                         <tr>
-                            <th>Entity</th><th>Active</th><th>Locked</th><th>Deferred</th><th>Scheduled</th><th>DLQ</th><th>Action</th>
+                            <th>Entity</th><th>Active</th><th>Locked</th><th>Deferred</th><th>Scheduled</th><th>DLQ</th><th>Receivers</th><th>Credit</th><th>Oldest active</th><th>Last settlement</th><th>Action</th>
                         </tr>
                     </thead>
                     <tbody>
@@ -155,7 +167,7 @@ else if (backlog is not null)
                             <tr @key="entity.Id">
                                 <th scope="row">
                                     <a href="@link">@row.Name</a>
-                                    <small>@entity.Id.Kind @(entity.ConfigurationOwned ? "· Config.json" : "")</small>
+                                    <small>@entity.Id.Kind @(entity.ConfigurationOwned ? "· Config.json" : "")@(entity.RequiresSession ? " · Session" : "")</small>
                                 </th>
                                 @if (entity.Id.Kind == EntityKind.Topic)
                                 {
@@ -171,10 +183,27 @@ else if (backlog is not null)
                                 @if (entity.Id.Kind == EntityKind.Topic)
                                 {
                                     <td>—</td>
+                                    <td>—</td>
+                                    <td>—</td>
+                                    <td>—</td>
+                                    <td>—</td>
                                 }
                                 else
                                 {
                                     <td><a href="@row.DeadLetterLink" aria-label="@counts.DeadLetter dead letters in @row.Name">@counts.DeadLetter</a></td>
+                                    <td>@ReceiverDisplay.FormatReceivers(counts, entity)</td>
+                                    <td>@ReceiverDisplay.FormatCredit(counts)</td>
+                                    <td title="@ReceiverDisplay.FormatUtcTitle(counts.OldestActiveEnqueuedAt)">@ReceiverDisplay.FormatAge(counts.ObservedAt, counts.OldestActiveEnqueuedAt)</td>
+                                    <td title="@ReceiverDisplay.FormatUtcTitle(counts.LastSettledAt)">
+                                        @if (counts.LastSettledAt is { } settled)
+                                        {
+                                            <time datetime="@settled.ToString("O")">@settled.UtcDateTime.ToString("HH:mm:ss") UTC</time>
+                                        }
+                                        else
+                                        {
+                                            <span>—</span>
+                                        }
+                                    </td>
                                 }
                                 <td>
                                     @if (entity.CanSend && ExplorerServices.Supports<IMessageSender>(Services, Reader))
@@ -186,6 +215,10 @@ else if (backlog is not null)
                         }
                     </tbody>
                     <tfoot>
+                        @{
+                            var knownReceivers = rows.Where(r => r.Counts.AttachedReceivers is not null).ToArray();
+                            var knownCredit = rows.Where(r => r.Counts.AttachedReceivers is > 0 && r.Counts.AvailableCredit is not null).ToArray();
+                        }
                         <tr>
                             <th scope="row">@(partial ? "Page totals" : "Namespace totals")</th>
                             <td>@rows.Sum(r => (long)r.Counts.Active)</td>
@@ -193,6 +226,10 @@ else if (backlog is not null)
                             <td>@rows.Sum(r => (long)r.Counts.Deferred)</td>
                             <td>@rows.Sum(r => (long)r.Counts.Scheduled)</td>
                             <td>@rows.Sum(r => (long)r.Counts.DeadLetter)</td>
+                            <td>@(knownReceivers.Length > 0 ? knownReceivers.Sum(r => (long)r.Counts.AttachedReceivers!.Value).ToString() : "—")</td>
+                            <td>@(knownCredit.Length > 0 ? knownCredit.Sum(r => r.Counts.AvailableCredit!.Value).ToString() : "—")</td>
+                            <td>—</td>
+                            <td>—</td>
                             <td></td>
                         </tr>
                     </tfoot>

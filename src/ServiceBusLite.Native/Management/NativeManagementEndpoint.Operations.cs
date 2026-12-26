@@ -236,7 +236,7 @@ internal sealed partial class NativeManagementEndpoint
             {
                 foreach (Guid token in ReadGuids(body, "lock-tokens"))
                 {
-                    _ = queue.Abandon(ToHex(token));
+                    _ = queue.ReleaseLock(ToHex(token));
                 }
             }
         }

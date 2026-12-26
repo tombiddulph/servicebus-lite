@@ -19,6 +19,7 @@ internal static class McpDiagnostics
         "get_namespace",
         "inspect_dead_letters",
         "list_entities",
+        "list_waiting_entities",
         "peek_messages",
         "preview_routing",
         "search_messages",

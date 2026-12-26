@@ -59,6 +59,7 @@ public sealed partial class LocalManagementServer
         LocalOperation.AdvanceBrokerClock => Task.FromResult(AdvanceBrokerClock(payload)),
         LocalOperation.GetMissingEntities => Task.FromResult(GetMissingEntities()),
         LocalOperation.TraceMessage => Task.FromResult(TraceMessage(payload)),
+        LocalOperation.ListWaitingEntities => ListWaitingEntitiesAsync(payload, cancellationToken),
         _ => throw new ManagementException(ManagementError.InvalidRequest, "The request operation is invalid.")
     };
 
@@ -461,5 +462,14 @@ public sealed partial class LocalManagementServer
         LocalValidation.Validate(query);
         return LocalPayload.Encode(_activityReader!.TraceMessage(query),
             LocalManagementJsonContext.Default.MessageTraceResult);
+    }
+
+    private async Task<JsonElement?> ListWaitingEntitiesAsync(JsonElement? payload, CancellationToken cancellationToken)
+    {
+        var query = LocalPayload.DecodeRequired(payload, LocalManagementJsonContext.Default.WaitingEntitiesQuery);
+        LocalValidation.Validate(query);
+        return LocalPayload.Encode(
+            await _reader.ListWaitingEntitiesAsync(query, cancellationToken).ConfigureAwait(false),
+            LocalManagementJsonContext.Default.WaitingEntitiesPage);
     }
 }

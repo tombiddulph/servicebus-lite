@@ -289,7 +289,13 @@ internal sealed record NativeLinkInfo(
     string? EntityPath,
     DateTimeOffset StartedUtc,
     uint LinkCredit,
-    int UnsettledCount);
+    int UnsettledCount,
+    bool IsOpen = true);
+
+internal readonly record struct NativeReceiverSummary(
+    int AttachedReceivers,
+    int SessionReceivers,
+    long AvailableCredit);
 
 internal sealed record NativeListenerSnapshot(
     IReadOnlyList<NativeConnectionInfo> Connections,

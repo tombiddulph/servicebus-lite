@@ -11,6 +11,9 @@ public interface IExplorerManagement
 
     Task<LocalManagementExport> ExportSelectedAsync(IReadOnlyList<MessageSummary> selected,
         CancellationToken cancellationToken = default);
+
+    Task<WaitingEntitiesPage> ListWaitingEntitiesAsync(WaitingEntitiesQuery? query = null,
+        CancellationToken cancellationToken = default);
 }
 
 /// <summary>Optional explicit capability advertisement for hosts whose client implements many contracts.</summary>

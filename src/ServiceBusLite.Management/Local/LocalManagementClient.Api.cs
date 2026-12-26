@@ -317,4 +317,11 @@ public sealed partial class LocalManagementClient : IMessageSender, IRedrive, IR
             LocalPayload.Encode(query, LocalManagementJsonContext.Default.MessageTraceQuery),
             LocalManagementJsonContext.Default.MessageTraceResult).GetAwaiter().GetResult();
     }
+
+    public Task<WaitingEntitiesPage> ListWaitingEntitiesAsync(WaitingEntitiesQuery? query = null,
+        CancellationToken cancellationToken = default) =>
+        InvokeAsync(LocalOperation.ListWaitingEntities,
+            LocalPayload.Encode(query ?? new WaitingEntitiesQuery(),
+                LocalManagementJsonContext.Default.WaitingEntitiesQuery),
+            LocalManagementJsonContext.Default.WaitingEntitiesPage, cancellationToken);
 }

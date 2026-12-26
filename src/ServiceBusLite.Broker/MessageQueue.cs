@@ -493,6 +493,32 @@ public sealed partial class MessageQueue : IDisposable
         }
     }
 
+    private sealed class EntryEnqueuedTimeComparer : IComparer<Entry>
+    {
+        public static readonly EntryEnqueuedTimeComparer Instance = new();
+
+        public int Compare(Entry? x, Entry? y)
+        {
+            if (ReferenceEquals(x, y))
+            {
+                return 0;
+            }
+
+            if (x is null)
+            {
+                return -1;
+            }
+
+            if (y is null)
+            {
+                return 1;
+            }
+
+            var time = x.EnqueuedTime.CompareTo(y.EnqueuedTime);
+            return time != 0 ? time : x.SequenceNumber.CompareTo(y.SequenceNumber);
+        }
+    }
+
     private sealed class SessionPositionComparer : IComparer<SessionPosition>
     {
         public static readonly SessionPositionComparer Instance = new();
@@ -511,6 +537,7 @@ public sealed partial class MessageQueue : IDisposable
     private readonly Dictionary<long, Entry> _messages = [];
     private readonly SortedSet<Entry> _orderedMessages = [with(EntrySequenceComparer.Instance)];
     private readonly SortedSet<Entry> _activeMessages = [with(EntrySequenceComparer.Instance)];
+    private readonly SortedSet<Entry> _activeByEnqueuedTime = [with(EntryEnqueuedTimeComparer.Instance)];
     private readonly Dictionary<string, SortedSet<Entry>> _activeBySession = [with(StringComparer.Ordinal)];
     private readonly SortedSet<SessionPosition> _sessionPositions = [with(SessionPositionComparer.Instance)];
     private readonly Dictionary<string, int> _sessionMessageCounts = [with(StringComparer.Ordinal)];
@@ -535,9 +562,11 @@ public sealed partial class MessageQueue : IDisposable
     // Valid DateTimeOffset UTC ticks are always non-negative, so -1 represents "no scheduled message"
     // without colliding with any valid timestamp, including DateTimeOffset.MaxValue.
     private const long NoScheduledSnapshot = -1;
+    private const long NoSettlement = -1;
     private long _changeVersion;
     private long _scheduledSnapshot = NoScheduledSnapshot;
     private long _lastActivityTicks;
+    private long _lastSettlementTicks = NoSettlement;
     private int _activeLinks;
 
     public MessageQueue(string name, QueueOptions? options = null, TimeProvider? timeProvider = null)
@@ -616,8 +645,30 @@ public sealed partial class MessageQueue : IDisposable
     internal TimeProvider Clock => _time;
     internal DuplicateHistory DuplicateHistory => _duplicateHistory;
     internal DateTimeOffset LastActivityUtc => new(Interlocked.Read(ref (_parent ?? this)._lastActivityTicks), TimeSpan.Zero);
+    internal DateTimeOffset? LastSettledAtUtc =>
+        Interlocked.Read(ref _lastSettlementTicks) is var ticks && ticks >= 0
+            ? new DateTimeOffset(ticks, TimeSpan.Zero)
+            : null;
     internal bool HasActiveLinks => Volatile.Read(ref (_parent ?? this)._activeLinks) > 0;
     internal int ActiveLinkCount => Volatile.Read(ref (_parent ?? this)._activeLinks);
+
+    internal void RecordSettlement(DateTimeOffset? at = null)
+    {
+        var ticks = (at ?? _time.GetUtcNow()).UtcTicks;
+        while (true)
+        {
+            var current = Interlocked.Read(ref _lastSettlementTicks);
+            if (ticks <= current)
+            {
+                return;
+            }
+
+            if (Interlocked.CompareExchange(ref _lastSettlementTicks, ticks, current) == current)
+            {
+                return;
+            }
+        }
+    }
 
     internal void SeedLastActivity(DateTimeOffset lastActivity)
     {
@@ -1811,6 +1862,7 @@ public sealed partial class MessageQueue : IDisposable
                 if (mode == ReceiveMode.ReceiveAndDelete)
                 {
                     CommitDelete(entry);
+                    RecordSettlement();
                     Record(entry, ReceivedAndDeleted, nextAttempt: true);
                     received = ToReceived(entry, MessageState.Active, null, null, clonePayload);
                     return true;
@@ -2008,7 +2060,13 @@ public sealed partial class MessageQueue : IDisposable
         }
     }
 
-    public SettlementResult Abandon(string lockToken, Message? updatedMessage = null)
+    public SettlementResult Abandon(string lockToken, Message? updatedMessage = null) =>
+        AbandonCore(lockToken, updatedMessage, recordSettlement: true);
+
+    internal SettlementResult ReleaseLock(string lockToken) =>
+        AbandonCore(lockToken, updatedMessage: null, recordSettlement: false);
+
+    private SettlementResult AbandonCore(string lockToken, Message? updatedMessage, bool recordSettlement)
     {
         lock (_sync)
         {
@@ -2024,6 +2082,12 @@ public sealed partial class MessageQueue : IDisposable
                 CommitUpdate(entry, MessageState.Active, entry.DeliveryCount, null, null, updatedMessage);
                 Record(entry, Abandoned);
             }
+
+            if (recordSettlement)
+            {
+                RecordSettlement();
+            }
+
             return SettlementResult.Success;
         }
     }
@@ -2064,6 +2128,7 @@ public sealed partial class MessageQueue : IDisposable
                 CommitUpdate(entry, MessageState.Deferred, entry.DeliveryCount, null, null, updatedMessage);
                 Record(entry, Deferred);
             }
+            RecordSettlement();
             return SettlementResult.Success;
         }
     }
@@ -2111,6 +2176,10 @@ public sealed partial class MessageQueue : IDisposable
                     TrackRemove(entry.SequenceNumber);
                     Record(entry, DeferredRetrieved, nextAttempt: true);
                     Record(entry, ReceivedAndDeleted, nextAttempt: true);
+                }
+                if (validEntries.Length > 0)
+                {
+                    RecordSettlement();
                 }
                 return [.. validEntries.Select(entry => ToReceived(entry, MessageState.Active, null, null, clonePayload))];
             }
@@ -2185,6 +2254,10 @@ public sealed partial class MessageQueue : IDisposable
                     Record(entry, DeferredRetrieved, nextAttempt: true);
                     Record(entry, ReceivedAndDeleted, nextAttempt: true);
                 }
+                if (validEntries.Length > 0)
+                {
+                    RecordSettlement();
+                }
                 return [.. validEntries.Select(entry => ToReceived(entry, MessageState.Active, null, null, clonePayload))];
             }
 
@@ -2244,6 +2317,7 @@ public sealed partial class MessageQueue : IDisposable
             }
 
             TransferToDeadLetter(entry, reason, description, updatedMessage: updatedMessage);
+            RecordSettlement();
             return SettlementResult.Success;
         }
     }
@@ -2556,6 +2630,7 @@ public sealed partial class MessageQueue : IDisposable
         {
             case MessageState.Active:
                 _activeMessages.Add(entry);
+                _activeByEnqueuedTime.Add(entry);
                 AddSessionActive(entry);
                 break;
             case MessageState.Locked:
@@ -2572,6 +2647,7 @@ public sealed partial class MessageQueue : IDisposable
         {
             case MessageState.Active:
                 _activeMessages.Remove(entry);
+                _activeByEnqueuedTime.Remove(entry);
                 RemoveSessionActive(entry);
                 break;
             case MessageState.Locked:
@@ -2929,6 +3005,7 @@ public sealed partial class MessageQueue : IDisposable
         if (mode == ReceiveMode.ReceiveAndDelete)
         {
             CommitDelete(entry);
+            RecordSettlement();
             Record(entry, ReceivedAndDeleted, nextAttempt: true);
             return ToReceived(entry, MessageState.Active, null, null, clonePayload);
         }
@@ -2979,6 +3056,7 @@ public sealed partial class MessageQueue : IDisposable
     private SettlementResult RemoveLocked(Entry entry)
     {
         CommitDelete(entry);
+        RecordSettlement();
         Record(entry, Completed);
         return SettlementResult.Success;
     }
@@ -3629,6 +3707,7 @@ public sealed partial class MessageQueue : IDisposable
         _messages.Clear();
         _orderedMessages.Clear();
         _activeMessages.Clear();
+        _activeByEnqueuedTime.Clear();
         _activeBySession.Clear();
         _sessionPositions.Clear();
         _sessionMessageCounts.Clear();

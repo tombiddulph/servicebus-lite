@@ -26,4 +26,7 @@ internal sealed class ReaderOnlyManagement(ScopedManagementClient client) : IMan
 
     public Task<LocalManagementExport> ExportSelectedAsync(IReadOnlyList<MessageSummary> selected,
         CancellationToken cancellationToken = default) => client.ExportSelectedAsync(selected, cancellationToken);
+
+    public Task<WaitingEntitiesPage> ListWaitingEntitiesAsync(WaitingEntitiesQuery? query = null,
+        CancellationToken cancellationToken = default) => client.ListWaitingEntitiesAsync(query, cancellationToken);
 }

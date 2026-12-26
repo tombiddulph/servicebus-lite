@@ -55,6 +55,25 @@
                         <div><dt>Dead-letter</dt><dd><a href="@(link)&subqueue=DeadLetter" aria-label="Show dead letters: @counts.DeadLetter">@counts.DeadLetter</a></dd></div>
                     }
                     <div><dt>Scheduled</dt><dd><a href="@(link)&subqueue=Main&state=Scheduled" aria-label="Show scheduled: @counts.Scheduled">@counts.Scheduled</a></dd></div>
+                    @if (target.Kind != EntityKind.Topic)
+                    {
+                        <div><dt>Attached receivers</dt><dd>@ReceiverDisplay.FormatReceivers(counts)</dd></div>
+                        <div><dt>Available credit</dt><dd>@ReceiverDisplay.FormatCredit(counts)</dd></div>
+                        <div><dt>Oldest active</dt><dd title="@ReceiverDisplay.FormatUtcTitle(counts.OldestActiveEnqueuedAt)">@ReceiverDisplay.FormatAge(counts.ObservedAt, counts.OldestActiveEnqueuedAt)</dd></div>
+                        <div>
+                            <dt>Last settlement</dt>
+                            <dd title="@ReceiverDisplay.FormatUtcTitle(counts.LastSettledAt)">
+                                @if (counts.LastSettledAt is { } settled)
+                                {
+                                    <time datetime="@settled.ToString("O")">@settled.UtcDateTime.ToString("HH:mm:ss") UTC</time>
+                                }
+                                else
+                                {
+                                    <span>—</span>
+                                }
+                            </dd>
+                        </div>
+                    }
                 </dl>
                 <div class="count-meta">
                     <small>Counts at <time datetime="@counts.ObservedAt.ToString("O")">@counts.ObservedAt.UtcDateTime.ToString("HH:mm:ss") UTC</time></small>

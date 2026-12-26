@@ -168,18 +168,46 @@ internal sealed partial class NativeReader(
         Task.FromResult(WithBroker(() =>
         {
             var queue = Resolve(entity);
-            using var queueScope = LockForwardingClosure(queue);
-            try
+            QueueCounts counts;
+            int dead;
+            DateTimeOffset? oldestActive;
+            DateTimeOffset? lastSettled;
+            bool requiresSession;
+            string status;
+            using (var queueScope = LockForwardingClosure(queue))
             {
-                var counts = queue.Inspect(maxMessages: 0).Counts;
-                int dead = entity.Kind == EntityKind.Topic ? 0 : queue.DeadLetterQueue.Inspect(maxMessages: 0).Counts.Total;
+                try
+                {
+                    counts = queue.Inspect(maxMessages: 0).Counts;
+                    dead = entity.Kind == EntityKind.Topic ? 0 : queue.DeadLetterQueue.Inspect(maxMessages: 0).Counts.Total;
+                    oldestActive = entity.Kind == EntityKind.Topic ? null : queue.OldestActiveEnqueuedAtUtc;
+                    lastSettled = entity.Kind == EntityKind.Topic ? null : queue.LastSettledAtUtc;
+                    requiresSession = queue.RequiresSession;
+                    status = queue.Options.Status.ToString();
+                }
+                catch (ObjectDisposedException)
+                {
+                    throw Stale();
+                }
+            }
+
+            var observedAt = clock.GetUtcNow();
+            if (entity.Kind == EntityKind.Topic)
+            {
                 return new MessageCounts(counts.Active, counts.Locked, counts.Deferred, counts.Scheduled, dead,
-                    clock.GetUtcNow());
+                    observedAt, Status: status);
             }
-            catch (ObjectDisposedException)
-            {
-                throw Stale();
-            }
+
+            var receivers = host.Listener.GetReceiverSummary(queue.InstanceId);
+            return new MessageCounts(counts.Active, counts.Locked, counts.Deferred, counts.Scheduled, dead,
+                observedAt,
+                AttachedReceivers: receivers.AttachedReceivers,
+                SessionReceivers: receivers.SessionReceivers,
+                AvailableCredit: receivers.AvailableCredit,
+                OldestActiveEnqueuedAt: oldestActive,
+                LastSettledAt: lastSettled,
+                RequiresSession: requiresSession,
+                Status: status);
         }, cancellationToken));
 
     public Task<MessagePage> ListMessagesAsync(MessageQuery query, CancellationToken cancellationToken)

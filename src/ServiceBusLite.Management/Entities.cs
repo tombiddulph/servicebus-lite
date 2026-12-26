@@ -25,4 +25,11 @@ public sealed record EntityPage(IReadOnlyList<EntitySummary> Items, string? Cont
 
 /// <summary>Main delivery states are disjoint. DeadLetter counts the separate dead-letter store.</summary>
 public sealed record MessageCounts(int Active, int Locked, int Deferred, int Scheduled, int DeadLetter,
-    DateTimeOffset ObservedAt);
+    DateTimeOffset ObservedAt,
+    int? AttachedReceivers = null,
+    int? SessionReceivers = null,
+    long? AvailableCredit = null,
+    DateTimeOffset? OldestActiveEnqueuedAt = null,
+    DateTimeOffset? LastSettledAt = null,
+    bool? RequiresSession = null,
+    string? Status = null);
