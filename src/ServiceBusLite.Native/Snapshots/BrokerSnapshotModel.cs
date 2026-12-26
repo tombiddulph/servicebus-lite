@@ -16,11 +16,20 @@ internal sealed record MetadataTopicSnapshot(
 
 internal sealed record DuplicateHistoryEntry(string EntityName, string MessageId, DateTimeOffset ExpiresAt);
 
+internal sealed record MetadataDivergenceSnapshot(
+    string Kind,
+    string TopicKey,
+    string SubscriptionKey,
+    string RuleKey);
+
 internal sealed record MetadataSnapshot(
     string NamespaceName,
     IReadOnlyList<MetadataQueueSnapshot> Queues,
     IReadOnlyList<MetadataTopicSnapshot> Topics,
-    IReadOnlyList<DuplicateHistoryEntry> Duplicates);
+    IReadOnlyList<DuplicateHistoryEntry> Duplicates,
+    IReadOnlyList<MetadataDivergenceSnapshot> Divergence,
+    IReadOnlyDictionary<string, string> AppliedQueueDescriptions,
+    IReadOnlyList<string> AppliedTopicNames);
 
 /// <summary>Deep process-local broker state captured by a named snapshot.</summary>
 internal sealed class BrokerStateSnapshot

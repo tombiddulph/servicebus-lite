@@ -149,9 +149,28 @@ unverified. Explorer has its own HTTPS switch on port `5301`.
 - Packaging: the headless broker uses Native AOT on Windows, Linux and macOS and `Microsoft.Azure.Amqp`;
   the broker and `.NET` tool ship no AMQPNetLite dependency. Explorer is a
   separate managed process, not part of the broker image or tool.
-- `Config.json` seeds missing queues; configured topics, subscriptions, and
-  rules are read-only for administration (and exempt from `AutoDeleteOnIdle`
-  deletion). Use SDK-created entities for provisioning tests.
+- `Config.json` seeds missing queues and configured topics, subscriptions, and
+  rules. By default configured topics, subscriptions, and rules remain read-only
+  for Atom/HTTP administration and Explorer (and are exempt from
+  `AutoDeleteOnIdle` deletion); queues seeded from the file remain editable.
+  Set `SERVICEBUSLITE_CONFIG_EDITABLE=true` (or
+  `ServiceBusLiteOptions.AllowConfigurationEdits = true`) to make configured
+  topics, subscriptions, and rules editable as well. Runtime edits/deletes then
+  record divergence in the SQLite `config_diverged` table; on restart and later
+  reloads, SQLite divergence takes precedence over `Config.json`, while
+  unedited entities continue to follow the file.
+- Set `SERVICEBUSLITE_CONFIG_WATCH=true` to watch the parent directory of
+  `SERVICEBUSLITE_CONFIG_PATH` (including editor atomic-rename saves) and apply
+  valid changes after a short debounce. Reload validates JSON, SQL filters and
+  actions, names, and combined forwarding cycles before mutating anything; an
+  invalid file logs a warning and leaves the running topology untouched. Valid
+  reloads add entities, update changed properties/rules in place (preserving
+  queued messages, sequence numbers, sessions, and links), remove rules
+  immediately, and remove empty unreferenced configured queues, topics, or
+  subscriptions. Non-empty entities, entities with active links, or entities
+  referenced by `ForwardTo` / `ForwardDeadLetteredMessagesTo` are retained and
+  logged instead of being destructively deleted. Reload logs never contain
+  message payloads or credentials.
 - `AutoDeleteOnIdle` is enforced on dynamic queues, topics, and subscriptions
   with Azure's 5-minute minimum window (`TimeSpan.MaxValue` /
   `P10675199DT2H48M5.4775807S` disables auto-deletion; near-maximum millisecond-

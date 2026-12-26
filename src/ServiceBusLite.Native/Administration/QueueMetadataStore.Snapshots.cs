@@ -65,7 +65,10 @@ public sealed partial class QueueMetadataStore
                 }
             }
 
-            return new MetadataSnapshot(NamespaceName, queues, topics, duplicates);
+            return new MetadataSnapshot(NamespaceName, queues, topics, duplicates,
+                CaptureConfigurationDivergence(),
+                CaptureAppliedQueueDescriptions(),
+                CaptureAppliedTopicNames());
         }
     }
 
@@ -96,6 +99,8 @@ public sealed partial class QueueMetadataStore
                     clear.ExecuteNonQuery();
                 }
 
+                WriteConfigurationDivergence(transaction, metadata.Divergence);
+
                 using (var insertQueue = _connection.CreateCommand())
                 {
                     insertQueue.Transaction = transaction;
@@ -120,7 +125,7 @@ public sealed partial class QueueMetadataStore
 
                 foreach (var topic in metadata.Topics)
                 {
-                    if (topic.IsConfigurationOwned)
+                    if (topic.IsConfigurationOwned && !HasSnapshotDivergence(metadata.Divergence, topic.Name))
                     {
                         continue;
                     }
@@ -148,6 +153,8 @@ public sealed partial class QueueMetadataStore
                 throw;
             }
 
+            ApplyConfigurationSnapshot(metadata.Divergence, metadata.AppliedQueueDescriptions,
+                metadata.AppliedTopicNames);
             _topics.Clear();
             foreach (var topic in metadata.Topics)
             {
@@ -161,6 +168,14 @@ public sealed partial class QueueMetadataStore
             _versions.Clear();
             NamespaceName = metadata.NamespaceName;
         }
+    }
+
+    private static bool HasSnapshotDivergence(
+        IReadOnlyList<MetadataDivergenceSnapshot> divergence,
+        string topicName)
+    {
+        var topicKey = Normalize(topicName);
+        return divergence.Any(entry => string.Equals(entry.TopicKey, topicKey, StringComparison.Ordinal));
     }
 
     private static void SaveRestoredTopic(

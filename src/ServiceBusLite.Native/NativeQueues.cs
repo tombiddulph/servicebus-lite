@@ -53,6 +53,7 @@ internal sealed class NativeQueues : IDisposable
                 metadata.Updated += Update;
                 metadata.RemoveLiveQueue = Remove;
                 metadata.ReadCounts = ReadCounts;
+                metadata.ReadRuntimeState = ReadRuntimeState;
                 return true;
             });
         }
@@ -418,6 +419,36 @@ internal sealed class NativeQueues : IDisposable
         return new RuntimeCounts(main, dead, states.Scheduled);
     }
 
+    private EntityRuntimeState ReadRuntimeState(string name)
+    {
+        if (Routing.TryGetTopic(name, out var topic))
+        {
+            var (topicMain, topicDead, topicStates) = topic.Scheduled.MetricDepth();
+            int main = topicMain;
+            int dead = topicDead;
+            int scheduled = topicStates.Scheduled;
+            bool active = topic.Scheduled.HasActiveLinks;
+            foreach (var subscription in topic.Subscriptions.Values)
+            {
+                var (subscriptionMain, subscriptionDead, subscriptionStates) = subscription.MetricDepth();
+                main += subscriptionMain;
+                dead += subscriptionDead;
+                scheduled += subscriptionStates.Scheduled;
+                active |= subscription.HasActiveLinks;
+            }
+
+            return new EntityRuntimeState(main, dead, scheduled, active);
+        }
+
+        if (Registry.TryGet(name, out var binding))
+        {
+            var (main, dead, states) = binding.RootQueue.MetricDepth();
+            return new EntityRuntimeState(main, dead, states.Scheduled, binding.RootQueue.HasActiveLinks);
+        }
+
+        return default;
+    }
+
     private void Add(QueueMetadata metadata) => AddCore(metadata, null);
 
     private void AddCore(QueueMetadata metadata, IReadOnlyDictionary<string, MessageQueueSnapshot>? restoreStates)
@@ -615,6 +646,7 @@ internal sealed class NativeQueues : IDisposable
             {
                 _metadata.RemoveLiveQueue = null;
                 _metadata.ReadCounts = null;
+                _metadata.ReadRuntimeState = null;
             }
             foreach (var binding in _queues.Values)
             {

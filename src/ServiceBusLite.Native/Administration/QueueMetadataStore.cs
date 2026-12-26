@@ -132,6 +132,14 @@ public sealed partial class QueueMetadataStore : IDisposable
                     ordinal INTEGER NOT NULL,
                     PRIMARY KEY (topic_key, subscription_key, normalized_name)
                 ) WITHOUT ROWID;
+
+                CREATE TABLE IF NOT EXISTS config_diverged (
+                    kind TEXT NOT NULL,
+                    topic_key TEXT NOT NULL,
+                    subscription_key TEXT NOT NULL,
+                    rule_key TEXT NOT NULL,
+                    PRIMARY KEY (kind, topic_key, subscription_key, rule_key)
+                ) WITHOUT ROWID;
                 """;
             command.ExecuteNonQuery();
             EnsureActivityColumn(_connection, "queue_metadata");
@@ -142,6 +150,7 @@ public sealed partial class QueueMetadataStore : IDisposable
                 Broker.SqliteQueueStore.EnsureSchema(_connection);
             }
 
+            LoadConfigurationDivergence();
             LoadAdminTopics();
         }
         catch
@@ -151,7 +160,11 @@ public sealed partial class QueueMetadataStore : IDisposable
         }
     }
 
-    public bool TryAdd(QueueMetadata queue)
+    public bool TryAdd(QueueMetadata queue) => TryAdd(queue, validateForwarding: true);
+
+    internal bool AddQueueForConfiguration(QueueMetadata queue) => TryAdd(queue, validateForwarding: false);
+
+    private bool TryAdd(QueueMetadata queue, bool validateForwarding)
     {
         lock (_gate)
         {
@@ -160,7 +173,11 @@ public sealed partial class QueueMetadataStore : IDisposable
                 return false;
             }
 
-            ValidateForwardingWith(queue: queue);
+            if (validateForwarding)
+            {
+                ValidateForwardingWith(queue: queue);
+            }
+
             using var command = _connection.CreateCommand();
             command.CommandText = """
                 INSERT INTO queue_metadata (normalized_name, name, description_xml, last_activity_at)
@@ -182,53 +199,7 @@ public sealed partial class QueueMetadataStore : IDisposable
     {
         ArgumentNullException.ThrowIfNull(config);
         ArgumentNullException.ThrowIfNull(warn);
-        XmlConvert.VerifyXmlChars(config.NamespaceName);
-        if (config.Topics is null)
-        {
-            throw new ArgumentException("Configuration topics cannot be null.", nameof(config));
-        }
-
-        if (config.Queues is null)
-        {
-            throw new ArgumentException("Configuration queues cannot be null.", nameof(config));
-        }
-
-        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var configuredTopics = new List<TopicMetadata>(config.Topics.Count);
-        foreach (var topic in config.Topics)
-        {
-            if (topic is null)
-            {
-                throw new ArgumentException("Configuration contains a null topic.", nameof(config));
-            }
-
-            ValidateQueueName(topic.Name, names);
-            configuredTopics.Add(TopicMetadataOptionsMapper.FromConfiguration(topic));
-            var subscriptions = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var subscription in topic.Subscriptions)
-            {
-                ValidateQueueName(subscription.Name, subscriptions);
-                // Reject invalid predicates before making any persistent changes.
-                Broker.Routing.SubscriptionRouter.FromConfiguration(subscription, SqlOptions);
-            }
-        }
-        var topics = new HashSet<string>(names, StringComparer.OrdinalIgnoreCase);
-        var queues = new List<QueueMetadata>(config.Queues.Count);
-        foreach (var queue in config.Queues)
-        {
-            if (queue is null)
-            {
-                throw new ArgumentException("Configuration contains a null queue.", nameof(config));
-            }
-
-            ValidateQueueName(queue.Name, names);
-            if (queue.Properties is null)
-            {
-                throw new ArgumentException("Configuration contains queue properties that are null.", nameof(config));
-            }
-
-            queues.Add(new QueueMetadata(queue.Name, CreateDescription(queue.Properties)));
-        }
+        var (queues, configuredTopics) = BuildConfiguredEntities(config);
 
         foreach (var topic in configuredTopics)
         {
@@ -248,11 +219,14 @@ public sealed partial class QueueMetadataStore : IDisposable
 
         lock (_gate)
         {
-            foreach (var topic in topics)
+            var desiredTopicNames = configuredTopics
+                .Select(topic => topic.Name)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            foreach (string topicName in desiredTopicNames)
             {
-                if (Get(topic) is not null)
+                if (Get(topicName) is not null)
                 {
-                    throw new InvalidOperationException($"Topic '{topic}' conflicts with a persisted queue.");
+                    throw new InvalidOperationException($"Topic '{topicName}' conflicts with a persisted queue.");
                 }
             }
 
@@ -272,6 +246,24 @@ public sealed partial class QueueMetadataStore : IDisposable
                 }
             }
 
+            var warnings = new List<string>();
+            var finalTopics = new List<TopicMetadata>(configuredTopics.Count);
+            foreach (var desired in configuredTopics)
+            {
+                if (_topics.TryGetValue(desired.Name, out var existing))
+                {
+                    finalTopics.Add(MergeConfiguredTopic(existing, desired, runtimeReload: false, warnings));
+                    continue;
+                }
+
+                if (HasAnyDivergence(desired.Name))
+                {
+                    continue;
+                }
+
+                finalTopics.Add(desired);
+            }
+
             var effectiveQueues = GetAll().ToList();
             foreach (var queue in queues)
             {
@@ -282,8 +274,8 @@ public sealed partial class QueueMetadataStore : IDisposable
             }
 
             var effectiveTopics = _topics.Values
-                .Where(existing => !configuredTopics.Any(topic => NameEquals(topic.Name, existing.Name)))
-                .Concat(configuredTopics)
+                .Where(existing => !desiredTopicNames.Contains(existing.Name))
+                .Concat(finalTopics)
                 .ToList();
             ValidateForwardingTopology(effectiveQueues, effectiveTopics);
 
@@ -334,12 +326,29 @@ public sealed partial class QueueMetadataStore : IDisposable
                     insert.ExecuteNonQuery();
                 }
 
+                foreach (string warning in warnings)
+                {
+                    warn(warning);
+                }
+
                 transaction.Commit();
                 NamespaceName = config.NamespaceName;
-                foreach (var topic in configuredTopics)
+                foreach (var topic in finalTopics)
                 {
                     _topics[topic.Name] = topic;
                     _versions.Remove(topic.Name);
+                }
+
+                _appliedQueueDescriptions.Clear();
+                foreach (var queue in queues)
+                {
+                    _appliedQueueDescriptions[queue.Name] = queue.DescriptionXml;
+                }
+
+                _appliedTopicNames.Clear();
+                foreach (var topic in configuredTopics)
+                {
+                    _appliedTopicNames.Add(topic.Name);
                 }
             }
             catch
@@ -509,7 +518,9 @@ public sealed partial class QueueMetadataStore : IDisposable
             });
         }), touchedSubscription: subscriptionName);
 
-    internal TopicMutationResult TryAddTopic(TopicMetadata topic)
+    internal TopicMutationResult TryAddTopic(TopicMetadata topic) => TryAddTopic(topic, validateForwarding: true);
+
+    private TopicMutationResult TryAddTopic(TopicMetadata topic, bool validateForwarding)
     {
         lock (_gate)
             lock (QueueSync)
@@ -519,12 +530,16 @@ public sealed partial class QueueMetadataStore : IDisposable
                     return TopicMutationResult.AlreadyExists;
                 }
 
-                ValidateForwardingWith(topic: topic);
+                if (validateForwarding)
+                {
+                    ValidateForwardingWith(topic: topic);
+                }
 
                 TopicAdded?.Invoke(topic);
                 try
                 {
-                    using var transaction = BeginMetadataTransaction();
+                    var persist = !topic.IsConfigurationOwned || HasAnyDivergence(topic.Name);
+                    using var transaction = persist ? BeginMetadataTransaction() : null;
                     if (transaction is not null)
                     {
                         SaveTopology(transaction, topic, Clock.GetUtcNow().UtcTicks, touchTopicActivity: true);
@@ -555,7 +570,10 @@ public sealed partial class QueueMetadataStore : IDisposable
             return (TopicMutationResult.Success, configuration with { Properties = topic.Configuration.Properties });
         }, topic.DescriptionXml);
 
-    internal TopicMutationResult TryRemoveTopic(string name)
+    internal TopicMutationResult TryRemoveTopic(string name) =>
+        RemoveTopicCore(name, configurationRemoval: false);
+
+    private TopicMutationResult RemoveTopicCore(string name, bool configurationRemoval)
     {
         lock (_gate)
             lock (QueueSync)
@@ -565,12 +583,14 @@ public sealed partial class QueueMetadataStore : IDisposable
                     return TopicMutationResult.NotFound;
                 }
 
-                if (existing.IsConfigurationOwned)
+                if (existing.IsConfigurationOwned && !configurationRemoval && !AllowConfigurationEdits)
                 {
                     return TopicMutationResult.ConfigurationOwned;
                 }
 
+                var recordDivergence = !configurationRemoval && existing.IsConfigurationOwned;
                 RejectInboundForwarding(GetAll(), _topics.Values, name, "Topic");
+                DivergenceKey[] divergence = recordDivergence ? [TopicDivergence(name)] : [];
 
                 bool DeleteMetadata()
                 {
@@ -578,6 +598,8 @@ public sealed partial class QueueMetadataStore : IDisposable
                     if (transaction is not null)
                     {
                         DeleteTopology(transaction, existing);
+                        ClearDivergenceForTopic(transaction, name);
+                        SaveDivergence(transaction, divergence);
                     }
 
                     transaction?.Commit();
@@ -594,13 +616,21 @@ public sealed partial class QueueMetadataStore : IDisposable
 
                 _topics.Remove(name);
                 _versions.Remove(name);
+                if (recordDivergence)
+                {
+                    ClearDivergenceForTopic(transaction: null, name);
+                    AddDivergenceInMemory(TopicDivergence(name));
+                }
+
                 TopicRemoved?.Invoke(name);
 
                 return TopicMutationResult.Success;
             }
     }
 
-    public bool TryUpdate(QueueMetadata queue)
+    public bool TryUpdate(QueueMetadata queue) => UpdateQueue(queue, validateForwarding: true);
+
+    internal bool UpdateQueue(QueueMetadata queue, bool validateForwarding)
     {
         lock (_gate)
         lock (QueueSync)
@@ -616,7 +646,10 @@ public sealed partial class QueueMetadataStore : IDisposable
                 throw new InvalidOperationException("EnablePartitioning cannot be changed after the entity is created.");
             }
 
-            ValidateForwardingWith(queue: queue);
+            if (validateForwarding)
+            {
+                ValidateForwardingWith(queue: queue);
+            }
             using var command = _connection.CreateCommand();
             var now = Clock.GetUtcNow();
             command.CommandText = """
@@ -804,6 +837,7 @@ public sealed partial class QueueMetadataStore : IDisposable
             var topic = TopicMetadataOptionsMapper.FromDescription(name, XElement.Parse(description));
             topic = topic with
             {
+                IsConfigurationOwned = HasAnyDivergence(name),
                 Configuration = topic.Configuration with
                 {
                     Subscriptions = LoadAdminSubscriptions(Normalize(name))
@@ -1035,7 +1069,8 @@ public sealed partial class QueueMetadataStore : IDisposable
         Func<TopicConfiguration, (TopicMutationResult Result, TopicConfiguration? Configuration)> change,
         string? descriptionXml = null,
         bool touchTopicActivity = true,
-        string? touchedSubscription = null)
+        string? touchedSubscription = null,
+        bool configurationApply = false)
     {
         lock (_gate)
             lock (QueueSync)
@@ -1045,7 +1080,7 @@ public sealed partial class QueueMetadataStore : IDisposable
                     return TopicMutationResult.NotFound;
                 }
 
-                if (existing.IsConfigurationOwned)
+                if (existing.IsConfigurationOwned && !configurationApply && !AllowConfigurationEdits)
                 {
                     return TopicMutationResult.ConfigurationOwned;
                 }
@@ -1061,7 +1096,15 @@ public sealed partial class QueueMetadataStore : IDisposable
                     Configuration = configuration!,
                     DescriptionXml = descriptionXml ?? existing.DescriptionXml
                 };
-                ValidateForwardingWith(topic: updated);
+                if (!configurationApply)
+                {
+                    ValidateForwardingWith(topic: updated);
+                }
+
+                var divergence = !configurationApply && existing.IsConfigurationOwned
+                    ? ComputeDivergence(existing, updated)
+                    : [];
+                var persist = !updated.IsConfigurationOwned || HasAnyDivergence(topicName) || divergence.Count > 0;
                 var now = Clock.GetUtcNow();
 
                 if (UpdateLiveTopic is { } update)
@@ -1071,6 +1114,11 @@ public sealed partial class QueueMetadataStore : IDisposable
                 else
                 {
                     Commit();
+                }
+
+                foreach (DivergenceKey key in divergence)
+                {
+                    AddDivergenceInMemory(key);
                 }
 
                 _topics[topicName] = updated;
@@ -1090,11 +1138,12 @@ public sealed partial class QueueMetadataStore : IDisposable
 
                 void Commit()
                 {
-                    using var transaction = BeginMetadataTransaction();
+                    using var transaction = persist ? BeginMetadataTransaction() : null;
                     if (transaction is not null)
                     {
                         SaveTopology(transaction, updated, now.UtcTicks, touchTopicActivity, touchedSubscription);
                         DeleteChangedSubscriptionRows(transaction, existing, updated);
+                        SaveDivergence(transaction, divergence);
                     }
 
                     transaction?.Commit();

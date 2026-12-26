@@ -111,7 +111,7 @@ internal sealed class EntityManager(QueueMetadataStore store) : IEntityManager
             return new(new(EntityKind.Topic, topic.Name),
                 new(topic.Configuration.Properties.DefaultMessageTimeToLive,
                     Status: topic.Configuration.Properties.Status.ToString()),
-                topic.IsConfigurationOwned, store.VersionOf(topic.Name));
+                store.IsConfigurationReadOnly(topic), store.VersionOf(topic.Name));
         }
 
         var subscription = FindSubscription(topic, target.Name);
@@ -119,7 +119,7 @@ internal sealed class EntityManager(QueueMetadataStore store) : IEntityManager
         return new(new(EntityKind.Subscription, subscription.Name, topic.Name),
             new(properties.DefaultMessageTimeToLive, properties.MaxDeliveryCount, properties.LockDuration,
                 properties.DeadLetteringOnMessageExpiration, properties.Status.ToString()),
-            topic.IsConfigurationOwned, store.VersionOf(topic.Name, subscription.Name));
+            store.IsConfigurationReadOnly(topic), store.VersionOf(topic.Name, subscription.Name));
     }
 
     private EntitySnapshot Save(EntityTarget target, EntitySettings settings, bool create)

@@ -189,13 +189,21 @@ public static class Program
             {
                 return Fail("Set SERVICEBUSLITE_METADATA_PATH to a SQLite file or unset it.", 1);
             }
-            var config = Environment.GetEnvironmentVariable("SERVICEBUSLITE_CONFIG_PATH") is { } configPath
+            var watchConfig = ReadFlag("SERVICEBUSLITE_CONFIG_WATCH");
+            var editableConfig = ReadFlag("SERVICEBUSLITE_CONFIG_EDITABLE");
+            var configPath = Environment.GetEnvironmentVariable("SERVICEBUSLITE_CONFIG_PATH");
+            if (watchConfig && configPath is null)
+            {
+                return Fail("SERVICEBUSLITE_CONFIG_WATCH=true requires SERVICEBUSLITE_CONFIG_PATH.", 1);
+            }
+            var config = configPath is not null
                 ? ConfigJsonParser.Parse(await File.ReadAllTextAsync(configPath).ConfigureAwait(false), sql)
                 : null;
             // Keep a stable inode across restarts: unlinking on close could let two
             // writers take different locks for the same database.
             using var writerLease = path is null or ":memory:" ? null : AcquireWriterLease(path);
             using var store = new QueueMetadataStore(path, sql, durability);
+            store.AllowConfigurationEdits = editableConfig;
             if (config is not null)
             {
                 store.SeedQueues(config, Console.Error.WriteLine);
@@ -219,6 +227,10 @@ public static class Program
                 httpsCertificatePath: Environment.GetEnvironmentVariable("SERVICEBUSLITE_ADMIN_HTTPS_PEM")).ConfigureAwait(false);
             host.LocalAdministration = container ? null : server.Endpoint;
             host.Start();
+            using var configWatcher = watchConfig
+                ? new ConfigFileWatcher(configPath!, store, Console.Error.WriteLine, Console.WriteLine)
+                : null;
+            configWatcher?.Start();
             await using var channel = localManagement
                 ? await OpenChannelAsync(host, config is not null, managementInstance).ConfigureAwait(false)
                 : null;
