@@ -29,7 +29,8 @@ internal sealed partial class NativeReader(
         return Task.FromResult(new BrokerSummary(host.IsReady, BrokerVersion,
             store.DatabasePath is null ? "in-memory" : "SQLite", host.StartedAt, host.LocalAmqpPort,
             configFile, store.SqlOptions.MaxLength, store.SqlOptions.MaxExpressions,
-            host.LocalAdministration?.Port, host.LocalAdministration?.Scheme == Uri.UriSchemeHttps));
+            host.LocalAdministration?.Port, host.LocalAdministration?.Scheme == Uri.UriSchemeHttps,
+            host.ClockMode, clock.GetUtcNow()));
     }
 
     public Task<EntityPage> ListEntitiesAsync(EntityQuery query, CancellationToken cancellationToken)

@@ -2,7 +2,8 @@ namespace ServiceBusLite.Management;
 
 public sealed record BrokerSummary(bool Ready, string Version, string StorageMode, DateTimeOffset StartedAt,
     int? LocalAmqpPort = null, bool? ConfigFile = null, int? MaxSqlLength = null, int? MaxSqlExpressions = null,
-    int? LocalAdminPort = null, bool AdminHttps = false);
+    int? LocalAdminPort = null, bool AdminHttps = false,
+    BrokerClockMode ClockMode = BrokerClockMode.System, DateTimeOffset? BrokerUtcNow = null);
 
 public enum EntityKind { Queue, Topic, Subscription }
 

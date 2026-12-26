@@ -26,6 +26,7 @@ public sealed partial class LocalManagementServer : IAsyncDisposable
     private readonly IConfigurationPreview? _configurationPreview;
     private readonly ISnapshotManager? _snapshots;
     private readonly IFaultManager? _faultManager;
+    private readonly IBrokerClockManager? _clockManager;
     private readonly TimeProvider _timeProvider;
     private readonly LocalManagementCapabilities _capabilities;
     private readonly string _capability;
@@ -58,6 +59,7 @@ public sealed partial class LocalManagementServer : IAsyncDisposable
         _configurationPreview = options.ConfigurationPreview ?? _reader as IConfigurationPreview;
         _snapshots = options.SnapshotManager ?? _reader as ISnapshotManager;
         _faultManager = options.FaultManager ?? _reader as IFaultManager;
+        _clockManager = options.ClockManager ?? _reader as IBrokerClockManager;
         _timeProvider = options.TimeProvider;
         _capability = LocalEndpointStore.NewCapability();
         _capabilityHash = SHA256.HashData(Encoding.UTF8.GetBytes(_capability));
@@ -114,6 +116,7 @@ public sealed partial class LocalManagementServer : IAsyncDisposable
         if (_ruleManager is not null) { capabilities |= LocalManagementCapabilities.RuleManager; }
         if (_snapshots is not null) { capabilities |= LocalManagementCapabilities.Snapshots; }
         if (_faultManager is not null) { capabilities |= LocalManagementCapabilities.FaultInjection; }
+        if (_clockManager is not null) { capabilities |= LocalManagementCapabilities.ManualClock; }
         return capabilities;
     }
 

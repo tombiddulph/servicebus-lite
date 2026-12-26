@@ -1,4 +1,5 @@
 @page "/"
+@using System.Globalization
 @implements IDisposable
 @inject IManagementReader Reader
 @inject IServiceProvider Services
@@ -35,14 +36,51 @@
     </p>
     @if (broker is not null)
     {
-        var uptime = checkedAt!.Value - broker.StartedAt.UtcDateTime;
+        var brokerUtc = broker.BrokerUtcNow?.UtcDateTime ?? checkedAt!.Value;
+        var uptime = brokerUtc >= broker.StartedAt.UtcDateTime ? brokerUtc - broker.StartedAt.UtcDateTime : TimeSpan.Zero;
         <dl>
             <div><dt>Version</dt><dd>@broker.Version</dd></div>
-            <div><dt>Started</dt><dd>@broker.StartedAt.UtcDateTime.ToString("yyyy-MM-dd HH:mm:ss") UTC</dd></div>
+            <div><dt>Clock mode</dt><dd>@(broker.ClockMode == BrokerClockMode.Manual ? "Manual (test mode)" : "System")</dd></div>
+            <div><dt>Broker time</dt><dd>@brokerUtc.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) UTC</dd></div>
+            <div><dt>Started</dt><dd>@broker.StartedAt.UtcDateTime.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) UTC</dd></div>
             <div><dt>Uptime</dt><dd>@uptime.Days d @uptime.Hours h @uptime.Minutes m @uptime.Seconds s</dd></div>
             <div><dt>HTTP administration</dt><dd>@(broker.LocalAdminPort is int adminPort
                 ? $"http{(broker.AdminHttps ? "s" : "")}://127.0.0.1:{adminPort}" : "Check the broker port mapping")</dd></div>
         </dl>
+        @if (broker.ClockMode == BrokerClockMode.Manual && ExplorerServices.Resolve<IBrokerClockManager>(Services, Reader) is { } clockManager)
+        {
+            <div class="manual-clock" role="region" aria-label="Manual broker clock">
+                <p><strong>Manual clock test mode:</strong> broker UTC time stays frozen until advanced forward.
+                    Transport timeouts and external applications continue to use real time.</p>
+                <div class="manual-clock-controls">
+                    <button type="button" disabled="@(!RendererInfo.IsInteractive || advancingClock)"
+                            @onclick="() => AdvanceClockAsync(clockManager, TimeSpan.FromMinutes(1))">+1m</button>
+                    <button type="button" disabled="@(!RendererInfo.IsInteractive || advancingClock)"
+                            @onclick="() => AdvanceClockAsync(clockManager, TimeSpan.FromMinutes(15))">+15m</button>
+                    <button type="button" disabled="@(!RendererInfo.IsInteractive || advancingClock)"
+                            @onclick="() => AdvanceClockAsync(clockManager, TimeSpan.FromHours(1))">+1h</button>
+                    <button type="button" disabled="@(!RendererInfo.IsInteractive || advancingClock)"
+                            @onclick="() => AdvanceClockAsync(clockManager, TimeSpan.FromDays(1))">+1d</button>
+                    <form class="manual-clock-custom" autocomplete="off"
+                          @onsubmit="() => AdvanceCustomClockAsync(clockManager)" @onsubmit:preventDefault>
+                        <label>
+                            Advance by
+                            <input type="text" placeholder="hh:mm:ss or d.hh:mm:ss" @bind="customAdvance"
+                                   disabled="@(!RendererInfo.IsInteractive || advancingClock)" />
+                        </label>
+                        <button type="submit" disabled="@(!RendererInfo.IsInteractive || advancingClock)">Advance clock</button>
+                    </form>
+                </div>
+                @if (clockError is not null)
+                {
+                    <p role="alert">@clockError</p>
+                }
+                else if (clockNotice is not null)
+                {
+                    <p role="status">@clockNotice</p>
+                }
+            </div>
+        }
         <details class="broker-details">
             <summary>Endpoints, configuration and limits</summary>
             <p>AMQP: @(broker.LocalAmqpPort is int port ? $"127.0.0.1:{port}" : "Check your container or AppHost port mapping").</p>
@@ -181,6 +219,9 @@ else if (backlog is not null)
     private DateTime? checkedAt, countsAt;
     private bool automatic;
     private string? failure;
+    private bool advancingClock;
+    private string customAdvance = "00:05:00";
+    private string? clockError, clockNotice;
 
     protected override Task OnInitializedAsync() => RefreshAsync();
 
@@ -198,6 +239,46 @@ else if (backlog is not null)
     }
 
     private Task RefreshAsync() => LoadAsync(start);
+
+    private async Task AdvanceClockAsync(IBrokerClockManager clockManager, TimeSpan elapsed)
+    {
+        if (advancingClock)
+        {
+            return;
+        }
+
+        advancingClock = true;
+        clockError = clockNotice = null;
+        try
+        {
+            BrokerClockValidation.ValidateAdvance(elapsed);
+            var status = clockManager.Advance(elapsed);
+            clockNotice = $"Advanced broker clock to {status.UtcNow.UtcDateTime.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)} UTC.";
+            await RefreshAsync();
+        }
+        catch (Exception ex) when (ex is ManagementException or ArgumentException or NotSupportedException or TimeoutException or IOException)
+        {
+            clockError = ex.Message;
+        }
+        finally
+        {
+            advancingClock = false;
+        }
+    }
+
+    private Task AdvanceCustomClockAsync(IBrokerClockManager clockManager)
+    {
+        clockError = clockNotice = null;
+        if (string.IsNullOrWhiteSpace(customAdvance) ||
+            !TimeSpan.TryParse(customAdvance.Trim(), CultureInfo.InvariantCulture, out var elapsed) ||
+            elapsed <= TimeSpan.Zero || elapsed > BrokerClockValidation.MaxSingleAdvance)
+        {
+            clockError = $"Enter a positive duration up to {BrokerClockValidation.MaxSingleAdvance.TotalDays:0} days (for example 00:05:00 or 1.00:00:00).";
+            return Task.CompletedTask;
+        }
+
+        return AdvanceClockAsync(clockManager, elapsed);
+    }
 
     private async Task LoadAsync(EntityQuery[]? page)
     {

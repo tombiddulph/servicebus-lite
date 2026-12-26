@@ -21,6 +21,7 @@ internal sealed record AntiforgeryResponse([property: JsonPropertyName("requestT
 [JsonSerializable(typeof(ErrorResponse))]
 [JsonSerializable(typeof(SnapshotInfo))]
 [JsonSerializable(typeof(IReadOnlyList<SnapshotInfo>), TypeInfoPropertyName = "SnapshotList")]
+[JsonSerializable(typeof(BrokerClockStatus))]
 internal sealed partial class ManagementApiJsonContext : JsonSerializerContext;
 
 [JsonSourceGenerationOptions(JsonSerializerDefaults.Web,
@@ -64,4 +65,6 @@ internal sealed partial class ManagementApiJsonContext : JsonSerializerContext;
 [JsonSerializable(typeof(RestoreSnapshotRequest))]
 [JsonSerializable(typeof(DeleteSnapshotRequest))]
 [JsonSerializable(typeof(IReadOnlyList<SnapshotInfo>), TypeInfoPropertyName = "SnapshotList")]
+[JsonSerializable(typeof(AdvanceBrokerClockRequest))]
+[JsonSerializable(typeof(BrokerClockStatus))]
 internal sealed partial class ManagementCommandJsonContext : JsonSerializerContext;

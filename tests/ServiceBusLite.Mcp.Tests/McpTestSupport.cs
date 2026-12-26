@@ -33,6 +33,8 @@ internal static class McpTestProtocol
         "ruleManager"
     ];
 
+    private static readonly string[] ClockModes = ["system", "manual"];
+
     public static string Text(CallToolResult result) =>
         string.Join("\n", result.Content.OfType<TextContentBlock>().Select(block => block.Text));
 
@@ -52,11 +54,14 @@ internal static class McpTestProtocol
         }
 
         Assert.Equal(JsonValueKind.Object, root.ValueKind);
-        Assert.Equal(["features", "ready", "storageMode", "version"],
+        Assert.Equal(["brokerUtcNow", "clockMode", "features", "ready", "storageMode", "version"],
             root.EnumerateObject().Select(property => property.Name).Order(StringComparer.Ordinal));
         Assert.Contains(root.GetProperty("ready").ValueKind, new[] { JsonValueKind.True, JsonValueKind.False });
         Assert.Equal(JsonValueKind.String, root.GetProperty("version").ValueKind);
         Assert.Equal(JsonValueKind.String, root.GetProperty("storageMode").ValueKind);
+        Assert.Contains(root.GetProperty("clockMode").GetString(), ClockModes);
+        Assert.Contains(root.GetProperty("brokerUtcNow").ValueKind,
+            new[] { JsonValueKind.String, JsonValueKind.Null });
         Assert.Equal(JsonValueKind.Array, root.GetProperty("features").ValueKind);
         return root;
     }
@@ -101,19 +106,23 @@ internal sealed class TestBroker : IAsyncDisposable
         new("mcp" + Guid.NewGuid().ToString("N")[..12], fullCapabilities);
 
     public async Task StartAsync(string version = "test-version", string storageMode = "in-memory",
-        bool ready = true, CancellationToken cancellationToken = default)
+        bool ready = true, BrokerClockMode clockMode = BrokerClockMode.System,
+        DateTimeOffset? brokerUtcNow = null, IBrokerClockManager? clockManager = null,
+        CancellationToken cancellationToken = default)
     {
         if (_server is not null)
         {
             throw new InvalidOperationException("The broker is already running.");
         }
 
-        Probe = new ControllableReader(new BrokerSummary(ready, version, storageMode, StartedAt));
+        Probe = new ControllableReader(new BrokerSummary(ready, version, storageMode, StartedAt,
+            ClockMode: clockMode, BrokerUtcNow: brokerUtcNow ?? StartedAt));
         var options = new LocalManagementServerOptions
         {
             Enabled = true,
             Instance = Instance,
             Reader = Probe,
+            ClockManager = clockManager,
             RequestTimeout = TimeSpan.FromSeconds(30)
         };
         if (_fullCapabilities)

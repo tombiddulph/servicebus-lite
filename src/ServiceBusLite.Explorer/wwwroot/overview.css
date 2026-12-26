@@ -6,6 +6,18 @@
 .count-meta { display: flex; flex-wrap: wrap; align-items: baseline; gap: .5rem 1rem; }
 .broker-details, .backlog-paging { margin-top: 1rem; }
 .broker-details summary { cursor: pointer; }
+.manual-clock {
+    margin-top: .75rem;
+    padding: .75rem 1rem;
+    border-left: .35rem solid var(--warning-ink, #ad5300);
+    background: var(--canvas, #f7f8fa);
+    border-radius: var(--radius, .375rem);
+}
+.manual-clock p { margin: 0 0 .5rem; }
+.manual-clock p:last-child { margin-bottom: 0; }
+.manual-clock-controls { display: flex; flex-wrap: wrap; align-items: flex-end; gap: .5rem; margin-bottom: .5rem; }
+.manual-clock-custom { display: flex; flex-wrap: wrap; align-items: flex-end; gap: .5rem; }
+.manual-clock-custom label { display: flex; flex-direction: column; gap: .2rem; font-size: .8125rem; }
 .attention { border-left: .35rem solid var(--warning-ink, #ad5300); }
 .attention a { display: inline-block; margin: .5rem 1rem 0 0; }
 .backlog { overflow-x: auto; }

@@ -28,7 +28,8 @@ internal static class ManagementCommands
             new JsonStringEnumConverter<ManagementError>(allowIntegerValues: false),
             new JsonStringEnumConverter<RedriveOutcome>(allowIntegerValues: false),
             new JsonStringEnumConverter<RoutingHopOutcome>(allowIntegerValues: false),
-            new JsonStringEnumConverter<RoutingPreviewIssueKind>(allowIntegerValues: false)
+            new JsonStringEnumConverter<RoutingPreviewIssueKind>(allowIntegerValues: false),
+            new JsonStringEnumConverter<BrokerClockMode>(allowIntegerValues: false)
         }
     };
     private static readonly ManagementCommandJsonContext JsonContext = new(Json);
@@ -275,6 +276,19 @@ internal static class ManagementCommands
                         var snapshots = context.RequestServices.GetRequiredService<ISnapshotManager>();
                         await snapshots.DeleteSnapshotAsync(request, ct);
                         return Results.NoContent();
+                    }));
+        }
+
+        if ((capabilities & LocalManagementCapabilities.ManualClock) != 0)
+        {
+            group.MapPost("/clock/advance", (HttpContext context, IAntiforgery proof) =>
+                RunAsync<AdvanceBrokerClockRequest>(context, proof, JsonContext.AdvanceBrokerClockRequest,
+                    (request, ct) =>
+                    {
+                        BrokerClockValidation.ValidateAdvance(request.Elapsed);
+                        var clock = context.RequestServices.GetRequiredService<IBrokerClockManager>();
+                        return Task.FromResult(Results.Json(clock.Advance(request.Elapsed),
+                            JsonContext.BrokerClockStatus));
                     }));
         }
     }
