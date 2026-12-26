@@ -294,7 +294,9 @@ internal sealed partial class NativeReader(
             CopyRule = message.CopyRule,
             TopicCopy = message.TopicCopy,
             DiagnosticBody = diagnosticBody ?? message.DiagnosticBody,
-            DuplicateChecks = message.DuplicateChecks
+            DuplicateChecks = message.DuplicateChecks,
+            FlowId = message.FlowId,
+            FlowStarted = message.FlowStarted
         };
 
     private SendResult SendCore(EntityId destination, Broker.Message message, SendRequest request,

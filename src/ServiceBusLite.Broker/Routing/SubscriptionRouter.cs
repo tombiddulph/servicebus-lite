@@ -189,6 +189,7 @@ public sealed partial class SubscriptionRouter
                 }
             })
         {
+            ActionExpression = configured.ActionExpression,
             ModifiesSystemProperties = action?.ModifiesSystemProperties == true
         };
     }
