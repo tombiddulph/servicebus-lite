@@ -3,7 +3,7 @@
 To run without Docker, see the [.NET tool guide](dotnet-tool.md). Migrating from
 Microsoft's SQL-backed emulator? See [migration and troubleshooting](migration.md).
 
-The image is a **headless Native AOT broker** for Linux AMD64 and
+The default image is a **headless Native AOT broker** for Linux AMD64 and
 ARM64. It contains the native executable and SQLite library, with no Explorer,
 Blazor, shell, package manager, or `dotnet`. The administration port serves
 `/health`, SDK Atom administration, and optional Prometheus `/metrics` only;
@@ -44,9 +44,26 @@ to the broker's container DNS name (for example `messaging` permits
 and this alias cannot be used to open Explorer. Explorer is a separate managed
 application, described below.
 
+## Run the bundled Explorer image
+
+Build the optional image from the repository root:
+
+```sh
+docker build -f Dockerfile.explorer -t servicebus-lite-explorer:local .
+docker run --rm --name sbl-explorer \
+  -p 127.0.0.1:5672:5672 -p 127.0.0.1:5300:5300 -p 127.0.0.1:5301:5301 \
+  servicebus-lite-explorer:local
+```
+
+Open `http://127.0.0.1:5301/$explorer/`. The broker and Explorer share a
+private management channel inside the container. Only use trusted Docker
+networks: peers on the network can reach the listeners directly even with
+loopback port mappings. See [Explorer](management-ui.md) for MCP and
+[Aspire](aspire.md) for container orchestration.
+
 ## Explorer is separate from the container
 
-Explorer is not included in the image and cannot be enabled with
+Explorer is not included in the default image and cannot be enabled with
 `SERVICEBUSLITE_UI_ENABLED=true` (the headless broker rejects that setting at
 startup). The offline Blazor Explorer is a separate managed application started
 from the repository root with `dotnet run --project src/ServiceBusLite.Explorer.Host`;
@@ -60,13 +77,12 @@ processes must run as the **same OS user in the same OS namespace**. A broker
 container has its own filesystem, pipe namespace, and user home, so an Explorer
 host on the host machine, in another container, or in a sidecar cannot connect
 across that boundary; publishing loopback ports does not bridge the private
-channel. Enabling the flag inside a container is useful only with a custom image
-that also runs Explorer as the same user in that container. For local Explorer
+channel. The bundled image enables this flag automatically. For host Explorer
 work, run a host-process broker (the [.NET tool](dotnet-tool.md) or
 `dotnet run --project src/ServiceBusLite.Native`) and the
 [Explorer host](management-ui.md) on the same machine. See the
 [Aspire guide](aspire.md#explorer-and-the-private-management-channel) for the
-same limitation in Aspire.
+available Aspire configurations.
 
 ## Persist messages with SQLite
 

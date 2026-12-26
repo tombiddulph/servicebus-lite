@@ -65,8 +65,8 @@ jobs:
           persist-credentials: false
       - name: Build and smoke test on native hardware
         run: |
-          docker build -f Dockerfile.explorer -t explorer:${{ matrix.arch }} .
-          bash tests/docker/explorer-smoke.sh explorer:${{ matrix.arch }}
+          docker build -f Dockerfile.explorer --build-arg "VERSION=${VERSION:-local}" -t explorer:${{ matrix.arch }} .
+          timeout 4m python3 tests/docker/explorer-smoke.py explorer:${{ matrix.arch }}
       - if: inputs.version != ''
         run: docker save -o "$RUNNER_TEMP/${{ matrix.arch }}.tar" explorer:${{ matrix.arch }}
       - if: inputs.version != ''

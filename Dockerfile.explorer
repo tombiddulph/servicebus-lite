@@ -13,11 +13,12 @@ RUN case "$TARGETARCH" in amd64) rid=linux-x64 ;; arm64) rid=linux-arm64 ;; *) e
     find /out -type f \( -name '*.pdb' -o -name '*.dbg' \) -delete
 
 FROM mcr.microsoft.com/dotnet/aspnet:11.0.1@sha256:7307feb1b08419ff3d001b9f0280fbc090f5ec31f8de3caddac5b460e9e284a9 AS runtime
+ARG VERSION=local
 LABEL org.opencontainers.image.title="Service Bus Lite Explorer" \
       org.opencontainers.image.description="Local Service Bus Lite broker with Explorer and stdio MCP" \
       org.opencontainers.image.licenses="Apache-2.0" \
       org.opencontainers.image.source="https://github.com/tombiddulph/servicebus-lite" \
-      org.opencontainers.image.version="0.2.0-preview.1"
+      org.opencontainers.image.version="${VERSION}"
 USER root
 WORKDIR /app
 COPY --from=build /out/broker/ /app/
