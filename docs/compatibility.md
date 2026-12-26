@@ -146,6 +146,24 @@ The HTTP administration API remains unauthenticated. Keep it on loopback
 and use synthetic data. This endpoint is for SDK processes; browser requests
 with Fetch Metadata or a foreign Origin are rejected.
 
+For .NET, use the emulator connection string above with these options for
+the default plaintext administration listener:
+
+```csharp
+var options = new ServiceBusClientOptions
+{
+    TransportType = ServiceBusTransportType.AmqpWebSockets,
+    CustomEndpointAddress = new Uri("ws://127.0.0.1:5300")
+};
+await using var client = new ServiceBusClient(connectionString, options);
+```
+
+For WSS, omit `UseDevelopmentEmulator=true` in .NET and change the custom
+endpoint to `wss://127.0.0.1:5300`. Trust the local certificate in the SDK
+process. The [live .NET probe](../tests/websockets/Program.cs) exercises
+abandon, redelivery and completion. The [JavaScript probe](../tests/javascript/websocket-smoke.js)
+uses `webSocketOptions` and a local CA with an explicit endpoint port.
+
 ## Differences from Azure
 
 - Single local namespace with unvalidated placeholder credentials by default

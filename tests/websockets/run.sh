@@ -17,7 +17,7 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost \
     -keyout "$work/key" -out "$work/cert" 2>/dev/null
 cat "$work/cert" "$work/key" > "$work/server.pem"
 SERVICEBUSLITE_ADMIN_PORT="$port" SERVICEBUSLITE_AMQP_WEBSOCKETS_ENABLED=true \
-    SERVICEBUSLITE_ADMIN_HTTPS_PEM="$work/server.pem" SERVICEBUSLITE_AMQP_PORT=15692 \
+    SERVICEBUSLITE_ADMIN_HTTPS_PEM="$work/server.pem" SERVICEBUSLITE_AMQP_PORT="${SERVICEBUSLITE_AMQP_PORT:-15692}" \
     "${1:?broker executable required}" >"$work/broker.log" 2>&1 &
 pid=$!
 for _ in {1..100}; do

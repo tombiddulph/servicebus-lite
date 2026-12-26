@@ -1,4 +1,4 @@
-// Run against a broker with AMQP WebSockets enabled and an empty native-smoke queue.
+// Run against a broker with AMQP WebSockets enabled and an empty orders queue.
 const assert = require("node:assert/strict");
 const { randomUUID } = require("node:crypto");
 const { readFileSync } = require("node:fs");
@@ -41,8 +41,8 @@ async function main() {
     },
     retryOptions: { maxRetries: 0, timeoutInMs: 10000 },
   });
-  const sender = client.createSender("native-smoke");
-  const receiver = client.createReceiver("native-smoke", { receiveMode: "peekLock" });
+  const sender = client.createSender("orders");
+  const receiver = client.createReceiver("orders", { receiveMode: "peekLock" });
   try {
     const body = `websocket-${randomUUID()}`;
     const messageId = randomUUID();
