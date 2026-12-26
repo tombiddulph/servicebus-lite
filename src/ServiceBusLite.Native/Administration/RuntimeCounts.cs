@@ -20,3 +20,8 @@ internal readonly record struct RuntimeCounts(int Main, int Dead, int Scheduled)
         return description;
     }
 }
+
+internal readonly record struct EntityRuntimeState(int Main, int Dead, int Scheduled, bool HasActiveLinks)
+{
+    internal bool IsEmpty => Main == 0 && Dead == 0 && Scheduled == 0;
+}

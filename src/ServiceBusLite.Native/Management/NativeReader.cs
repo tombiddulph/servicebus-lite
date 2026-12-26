@@ -81,22 +81,24 @@ internal sealed partial class NativeReader(
         var canSend = scheduled is { } binding
             ? binding.RootQueue.CanSend
             : configuration.Properties.Status is MessagingStatus.Active or MessagingStatus.ReceiveDisabled;
+        var readOnly = store.IsConfigurationReadOnly(topic);
         return new(new EntityId(EntityKind.Topic, configuration.Name, instanceId),
-            topic.IsConfigurationOwned, !topic.IsConfigurationOwned, CanSend: canSend, CanReceive: false,
+            readOnly, !readOnly, CanSend: canSend, CanReceive: false,
             new(configuration.Properties.DefaultMessageTimeToLive, Status: configuration.Properties.Status.ToString()));
     }
 
     private EntitySummary DescribeSubscription(TopicMetadata topic, SubscriptionConfiguration subscription)
     {
         var path = $"{topic.Configuration.Name}/Subscriptions/{subscription.Name}";
+        var readOnly = store.IsConfigurationReadOnly(topic);
         if (host.Registry.TryGet(path, out var binding) && !binding.IsDeadLetter)
         {
-            return Describe(binding.RootQueue, subscription.Name, topic.Configuration.Name, topic.IsConfigurationOwned);
+            return Describe(binding.RootQueue, subscription.Name, topic.Configuration.Name, readOnly);
         }
 
         var options = SubscriptionOptions(topic.Configuration, subscription);
         var id = new EntityId(EntityKind.Subscription, subscription.Name, Guid.Empty, topic.Configuration.Name);
-        return new(id, topic.IsConfigurationOwned, !topic.IsConfigurationOwned, CanSend: false,
+        return new(id, readOnly, !readOnly, CanSend: false,
             CanReceive: options.Status is MessagingStatus.Active or MessagingStatus.SendDisabled,
             new(options.DefaultTimeToLive, options.MaxDeliveryCount, options.LockDuration,
                 options.DeadLetterOnExpiration, Status: options.Status.ToString()));

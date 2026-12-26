@@ -217,6 +217,64 @@ public sealed class ExplorerHostTests
     }
 
     [Fact]
+    public async Task Editable_configuration_entities_and_rules_can_be_updated_through_explorer_api()
+    {
+        var services = new LocalTestServices();
+        for (var index = 1; index < services.Examples.Entities.Count; index++)
+        {
+            services.Examples.Entities[index] = services.Examples.Entities[index] with
+            {
+                ConfigurationOwned = false,
+                CanEdit = true
+            };
+        }
+
+        await using var server = await StartServerAsync(services);
+        await using var host = await StartHostAsync(server);
+        var session = await SessionAsync(host);
+        using var client = session.Client;
+
+        using (var rules = await client.GetAsync(Api + "rules?topic=events&subscription=all"))
+        {
+            rules.EnsureSuccessStatusCode();
+            using var payload = JsonDocument.Parse(await rules.Content.ReadAsStringAsync());
+            Assert.False(payload.RootElement.GetProperty("configurationOwned").GetBoolean());
+            Assert.True(payload.RootElement.GetProperty("version").GetString() is not null);
+        }
+
+        var target = new { kind = "Subscription", topic = "events", name = "all" };
+        var edit = new
+        {
+            target,
+            rule = new { name = "route", sqlFilter = "region = 'east'", sqlAction = "SET version = 'edited'" },
+            version = "v1"
+        };
+        using (var updated = await client.PutAsJsonAsync(Api + "rule", edit))
+        {
+            updated.EnsureSuccessStatusCode();
+            using var payload = JsonDocument.Parse(await updated.Content.ReadAsStringAsync());
+            Assert.False(payload.RootElement.GetProperty("configurationOwned").GetBoolean());
+            Assert.Equal("region = 'east'",
+                payload.RootElement.GetProperty("rules")[0].GetProperty("sqlFilter").GetString());
+            Assert.Equal(1, services.SaveRuleCalls);
+        }
+
+        var snapshot = new
+        {
+            target,
+            version = "v1",
+            settings = new { status = "Disabled" }
+        };
+        using (var changed = await client.PutAsJsonAsync(Api + "entity", snapshot))
+        {
+            changed.EnsureSuccessStatusCode();
+            using var payload = JsonDocument.Parse(await changed.Content.ReadAsStringAsync());
+            Assert.False(payload.RootElement.GetProperty("configurationOwned").GetBoolean());
+            Assert.Equal("Disabled", services.LastSettings?.Value);
+        }
+    }
+
+    [Fact]
     public async Task Pinned_origin_rejects_other_loopback_authorities_and_siblings()
     {
         var port = FreePort();

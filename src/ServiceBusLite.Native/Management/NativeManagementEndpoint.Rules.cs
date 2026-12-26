@@ -126,7 +126,7 @@ internal sealed partial class NativeManagementEndpoint
         AmqpMap body,
         Dictionary<string, object?> properties)
     {
-        if (topic.IsConfigurationOwned)
+        if (store.IsConfigurationReadOnly(topic))
         {
             throw new InvalidOperationException("Configured subscriptions are read-only.");
         }
@@ -166,7 +166,7 @@ internal sealed partial class NativeManagementEndpoint
         AmqpMap body,
         Dictionary<string, object?> properties)
     {
-        if (topic.IsConfigurationOwned)
+        if (store.IsConfigurationReadOnly(topic))
         {
             throw new InvalidOperationException("Configured subscriptions are read-only.");
         }

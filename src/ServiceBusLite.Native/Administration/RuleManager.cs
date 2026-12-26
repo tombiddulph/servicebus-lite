@@ -112,7 +112,7 @@ internal sealed class RuleManager(QueueMetadataStore store) : IRuleManager
                 var sub = Find(topic);
                 if (mutate is not null)
                 {
-                    if (topic.IsConfigurationOwned)
+                    if (store.IsConfigurationReadOnly(topic))
                     {
                         throw Invalid("Configured subscriptions are read-only.");
                     }
@@ -141,7 +141,7 @@ internal sealed class RuleManager(QueueMetadataStore store) : IRuleManager
                     sub = Find(store.GetTopic(parent)!);
                 }
                 return new RuleSet(new(EntityKind.Subscription, sub.Name, topic.Name), store.VersionOf(topic.Name, sub.Name),
-                    topic.IsConfigurationOwned, sub.Rules.Count == 0 && sub.CreateDefaultRuleWhenEmpty,
+                    store.IsConfigurationReadOnly(topic), sub.Rules.Count == 0 && sub.CreateDefaultRuleWhenEmpty,
                     [.. sub.Rules.Select(Describe)], store.SqlOptions.MaxLength, store.SqlOptions.MaxExpressions);
             }));
         }

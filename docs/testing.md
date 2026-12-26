@@ -42,10 +42,21 @@ the host. Each host accepts placeholder credentials; use synthetic data only.
   wall time. Advance between awaited operations. A jump evaluates deadlines at
   its end; it does not replay intermediate client or processor activity.
 - Set `ConfigurationPath` to seed from a local Config.json. Conflicting seed
-  warnings fail startup. Set `DatabasePath` to a private SQLite file to retain
-  messages across host disposal. The caller owns the file and any sidecars.
-  Reopen it with one host at a time and supply the next starting instant
-  explicitly if using manual time.
+  warnings fail startup. Call `ReloadConfigurationAsync()` to deterministically
+  apply an updated file without waiting for OS file-watcher debounce delays; set
+  `WatchConfiguration = true` to also watch the file with the broker's debounced
+  `SERVICEBUSLITE_CONFIG_WATCH` behaviour. Invalid reload files log warnings
+  (also available through `ConfigurationWarnings`) and keep the running
+  topology. Configured entities are read-only unless
+  `AllowConfigurationEdits = true` (the embedded equivalent of
+  `SERVICEBUSLITE_CONFIG_EDITABLE=true`). In editable mode, runtime edits to
+  configured topics, subscriptions, or rules are recorded as SQLite divergence
+  and take precedence over `Config.json` on restarts/reloads; hot reload updates
+  untouched entities in place and safely retains non-empty, active, or
+  forwarding-referenced entities instead of deleting them. Set `DatabasePath`
+  to a private SQLite file to retain messages across host disposal. The caller
+  owns the file and any sidecars. Reopen it with one host at a time and supply
+  the next starting instant explicitly if using manual time.
 
 To build a local package from the repository, run
 `dotnet pack src/ServiceBusLite.Testing -o ./artifacts` and add the resulting
