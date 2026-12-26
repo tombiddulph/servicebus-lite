@@ -5,9 +5,28 @@ Unreleased entries describe work merged on `main`; published releases follow
 
 ## [Unreleased]
 
-## [0.2.0-preview.3](https://github.com/tombiddulph/servicebus-lite/releases/tag/v0.2.0-preview.3) - DRAFT
+## [0.2.0-preview.3](https://github.com/tombiddulph/servicebus-lite/releases/tag/v0.2.0-preview.3)
 
-Human review required: summarize changes since 0.2.0-preview.2 in the [release notes](docs/release-notes/0.2.0-preview.3.md).
+### Added
+
+- Dead-letter delivery attempts and settlement drill-down in Explorer and read-only
+  MCP (`inspect_dead_letter_attempts`), distinguishing original deliveries from
+  later redrives and flagging missing or evicted history without inferring causes
+  from delivery count alone.
+- Cross-entity message tracing in Explorer and MCP (`trace_message`) across topic
+  copies, forwarding hops, settlements, and correlated or W3C-traced sends.
+- Receiver counts, available credit, and waiting entities reporting in Explorer
+  and MCP (`list_waiting_entities`), plus startup missing-entity diagnostics
+  (`get_missing_entities`).
+- Optional recursive routing preview across chained forwarding hops in Explorer
+  and MCP (`preview_routing` with `recursive=true`).
+- Opt-in standalone manual broker clock mode for deterministic TTL, schedule, and
+  lock-expiry testing.
+- `ServiceBusLite.Testing` additions: scoped message-flow recording and baseline
+  comparison, opt-in JSON event shape comparison, and reusable deterministic fault
+  scenarios.
+
+See the [release notes](docs/release-notes/0.2.0-preview.3.md) for installation and upgrade instructions.
 
 ## [0.2.0-preview.2](https://github.com/tombiddulph/servicebus-lite/releases/tag/v0.2.0-preview.2)
 
