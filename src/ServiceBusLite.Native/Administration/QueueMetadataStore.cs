@@ -230,6 +230,22 @@ public sealed partial class QueueMetadataStore : IDisposable
             queues.Add(new QueueMetadata(queue.Name, CreateDescription(queue.Properties)));
         }
 
+        foreach (var topic in configuredTopics)
+        {
+            if (topic.Configuration.Properties.EnablePartitioning == true)
+            {
+                warn($"Configured topic '{topic.Name}' enables partitioning; partitioning is accepted as compatibility metadata and is not simulated.");
+            }
+        }
+
+        foreach (var queue in config.Queues)
+        {
+            if (queue.Properties.EnablePartitioning == true)
+            {
+                warn($"Configured queue '{queue.Name}' enables partitioning; partitioning is accepted as compatibility metadata and is not simulated.");
+            }
+        }
+
         lock (_gate)
         {
             foreach (var topic in topics)
@@ -528,8 +544,16 @@ public sealed partial class QueueMetadataStore : IDisposable
     }
 
     internal TopicMutationResult TryUpdateTopic(TopicMetadata topic) =>
-        MutateAdminTopic(topic.Name, configuration => (TopicMutationResult.Success,
-            configuration with { Properties = topic.Configuration.Properties }), topic.DescriptionXml);
+        MutateAdminTopic(topic.Name, configuration =>
+        {
+            if ((configuration.Properties.EnablePartitioning ?? false) !=
+                (topic.Configuration.Properties.EnablePartitioning ?? false))
+            {
+                throw new InvalidOperationException("EnablePartitioning cannot be changed after the entity is created.");
+            }
+
+            return (TopicMutationResult.Success, configuration with { Properties = topic.Configuration.Properties });
+        }, topic.DescriptionXml);
 
     internal TopicMutationResult TryRemoveTopic(string name)
     {
@@ -581,12 +605,18 @@ public sealed partial class QueueMetadataStore : IDisposable
         lock (_gate)
         lock (QueueSync)
         {
-            if (Get(queue.Name) is null)
-                {
-                    return false;
-                }
+            if (Get(queue.Name) is not { } existing)
+            {
+                return false;
+            }
 
-                ValidateForwardingWith(queue: queue);
+            if (QueueMetadataOptionsMapper.IsPartitioned(existing.DescriptionXml) !=
+                QueueMetadataOptionsMapper.IsPartitioned(queue.DescriptionXml))
+            {
+                throw new InvalidOperationException("EnablePartitioning cannot be changed after the entity is created.");
+            }
+
+            ValidateForwardingWith(queue: queue);
             using var command = _connection.CreateCommand();
             var now = Clock.GetUtcNow();
             command.CommandText = """
@@ -710,6 +740,7 @@ public sealed partial class QueueMetadataStore : IDisposable
 
         AddBoolean(elements, "RequiresDuplicateDetection", properties.RequiresDuplicateDetection);
         AddBoolean(elements, "RequiresSession", properties.RequiresSession);
+        AddBoolean(elements, "EnablePartitioning", properties.EnablePartitioning);
         AddDuration(elements, "DefaultMessageTimeToLive", properties.DefaultMessageTimeToLive);
         AddBoolean(elements, "DeadLetteringOnMessageExpiration", properties.DeadLetteringOnMessageExpiration);
         AddDuration(elements, "DuplicateDetectionHistoryTimeWindow", properties.DuplicateDetectionHistoryTimeWindow);

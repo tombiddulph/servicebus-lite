@@ -50,6 +50,20 @@ internal static class ManagementSend
             throw Invalid("Supply a UTC schedule.");
         }
 
+        if (request.PartitionKey is { } partitionKey)
+        {
+            if (partitionKey.Length > 128)
+            {
+                throw Invalid("PartitionKey cannot exceed 128 characters.");
+            }
+
+            if (request.SessionId is { } requestedSessionId &&
+                !string.Equals(partitionKey, requestedSessionId, StringComparison.Ordinal))
+            {
+                throw Invalid("PartitionKey must match SessionId when both are set.");
+            }
+        }
+
         // Bound allocations before encoding. The final check includes AMQP framing and generated fields.
         long size = request.Body.Length;
         void Count(string? text)
@@ -68,6 +82,7 @@ internal static class ManagementSend
             Count(request.Subject);
             Count(request.ContentType);
             Count(request.ReplyTo);
+            Count(request.PartitionKey);
             Count(request.SessionId);
             Count(request.ReplyToSessionId);
             Dictionary<string, object?>? applicationProperties = null;
@@ -106,19 +121,30 @@ internal static class ManagementSend
             }
 
             var messageId = request.MessageId ?? Guid.NewGuid().ToString("N");
+            List<KeyValuePair<object?, object?>>? annotations = null;
+            if (request.ScheduledFor is { } due)
+            {
+                annotations =
+                [
+                    new KeyValuePair<object?, object?>(
+                        new AmqpSymbol(ScheduledEnqueueTimeKey),
+                        DateTimeOffset.FromUnixTimeMilliseconds(due.ToUnixTimeMilliseconds()).UtcDateTime)
+                ];
+            }
+
+            if (request.PartitionKey is { } requestedPartitionKey)
+            {
+                annotations ??= [];
+                annotations.Add(new KeyValuePair<object?, object?>(
+                    new AmqpSymbol("x-opt-partition-key"), requestedPartitionKey));
+            }
+
             var content = new AmqpMessageContent
             {
                 Header = request.TimeToLive is { } duration
                     ? new AmqpHeader { Ttl = (uint)duration.TotalMilliseconds }
                     : null,
-                MessageAnnotations = request.ScheduledFor is { } due
-                    ? new AmqpAnnotationCollection(
-                    [
-                        new KeyValuePair<object?, object?>(
-                            new AmqpSymbol(ScheduledEnqueueTimeKey),
-                            DateTimeOffset.FromUnixTimeMilliseconds(due.ToUnixTimeMilliseconds()).UtcDateTime)
-                    ])
-                    : null,
+                MessageAnnotations = annotations is null ? null : new AmqpAnnotationCollection(annotations),
                 Properties = new AmqpProperties
                 {
                     MessageId = messageId,

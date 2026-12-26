@@ -39,7 +39,8 @@ public sealed record QueueProperties(
     string? ForwardDeadLetteredMessagesTo,
     string? ForwardTo,
     MessagingStatus Status = MessagingStatus.Active,
-    TimeSpan? AutoDeleteOnIdle = null);
+    TimeSpan? AutoDeleteOnIdle = null,
+    bool? EnablePartitioning = null);
 
 public sealed record TopicConfiguration(string Name, TopicProperties Properties, IReadOnlyList<SubscriptionConfiguration> Subscriptions);
 
@@ -48,7 +49,8 @@ public sealed record TopicProperties(
     TimeSpan? DuplicateDetectionHistoryTimeWindow,
     bool? RequiresDuplicateDetection,
     MessagingStatus Status = MessagingStatus.Active,
-    TimeSpan? AutoDeleteOnIdle = null);
+    TimeSpan? AutoDeleteOnIdle = null,
+    bool? EnablePartitioning = null);
 
 public sealed record SubscriptionConfiguration(
     string Name,

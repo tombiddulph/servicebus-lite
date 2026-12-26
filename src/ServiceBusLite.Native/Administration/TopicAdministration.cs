@@ -140,9 +140,14 @@ internal static class TopicAdministration
                 return;
             }
 
+            if (!updating && topic.Configuration.Properties.EnablePartitioning == true)
+            {
+                WarnPartitioning($"Topic '{name}' enables partitioning; partitioning is accepted as compatibility metadata and is not simulated.");
+            }
+
             await WriteEntryAsync(context, topics, topic);
         }
-        catch (Exception ex) when (ex is XmlException or FormatException or OverflowException or ArgumentException)
+        catch (Exception ex) when (ex is XmlException or FormatException or OverflowException or ArgumentException or InvalidOperationException)
         {
             context.Response.StatusCode = StatusCodes.Status400BadRequest;
         }
@@ -216,4 +221,6 @@ internal static class TopicAdministration
         string relativePath = AtomFeed.Segment(topic.Name);
         return AtomFeed.CreateEntry(context, topic.Name, relativePath, counted, now, topics.NamespaceName);
     }
+
+    internal static void WarnPartitioning(string message) => Console.Error.WriteLine(message);
 }
