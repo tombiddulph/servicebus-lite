@@ -3,9 +3,9 @@
 Usage: python websocket_smoke_test.py HTTPS_PORT SERVER_CERT_PEM
 
 Start the broker with SERVICEBUSLITE_AMQP_WEBSOCKETS_ENABLED=true, HTTPS
-administration on 127.0.0.1, and a fresh native-smoke queue. The PEM must
+administration on 127.0.0.1, and a fresh orders queue. The PEM must
 trust the server certificate and its subject alternative name must include
-127.0.0.1. The broker must accept only /$servicebus/websocket with AMQPWSB10.
+127.0.0.1. The SDK requests /$servicebus/websocket with AMQPWSB10.
 """
 
 import sys
@@ -42,9 +42,9 @@ def main() -> int:
         connection_verify=sys.argv[2],
         retry_total=0,
     ) as client:
-        with client.get_queue_sender("native-smoke") as sender:
+        with client.get_queue_sender("orders") as sender:
             sender.send_messages(ServiceBusMessage(body, message_id=message_id), timeout=10)
-        with client.get_queue_receiver("native-smoke", max_wait_time=10) as receiver:
+        with client.get_queue_receiver("orders", max_wait_time=10) as receiver:
             messages = receiver.receive_messages(max_message_count=1, max_wait_time=10)
             assert len(messages) == 1, f"expected one message, got {len(messages)}"
             message = messages[0]
