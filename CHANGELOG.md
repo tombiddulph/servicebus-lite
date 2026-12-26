@@ -5,12 +5,46 @@ Unreleased entries describe work merged on `main`; published releases follow
 
 ## [Unreleased]
 
+## [0.2.0-preview.1](https://github.com/tombiddulph/servicebus-lite/releases/tag/v0.2.0-preview.1)
+
 ### Added
 
-- [ServiceBusLite.Mcp](docs/mcp.md), a locally built .NET 11 preview with ten
-  read-only tools for entity discovery, message inspection, routing previews,
-  dead-letter diagnostics, metrics and activity. It uses stdio and the broker's
-  opt-in local management channel. No MCP package has been published.
+- Named process-local snapshots and destructive restore in Explorer; opt-in fault
+  injection for resilience testing; and opt-in Config.json hot reload and editing.
+- Testing assertions, message inspection and message-flow tracing; session IDs
+  in the Explorer message composer.
+- Source-only [MCP host](docs/mcp.md) with ten bounded, read-only diagnostics
+  tools over the local management channel; no MCP package is included in the
+  standard release.
+- Batch message deletion, queue/topic/subscription AutoDeleteOnIdle, session
+  receiver transactional settlement, and expanded SQL filters and actions.
+
+### Changed
+
+- Accept partitioning metadata and validate partition keys for compatibility;
+  this does not implement partitioned storage.
+- Improve cross-SDK administration, error mapping and settlement compatibility,
+  including Java and Go HTTPS administration on port 443.
+
+### Fixed
+
+- Correct .NET SDK settlement, rule, scheduling and administration behavior;
+  expose message state for active, deferred and scheduled messages and preserve
+  dead-letter source on forwarding.
+- Recheck queue deadlines after early timer wake-ups.
+
+### Compatibility
+
+- See [compatibility](docs/compatibility.md) for SDK coverage and limits and
+  [filters](docs/filters.md) for supported SQL expressions.
+
+### Upgrade notes
+
+- Stop brokers and back up SQLite databases and WAL sidecars before upgrading;
+  update the tool, Aspire package, image and Explorer together. Config editing,
+  hot reload and fault injection are opt-in. Snapshot restore replaces state.
+- See the [release notes](docs/release-notes/0.2.0-preview.1.md) for installation,
+  compatibility and rollback guidance.
 
 ## [0.1.1](https://github.com/tombiddulph/servicebus-lite/releases/tag/v0.1.1) - 2026-12-24
 

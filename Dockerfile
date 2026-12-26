@@ -40,7 +40,7 @@ LABEL org.opencontainers.image.title="Service Bus Lite" \
       org.opencontainers.image.licenses="Apache-2.0" \
       org.opencontainers.image.documentation="https://github.com/tombiddulph/servicebus-lite/blob/main/docs/docker.md" \
       org.opencontainers.image.source="https://github.com/tombiddulph/servicebus-lite" \
-      org.opencontainers.image.version="0.1.1"
+      org.opencontainers.image.version="0.2.0-preview.1"
 # Create the application directory as root so UID 1654 cannot modify it even
 # when the container root filesystem is writable.
 USER root
