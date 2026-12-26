@@ -87,7 +87,8 @@ public enum LocalManagementCapabilities
     Receiver = 1 << 8,
     Removal = 1 << 9,
     EntityManager = 1 << 10,
-    RuleManager = 1 << 11
+    RuleManager = 1 << 11,
+    Snapshots = 1 << 12
 }
 
 public enum LocalChannelError
@@ -125,6 +126,7 @@ public sealed record LocalManagementServerOptions
     public IActivityCapture? ActivityCapture { get; init; }
     public IMetricReader? MetricReader { get; init; }
     public IConfigurationPreview? ConfigurationPreview { get; init; }
+    public ISnapshotManager? SnapshotManager { get; init; }
     public int MaxConnections { get; init; } = LocalManagementChannel.DefaultMaxConnections;
     public int MaxOwnerLeases { get; init; } = LocalManagementChannel.DefaultMaxOwnerLeases;
     public int MaxConcurrentRequests { get; init; } = LocalManagementChannel.DefaultMaxConcurrentRequests;
@@ -250,6 +252,11 @@ public sealed record LocalManagementExport(byte[] Json, IReadOnlyList<long> Stal
 [JsonSerializable(typeof(LocalRemovalOutcome))]
 [JsonSerializable(typeof(LocalRedriveReview))]
 [JsonSerializable(typeof(LocalRedriveResults))]
+[JsonSerializable(typeof(SnapshotInfo))]
+[JsonSerializable(typeof(SnapshotRequest))]
+[JsonSerializable(typeof(RestoreSnapshotRequest))]
+[JsonSerializable(typeof(DeleteSnapshotRequest))]
+[JsonSerializable(typeof(IReadOnlyList<SnapshotInfo>), TypeInfoPropertyName = "SnapshotList")]
 internal sealed partial class LocalManagementJsonContext : JsonSerializerContext;
 
 internal enum LocalFrameKind

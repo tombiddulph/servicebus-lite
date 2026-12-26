@@ -272,7 +272,8 @@ public static class Program
             ConfigurationPreview = new ConfigurationPreview(host.Store),
             MetricReader = reader,
             ActivityReader = reader,
-            ActivityCapture = reader
+            ActivityCapture = reader,
+            SnapshotManager = reader
         });
     }
 

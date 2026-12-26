@@ -93,7 +93,19 @@ local IPC rather than sharing broker objects. The broker must opt in with
 3. **Copy a dead letter:** Open **Dead letters**, select the failed delivery, and choose **Send a copy**. Fix the body (e.g. `quantity` to `2`) and send with a fresh ID. The original stays in the DLQ. Copying from a subscription publishes to its parent topic, so all matching subscriptions can receive a copy.
 4. **Resubmit or move:** For a failure not yet copied, choose **Resubmit or move** to edit the draft, review the destination (parent topic for subscriptions, including predicted fan-out), and confirm by typing the source entity name. Replacement delivery and source removal commit atomically.
 5. **Delete messages:** Select **Dead-letter (DLQ)**, inspect the sequence, and open **Delete messages** to remove that row or the displayed page (up to 100 rows). For a filtered subset, run **Search and export messages** with **Search subqueue** set, tick the rows, and open **Delete messages**. Confirm the scope and entity name. Each batch commits independently; new arrivals, active locks, deferred messages, and scheduled messages survive. Refresh after any interruption before retrying.
-6. **Inspect activity, metrics, and configuration:** Open **Activity** for recent state transitions and AMQP connections, **Metrics** for local rates and queue depths, or **Configuration** to export definitions and compare an uploaded file without modifying the broker. Diagnostic history is bounded, metadata-only by default, and cleared on restart (see [telemetry.md](telemetry.md)).
+6. **Inspect activity, metrics, configuration, and snapshots:** Open **Activity** for recent state transitions and AMQP connections, **Metrics** for local rates and queue depths, or **Configuration** to export definitions and compare an uploaded file without modifying the broker. **Snapshots** saves named in-memory broker state and restores it after typing the snapshot name to confirm the destructive replacement. Diagnostic history is bounded, metadata-only by default, and cleared on restart (see [telemetry.md](telemetry.md)).
+
+## Snapshots and restore
+
+Open **Snapshots** from the sidebar settings to save a named snapshot, review
+saved snapshots with their creation time and entity/message counts, or delete
+one. Snapshots include queues, topics, subscriptions, rules, message bodies,
+scheduled/deferred and dead-lettered messages, sequence counters, session state,
+duplicate-detection history and activity timestamps. Restoring replaces all live
+state and requires typing the exact snapshot name; pending AMQP transactions,
+active links, lock handles, management reviews, instance IDs and edit versions
+are invalidated just like a broker restart. Snapshots contain payloads in broker
+memory only and are lost on restart; use synthetic data only.
 
 ## Workspace navigation and shortcuts
 
@@ -142,5 +154,5 @@ See [Review and recover dead letters](management-api.md#review-and-recover-dead-
 ## Topic routing, persistence, and related guides
 
 - **Topic routing and diagnostics:** See [diagnostic-workflows.md](diagnostic-workflows.md) for rule simulation, routing preview with [samples/Config.json](../samples/Config.json), retry tracing, templates, and captured-body replay.
-- **Configuration ownership and persistence:** Topics, subscriptions, and rules loaded from `Config.json` are read-only for administration; create your own entities to edit rules. Setting edits apply to future deliveries only. Set `SERVICEBUSLITE_METADATA_PATH` to a writable SQLite path to persist entities and messages across restarts; restarts always invalidate instance IDs, edit versions, active reviews, and lock handles.
+- **Configuration ownership and persistence:** Topics, subscriptions, and rules loaded from `Config.json` are read-only for administration; create your own entities to edit rules. Setting edits apply to future deliveries only. Set `SERVICEBUSLITE_METADATA_PATH` to a writable SQLite path to persist entities and messages across restarts; restarts always invalidate instance IDs, edit versions, active reviews, and lock handles. Snapshots are process-local and are cleared on restart, while a restored SQLite snapshot is written durably to the database.
 - **API, SDK, and hosting:** Use the [local management API](management-api.md) for automation and check [compatibility.md](compatibility.md) for portable SDK features. See [dotnet-tool.md](dotnet-tool.md), [docker.md](docker.md), the [Aspire hosting package](../src/ServiceBusLite.Aspire.Hosting/README.md), and the [Aspire sample](../samples/Aspire/README.md) for deployment options. Docker and Aspire container brokers are headless and cannot share the private channel across a container boundary; run the Explorer host on the same OS user and namespace as a host-process broker. Stop the Explorer host to close its UI and API.

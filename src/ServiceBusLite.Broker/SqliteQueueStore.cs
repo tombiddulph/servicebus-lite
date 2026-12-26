@@ -500,6 +500,24 @@ internal sealed class SqliteQueueStore : IDisposable
     }
 
     /// <summary>
+    /// Runs an operation while holding the store gate so no transaction or statement is in flight.
+    /// Used by broker snapshot restore to swap durable state between live writes.
+    /// </summary>
+    internal T WithExclusive<T>(Func<T> action)
+    {
+        ArgumentNullException.ThrowIfNull(action);
+        lock (_gate)
+        {
+            if (_transaction is not null)
+            {
+                throw new InvalidOperationException("A transaction is already active on this store.");
+            }
+
+            return action();
+        }
+    }
+
+    /// <summary>
     /// Runs several store operations as one SQLite transaction. Calls made on the same
     /// thread join the active transaction instead of committing independently.
     /// </summary>

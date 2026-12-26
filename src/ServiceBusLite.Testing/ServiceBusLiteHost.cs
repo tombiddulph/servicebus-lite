@@ -6,6 +6,7 @@ using Azure.Messaging.ServiceBus.Administration;
 using ServiceBusLite.Administration;
 using ServiceBusLite.Broker;
 using ServiceBusLite.Broker.Configuration;
+using ServiceBusLite.Management;
 using ServiceBusLite.Native.Administration;
 
 namespace ServiceBusLite.Testing;
@@ -137,6 +138,32 @@ public sealed class ServiceBusLiteHost : IAsyncDisposable
         ArgumentOutOfRangeException.ThrowIfLessThan(elapsed, TimeSpan.Zero);
         clock.Advance(elapsed);
         _broker.AdvanceTime();
+    }
+
+    /// <summary>Saves the current topology and messaging state under a validated snapshot name.</summary>
+    public async Task SnapshotAsync(string name, CancellationToken cancellationToken = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed != 0, this);
+        await _broker.SaveSnapshotAsync(name, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Replaces live broker state with a saved snapshot, releasing transient locks and handles.</summary>
+    public async Task RestoreAsync(string name, CancellationToken cancellationToken = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed != 0, this);
+        await _broker.RestoreSnapshotAsync(name, cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task DeleteSnapshotAsync(string name, CancellationToken cancellationToken = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed != 0, this);
+        await _broker.DeleteSnapshotAsync(name, cancellationToken).ConfigureAwait(false);
+    }
+
+    public Task<IReadOnlyList<SnapshotInfo>> ListSnapshotsAsync(CancellationToken cancellationToken = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed != 0, this);
+        return _broker.ListSnapshotsAsync(cancellationToken);
     }
 
     /// <summary>

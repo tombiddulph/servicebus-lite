@@ -64,6 +64,32 @@ the host. Each host accepts placeholder credentials; use synthetic data only.
   Reopen it with one host at a time and supply the next starting instant
   explicitly if using manual time.
 
+## Snapshots and restore
+
+Save named, process-local snapshots and restore them during a test:
+
+```csharp
+await host.SnapshotAsync("seeded");
+// consume messages, change topology, or advance time
+await host.RestoreAsync("seeded");
+var snapshots = await host.ListSnapshotsAsync();
+await host.DeleteSnapshotAsync("seeded");
+```
+
+Snapshots capture topology (queues, topics, subscriptions, rules, statuses,
+configuration ownership and activity timestamps), active/scheduled/deferred/
+dead-lettered messages, sequence counters, session state and duplicate
+detection history. They work in both in-memory and SQLite modes; restoring a
+SQLite broker persists the restored state to its database file.
+
+Restoring behaves like a restart for handles: pre-restore messages are unlocked,
+active AMQP transactions are discarded, entity links are invalidated, instance
+IDs and edit versions rotate, and management lock handles and pending reviews
+fail closed. Snapshot names are 1 to 64 ASCII letters, digits, hyphens or
+underscores; up to 32 snapshots are retained and saving an existing name
+replaces it. Snapshots live only in broker memory and contain message payloads;
+use synthetic data only.
+
 ## Message inspection and assertions
 
 Inspection reads broker state directly without opening AMQP links, locking

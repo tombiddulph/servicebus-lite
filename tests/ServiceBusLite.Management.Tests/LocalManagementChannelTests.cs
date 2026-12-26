@@ -7,6 +7,7 @@ using static ServiceBusLite.Fixtures.ManagementExamples;
 
 namespace ServiceBusLite.Management.Tests;
 
+[Collection("local-management-channel")]
 public sealed class LocalManagementChannelTests
 {
     private static Task<LocalManagementServer> StartAsync(IManagementReader reader,
