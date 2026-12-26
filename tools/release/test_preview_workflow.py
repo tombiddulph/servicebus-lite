@@ -46,13 +46,17 @@ class PreviewWorkflowTests(unittest.TestCase):
         self.assertIn("cancel-in-progress: false", WORKFLOW)
         self.assertNotIn("group: servicebus-lite-preview-candidate-${{", WORKFLOW)
 
-    def test_rechecks_proposal_before_non_force_push(self):
+    def test_rechecks_proposal_and_verifies_commit_before_pr(self):
         for text in ("--expected-version \"$VERSION\"", "--expected-sha \"$SOURCE_SHA\"",
                      'test "$(git rev-parse HEAD)" = "$SOURCE_SHA"',
                      'git/ref/heads/main" --jq .object.sha)'):
             self.assertIn(text, CREATE)
         self.assertEqual(CREATE.count('git/ref/heads/main" --jq .object.sha)'), 2)
         self.assertNotIn("--force", CREATE)
+        self.assertNotIn("git commit", CREATE)
+        self.assertNotIn("push origin", CREATE)
+        self.assertLess(CREATE.index('python3 tools/release/preview_commit.py "$branch"'),
+                        CREATE.index("gh pr create"))
         self.assertIn('preview/$VERSION-$GITHUB_RUN_ID', CREATE)
         self.assertLess(CREATE.index('git switch -c "preview/'), CREATE.index("--apply"))
 

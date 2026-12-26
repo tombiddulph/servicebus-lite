@@ -101,6 +101,10 @@ for the PR. Resolve open PRs changing the central version first.
    proposed version, source commit and diff. The dry run reserves no number.
 2. To request a PR, repeat with `dry_run` disabled. Review the new proposal
    against the dry run: another merge or publication may have changed it.
+   GitHub signs the commit through `createCommitOnBranch`. The workflow
+   checks the verified signature, staged tree, parent and remote branch head
+   before opening the PR. If verification fails, inspect the run-specific
+   branch before retrying with a fresh dispatch. Never merge an unsigned commit.
    Stop on a conflicting PR or incomplete upload and check the
    [recovery procedure](#interrupted-registry-publication) before proceeding.
 3. Review the changelog and **both** release notes files. Supply any missing
