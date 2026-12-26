@@ -163,9 +163,12 @@ async Task VerifyDeferredAsync()
         held.AddRange(await receiver.ReceiveMessagesAsync(2 - held.Count, waitRemaining, token));
     }
 
-    if (held.Count != 2 || held[0].Body.ToString() != "deferred-1" || held[1].Body.ToString() != "deferred-2")
+    if (held.Count != 2 || held[0].MessageId != "deferred-1" || held[0].Body.ToString() != "deferred-1" ||
+        held[1].MessageId != "deferred-2" || held[1].Body.ToString() != "deferred-2")
     {
-        throw new InvalidOperationException("Deferred setup did not receive both messages.");
+        throw new InvalidOperationException(
+            $"Deferred setup expected deferred-1, deferred-2 in order; received {held.Count} after " +
+            $"{receiveTimer.Elapsed}: [{string.Join(", ", held.Select(m => $"(id={m.MessageId}, body={m.Body}, sequence={m.SequenceNumber}, delivery={m.DeliveryCount})"))}].");
     }
 
     foreach (var message in held)
