@@ -99,7 +99,8 @@ internal sealed partial class NativeReader(
         return new(id, topic.IsConfigurationOwned, !topic.IsConfigurationOwned, CanSend: false,
             CanReceive: options.Status is MessagingStatus.Active or MessagingStatus.SendDisabled,
             new(options.DefaultTimeToLive, options.MaxDeliveryCount, options.LockDuration,
-                options.DeadLetterOnExpiration, Status: options.Status.ToString()));
+                options.DeadLetterOnExpiration, Status: options.Status.ToString()),
+            RequiresSession: options.RequiresSession);
     }
 
     private static QueueOptions SubscriptionOptions(
@@ -156,7 +157,8 @@ internal sealed partial class NativeReader(
         var id = new EntityId(topic is null ? EntityKind.Queue : EntityKind.Subscription, name, queue.InstanceId, topic);
         return new(id, owned, !owned, CanSend: topic is null && queue.CanSend, CanReceive: queue.CanReceive,
             new(options.DefaultTimeToLive, options.MaxDeliveryCount, options.LockDuration, options.DeadLetterOnExpiration,
-                Status: options.Status.ToString()));
+                Status: options.Status.ToString()),
+            RequiresSession: options.RequiresSession);
     }
 
     public Task<MessageCounts> GetCountsAsync(EntityId entity, CancellationToken cancellationToken) =>
@@ -332,10 +334,11 @@ internal sealed partial class NativeReader(
             throw new ManagementException(ManagementError.InvalidRequest,
                 "Scheduling messages on a forwarding queue is not supported.");
         }
-        if (destination.Kind == EntityKind.Queue && queue.RequiresSession)
+        if (destination.Kind == EntityKind.Queue && queue.RequiresSession &&
+            string.IsNullOrWhiteSpace(message.SessionId))
         {
             throw new ManagementException(ManagementError.InvalidRequest,
-                "Session-enabled entities require a SessionId; use the messaging SDK to send session messages.");
+                "Session ID is required for session-enabled queues.");
         }
 
         var pending = new List<(MessageQueue Queue, Broker.Message Message, DateTimeOffset? ScheduledFor)>();

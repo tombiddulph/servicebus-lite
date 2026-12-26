@@ -90,7 +90,19 @@
                     <label>Subject<input maxlength="4096" @bind="draft.Subject" /></label>
                     <label>Correlation ID<input maxlength="4096" @bind="draft.CorrelationId" /></label>
                     <label>Reply to<input maxlength="4096" @bind="draft.ReplyTo" /></label>
+                    <label>Session ID
+                        <input maxlength="@MessageDraft.MaxSessionIdLength" required="@RequiresSessionFor(Destination)"
+                               @bind="draft.SessionId" />
+                    </label>
+                    <label>Reply-to session ID
+                        <input maxlength="@MessageDraft.MaxSessionIdLength" @bind="draft.ReplyToSessionId" />
+                    </label>
                 </div>
+                @if (RequiresSessionFor(Destination))
+                {
+                    <p><small>@Destination.Name requires a session ID. Session IDs are limited to
+                        @MessageDraft.MaxSessionIdLength characters.</small></p>
+                }
                 <h2>Application properties</h2>
                 @if (draft.Properties.Count > 0)
                 {
@@ -151,8 +163,8 @@
                     <label class="substitute"><input type="checkbox" @bind="draft.Substitute" /> Expand placeholders</label>
                 </div>
                 <p><small>Use <code>{{counter}}</code> (starts at 1), <code>{{guid}}</code> or <code>{{utc}}</code>
-                    in text, JSON, XML, subject, correlation ID, reply to and property values. The ID policy above
-                    controls message IDs. One send runs at a time.</small></p>
+                    in text, JSON, XML, subject, correlation ID, reply to, session ID, reply-to session ID and
+                    property values. The ID policy above controls message IDs. One send runs at a time.</small></p>
             </section>
             @if (!Move)
             {
@@ -192,6 +204,8 @@
                             @if (sample.Subject is not null) { <p>Subject: @sample.Subject</p> }
                             @if (sample.CorrelationId is not null) { <p>Correlation ID: @sample.CorrelationId</p> }
                             @if (sample.ReplyTo is not null) { <p>Reply to: @sample.ReplyTo</p> }
+                            @if (sample.SessionId is not null) { <p>Session ID: @sample.SessionId</p> }
+                            @if (sample.ReplyToSessionId is not null) { <p>Reply-to session ID: @sample.ReplyToSessionId</p> }
                             @foreach (var (name, value) in sample.ApplicationProperties!)
                             {
                                 <p>@name: @Describe(value)</p>
@@ -329,6 +343,7 @@
         TemplatesTab = "Templates", PreviewTab = "Preview";
     private readonly CancellationTokenSource lifetime = new();
     private readonly Dictionary<string, ElementReference> tabRefs = [];
+    private readonly Dictionary<EntityId, bool> sessionRequirements = [];
     private ElementReference dialog, keep, bodyEditor;
     private IJSObjectReference module = default!;
     private MessageDraft draft = default!;
@@ -344,11 +359,46 @@
     private static string PanelId(string tab) => $"composer-panel-{tab.ToLowerInvariant()}";
     private string DestinationLink => $"entities?{Destination.Kind.ToString().ToLowerInvariant()}={Uri.EscapeDataString(Destination.Name)}&instance={Destination.InstanceId}";
 
-    protected override void OnInitialized()
+    protected override async Task OnInitializedAsync()
     {
         draft = new(Source);
         moveName = Destination.Name;
         moveKind = Destination.Kind;
+        if (Destination.Kind == EntityKind.Queue)
+        {
+            await RequiresSessionAsync(Destination);
+        }
+    }
+
+    private bool RequiresSessionFor(EntityId destination) =>
+        sessionRequirements.TryGetValue(destination, out var required) && required;
+
+    private async Task<bool> RequiresSessionAsync(EntityId destination)
+    {
+        if (destination.Kind != EntityKind.Queue)
+        {
+            return false;
+        }
+
+        if (sessionRequirements.TryGetValue(destination, out var cached))
+        {
+            return cached;
+        }
+
+        var required = false;
+        try
+        {
+            var page = await Reader.ListEntitiesAsync(
+                new(EntityKind.Queue, Search: destination.Name, Limit: 1, ExactName: true), lifetime.Token);
+            required = page.Items.FirstOrDefault(item => item.Id.Equals(destination))?.RequiresSession == true;
+        }
+        catch (ManagementException)
+        {
+            // The send itself still reports stale or unavailable destinations.
+        }
+
+        sessionRequirements[destination] = required;
+        return required;
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
@@ -376,7 +426,8 @@
     private void ShowError(string message)
     {
         error = message;
-        var tab = message.Contains("property", StringComparison.OrdinalIgnoreCase) ? PropertiesTab
+        var tab = message.Contains("property", StringComparison.OrdinalIgnoreCase) ||
+            message.Contains("session ID", StringComparison.OrdinalIgnoreCase) ? PropertiesTab
             : message.Contains("template", StringComparison.OrdinalIgnoreCase) ? TemplatesTab
             : message.Contains("TTL", StringComparison.OrdinalIgnoreCase)
                 || message.Contains("Repeat count", StringComparison.OrdinalIgnoreCase)
@@ -495,7 +546,16 @@
             var destination = Move && (moveKind != Destination.Kind ||
                 !moveName.Equals(Destination.Name, StringComparison.OrdinalIgnoreCase))
                 ? await Entities.FindAsync(Reader, moveKind, moveName) : Destination;
-            var request = sample ?? draft.Prepare(destination, DateTimeOffset.UtcNow);
+            SendRequest request;
+            if (sample is not null)
+            {
+                request = sample;
+            }
+            else
+            {
+                var requiresSession = await RequiresSessionAsync(destination);
+                request = draft.Prepare(destination, DateTimeOffset.UtcNow, requiresSession: requiresSession);
+            }
             switch (operation)
             {
                 case Operation.Simulate:
