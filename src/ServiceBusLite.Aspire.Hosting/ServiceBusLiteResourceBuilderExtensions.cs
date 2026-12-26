@@ -6,7 +6,7 @@ namespace Aspire.Hosting;
 public static class ServiceBusLiteResourceBuilderExtensions
 {
     private const string DefaultImage = "tombiddulph/servicebus-lite";
-    private const string DefaultImageTag = "0.2.0-preview.1";
+    private const string DefaultImageTag = "0.2.0-preview.2";
     private const string DefaultRegistry = "ghcr.io";
 
     /// <summary>
