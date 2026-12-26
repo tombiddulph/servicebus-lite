@@ -11,6 +11,7 @@ using ServiceBusLite.Broker;
 using ServiceBusLite.Broker.Configuration;
 using ServiceBusLite.Broker.Filters;
 using ServiceBusLite.Native.Administration;
+using ServiceBusLite.Native.Faults;
 using ServiceBusLite.Management.Local;
 using ServiceBusLite.Security;
 
@@ -212,14 +213,16 @@ public static class Program
                 store.TryAdd(new QueueMetadata("orders", AmqpHost.DefaultQueueXml));
             }
             using var telemetry = Diagnostics.NativeTelemetry.StartIfEnabled();
-            using var host = new AmqpHost(amqp, store, container, security: security);
+            FaultInjectionOptions? faultInjection = FaultInjectionEnvironment.Load(Environment.GetEnvironmentVariable);
+            using var host = new AmqpHost(amqp, store, container, security: security, faultInjection: faultInjection);
             await using var identity = security?.Identity is { } provider ? await provider.StartAsync().ConfigureAwait(false) : null;
             await using var server = await NativeAdministrationServer.StartAsync(store, port: admin,
                 isReady: () => host.IsReady, listenOnAllInterfaces: container, adminAlias: alias,
                 hooks: new NativeAdministrationHooks
                 {
                     MetricsWriter = (context, ct) => host.DiagnosticsSource.Prometheus.WriteResponseAsync(context, ct),
-                    StartOperation = Diagnostics.NativeTelemetry.StartHttpOperation
+                    StartOperation = Diagnostics.NativeTelemetry.StartHttpOperation,
+                    Faults = host.Faults
                 },
                 httpsCertificatePath: Environment.GetEnvironmentVariable("SERVICEBUSLITE_ADMIN_HTTPS_PEM")).ConfigureAwait(false);
             host.LocalAdministration = container ? null : server.Endpoint;
@@ -284,7 +287,9 @@ public static class Program
             ConfigurationPreview = new ConfigurationPreview(host.Store),
             MetricReader = reader,
             ActivityReader = reader,
-            ActivityCapture = reader
+            ActivityCapture = reader,
+            SnapshotManager = reader,
+            FaultManager = host.Faults
         });
     }
 

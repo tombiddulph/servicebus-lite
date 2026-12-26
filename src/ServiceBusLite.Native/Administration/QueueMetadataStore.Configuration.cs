@@ -137,6 +137,98 @@ public sealed partial class QueueMetadataStore
         _divergedRules.RemoveWhere(key => key.StartsWith(prefix, StringComparison.Ordinal));
     }
 
+    internal IReadOnlyList<MetadataDivergenceSnapshot> CaptureConfigurationDivergence()
+    {
+        List<MetadataDivergenceSnapshot> entries = [];
+        foreach (string topicKey in _divergedTopics.OrderBy(key => key, StringComparer.Ordinal))
+        {
+            entries.Add(new MetadataDivergenceSnapshot("topic", topicKey, string.Empty, string.Empty));
+        }
+
+        foreach (string key in _divergedSubscriptions.OrderBy(key => key, StringComparer.Ordinal))
+        {
+            string[] parts = key.Split(DivergenceSeparator);
+            entries.Add(new MetadataDivergenceSnapshot("subscription", parts[0], parts[1], string.Empty));
+        }
+
+        foreach (string key in _divergedRules.OrderBy(key => key, StringComparer.Ordinal))
+        {
+            string[] parts = key.Split(DivergenceSeparator);
+            entries.Add(new MetadataDivergenceSnapshot("rule", parts[0], parts[1], parts[2]));
+        }
+
+        return entries;
+    }
+
+    internal IReadOnlyDictionary<string, string> CaptureAppliedQueueDescriptions() =>
+        new Dictionary<string, string>(_appliedQueueDescriptions, StringComparer.OrdinalIgnoreCase);
+
+    internal IReadOnlyList<string> CaptureAppliedTopicNames() =>
+        [.. _appliedTopicNames.OrderBy(name => name, StringComparer.OrdinalIgnoreCase)];
+
+    internal static void WriteConfigurationDivergence(
+        SqliteTransaction transaction,
+        IReadOnlyList<MetadataDivergenceSnapshot> divergence)
+    {
+        using (var clear = transaction.Connection!.CreateCommand())
+        {
+            clear.Transaction = transaction;
+            clear.CommandText = "DELETE FROM config_diverged;";
+            clear.ExecuteNonQuery();
+        }
+
+        if (divergence.Count == 0)
+        {
+            return;
+        }
+
+        using var insert = transaction.Connection!.CreateCommand();
+        insert.Transaction = transaction;
+        insert.CommandText = """
+            INSERT OR IGNORE INTO config_diverged (kind, topic_key, subscription_key, rule_key)
+            VALUES ($kind, $topic, $subscription, $rule);
+            """;
+        var kind = insert.Parameters.Add("$kind", SqliteType.Text);
+        var topic = insert.Parameters.Add("$topic", SqliteType.Text);
+        var subscription = insert.Parameters.Add("$subscription", SqliteType.Text);
+        var rule = insert.Parameters.Add("$rule", SqliteType.Text);
+        foreach (MetadataDivergenceSnapshot entry in divergence)
+        {
+            kind.Value = entry.Kind;
+            topic.Value = entry.TopicKey;
+            subscription.Value = entry.SubscriptionKey;
+            rule.Value = entry.RuleKey;
+            insert.ExecuteNonQuery();
+        }
+    }
+
+    internal void ApplyConfigurationSnapshot(
+        IReadOnlyList<MetadataDivergenceSnapshot> divergence,
+        IReadOnlyDictionary<string, string> appliedQueueDescriptions,
+        IReadOnlyList<string> appliedTopicNames)
+    {
+        _divergedTopics.Clear();
+        _divergedSubscriptions.Clear();
+        _divergedRules.Clear();
+        foreach (MetadataDivergenceSnapshot entry in divergence)
+        {
+            AddDivergenceInMemory(new DivergenceKey(
+                entry.Kind, entry.TopicKey, entry.SubscriptionKey, entry.RuleKey));
+        }
+
+        _appliedQueueDescriptions.Clear();
+        foreach (var pair in appliedQueueDescriptions)
+        {
+            _appliedQueueDescriptions[pair.Key] = pair.Value;
+        }
+
+        _appliedTopicNames.Clear();
+        foreach (string name in appliedTopicNames)
+        {
+            _appliedTopicNames.Add(name);
+        }
+    }
+
     private static HashSet<DivergenceKey> ComputeDivergence(TopicMetadata existing, TopicMetadata updated)
     {
         var keys = new HashSet<DivergenceKey>();

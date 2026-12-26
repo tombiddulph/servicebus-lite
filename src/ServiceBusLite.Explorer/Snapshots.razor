@@ -1,0 +1,228 @@
+@page "/snapshots"
+@inject ISnapshotManager Manager
+
+<h1>Snapshots</h1>
+<p>Save and restore broker topology, messages, scheduled and deferred work, session state,
+    duplicate-detection history and activity timestamps. Snapshots include message payloads and are
+    kept in broker memory only. Use synthetic data only.</p>
+
+@if (error is not null)
+{
+    <p role="alert">@error</p>
+}
+@if (notice is not null)
+{
+    <p role="status">@notice</p>
+}
+
+<section>
+    <div class="heading">
+        <h2>Save snapshot</h2>
+        <button type="button" @onclick="RefreshAsync" disabled="@busy">Refresh snapshots</button>
+    </div>
+    <p>Use 1 to @SnapshotRules.MaxNameLength ASCII letters, digits, hyphens or underscores. Saving with an
+        existing name replaces that snapshot. Up to @SnapshotRules.MaxSnapshots snapshots are retained.</p>
+    <form autocomplete="off" @onsubmit="SaveAsync" @onsubmit:preventDefault>
+        <label>
+            Snapshot name
+            <input @bind="name" @bind:event="oninput" maxlength="@SnapshotRules.MaxNameLength" disabled="@busy" />
+        </label>
+        <button type="submit" disabled="@(busy || !SnapshotRules.IsValidName(name))">Save snapshot</button>
+    </form>
+</section>
+
+<section>
+    <h2>Saved snapshots</h2>
+    @if (snapshots is null)
+    {
+        <p>Loading snapshots…</p>
+    }
+    else if (snapshots.Count == 0)
+    {
+        <p>No snapshots saved yet.</p>
+    }
+    else
+    {
+        <table>
+            <thead>
+                <tr>
+                    <th>Name</th><th>Created (UTC)</th><th>Queues</th><th>Topics</th><th>Subscriptions</th><th>Messages</th><th>Actions</th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var snapshot in snapshots)
+                {
+                    <tr @key="snapshot.Name">
+                        <th scope="row">@snapshot.Name</th>
+                        <td>@snapshot.CreatedAtUtc.UtcDateTime.ToString("yyyy-MM-dd HH:mm:ss")</td>
+                        <td>@snapshot.QueueCount</td>
+                        <td>@snapshot.TopicCount</td>
+                        <td>@snapshot.SubscriptionCount</td>
+                        <td>@snapshot.MessageCount</td>
+                        <td>
+                            <div class="message-actions">
+                                <button type="button" class="danger" disabled="@busy"
+                                        @onclick="() => BeginRestore(snapshot.Name)">Restore snapshot</button>
+                                @if (deleting == snapshot.Name)
+                                {
+                                    <button type="button" class="danger" disabled="@busy" @onclick="DeleteAsync">Confirm delete</button>
+                                    <button type="button" disabled="@busy" @onclick="CancelDelete">Cancel</button>
+                                }
+                                else
+                                {
+                                    <button type="button" disabled="@busy" @onclick="() => BeginDelete(snapshot.Name)">Delete snapshot</button>
+                                }
+                            </div>
+                        </td>
+                    </tr>
+                    @if (restoring == snapshot.Name)
+                    {
+                        <tr>
+                            <td colspan="7">
+                                <p role="alert"><strong>Destructive restore:</strong> restoring <strong>@restoring</strong>
+                                    replaces all current topology, messages, scheduled and deferred work, session state and
+                                    duplicate-detection history. Pending transactions, active AMQP links, lock handles and
+                                    edit versions will be invalidated.</p>
+                                <label>
+                                    Type @restoring to confirm restore
+                                    <input autocomplete="off" @bind="restoreConfirmation" @bind:event="oninput" disabled="@busy" />
+                                </label>
+                                <div class="message-actions">
+                                    <button type="button" class="danger"
+                                            disabled="@(busy || !SnapshotConfirmation.Matches(restoring, restoreConfirmation))"
+                                            @onclick="RestoreAsync">Confirm restore</button>
+                                    <button type="button" disabled="@busy" @onclick="CancelRestore">Cancel</button>
+                                </div>
+                            </td>
+                        </tr>
+                    }
+                }
+            </tbody>
+        </table>
+    }
+</section>
+
+@code {
+    [Parameter] public string? InitialRestoreSnapshot { get; set; }
+
+    private IReadOnlyList<SnapshotInfo>? snapshots;
+    private string name = "";
+    private string? restoring, deleting;
+    private string restoreConfirmation = "";
+    private string? error, notice;
+    private bool busy;
+
+    protected override Task OnInitializedAsync()
+    {
+        if (SnapshotRules.IsValidName(InitialRestoreSnapshot))
+        {
+            restoring = InitialRestoreSnapshot;
+        }
+
+        return RefreshAsync();
+    }
+
+    private async Task RefreshAsync()
+    {
+        error = null;
+        try
+        {
+            snapshots = await Manager.ListSnapshotsAsync(default);
+        }
+        catch (ManagementException ex)
+        {
+            error = ex.Message;
+        }
+    }
+
+    private async Task SaveAsync()
+    {
+        if (busy || !SnapshotRules.IsValidName(name))
+        {
+            return;
+        }
+
+        await RunAsync(async () =>
+        {
+            var saved = await Manager.SaveSnapshotAsync(new(name), default);
+            snapshots = await Manager.ListSnapshotsAsync(default);
+            name = "";
+            notice = $"Saved snapshot {saved.Name}.";
+        });
+    }
+
+    private void BeginRestore(string snapshotName)
+    {
+        restoring = snapshotName;
+        restoreConfirmation = "";
+        deleting = null;
+        error = notice = null;
+    }
+
+    private void CancelRestore()
+    {
+        restoring = null;
+        restoreConfirmation = "";
+    }
+
+    private async Task RestoreAsync()
+    {
+        if (busy || restoring is not { } target || !SnapshotConfirmation.Matches(target, restoreConfirmation))
+        {
+            return;
+        }
+
+        await RunAsync(async () =>
+        {
+            await Manager.RestoreSnapshotAsync(new(target, restoreConfirmation), default);
+            snapshots = await Manager.ListSnapshotsAsync(default);
+            restoring = null;
+            restoreConfirmation = "";
+            notice = $"Restored snapshot {target}. Existing handles and locks were invalidated.";
+        });
+    }
+
+    private void BeginDelete(string snapshotName)
+    {
+        deleting = snapshotName;
+        restoring = null;
+        restoreConfirmation = "";
+        error = notice = null;
+    }
+
+    private void CancelDelete() => deleting = null;
+
+    private async Task DeleteAsync()
+    {
+        if (busy || deleting is not { } target)
+        {
+            return;
+        }
+
+        await RunAsync(async () =>
+        {
+            await Manager.DeleteSnapshotAsync(new(target), default);
+            snapshots = await Manager.ListSnapshotsAsync(default);
+            deleting = null;
+            notice = $"Deleted snapshot {target}.";
+        });
+    }
+
+    private async Task RunAsync(Func<Task> operation)
+    {
+        busy = true;
+        error = notice = null;
+        try
+        {
+            await operation();
+        }
+        catch (ManagementException ex)
+        {
+            error = ex.Message;
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+}

@@ -43,7 +43,15 @@ internal enum LocalOperation
     PreviewRemoval,
     RemoveMessages,
     PreviewRedrive,
-    RedriveBatch
+    RedriveBatch,
+    SnapshotList,
+    SnapshotSave,
+    SnapshotRestore,
+    SnapshotDelete,
+    FaultRuleList,
+    FaultRuleAdd,
+    FaultRuleRemove,
+    FaultRuleClear
 }
 
 internal sealed record LocalSearchRequest(MessageSearchQuery Query,
@@ -81,6 +89,8 @@ internal sealed record LocalCancelScheduledRequest(MessageKey Key, bool Confirm)
 internal sealed record LocalSimulateRequest(RuleDefinition Rule, IReadOnlyDictionary<string, JsonElement> Sample);
 
 internal sealed record LocalSettlementResults(IReadOnlyList<SettlementResult> Items);
+
+internal sealed record LocalRemoveFaultRuleRequest(string Id);
 
 internal sealed record LocalRemovalReview(Guid ReviewId, DateTimeOffset ExpiresAt, IReadOnlyList<long> Eligible,
     IReadOnlyList<long> Skipped, IReadOnlyList<long> Stale)
@@ -156,6 +166,11 @@ internal static class LocalProtocol
             LocalOperation.Settle => LocalManagementCapabilities.Receiver,
         LocalOperation.PreviewRemoval or LocalOperation.RemoveMessages or
             LocalOperation.PreviewRedrive or LocalOperation.RedriveBatch => LocalManagementCapabilities.Removal,
+        LocalOperation.SnapshotList or LocalOperation.SnapshotSave or
+            LocalOperation.SnapshotRestore or LocalOperation.SnapshotDelete => LocalManagementCapabilities.Snapshots,
+        LocalOperation.FaultRuleList or LocalOperation.FaultRuleAdd or
+            LocalOperation.FaultRuleRemove or LocalOperation.FaultRuleClear =>
+            LocalManagementCapabilities.FaultInjection,
         _ => LocalManagementCapabilities.None
     };
 
@@ -167,7 +182,10 @@ internal static class LocalProtocol
             LocalOperation.EntityDelete or LocalOperation.RuleCreate or LocalOperation.RuleUpdate or
             LocalOperation.RuleDelete or LocalOperation.Receive or LocalOperation.ReceiveDeferred or
             LocalOperation.Settle or LocalOperation.PreviewRemoval or LocalOperation.RemoveMessages or
-            LocalOperation.PreviewRedrive or LocalOperation.RedriveBatch => true,
+            LocalOperation.PreviewRedrive or LocalOperation.RedriveBatch or
+            LocalOperation.SnapshotSave or LocalOperation.SnapshotRestore or LocalOperation.SnapshotDelete or
+            LocalOperation.FaultRuleAdd or LocalOperation.FaultRuleRemove or
+            LocalOperation.FaultRuleClear => true,
         _ => false
     };
 }

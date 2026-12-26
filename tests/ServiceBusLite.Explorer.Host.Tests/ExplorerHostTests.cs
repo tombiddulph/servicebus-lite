@@ -8,6 +8,7 @@ using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Web;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using ServiceBusLite.Explorer;
 using ServiceBusLite.Explorer.Host;
 using ServiceBusLite.Fixtures;
 using ServiceBusLite.Management;
@@ -344,10 +345,14 @@ public sealed class ExplorerHostTests
         Assert.DoesNotContain("href=\"activity\"", html);
         Assert.DoesNotContain("href=\"metrics\"", html);
         Assert.DoesNotContain("href=\"configuration\"", html);
+        Assert.DoesNotContain("href=\"snapshots\"", html);
 
         using var namespaceResponse = await http.GetAsync(Api + "namespace");
         namespaceResponse.EnsureSuccessStatusCode();
-        foreach (var route in new[] { "entity?kind=Queue&name=orders", "rules?topic=events&subscription=all" })
+        foreach (var route in new[]
+                 {
+                     "entity?kind=Queue&name=orders", "rules?topic=events&subscription=all", "snapshots"
+                 })
         {
             using var missing = await http.GetAsync(Api + route);
             Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
@@ -712,6 +717,102 @@ public sealed class ExplorerHostTests
 
         public IReadOnlyList<RedriveResult> Redrive(ConfirmRemoval confirmation, CancellationToken cancellationToken,
             Action<RedriveResult>? progress = null) => throw new NotSupportedException();
+    }
+
+    [Fact]
+    public async Task Snapshot_api_requires_antiforgery_and_round_trips()
+    {
+        var services = new LocalTestServices();
+        await using var server = await StartServerAsync(services);
+        await using var host = await StartHostAsync(server);
+        using var http = Client(host);
+        var origin = host.Endpoint.GetLeftPart(UriPartial.Authority);
+        http.DefaultRequestHeaders.Add("Origin", origin);
+
+        using (var noProof = await http.PostAsJsonAsync(Api + "snapshots", new { name = "base" }))
+        {
+            Assert.Equal(HttpStatusCode.Forbidden, noProof.StatusCode);
+        }
+
+        var session = await SessionAsync(host);
+        using (var saved = await session.Client.PostAsJsonAsync(Api + "snapshots", new { name = "base" }))
+        {
+            Assert.Equal(HttpStatusCode.Created, saved.StatusCode);
+            using var payload = JsonDocument.Parse(await saved.Content.ReadAsStringAsync());
+            Assert.Equal("base", payload.RootElement.GetProperty("name").GetString());
+            Assert.Equal(1, payload.RootElement.GetProperty("queueCount").GetInt32());
+        }
+
+        using (var invalid = await session.Client.PostAsJsonAsync(Api + "snapshots", new { name = "../bad" }))
+        {
+            Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
+        }
+
+        var listed = await http.GetFromJsonAsync<JsonElement>(Api + "snapshots");
+        Assert.Equal("base", listed[0].GetProperty("name").GetString());
+
+        using (var wrong = await session.Client.PostAsJsonAsync(Api + "snapshots/restore",
+            new { name = "base", confirmation = "Base" }))
+        {
+            Assert.Equal(HttpStatusCode.BadRequest, wrong.StatusCode);
+        }
+
+        using (var missing = await session.Client.PostAsJsonAsync(Api + "snapshots/restore",
+            new { name = "missing", confirmation = "missing" }))
+        {
+            Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
+        }
+
+        using (var restored = await session.Client.PostAsJsonAsync(Api + "snapshots/restore",
+            new { name = "base", confirmation = "base" }))
+        {
+            Assert.Equal(HttpStatusCode.NoContent, restored.StatusCode);
+        }
+
+        using (var deleted = await session.Client.DeleteAsync(Api + "snapshots"))
+        {
+            Assert.Equal(HttpStatusCode.UnsupportedMediaType, deleted.StatusCode);
+        }
+
+        using (var delete = new HttpRequestMessage(HttpMethod.Delete, Api + "snapshots")
+        {
+            Content = JsonContent.Create(new { name = "base" })
+        })
+        {
+            var response = await session.Client.SendAsync(delete);
+            Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
+        }
+
+        Assert.Contains("save:base", services.SnapshotCalls);
+        Assert.Contains("restore:base", services.SnapshotCalls);
+        Assert.Contains("delete:base", services.SnapshotCalls);
+    }
+
+    [Fact]
+    public async Task Snapshots_page_renders_list_and_destructive_restore_confirmation()
+    {
+        var services = new LocalTestServices();
+        services.Snapshots.Add(new SnapshotInfo("base", ManagementExamples.Now, 2, 1, 3, 4));
+        await using var provider = new ServiceCollection().AddLogging()
+            .AddSingleton<ISnapshotManager>(services).BuildServiceProvider();
+        await using var renderer = new HtmlRenderer(provider, provider.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var page = await renderer.RenderComponentAsync<Snapshots>(ParameterView.FromDictionary(
+                new Dictionary<string, object?> { [nameof(Snapshots.InitialRestoreSnapshot)] = "base" }));
+            var html = page.ToHtmlString();
+            Assert.Contains("Snapshots include message payloads", html, StringComparison.Ordinal);
+            Assert.Contains("Saved snapshots", html, StringComparison.Ordinal);
+            Assert.Contains("Restore snapshot", html, StringComparison.Ordinal);
+            Assert.Contains("Destructive restore", html, StringComparison.Ordinal);
+            Assert.Contains("Type base to confirm restore", html, StringComparison.Ordinal);
+            Assert.Contains("Confirm restore", html, StringComparison.Ordinal);
+            Assert.Contains("disabled", html, StringComparison.Ordinal);
+        });
+        Assert.True(SnapshotConfirmation.Matches("base", "base"));
+        Assert.False(SnapshotConfirmation.Matches("base", "Base"));
+        Assert.False(SnapshotConfirmation.Matches("base", ""));
+        Assert.False(SnapshotConfirmation.Matches(null, null));
     }
 
     private static LocalManagementClientOptions ClientOptions(LocalManagementServer server) => new()

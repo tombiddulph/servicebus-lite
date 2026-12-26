@@ -6,7 +6,10 @@ using Azure.Messaging.ServiceBus.Administration;
 using ServiceBusLite.Administration;
 using ServiceBusLite.Broker;
 using ServiceBusLite.Broker.Configuration;
+using ServiceBusLite.Management;
 using ServiceBusLite.Native.Administration;
+using ServiceBusLite.Native.Diagnostics;
+using ServiceBusLite.Native.Faults;
 
 namespace ServiceBusLite.Testing;
 
@@ -17,6 +20,13 @@ public sealed class ServiceBusLiteOptions
     public DateTimeOffset? InitialTime { get; set; }
     public bool WatchConfiguration { get; set; }
     public bool AllowConfigurationEdits { get; set; }
+    /// <summary>Opts in to synthetic fault injection. Disabled by default; never enabled implicitly.</summary>
+    public bool EnableFaultInjection { get; set; }
+    /// <summary>Deterministic seed for probabilistic fault rules.</summary>
+    public int FaultInjectionSeed { get; set; } = 1;
+    /// <summary>Optional initial fault rules applied when fault injection is enabled.</summary>
+    public IReadOnlyList<SaveFaultRule>? FaultRules { get; set; }
+
 
     /// <summary>
     /// Record lightweight in-memory message flow traces for <see cref="ServiceBusLiteHost.GetMessageFlow"/>.
@@ -86,6 +96,20 @@ public sealed class ServiceBusLiteHost : IAsyncDisposable
             throw new InvalidOperationException("Set ConfigurationPath when WatchConfiguration is enabled.");
         }
 
+        if (!options.EnableFaultInjection && options.FaultRules is { Count: > 0 })
+        {
+            throw new InvalidOperationException(
+                "Set EnableFaultInjection = true before configuring fault rules.");
+        }
+
+        FaultInjectionOptions? faultOptions = options.EnableFaultInjection
+            ? new FaultInjectionOptions
+            {
+                Enabled = true,
+                Seed = options.FaultInjectionSeed,
+                Rules = options.FaultRules
+            }
+            : null;
         TimeProvider clock = options.InitialTime is { } start ? new ManualClock(start) : TimeProvider.System;
         var store = new QueueMetadataStore(options.DatabasePath)
         {
@@ -112,7 +136,8 @@ public sealed class ServiceBusLiteHost : IAsyncDisposable
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var port = GetAvailablePort();
-                var broker = new AmqpHost(port, store, timeProvider: clock, enableFlowTracing: options.EnableFlowTracing);
+                var broker = new AmqpHost(port, store, timeProvider: clock,
+                    faultInjection: faultOptions, enableFlowTracing: options.EnableFlowTracing);
                 try
                 {
                     broker.Start();
@@ -133,7 +158,12 @@ public sealed class ServiceBusLiteHost : IAsyncDisposable
                 try
                 {
                     server = await NativeAdministrationServer.StartAsync(store, cancellationToken,
-                        isReady: () => broker.IsReady, prometheusEnabled: false);
+                        isReady: () => broker.IsReady, prometheusEnabled: false,
+                        hooks: new NativeAdministrationHooks
+                        {
+                            StartOperation = NativeTelemetry.StartHttpOperation,
+                            Faults = broker.Faults
+                        });
                     return new ServiceBusLiteHost(broker, port, server, clock, options.ConfigurationPath,
                         options.WatchConfiguration);
                 }
@@ -187,6 +217,70 @@ public sealed class ServiceBusLiteHost : IAsyncDisposable
         ArgumentOutOfRangeException.ThrowIfLessThan(elapsed, TimeSpan.Zero);
         clock.Advance(elapsed);
         _broker.AdvanceTime();
+    }
+
+    /// <summary>Lists configured fault rules, including observed trigger counts.</summary>
+    public IReadOnlyList<FaultRule> GetFaultRules() => RequireFaults().GetRules().Rules;
+
+    /// <summary>Adds a fault rule. Requires EnableFaultInjection on the host.</summary>
+    public FaultRule AddFaultRule(SaveFaultRule rule)
+    {
+        FaultRuleSet result = RequireFaults().AddRule(rule);
+        return result.Rules[^1];
+    }
+
+    /// <summary>Convenience helper for adding one synthetic fault rule.</summary>
+    public FaultRule InjectFault(FaultOperation operation, FaultType type, string? entityPath = null,
+        double probability = 1.0, int? maxTriggers = null, int delayMilliseconds = 0,
+        DateTimeOffset? activeFromUtc = null, DateTimeOffset? activeUntilUtc = null) =>
+        AddFaultRule(new SaveFaultRule(null, entityPath, operation, type, probability, maxTriggers,
+            delayMilliseconds, activeFromUtc, activeUntilUtc));
+
+    /// <summary>Removes one rule by id. Returns false when no rule has that id.</summary>
+    public bool RemoveFaultRule(string id)
+    {
+        try
+        {
+            RequireFaults().RemoveRule(id);
+            return true;
+        }
+        catch (ManagementException ex) when (ex.Error == ManagementError.NotFound)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>Removes every fault rule.</summary>
+    public void ClearFaultRules() => RequireFaults().ClearRules();
+
+    private NativeFaultManager RequireFaults() =>
+        _broker.Faults ?? throw new NotSupportedException(
+            "Fault injection is disabled. Set EnableFaultInjection = true to opt in.");
+
+    /// <summary>Saves the current topology and messaging state under a validated snapshot name.</summary>
+    public async Task SnapshotAsync(string name, CancellationToken cancellationToken = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed != 0, this);
+        await _broker.SaveSnapshotAsync(name, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Replaces live broker state with a saved snapshot, releasing transient locks and handles.</summary>
+    public async Task RestoreAsync(string name, CancellationToken cancellationToken = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed != 0, this);
+        await _broker.RestoreSnapshotAsync(name, cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task DeleteSnapshotAsync(string name, CancellationToken cancellationToken = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed != 0, this);
+        await _broker.DeleteSnapshotAsync(name, cancellationToken).ConfigureAwait(false);
+    }
+
+    public Task<IReadOnlyList<SnapshotInfo>> ListSnapshotsAsync(CancellationToken cancellationToken = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed != 0, this);
+        return _broker.ListSnapshotsAsync(cancellationToken);
     }
 
     /// <summary>

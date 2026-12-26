@@ -4,7 +4,7 @@ public enum DiagnosticEventKind
 {
     Published, Copied, Scheduled, Activated, Cancelled, Delivered, LockRenewed,
     Abandoned, LockExpired, Deferred, DeferredRetrieved, Completed, ReceivedAndDeleted,
-    Expired, DeadLettered, Removed
+    Expired, DeadLettered, Removed, FaultInjected
 }
 
 /// <summary>
@@ -33,7 +33,9 @@ public sealed record DiagnosticEvent(
     long? SequenceNumber,
     int? DeliveryAttempt,
     string? RuleName,
-    int? CapturedBodyBytes)
+    int? CapturedBodyBytes,
+    string? FaultType = null,
+    string? FaultRuleId = null)
 {
     public override string ToString() => $"{Cursor} {Kind}";
 }

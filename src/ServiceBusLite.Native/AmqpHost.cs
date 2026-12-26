@@ -3,6 +3,7 @@ using ServiceBusLite.Broker.Filters;
 using ServiceBusLite.Native;
 using ServiceBusLite.Native.Management;
 using ServiceBusLite.Native.Diagnostics;
+using ServiceBusLite.Native.Faults;
 using ServiceBusLite.Native.Routing;
 using ServiceBusLite.Native.Sessions;
 using ServiceBusLite.Native.Transactions;
@@ -13,7 +14,7 @@ using ServiceBusLite.Security;
 
 namespace ServiceBusLite;
 
-public sealed class AmqpHost : IDisposable
+public sealed partial class AmqpHost : IDisposable
 {
     private readonly QueueMetadataStore? _ownedStore;
     private readonly NativeQueues _queues;
@@ -38,6 +39,7 @@ public sealed class AmqpHost : IDisposable
     public bool IsTls => _listener.Options.TlsCertificate is not null;
     public bool IsSasValidationEnabled { get; }
     internal NativeEntityRegistry Registry => _queues.Registry;
+    internal NativeFaultManager? Faults { get; }
     internal NativeListenerSnapshot Snapshot() => _listener.GetSnapshot();
     public Diagnostics.AmqpSnapshot GetAmqpSnapshot() => _listener.GetClientSnapshot();
     internal Broker.Diagnostics.DiagnosticHistory History => DiagnosticsSource.History;
@@ -46,6 +48,7 @@ public sealed class AmqpHost : IDisposable
 
     public AmqpHost(int port, QueueMetadataStore? store = null, bool listenOnAllInterfaces = false,
         SqlOptions? sqlOptions = null, LocalSecurityOptions? security = null, TimeProvider? timeProvider = null,
+        FaultInjectionOptions? faultInjection = null,
         bool enableFlowTracing = false)
     {
         if (security?.Identity is not null && listenOnAllInterfaces)
@@ -71,10 +74,15 @@ public sealed class AmqpHost : IDisposable
             _queues = new NativeQueues(store, _clock, enableFlowTracing);
             DiagnosticsSource = new NativeDiagnostics(Registry, Snapshot, Registry.History, isReady: () => IsReady,
                 databasePath: store.DatabasePath, timeProvider: _clock, listenForOperations: false);
+            if (faultInjection is { Enabled: true })
+            {
+                Faults = new NativeFaultManager(faultInjection, DiagnosticsSource.History, _clock);
+            }
+
             _cbs = _grants is null
                 ? NativeCbsEndpoint.CreateUnsecuredLoopback(_clock, ValidateCbsAudience)
                 : new NativeCbsEndpoint(_grants.Validate, _clock, ValidateCbsAudience);
-            _sessions = new NativeSessions(Registry, _clock, () => IsReady);
+            _sessions = new NativeSessions(Registry, _clock, () => IsReady, Faults);
             _transactions = new NativeTransactions(new NativeTransactionOptions
             {
                 Grants = _grants, TimeProvider = _clock, Registry = Registry, MessageStore = _queues.Storage,
@@ -88,8 +96,14 @@ public sealed class AmqpHost : IDisposable
                     }
                 }
             });
-            _delivery = new QueueDeliveryHook(_sessions) { Transactions = _transactions, Routing = Routing };
-            _management = new NativeManagementEndpoint(Registry, AuthorizeManagement, _sessions.ResolveSessionOwner, Store);
+            _delivery = new QueueDeliveryHook(_sessions)
+            {
+                Transactions = _transactions,
+                Routing = Routing,
+                Faults = Faults,
+            };
+            _management = new NativeManagementEndpoint(Registry, AuthorizeManagement, _sessions.ResolveSessionOwner,
+                Store, Faults);
             _listener = new NativeListener(new NativeListenerOptions
             {
                 Port = port,
@@ -99,7 +113,8 @@ public sealed class AmqpHost : IDisposable
             }, Registry, new NativeListenerHooks
             {
                 Delivery = _delivery, Management = _management, Cbs = _cbs, Grants = _grants,
-                SessionAttach = _sessions, Coordinator = _transactions, ConnectionEvent = DiagnosticsSource.OnConnectionEvent
+                SessionAttach = _sessions, Coordinator = _transactions, ConnectionEvent = DiagnosticsSource.OnConnectionEvent,
+                Faults = Faults
             });
         }
         catch

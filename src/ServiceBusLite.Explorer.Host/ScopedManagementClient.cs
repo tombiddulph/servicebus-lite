@@ -14,7 +14,7 @@ namespace ServiceBusLite.Explorer.Host;
 /// </summary>
 internal sealed class ScopedManagementClient : IManagementReader, IMessageSender, IRedrive, IRoutingPreview,
     IActivityReader, IActivityCapture, IMetricReader, IConfigurationPreview, IEntityManager, IRuleManager,
-    IManagementReceiver, IMessageRemoval, IExplorerManagement, IAsyncDisposable, IDisposable
+    IManagementReceiver, IMessageRemoval, ISnapshotManager, IFaultManager, IExplorerManagement, IAsyncDisposable, IDisposable
 {
     private readonly LocalManagementClientOptions _options;
     private readonly Lock _gate = new();
@@ -139,6 +139,26 @@ internal sealed class ScopedManagementClient : IManagementReader, IMessageSender
     public IReadOnlyList<string> Compare(ReadOnlyMemory<byte> file) =>
         RunSync(client => client.Compare(file));
 
+    public Task<IReadOnlyList<SnapshotInfo>> ListSnapshotsAsync(CancellationToken cancellationToken) =>
+        RunAsync(cancellationToken, (client, ct) => client.ListSnapshotsAsync(ct));
+
+    public Task<SnapshotInfo> SaveSnapshotAsync(SnapshotRequest request, CancellationToken cancellationToken) =>
+        RunAsync(cancellationToken, (client, ct) => client.SaveSnapshotAsync(request, ct));
+
+    public Task RestoreSnapshotAsync(RestoreSnapshotRequest request, CancellationToken cancellationToken) =>
+        RunAsync(cancellationToken, async (client, ct) =>
+        {
+            await client.RestoreSnapshotAsync(request, ct).ConfigureAwait(false);
+            return true;
+        });
+
+    public Task DeleteSnapshotAsync(DeleteSnapshotRequest request, CancellationToken cancellationToken) =>
+        RunAsync(cancellationToken, async (client, ct) =>
+        {
+            await client.DeleteSnapshotAsync(request, ct).ConfigureAwait(false);
+            return true;
+        });
+
     public IReceiveSession CreateSession()
     {
         IReceiveSession? session = null;
@@ -165,6 +185,14 @@ internal sealed class ScopedManagementClient : IManagementReader, IMessageSender
             throw LocalChannelErrors.Map(ex);
         }
     }
+
+    public FaultRuleSet GetRules() => RunSync(client => client.GetRules());
+
+    public FaultRuleSet AddRule(SaveFaultRule rule) => RunSync(client => client.AddRule(rule));
+
+    public FaultRuleSet RemoveRule(string id) => RunSync(client => client.RemoveRule(id));
+
+    public FaultRuleSet ClearRules() => RunSync(client => client.ClearRules());
 
     public IRemovalSession CreateRemovalSession()
     {

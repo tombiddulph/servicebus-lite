@@ -26,6 +26,10 @@
                     {
                         <NavLink href="activity"><Glyph Name="activity" />Activity</NavLink>
                     }
+                    @if (Services.GetService(typeof(ServiceBusLite.Management.IFaultManager)) is not null)
+                    {
+                        <NavLink href="faults"><Glyph Name="fault" />Fault injection</NavLink>
+                    }
                     @if (Services.GetService(typeof(IMetricReader)) is not null)
                     {
                         <NavLink href="metrics"><Glyph Name="metrics" />Metrics</NavLink>
@@ -43,6 +47,10 @@
                     @if (Services.GetService(typeof(IConfigurationPreview)) is not null)
                     {
                         <NavLink href="configuration"><Glyph Name="code" />Configuration</NavLink>
+                    }
+                    @if (Services.GetService(typeof(ISnapshotManager)) is not null)
+                    {
+                        <NavLink href="snapshots"><Glyph Name="database" />Snapshots</NavLink>
                     }
                     <NavLink href="connection"><Glyph Name="plug" />Connection</NavLink>
                 </nav>

@@ -45,8 +45,45 @@ public sealed partial class LocalManagementServer
         LocalOperation.RemoveMessages => Task.FromResult(RemoveMessages(payload, owner, cancellationToken)),
         LocalOperation.PreviewRedrive => Task.FromResult(PreviewRedrive(payload, owner, cancellationToken)),
         LocalOperation.RedriveBatch => Task.FromResult(RedriveBatch(payload, owner, cancellationToken)),
+        LocalOperation.FaultRuleList => Task.FromResult(FaultRuleList()),
+        LocalOperation.FaultRuleAdd => Task.FromResult(FaultRuleAdd(payload)),
+        LocalOperation.FaultRuleRemove => Task.FromResult(FaultRuleRemove(payload)),
+        LocalOperation.FaultRuleClear => Task.FromResult(FaultRuleClear()),
+
+        LocalOperation.SnapshotList => ListSnapshotsAsync(cancellationToken),
+        LocalOperation.SnapshotSave => SaveSnapshotAsync(payload, cancellationToken),
+        LocalOperation.SnapshotRestore => RestoreSnapshotAsync(payload, cancellationToken),
+        LocalOperation.SnapshotDelete => DeleteSnapshotAsync(payload, cancellationToken),
         _ => throw new ManagementException(ManagementError.InvalidRequest, "The request operation is invalid.")
     };
+
+    private JsonElement? FaultRuleList() =>
+        LocalPayload.Encode(_faultManager!.GetRules(), LocalManagementJsonContext.Default.FaultRuleSet);
+
+    private JsonElement? FaultRuleAdd(JsonElement? payload)
+    {
+        var request = LocalPayload.DecodeRequired(payload, LocalManagementJsonContext.Default.SaveFaultRule);
+        try
+        {
+            FaultRuleValidation.Validate(request);
+        }
+        catch (ArgumentException)
+        {
+            throw new ManagementException(ManagementError.InvalidRequest, "The fault rule is invalid.");
+        }
+
+        return LocalPayload.Encode(_faultManager!.AddRule(request), LocalManagementJsonContext.Default.FaultRuleSet);
+    }
+
+    private JsonElement? FaultRuleRemove(JsonElement? payload)
+    {
+        var request = LocalPayload.DecodeRequired(payload, LocalManagementJsonContext.Default.LocalRemoveFaultRuleRequest);
+        FaultRuleValidation.ValidateId(request.Id);
+        return LocalPayload.Encode(_faultManager!.RemoveRule(request.Id), LocalManagementJsonContext.Default.FaultRuleSet);
+    }
+
+    private JsonElement? FaultRuleClear() =>
+        LocalPayload.Encode(_faultManager!.ClearRules(), LocalManagementJsonContext.Default.FaultRuleSet);
 
     private async Task<JsonElement?> GetBrokerAsync(CancellationToken cancellationToken) =>
         LocalPayload.Encode(await _reader.GetBrokerAsync(cancellationToken).ConfigureAwait(false),
@@ -349,4 +386,33 @@ public sealed partial class LocalManagementServer
 
     private static OwnerLease RequireOwner(OwnerLease? owner) =>
         owner ?? throw new ManagementException(ManagementError.InvalidRequest, "The owner session is not available.");
+
+    private async Task<JsonElement?> ListSnapshotsAsync(CancellationToken cancellationToken) =>
+        LocalPayload.Encode(await _snapshots!.ListSnapshotsAsync(cancellationToken).ConfigureAwait(false),
+            LocalManagementJsonContext.Default.SnapshotList);
+
+    private async Task<JsonElement?> SaveSnapshotAsync(JsonElement? payload, CancellationToken cancellationToken)
+    {
+        var request = LocalPayload.DecodeRequired(payload, LocalManagementJsonContext.Default.SnapshotRequest);
+        LocalValidation.Validate(request);
+        return LocalPayload.Encode(
+            await _snapshots!.SaveSnapshotAsync(request, cancellationToken).ConfigureAwait(false),
+            LocalManagementJsonContext.Default.SnapshotInfo);
+    }
+
+    private async Task<JsonElement?> RestoreSnapshotAsync(JsonElement? payload, CancellationToken cancellationToken)
+    {
+        var request = LocalPayload.DecodeRequired(payload, LocalManagementJsonContext.Default.RestoreSnapshotRequest);
+        LocalValidation.Validate(request);
+        await _snapshots!.RestoreSnapshotAsync(request, cancellationToken).ConfigureAwait(false);
+        return null;
+    }
+
+    private async Task<JsonElement?> DeleteSnapshotAsync(JsonElement? payload, CancellationToken cancellationToken)
+    {
+        var request = LocalPayload.DecodeRequired(payload, LocalManagementJsonContext.Default.DeleteSnapshotRequest);
+        LocalValidation.Validate(request);
+        await _snapshots!.DeleteSnapshotAsync(request, cancellationToken).ConfigureAwait(false);
+        return null;
+    }
 }

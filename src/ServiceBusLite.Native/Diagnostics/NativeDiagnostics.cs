@@ -171,7 +171,8 @@ internal sealed class NativeDiagnostics : IActivityReader, IActivityCapture, IMe
 
                 rows.Add(new(item.Cursor.Position, item.TimestampUtc, result, item.EntityPath, item.SequenceNumber,
                     item.DeliveryAttempt, item.RuleName, message.InstanceId, message.ParentInstanceId,
-                    message.MessageId, message.CorrelationId, item.CapturedBodyBytes));
+                    message.MessageId, message.CorrelationId, item.CapturedBodyBytes, item.FaultType,
+                    item.FaultRuleId));
             }
             if (page.Gap is not null)
             {

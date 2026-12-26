@@ -307,6 +307,30 @@ internal static class LocalValidation
         Validate(request.Key);
     }
 
+    public static void Validate(SnapshotRequest? request)
+    {
+        if (request is null || !SnapshotRules.IsValidName(request.Name))
+        {
+            throw Invalid();
+        }
+    }
+
+    public static void Validate(RestoreSnapshotRequest? request)
+    {
+        if (request is null || !SnapshotRules.IsValidName(request.Name) || request.Confirmation != request.Name)
+        {
+            throw Invalid();
+        }
+    }
+
+    public static void Validate(DeleteSnapshotRequest? request)
+    {
+        if (request is null || !SnapshotRules.IsValidName(request.Name))
+        {
+            throw Invalid();
+        }
+    }
+
     private static void ValidateSettings(EntitySettings? settings)
     {
         if (settings is null)
