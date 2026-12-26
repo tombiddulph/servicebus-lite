@@ -131,6 +131,9 @@ internal sealed class ScopedManagementClient : IManagementReader, IMessageSender
     public byte[]? ReadCapturedBody(Guid brokerInstanceId, long position) =>
         RunSync(client => client.ReadCapturedBody(brokerInstanceId, position));
 
+    public MessageTraceResult TraceMessage(MessageTraceQuery query) =>
+        RunSync(client => client.TraceMessage(query));
+
     public void SetCapture(bool enabled) => RunSyncAction(client => client.SetCapture(enabled));
 
     public void SetBodyCapture(bool enabled) => RunSyncAction(client => client.SetBodyCapture(enabled));

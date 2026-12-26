@@ -40,6 +40,8 @@ internal sealed class LocalTestServices : IManagementReader, IMessageSender, IRe
     public ManualResetEventSlim? MetricsGate { get; set; }
     public TaskCompletionSource MetricsEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public ActivityQuery? LastActivityQuery { get; set; }
+    public MessageTraceQuery? LastTraceQuery { get; set; }
+    public Func<MessageTraceQuery, MessageTraceResult>? TraceHandler { get; set; }
     public RuleTrial? LastTrial { get; set; }
     public int SaveRuleCalls { get; set; }
     public int DeleteRuleCalls { get; set; }
@@ -201,6 +203,56 @@ internal sealed class LocalTestServices : IManagementReader, IMessageSender, IRe
     public MissingEntitiesSnapshot GetMissingEntities() => MissingEntities;
 
     public byte[]? ReadCapturedBody(Guid brokerInstanceId, long position) => CapturedBody;
+
+    public MessageTraceResult TraceMessage(MessageTraceQuery query)
+    {
+        LastTraceQuery = query;
+        if (TraceHandler is { } handler)
+        {
+            return handler(query);
+        }
+
+        var brokerId = Guid.Parse("20000000-0000-0000-0000-000000000001");
+        var rootId = query.PublicationId ?? PublicationId;
+        var entity = query.EntityPath ?? "orders";
+        var seq = query.SequenceNumber ?? 42;
+        var summary = new MessageTraceSummary(
+            rootId,
+            entity,
+            seq,
+            ManagementExamples.Now,
+            ManagementExamples.Now,
+            query.MessageId ?? "order-97",
+            query.CorrelationId,
+            "ParcelAccepted",
+            query.TraceId,
+            query.TraceId is not null ? "traceparent" : null,
+            1,
+            [entity],
+            ["Published"]);
+        var ev = new MessageTraceEvent(
+            1, ManagementExamples.Now, "Published", entity, null, seq, null, null,
+            rootId, null, rootId, summary.MessageId, summary.CorrelationId, summary.Subject,
+            summary.TraceId, summary.TraceSource);
+        return new MessageTraceResult(
+            brokerId,
+            MessageTraceResolution.Resolved,
+            CaptureEnabled: true,
+            LatestPosition: 10,
+            MissingThrough: 0,
+            Target: summary,
+            BrokerObservedEvents: [ev],
+            RelatedSends: [],
+            AmbiguousMatches: [],
+            Gaps: [],
+            Notes:
+            [
+                new TraceNote(TraceNoteKind.MissingCorrelationId,
+                    "The traced message has no CorrelationId; correlation-based linking is unavailable."),
+                new TraceNote(TraceNoteKind.NoRelatedSends,
+                    "No separate sends in retained history matched this message's correlation or trace metadata.")
+            ]);
+    }
 
     public void SetCapture(bool enabled) => CaptureEnabled = enabled;
 

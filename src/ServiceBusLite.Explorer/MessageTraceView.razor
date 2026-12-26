@@ -1,0 +1,210 @@
+@using ServiceBusLite.Management
+
+@if (Trace is null)
+{
+    <p>Enter an entity and sequence number, or a message, correlation, trace or publication ID to trace a message.</p>
+}
+else
+{
+    <div class="trace-view" aria-label="Message trace result">
+        @if (Trace.Gaps.Count > 0)
+        {
+            <div class="trace-gaps" role="status" aria-label="History gaps and bounds">
+                @foreach (var gap in Trace.Gaps)
+                {
+                    <p class="trace-gap"><strong>Gap (@gap.Kind):</strong> @gap.Message</p>
+                }
+            </div>
+        }
+
+        @if (Trace.Resolution == MessageTraceResolution.NotFound)
+        {
+            <p role="status">No matching message was found in retained activity history.</p>
+        }
+        else if (Trace.Resolution == MessageTraceResolution.Ambiguous)
+        {
+            <section class="trace-section" aria-label="Ambiguous matches">
+                <h3>Ambiguous match (@Trace.AmbiguousMatches.Count publications)</h3>
+                @foreach (var note in Trace.Notes)
+                {
+                    <p class="trace-note" role="status">@note.Message</p>
+                }
+                <div class="message-rows" role="region" aria-label="Candidate publications" tabindex="0">
+                    <table aria-label="Ambiguous publications">
+                        <thead>
+                            <tr>
+                                <th>First observed (UTC)</th>
+                                <th>Origin entity</th>
+                                <th>Sequence</th>
+                                <th>Subject</th>
+                                <th>Message ID</th>
+                                <th>Correlation ID</th>
+                                <th>Outcomes</th>
+                                <th>Action</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var candidate in Trace.AmbiguousMatches)
+                            {
+                                <tr @key="candidate.PublicationId">
+                                    <td>@candidate.FirstObservedUtc.ToString("yyyy-MM-dd HH:mm:ss.fff")</td>
+                                    <td>@(candidate.OriginEntityPath ?? "—")</td>
+                                    <td>@(candidate.OriginSequenceNumber?.ToString() ?? "—")</td>
+                                    <td>@(candidate.Subject ?? "—")</td>
+                                    <td>@(candidate.MessageId ?? "—")</td>
+                                    <td>@(candidate.CorrelationId ?? "—")</td>
+                                    <td>@string.Join(", ", candidate.Outcomes)</td>
+                                    <td>
+                                        @if (OnSelectPublication.HasDelegate)
+                                        {
+                                            <button type="button" @onclick="() => OnSelectPublication.InvokeAsync(candidate.PublicationId)">
+                                                Trace this instance
+                                            </button>
+                                        }
+                                        else
+                                        {
+                                            <code>@candidate.PublicationId</code>
+                                        }
+                                    </td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            </section>
+        }
+        else if (Trace.Target is { } target)
+        {
+            <section class="trace-section" aria-label="Traced message summary">
+                <h3>Observed publication</h3>
+                <p>Retained metadata only; message payloads and arbitrary application properties are omitted.</p>
+                <dl>
+                    <div><dt>Publication ID</dt><dd><code>@target.PublicationId</code></dd></div>
+                    <div><dt>Origin</dt><dd>@(target.OriginEntityPath ?? "—")@(target.OriginSequenceNumber is long seq ? $" #{seq}" : "")</dd></div>
+                    <div><dt>Subject</dt><dd>@(target.Subject ?? "—")</dd></div>
+                    <div><dt>Message ID</dt><dd>@(target.MessageId ?? "—")</dd></div>
+                    <div><dt>Correlation ID</dt><dd>@(target.CorrelationId ?? "None")</dd></div>
+                    <div><dt>W3C trace ID</dt><dd>@(target.TraceId is not null ? $"{target.TraceId} ({target.TraceSource ?? "trace"})" : "None")</dd></div>
+                    <div><dt>Entities reached</dt><dd>@string.Join(", ", target.Entities)</dd></div>
+                    <div><dt>Outcomes</dt><dd>@string.Join(", ", target.Outcomes)</dd></div>
+                </dl>
+            </section>
+
+            <section class="trace-section" aria-label="Broker-observed flow">
+                <h3>Broker-observed copies, forwarding and settlements (@Trace.BrokerObservedEvents.Count)</h3>
+                <p>Chronological events observed directly by the broker for this publication lineage.</p>
+                <div class="message-rows" role="region" aria-label="Broker-observed events" tabindex="0">
+                    <table aria-label="Broker-observed events">
+                        <thead>
+                            <tr>
+                                <th>Time (UTC)</th>
+                                <th>Result</th>
+                                <th>Path</th>
+                                <th>Sequence</th>
+                                <th>Attempt</th>
+                                <th>Rule</th>
+                                <th>Instance</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var ev in Trace.BrokerObservedEvents)
+                            {
+                                <tr @key="ev.Position">
+                                    <td>@ev.TimestampUtc.ToString("yyyy-MM-dd HH:mm:ss.fff")</td>
+                                    <td>@ev.Result</td>
+                                    <td>
+                                        @if (ev.SourceEntityPath is not null)
+                                        {
+                                            <span>@ev.SourceEntityPath → @(ev.EntityPath ?? "—")</span>
+                                        }
+                                        else
+                                        {
+                                            <span>@(ev.EntityPath ?? "—")</span>
+                                        }
+                                    </td>
+                                    <td>@(ev.SequenceNumber?.ToString() ?? "—")</td>
+                                    <td>@(ev.DeliveryAttempt?.ToString() ?? "—")</td>
+                                    <td>@(ev.RuleName ?? "—")</td>
+                                    <td>
+                                        <code>@ev.InstanceId.ToString("N")[..8]</code>
+                                        @if (ev.ParentInstanceId is Guid parent)
+                                        {
+                                            <small>from @parent.ToString("N")[..8]</small>
+                                        }
+                                        else
+                                        {
+                                            <small>origin</small>
+                                        }
+                                    </td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            </section>
+
+            <section class="trace-section" aria-label="Related separate sends">
+                <h3>Related separate sends (@Trace.RelatedSends.Count)</h3>
+                @foreach (var note in Trace.Notes)
+                {
+                    <p class="trace-note" role="status">@note.Message</p>
+                }
+                @foreach (var related in Trace.RelatedSends)
+                {
+                    <article class="trace-related-card" @key="related.Summary.PublicationId">
+                        <div class="heading">
+                            <h4>
+                                Related send: @(related.Summary.Subject ?? related.Summary.MessageId ?? related.Summary.PublicationId.ToString("N")[..8])
+                            </h4>
+                            @if (OnSelectPublication.HasDelegate)
+                            {
+                                <button type="button" @onclick="() => OnSelectPublication.InvokeAsync(related.Summary.PublicationId)">
+                                    Focus this send
+                                </button>
+                            }
+                        </div>
+                        <dl>
+                            <div><dt>Publication ID</dt><dd><code>@related.Summary.PublicationId</code></dd></div>
+                            <div><dt>Origin</dt><dd>@(related.Summary.OriginEntityPath ?? "—")@(related.Summary.OriginSequenceNumber is long rseq ? $" #{rseq}" : "")</dd></div>
+                            <div><dt>Message ID</dt><dd>@(related.Summary.MessageId ?? "—")</dd></div>
+                            <div><dt>Correlation ID</dt><dd>@(related.Summary.CorrelationId ?? "None")</dd></div>
+                            <div><dt>W3C trace ID</dt><dd>@(related.Summary.TraceId is not null ? $"{related.Summary.TraceId} ({related.Summary.TraceSource ?? "trace"})" : "None")</dd></div>
+                        </dl>
+                        <div class="trace-evidence" aria-label="Link evidence">
+                            <strong>Evidence (related, not broker-observed causality):</strong>
+                            <ul>
+                                @foreach (var item in related.Evidence)
+                                {
+                                    <li><strong>@item.Kind:</strong> <code>@item.Value</code> — @item.Explanation</li>
+                                }
+                            </ul>
+                        </div>
+                        <ol>
+                            @foreach (var ev in related.Events)
+                            {
+                                <li @key="ev.Position">
+                                    @ev.TimestampUtc.ToString("HH:mm:ss.fff") UTC · @ev.Result ·
+                                    @if (ev.SourceEntityPath is not null)
+                                    {
+                                        <span>@ev.SourceEntityPath → @(ev.EntityPath ?? "—")</span>
+                                    }
+                                    else
+                                    {
+                                        <span>@(ev.EntityPath ?? "—")</span>
+                                    }
+                                    @if (ev.SequenceNumber is long number) { <span>#@number</span> }
+                                    @if (ev.RuleName is not null) { <span>Rule: @ev.RuleName</span> }
+                                </li>
+                            }
+                        </ol>
+                    </article>
+                }
+            </section>
+        }
+    </div>
+}
+
+@code {
+    [Parameter] public MessageTraceResult? Trace { get; set; }
+    [Parameter] public EventCallback<Guid> OnSelectPublication { get; set; }
+}

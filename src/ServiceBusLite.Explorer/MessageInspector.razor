@@ -72,24 +72,8 @@
                 </dl>
                 @if (ExplorerServices.Supports<IActivityReader>(Services, Reader))
                 {
-                    <h3>Recent publication and copies</h3>
-                    @if (events.Count == 0)
-                    {
-                        <p>No retained events. History can expire, be cleared or be disabled, and resets on restart.</p>
-                    }
-                    else
-                    {
-                        <p>Up to 100 retained events, newest first. History may be incomplete.</p>
-                        <ol>
-                            @foreach (var item in events)
-                            {
-                                <li>@item.TimestampUtc.ToString("HH:mm:ss.fff") UTC · @item.Result · @item.EntityPath
-                                    @if (item.SequenceNumber is long number) { <span>#@number</span> }
-                                    @if (item.RuleName is not null) { <span>Rule: @item.RuleName</span> }
-                                </li>
-                            }
-                        </ol>
-                    }
+                    <h3>Message flow trace</h3>
+                    <MessageTraceView Trace="trace" OnSelectPublication="TracePublication" />
                 }
             }
             else if (view is "System properties" or "Application properties" or "Annotations")
@@ -139,7 +123,7 @@
     private MessageKey? requested;
     [Parameter] public MessageSummary? Snapshot { get; set; }
     private MessageSummary? previous;
-    private IReadOnlyList<ActivityEvent> events = [];
+    private MessageTraceResult? trace;
     private MessageDetail? detail;
     private ElementReference inspector;
     private bool ready, showJson;
@@ -236,12 +220,19 @@
     private void ChangeView(bool detectJson = false)
     {
         if (detail is null) return;
-        events = [];
-        if (view == "Lifecycle" && ExplorerServices.Resolve<IActivityReader>(Services, Reader) is { } activity &&
-            detail.PublicationId is Guid publication)
+        trace = null;
+        if (view == "Lifecycle" && ExplorerServices.Resolve<IActivityReader>(Services, Reader) is { } activity)
         {
-            var current = activity.GetActivityStatus();
-            events = activity.ReadActivity(new(current.BrokerInstanceId, current.Latest, Publication: publication)).Events;
+            var entityPath = EntityPathFor(Selection);
+            var resolved = activity.TraceMessage(new MessageTraceQuery(
+                EntityPath: entityPath,
+                SequenceNumber: Selection.SequenceNumber));
+            if (resolved.Resolution != MessageTraceResolution.Resolved && detail.PublicationId is Guid publication)
+            {
+                resolved = activity.TraceMessage(new MessageTraceQuery(PublicationId: publication));
+            }
+
+            trace = resolved;
         }
         status = $"{detail.Body.Length} bytes · AMQP {detail.BodyKind} · {detail.Summary.ContentType ?? "No content type"}";
         if (detail.DataSectionLengths is { Count: > 1 } sections)
@@ -289,6 +280,22 @@
         if (document.Descendants().Any(element => element.Ancestors().Skip(32).Any()))
             throw new XmlException();
         return document.ToString();
+    }
+
+    private void TracePublication(Guid publicationId)
+    {
+        if (ExplorerServices.Resolve<IActivityReader>(Services, Reader) is { } activity)
+        {
+            trace = activity.TraceMessage(new MessageTraceQuery(PublicationId: publicationId));
+        }
+    }
+
+    private static string EntityPathFor(MessageKey key)
+    {
+        var basePath = key.Entity.Kind == EntityKind.Subscription
+            ? $"{key.Entity.Topic}/Subscriptions/{key.Entity.Name}"
+            : key.Entity.Name;
+        return key.Subqueue == Subqueue.DeadLetter ? $"{basePath}/$deadletterqueue" : basePath;
     }
 
     private static string When(DateTimeOffset? value) => value is DateTimeOffset time

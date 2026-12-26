@@ -15,6 +15,7 @@ else if (status is not null)
 {
     <div class="activity-actions">
         <button aria-pressed="@(activeView == ActivityView.Events ? "true" : "false")" @onclick="ShowEvents">Live activity &amp; history</button>
+        <button aria-pressed="@(activeView == ActivityView.Trace ? "true" : "false")" @onclick="ShowTrace">Message trace</button>
         <button aria-pressed="@(activeView == ActivityView.Connections ? "true" : "false")" @onclick="ShowConnections">Connections</button>
         <button aria-pressed="@(activeView == ActivityView.MissingEntities ? "true" : "false")" @onclick="ShowMissingEntities">
             @(unresolvedMissingCount > 0 ? $"Missing entities ({unresolvedMissingCount})" : "Missing entities")
@@ -31,6 +32,28 @@ else if (status is not null)
     else if (activeView == ActivityView.MissingEntities && missingEntities is not null)
     {
         <ActivityMissingEntities Snapshot="missingEntities" />
+    }
+    else if (activeView == ActivityView.Trace)
+    {
+        <section class="activity message-grid" aria-label="Message trace">
+            <div class="heading">
+                <h2>Message trace</h2>
+            </div>
+            <p>Follow broker-observed copies, forwarding and settlements, and identify separate sends linked by correlation or W3C trace metadata.</p>
+            <div class="activity-actions">
+                <label>Entity path<input type="search" maxlength="512" placeholder="e.g. parcels/Subscriptions/sorting" @bind="traceEntity" /></label>
+                <label>Sequence<input type="search" maxlength="20" placeholder="e.g. 1" @bind="traceSequence" /></label>
+                <label>Message ID<input type="search" maxlength="128" @bind="traceMessageId" /></label>
+                <label>Correlation ID<input type="search" maxlength="128" @bind="traceCorrelationId" /></label>
+                <label>W3C Trace ID<input type="search" maxlength="64" placeholder="32-hex or traceparent" @bind="traceIdInput" /></label>
+                <button type="button" @onclick="RunTrace">Trace</button>
+            </div>
+            @if (traceError is not null)
+            {
+                <p role="alert">@traceError</p>
+            }
+            <MessageTraceView Trace="traceResult" OnSelectPublication="TracePublication" />
+        </section>
     }
     else
     {
@@ -131,8 +154,11 @@ else if (status is not null)
                                     <td>@(row.DeliveryAttempt?.ToString() ?? "—")</td>
                                     <td>@(row.MessageId ?? "—")</td>
                                     <td>@(row.CorrelationId ?? "—")</td>
-                                    <td><button aria-pressed="@(selected == row ? "true" : "false")"
-                                                @onclick="() => Select(row)">Lifecycle #@row.Position</button></td>
+                                    <td>
+                                        <button aria-pressed="@(selected == row ? "true" : "false")"
+                                                @onclick="() => Select(row)">Lifecycle #@row.Position</button>
+                                        <button type="button" @onclick="() => TraceEvent(row)">Trace</button>
+                                    </td>
                                 </tr>
                             }
                         </tbody>
@@ -194,7 +220,7 @@ else if (status is not null)
 }
 
 @code {
-    private enum ActivityView { Events, Connections, MissingEntities }
+    private enum ActivityView { Events, Trace, Connections, MissingEntities }
 
     private readonly PeriodicTimer timer = new(TimeSpan.FromSeconds(1));
     private IActivityReader? reader;
@@ -205,6 +231,9 @@ else if (status is not null)
     private MissingEntitiesSnapshot? missingEntities;
     private ActivityView activeView = ActivityView.Events;
     private int unresolvedMissingCount;
+    private string traceEntity = "", traceSequence = "", traceMessageId = "", traceCorrelationId = "", traceIdInput = "";
+    private string? traceError;
+    private MessageTraceResult? traceResult;
     private string entity = "", result = "", id = "";
     private string? download, replayNote, bodyExport;
     private MessageDraft? preview;
@@ -227,6 +256,8 @@ else if (status is not null)
             activeView = ActivityView.MissingEntities;
         else if (string.Equals(View, "connections", StringComparison.OrdinalIgnoreCase))
             activeView = ActivityView.Connections;
+        else if (string.Equals(View, "trace", StringComparison.OrdinalIgnoreCase))
+            activeView = ActivityView.Trace;
         if (reader is not null && RendererInfo.IsInteractive)
         {
             status = reader.GetActivityStatus();
@@ -268,6 +299,10 @@ else if (status is not null)
         if (activeView == ActivityView.MissingEntities)
         {
             return true;
+        }
+        if (activeView == ActivityView.Trace)
+        {
+            return unresolvedMissingCount != previousMissingCount;
         }
         var next = reader!.GetActivityStatus();
         if (status == next) return unresolvedMissingCount != previousMissingCount;
@@ -452,6 +487,82 @@ else if (status is not null)
         activeView = ActivityView.Events;
         connections = null;
         Refresh();
+    }
+
+    private void ShowTrace()
+    {
+        pending = null;
+        ResetBody();
+        connections = null;
+        activeView = ActivityView.Trace;
+    }
+
+    private void TraceEvent(ActivityEvent row)
+    {
+        ShowTrace();
+        traceEntity = row.EntityPath ?? "";
+        traceSequence = row.SequenceNumber?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "";
+        traceMessageId = "";
+        traceCorrelationId = "";
+        traceIdInput = "";
+        if (row.SequenceNumber is long seq && !string.IsNullOrWhiteSpace(row.EntityPath))
+        {
+            ExecuteTrace(new MessageTraceQuery(EntityPath: row.EntityPath, SequenceNumber: seq));
+            if (traceResult is { Resolution: MessageTraceResolution.Ambiguous or MessageTraceResolution.NotFound })
+            {
+                ExecuteTrace(new MessageTraceQuery(PublicationId: row.ParentInstanceId ?? row.InstanceId));
+            }
+        }
+        else
+        {
+            ExecuteTrace(new MessageTraceQuery(PublicationId: row.ParentInstanceId ?? row.InstanceId));
+        }
+    }
+
+    private void RunTrace()
+    {
+        long? sequence = null;
+        if (!string.IsNullOrWhiteSpace(traceSequence))
+        {
+            if (!long.TryParse(traceSequence.Trim(), System.Globalization.NumberStyles.None,
+                    System.Globalization.CultureInfo.InvariantCulture, out var parsed) || parsed <= 0)
+            {
+                traceError = "Sequence number must be a positive integer.";
+                traceResult = null;
+                return;
+            }
+
+            sequence = parsed;
+        }
+
+        ExecuteTrace(new MessageTraceQuery(
+            EntityPath: string.IsNullOrWhiteSpace(traceEntity) ? null : traceEntity.Trim(),
+            SequenceNumber: sequence,
+            MessageId: string.IsNullOrWhiteSpace(traceMessageId) ? null : traceMessageId.Trim(),
+            CorrelationId: string.IsNullOrWhiteSpace(traceCorrelationId) ? null : traceCorrelationId.Trim(),
+            TraceId: string.IsNullOrWhiteSpace(traceIdInput) ? null : traceIdInput.Trim()));
+    }
+
+    private void TracePublication(Guid publicationId) =>
+        ExecuteTrace(new MessageTraceQuery(PublicationId: publicationId));
+
+    private void ExecuteTrace(MessageTraceQuery query)
+    {
+        traceError = null;
+        try
+        {
+            traceResult = reader!.TraceMessage(query);
+        }
+        catch (ManagementException ex)
+        {
+            traceResult = null;
+            traceError = ex.Error switch
+            {
+                ManagementError.InvalidRequest => "Provide an entity path + sequence number, or a message, correlation, trace or publication ID.",
+                ManagementError.StaleTarget => "Broker restarted. Run the trace again.",
+                _ => "Trace unavailable on the current connection."
+            };
+        }
     }
 
     public void Dispose() => timer.Dispose();

@@ -107,6 +107,26 @@ internal static class ManagementApi
         {
             reads.MapGet("/missing-entities", (IActivityReader activity) =>
                 Results.Json(activity.GetMissingEntities(), ManagementApiJsonContext.Default.MissingEntitiesSnapshot));
+            reads.MapGet("/trace", (HttpRequest request, IActivityReader activity) =>
+            {
+                var q = request.Query;
+                CheckFields(q, "brokerInstanceId", "entity", "sequenceNumber", "publicationId",
+                    "messageId", "correlationId", "traceId", "maxEvents", "maxRelated", "maxCandidates");
+                Guid? brokerInstanceId = q.ContainsKey("brokerInstanceId") ? Instance(q, "brokerInstanceId") : null;
+                string? entity = q.ContainsKey("entity") ? Required(q, "entity") : null;
+                long? sequenceNumber = q.ContainsKey("sequenceNumber") ? Number(q, "sequenceNumber") : null;
+                Guid? publicationId = q.ContainsKey("publicationId") ? Instance(q, "publicationId") : null;
+                string? messageId = q.ContainsKey("messageId") ? Required(q, "messageId") : null;
+                string? correlationId = q.ContainsKey("correlationId") ? Required(q, "correlationId") : null;
+                string? traceId = q.ContainsKey("traceId") ? Required(q, "traceId") : null;
+                int maxEvents = q.ContainsKey("maxEvents") ? BoundedInt(q, "maxEvents", 1, 256) : 100;
+                int maxRelated = q.ContainsKey("maxRelated") ? BoundedInt(q, "maxRelated", 1, 50) : 25;
+                int maxCandidates = q.ContainsKey("maxCandidates") ? BoundedInt(q, "maxCandidates", 1, 50) : 25;
+                var query = new MessageTraceQuery(brokerInstanceId, entity, sequenceNumber, publicationId,
+                    messageId, correlationId, traceId, maxEvents, maxRelated, maxCandidates);
+                return Results.Json(activity.TraceMessage(query),
+                    ManagementApiJsonContext.Default.MessageTraceResult);
+            });
         }
     }
 
@@ -221,5 +241,11 @@ internal static class ManagementApi
     {
         var limit = q.ContainsKey("limit") ? Number(q, "limit") : 100;
         return limit is >= 1 and <= 100 ? (int)limit : throw Invalid();
+    }
+
+    private static int BoundedInt(IQueryCollection q, string field, int min, int max)
+    {
+        var value = Number(q, field);
+        return value >= min && value <= max ? (int)value : throw Invalid();
     }
 }

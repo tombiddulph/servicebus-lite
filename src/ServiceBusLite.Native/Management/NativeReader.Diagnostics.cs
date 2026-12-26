@@ -16,6 +16,9 @@ internal sealed partial class NativeReader
     public byte[]? ReadCapturedBody(Guid brokerInstanceId, long position) =>
         host.DiagnosticsSource.ReadCapturedBody(brokerInstanceId, position);
 
+    public MessageTraceResult TraceMessage(MessageTraceQuery query) =>
+        host.DiagnosticsSource.TraceMessage(query);
+
     public void SetCapture(bool enabled) => host.DiagnosticsSource.SetCapture(enabled);
 
     public void ClearHistory() => host.DiagnosticsSource.ClearHistory();

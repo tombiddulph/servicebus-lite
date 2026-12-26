@@ -10,7 +10,7 @@ namespace ServiceBusLite.Native.Diagnostics;
 /// registry, listener snapshot and local metric sampler. Activity reads are
 /// metadata-only unless body capture is explicitly granted.
 /// </summary>
-internal sealed class NativeDiagnostics : IActivityReader, IActivityCapture, IMetricReader, IDisposable
+internal sealed partial class NativeDiagnostics : IActivityReader, IActivityCapture, IMetricReader, IDisposable
 {
     private readonly Lock _gate = new();
     private readonly NativeEntityRegistry _registry;
@@ -173,7 +173,9 @@ internal sealed class NativeDiagnostics : IActivityReader, IActivityCapture, IMe
                     continue;
                 }
 
-                if (query.Publication is { } root && (message.ParentInstanceId ?? message.InstanceId) != root)
+                if (query.Publication is { } root &&
+                    message.RootInstanceId != root &&
+                    (message.ParentInstanceId ?? message.InstanceId) != root)
                 {
                     continue;
                 }

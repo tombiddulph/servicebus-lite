@@ -308,4 +308,13 @@ public sealed partial class LocalManagementClient : IMessageSender, IRedrive, IR
     public MissingEntitiesSnapshot GetMissingEntities() =>
         InvokeSync(LocalOperation.GetMissingEntities, null,
             LocalManagementJsonContext.Default.MissingEntitiesSnapshot).GetAwaiter().GetResult();
+
+    public MessageTraceResult TraceMessage(MessageTraceQuery query)
+    {
+        LocalValidation.Validate(query);
+        EnsureCapability(LocalManagementCapabilities.Activity);
+        return InvokeSync(LocalOperation.TraceMessage,
+            LocalPayload.Encode(query, LocalManagementJsonContext.Default.MessageTraceQuery),
+            LocalManagementJsonContext.Default.MessageTraceResult).GetAwaiter().GetResult();
+    }
 }

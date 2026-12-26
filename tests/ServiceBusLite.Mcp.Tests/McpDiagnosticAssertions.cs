@@ -21,7 +21,8 @@ internal static class McpDiagnostics
         "list_entities",
         "peek_messages",
         "preview_routing",
-        "search_messages"
+        "search_messages",
+        "trace_message"
     ];
 
     private static readonly string[] EntityKinds = ["Queue", "Topic", "Subscription"];
