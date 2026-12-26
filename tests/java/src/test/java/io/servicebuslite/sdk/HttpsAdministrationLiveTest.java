@@ -6,6 +6,12 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.azure.core.amqp.AmqpTransportType;
+import com.azure.messaging.servicebus.ServiceBusClientBuilder;
+import com.azure.messaging.servicebus.ServiceBusMessage;
+import com.azure.messaging.servicebus.ServiceBusReceivedMessage;
+import com.azure.messaging.servicebus.ServiceBusReceiverClient;
+import com.azure.messaging.servicebus.ServiceBusSenderClient;
 import com.azure.messaging.servicebus.administration.ServiceBusAdministrationClient;
 import com.azure.messaging.servicebus.administration.ServiceBusAdministrationClientBuilder;
 import com.azure.messaging.servicebus.administration.models.CorrelationRuleFilter;
@@ -24,9 +30,12 @@ import com.azure.messaging.servicebus.administration.models.SubscriptionProperti
 import com.azure.messaging.servicebus.administration.models.SubscriptionRuntimeProperties;
 import com.azure.messaging.servicebus.administration.models.TopicProperties;
 import com.azure.messaging.servicebus.administration.models.TopicRuntimeProperties;
+import com.azure.messaging.servicebus.models.ServiceBusReceiveMode;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -53,6 +62,60 @@ class HttpsAdministrationLiveTest {
         return new ServiceBusAdministrationClientBuilder()
                 .connectionString(CONNECTION_STRING)
                 .buildClient();
+    }
+
+    @Test
+    @Timeout(90)
+    void officialMessagingClientSendsAndSettlesOverWebSockets443() {
+        Assumptions.assumeTrue(
+                "true".equalsIgnoreCase(System.getenv("SERVICEBUSLITE_AMQP_WEBSOCKETS_ENABLED")),
+                "Set SERVICEBUSLITE_AMQP_WEBSOCKETS_ENABLED=true on the HTTPS broker");
+        ServiceBusAdministrationClient admin = client();
+        String queue = LiveTestSupport.uniqueName("java-ws");
+        admin.createQueue(queue);
+        try {
+            ServiceBusClientBuilder builder = new ServiceBusClientBuilder()
+                    .connectionString(CONNECTION_STRING)
+                    .transportType(AmqpTransportType.AMQP_WEB_SOCKETS)
+                    .retryOptions(LiveTestSupport.retryOptions(
+                            1, Duration.ofMillis(100), Duration.ofSeconds(1), Duration.ofSeconds(10)));
+            String body = "websocket-" + UUID.randomUUID();
+            String id = UUID.randomUUID().toString();
+            try (ServiceBusSenderClient sender = builder.sender().queueName(queue).buildClient();
+                 ServiceBusReceiverClient receiver = builder.receiver().queueName(queue)
+                         .receiveMode(ServiceBusReceiveMode.PEEK_LOCK)
+                         .prefetchCount(0)
+                         .buildClient()) {
+                ServiceBusMessage outgoing = new ServiceBusMessage(body).setMessageId(id);
+                outgoing.getApplicationProperties().put("transport", "websocket");
+                sender.sendMessage(outgoing);
+
+                List<ServiceBusReceivedMessage> first = receive(receiver, LiveTestSupport.RECEIVE_WAIT);
+                assertEquals(1, first.size());
+                assertEquals(body, first.get(0).getBody().toString());
+                assertEquals(id, first.get(0).getMessageId());
+                assertEquals("websocket", first.get(0).getApplicationProperties().get("transport"));
+                long deliveryCount = first.get(0).getDeliveryCount();
+                receiver.abandon(first.get(0));
+
+                List<ServiceBusReceivedMessage> second = receive(receiver, LiveTestSupport.RECEIVE_WAIT);
+                assertEquals(1, second.size(), "abandoned message should be redelivered over WebSockets");
+                assertEquals(id, second.get(0).getMessageId());
+                assertEquals(deliveryCount + 1, second.get(0).getDeliveryCount());
+                receiver.complete(second.get(0));
+                assertTrue(receive(receiver, LiveTestSupport.EMPTY_WAIT).isEmpty(),
+                        "completed message should not be redelivered");
+            }
+            LiveTestSupport.assertNoExternalConnections();
+        } finally {
+            admin.deleteQueue(queue);
+        }
+    }
+
+    private static List<ServiceBusReceivedMessage> receive(ServiceBusReceiverClient receiver, Duration wait) {
+        List<ServiceBusReceivedMessage> messages = new ArrayList<>();
+        receiver.receiveMessages(1, wait).forEach(messages::add);
+        return messages;
     }
 
     @Test
