@@ -47,6 +47,8 @@ public sealed class ServiceBusLiteHost : IAsyncDisposable
     private readonly ConfigFileWatcher? _configurationWatcher;
     private readonly Lock _warningsGate = new();
     private readonly List<string> _configurationWarnings = [];
+    private readonly Lock _scenariosGate = new();
+    private readonly HashSet<string> _activeScenarioEntities = [with(StringComparer.OrdinalIgnoreCase)];
     private int _disposed;
 
     private ServiceBusLiteHost(AmqpHost broker, int port, NativeAdministrationServer server, TimeProvider clock,
@@ -252,6 +254,131 @@ public sealed class ServiceBusLiteHost : IAsyncDisposable
 
     /// <summary>Removes every fault rule.</summary>
     public void ClearFaultRules() => RequireFaults().ClearRules();
+
+    /// <summary>
+    /// Starts a named, reusable <see cref="FaultScenario"/> scoped to this host and <paramref name="entity"/>.
+    /// Requires <see cref="ServiceBusLiteOptions.EnableFaultInjection"/> to be enabled explicitly.
+    /// </summary>
+    public FaultScenarioRun StartFaultScenario(
+        FaultScenario scenario,
+        TestEntity entity,
+        bool verifyOnDispose = false,
+        bool allowUnexpectedOperations = true,
+        CancellationToken cancellationToken = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed != 0, this);
+        ArgumentNullException.ThrowIfNull(scenario);
+        if (scenario.Steps.Count == 0)
+        {
+            throw new InvalidOperationException(
+                $"Fault scenario '{scenario.Name}' must define at least one step before starting.");
+        }
+
+        if (string.IsNullOrWhiteSpace(entity.Path))
+        {
+            throw new ArgumentException("A target entity path is required.", nameof(entity));
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        NativeFaultManager faults = RequireFaults();
+        string normalizedEntity = FaultRuleValidation.NormalizeEntityPath(entity.Path)
+            ?? throw new ArgumentException("A concrete target entity path is required.", nameof(entity));
+
+        lock (_scenariosGate)
+        {
+            if (!_activeScenarioEntities.Add(normalizedEntity))
+            {
+                throw new InvalidOperationException(
+                    $"A fault scenario is already active for entity '{entity.Path}'. Dispose the active run before starting another.");
+            }
+        }
+
+        try
+        {
+            return new FaultScenarioRun(
+                faults,
+                scenario,
+                entity.Path,
+                normalizedEntity,
+                () => ReleaseScenarioEntity(normalizedEntity),
+                verifyOnDispose,
+                allowUnexpectedOperations,
+                cancellationToken);
+        }
+        catch
+        {
+            ReleaseScenarioEntity(normalizedEntity);
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Starts a named, reusable <see cref="FaultScenario"/> scoped to a topic subscription on this host.
+    /// Requires <see cref="ServiceBusLiteOptions.EnableFaultInjection"/> to be enabled explicitly.
+    /// </summary>
+    public FaultScenarioRun StartFaultScenario(
+        FaultScenario scenario,
+        string topic,
+        string subscription,
+        bool verifyOnDispose = false,
+        bool allowUnexpectedOperations = true,
+        CancellationToken cancellationToken = default) =>
+        StartFaultScenario(
+            scenario,
+            new TestEntity(topic, subscription),
+            verifyOnDispose,
+            allowUnexpectedOperations,
+            cancellationToken);
+
+    /// <summary>
+    /// Runs <paramref name="action"/> under a scoped <see cref="FaultScenario"/>, always cleaning up
+    /// scenario rules on completion, failure, or cancellation, and verifying that all scenario steps
+    /// were consumed when <paramref name="action"/> completes normally.
+    /// </summary>
+    public async Task<FaultScenarioReport> RunFaultScenarioAsync(
+        FaultScenario scenario,
+        TestEntity entity,
+        Func<CancellationToken, Task> action,
+        bool allowUnexpectedOperations = true,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(action);
+        using FaultScenarioRun run = StartFaultScenario(
+            scenario,
+            entity,
+            verifyOnDispose: false,
+            allowUnexpectedOperations,
+            cancellationToken);
+        await action(cancellationToken).ConfigureAwait(false);
+        run.Dispose();
+        return run.AssertCompleted(allowUnexpectedOperations);
+    }
+
+    /// <summary>
+    /// Runs <paramref name="action"/> under a scoped <see cref="FaultScenario"/> targeting a topic
+    /// subscription, cleaning up on completion or cancellation and verifying unconsumed steps.
+    /// </summary>
+    public Task<FaultScenarioReport> RunFaultScenarioAsync(
+        FaultScenario scenario,
+        string topic,
+        string subscription,
+        Func<CancellationToken, Task> action,
+        bool allowUnexpectedOperations = true,
+        CancellationToken cancellationToken = default) =>
+        RunFaultScenarioAsync(
+            scenario,
+            new TestEntity(topic, subscription),
+            action,
+            allowUnexpectedOperations,
+            cancellationToken);
+
+    private void ReleaseScenarioEntity(string normalizedEntity)
+    {
+        lock (_scenariosGate)
+        {
+            _activeScenarioEntities.Remove(normalizedEntity);
+        }
+    }
 
     private NativeFaultManager RequireFaults() =>
         _broker.Faults ?? throw new NotSupportedException(

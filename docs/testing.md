@@ -132,6 +132,42 @@ startup. `InjectFault` returns a rule snapshot; the live rule (with
   the lock for redelivery), `Latency`, `DetachLink` (forced link detach), and
   `CloseConnection` (forced AMQP connection close).
 
+### Reusable deterministic fault scenarios
+
+Define a named, immutable `FaultScenario` once and reuse it across hosts and
+target entities. Each scenario still requires explicit opt-in
+(`EnableFaultInjection = true`), executes steps sequentially on the target
+entity without affecting other queues, cleans up installed rules on disposal or
+cancellation, and produces a `FaultScenarioReport` showing triggered steps,
+remaining expectations, and unexpected operations:
+
+```csharp
+using ServiceBusLite.Management;
+using ServiceBusLite.Testing;
+
+FaultScenario rejectTwoSendsThenRetry = FaultScenario
+    .Create("reject-two-sends-then-retry")
+    .InjectFault(FaultOperation.Send, FaultType.ServerBusy, count: 2)
+    .Allow(FaultOperation.Send);
+
+// Run with automatic cleanup and teardown verification for unconsumed steps.
+FaultScenarioReport report = await host.RunFaultScenarioAsync(
+    rejectTwoSendsThenRetry,
+    "labels",
+    async ct => await sender.SendMessageAsync(new ServiceBusMessage("hello"), ct),
+    allowUnexpectedOperations: false);
+
+// Or hold a scoped handle to inspect mid-test and verify explicitly at teardown.
+using FaultScenarioRun run = host.StartFaultScenario(rejectTwoSendsThenRetry, "labels");
+await sender.SendMessageAsync(new ServiceBusMessage("hello"));
+FaultScenarioReport verified = run.AssertCompleted(allowUnexpectedOperations: false);
+```
+
+Use `FaultScenario.FromRules(name, rules)` or `.AddRule(rule)` to build
+scenarios from existing `SaveFaultRule` definitions, and `.Delay(...)` for
+latency steps. Unconsumed steps throw `FaultScenarioException` with the
+formatted report and structured `Report` property.
+
 For headless/container chaos testing, opt in with broker environment variables
 and fail-closed validation:
 
