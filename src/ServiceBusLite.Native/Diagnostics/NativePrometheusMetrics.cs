@@ -23,6 +23,7 @@ internal sealed class NativePrometheusMetrics : IDisposable
 
     private readonly Lock _gate = new();
     private readonly Dictionary<(string Operation, string Outcome), long> _operations = [];
+    private readonly Dictionary<(string Operation, string FaultType), long> _faults = [];
     private readonly Dictionary<(string Operation, string Outcome), Histogram> _latencies = [];
     private readonly MeterListener _meterListener;
     private readonly ActivityListener _activityListener;
@@ -38,14 +39,36 @@ internal sealed class NativePrometheusMetrics : IDisposable
         {
             InstrumentPublished = (instrument, listener) =>
             {
-                if (instrument.Meter == NativeTelemetry.Meter && instrument.Name == "servicebuslite.operations")
+                if (instrument.Meter == NativeTelemetry.Meter &&
+                    instrument.Name is "servicebuslite.operations" or "servicebuslite.faults.injected")
                 {
                     listener.EnableMeasurementEvents(instrument);
                 }
             }
         };
-        _meterListener.SetMeasurementEventCallback<long>((_, measurement, tags, _) =>
+        _meterListener.SetMeasurementEventCallback<long>((instrument, measurement, tags, _) =>
         {
+            if (instrument.Name == "servicebuslite.faults.injected")
+            {
+                if (!TryReadFaultTags(tags, out var faultOperation, out var faultType))
+                {
+                    return;
+                }
+
+                lock (_gate)
+                {
+                    if (_disposed)
+                    {
+                        return;
+                    }
+
+                    var key = (faultOperation, faultType);
+                    _faults[key] = _faults.GetValueOrDefault(key) + measurement;
+                }
+
+                return;
+            }
+
             if (!TryReadTags(tags, out var operation, out var outcome))
             {
                 return;
@@ -135,12 +158,16 @@ internal sealed class NativePrometheusMetrics : IDisposable
     internal void WriteTo(IBufferWriter<byte> text)
     {
         List<KeyValuePair<(string Operation, string Outcome), long>> operations;
+        List<KeyValuePair<(string Operation, string FaultType), long>> faults;
         List<KeyValuePair<(string Operation, string Outcome), HistogramSnapshot>> latencies;
         lock (_gate)
         {
             operations = [.. _operations
                 .OrderBy(pair => pair.Key.Operation, StringComparer.Ordinal)
                 .ThenBy(pair => pair.Key.Outcome, StringComparer.Ordinal)];
+            faults = [.. _faults
+                .OrderBy(pair => pair.Key.Operation, StringComparer.Ordinal)
+                .ThenBy(pair => pair.Key.FaultType, StringComparer.Ordinal)];
             latencies = [.. _latencies
                 .OrderBy(pair => pair.Key.Operation, StringComparer.Ordinal)
                 .ThenBy(pair => pair.Key.Outcome, StringComparer.Ordinal)
@@ -155,6 +182,14 @@ internal sealed class NativePrometheusMetrics : IDisposable
         {
             AppendSample(text, "servicebuslite_operations_total", pair.Value,
                 ("operation", pair.Key.Operation), ("outcome", pair.Key.Outcome));
+        }
+
+        AppendHelp(text, "servicebuslite_faults_injected_total", "counter",
+            "Injected faults by operation and fault type.");
+        foreach (var pair in faults)
+        {
+            AppendSample(text, "servicebuslite_faults_injected_total", pair.Value,
+                ("operation", pair.Key.Operation), ("fault_type", pair.Key.FaultType));
         }
 
         AppendHelp(text, "servicebuslite_operation_duration_seconds", "histogram",
@@ -212,6 +247,41 @@ internal sealed class NativePrometheusMetrics : IDisposable
         AppendNumberMetric(text, "servicebuslite_sqlite_bytes", "gauge",
             "SQLite main file length in bytes.", input.Gauges.SqliteBytes);
     }
+
+    private static bool TryReadFaultTags(ReadOnlySpan<KeyValuePair<string, object?>> tags,
+        out string operation, out string faultType)
+    {
+        string? foundOperation = null;
+        string? foundFault = null;
+        foreach (var tag in tags)
+        {
+            if (tag.Key == "operation")
+            {
+                foundOperation = tag.Value as string;
+            }
+            else if (tag.Key == "fault_type")
+            {
+                foundFault = tag.Value as string;
+            }
+        }
+
+        if (IsKnownFaultOperation(foundOperation) && IsKnownFaultType(foundFault))
+        {
+            operation = foundOperation!;
+            faultType = foundFault!;
+            return true;
+        }
+
+        operation = faultType = "";
+        return false;
+    }
+
+    private static bool IsKnownFaultOperation(string? operation) =>
+        operation is "send" or "receive" or "settle" or "renew_lock" or "management";
+
+    private static bool IsKnownFaultType(string? faultType) =>
+        faultType is "server_busy" or "message_lock_lost" or "session_lock_lost" or
+            "latency" or "detach_link" or "close_connection";
 
     private static bool TryReadTags(ReadOnlySpan<KeyValuePair<string, object?>> tags,
         out string operation, out string outcome)
@@ -387,6 +457,7 @@ internal sealed class NativePrometheusMetrics : IDisposable
 
             _disposed = true;
             _operations.Clear();
+            _faults.Clear();
             _latencies.Clear();
         }
         _meterListener.Dispose();

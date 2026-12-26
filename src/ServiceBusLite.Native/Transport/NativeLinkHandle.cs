@@ -235,6 +235,33 @@ internal sealed class NativeLinkHandle
         _link.SafeClose(exception);
     }
 
+    internal void CloseConnection(Exception exception)
+    {
+        ArgumentNullException.ThrowIfNull(exception);
+        AmqpConnection? connection = _link.Session?.Connection;
+        if (connection is null)
+        {
+            Close(exception);
+            return;
+        }
+
+        try
+        {
+            connection.SafeClose(exception);
+        }
+        catch (Exception)
+        {
+            try
+            {
+                connection.Abort();
+            }
+            catch (Exception)
+            {
+                // Connection close is best effort on abrupt transport failure.
+            }
+        }
+    }
+
     internal bool TrackInbound(AmqpMessage message)
     {
         RecordDelivery();

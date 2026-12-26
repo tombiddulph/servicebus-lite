@@ -34,6 +34,7 @@ public static class ExplorerHosting
         Add<IManagementReceiver>(capabilities, LocalManagementCapabilities.Receiver);
         Add<IMessageRemoval>(capabilities, LocalManagementCapabilities.Removal);
         Add<ISnapshotManager>(capabilities, LocalManagementCapabilities.Snapshots);
+        Add<IFaultManager>(capabilities, LocalManagementCapabilities.FaultInjection);
         builder.Services.AddSingleton(_ => new ReceiveSessions(localOptions, capabilities));
         builder.Services.AddSingleton<IExplorerCapabilitySource>(_ => new HostCapabilitySource(capabilities));
         builder.Services.AddRazorComponents().AddInteractiveServerComponents();
@@ -65,7 +66,8 @@ public static class ExplorerHosting
                 serviceType == typeof(IRuleManager) ? LocalManagementCapabilities.RuleManager :
                 serviceType == typeof(IManagementReceiver) ? LocalManagementCapabilities.Receiver :
                 serviceType == typeof(IMessageRemoval) ? LocalManagementCapabilities.Removal :
-                serviceType == typeof(ISnapshotManager) ? LocalManagementCapabilities.Snapshots : 0;
+                serviceType == typeof(ISnapshotManager) ? LocalManagementCapabilities.Snapshots :
+                serviceType == typeof(IFaultManager) ? LocalManagementCapabilities.FaultInjection : 0;
             return required != 0 && (capabilities & required) == required;
         }
     }

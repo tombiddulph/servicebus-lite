@@ -4,5 +4,6 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/ServiceBusLite.Broker/ServiceBusLite.Broker.csproj" />
+    <ProjectReference Include="../../src/ServiceBusLite.Management/ServiceBusLite.Management.csproj" />
   </ItemGroup>
 </Project>

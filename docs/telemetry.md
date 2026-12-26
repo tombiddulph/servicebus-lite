@@ -14,7 +14,7 @@ Explorer works offline with OpenTelemetry disabled. The separate Explorer host d
 
 ## Activity and retention
 
-Activity records committed transitions (publish, routed copies, delivery, abandon, retry, defer, complete, dead-letter, schedule, activation, cancellation, lock renewal, expiry, removal). Failed or rolled-back writes emit no success event. Order events by monotonic position within a broker run rather than UTC timestamps.
+Activity records committed transitions (publish, routed copies, delivery, abandon, retry, defer, complete, dead-letter, schedule, activation, cancellation, lock renewal, expiry, removal). Failed or rolled-back writes emit no success event. Order events by monotonic position within a broker run rather than UTC timestamps. When [fault injection](testing.md#fault-injection) is enabled, each injected fault also records a `FaultInjected` activity event with its fault type and rule ID.
 
 - **Retention:** **10,000 events or 30 minutes** (fixed in Explorer); new events evict oldest at capacity and reads/writes expire aged rows. **Pause** freezes the upper position while retention continues; **Older events** pages back up to 100 matches; **Resume** returns to live view.
 - **Broker-wide controls (`Activity → Capture and retention`):** **Clear history** drops retained events and keeps capture active; **Disable capture** clears history and resets body consent (positions still advance; **Enable capture** records future events only). Queued messages, locks, chart samples, and prior exports are unaffected.
@@ -66,11 +66,12 @@ Startup lines stay plain text; filter for `"event":"operation"`:
 | --- | --- |
 | `timestamp` | UTC completion time (ISO 8601). |
 | `event` | Always `operation`. |
-| `operation` | `publish`, `receive`, `settlement`, or `admin_http` (max 32 chars). |
+| `operation` | `publish`, `receive`, `settlement`, `management`, or `admin_http` (max 32 chars). |
 | `target` | Bounded sanitised identity: `queue:<hash>`, `topic:<hash>`, or `http:<METHOD>:<hash>` (first 8 lowercase hex chars of SHA-256; malformed/oversized inputs become `*:invalid`). |
 | `outcome` | `success` or `failure`. |
 | `duration_ms` | Monotonic elapsed ms rounded to 3 decimal places. |
 | `trace_id`, `span_id` | Lowercase hex IDs matching OTLP spans when enabled, or generated per operation reusing a valid producer W3C trace ID. |
+| `fault_injected`, `fault_type`, `fault_rule_id`, `fault_operation`, `fault_entity` | Added only when a fault was injected; labels the synthetic fault, bound rule ID, operation, fault type, and hashed target identity. |
 
 See [Follow a retry in operation logs](diagnostic-workflows.md#follow-a-retry-in-operation-logs) for native, Docker, and Aspire commands.
 
@@ -100,6 +101,7 @@ curl -sS http://127.0.0.1:5300/metrics
 | --- | --- | --- |
 | `servicebuslite_operations_total` | counter | Completed operations (`operation`, `outcome` labels). |
 | `servicebuslite_operation_duration_seconds` | histogram | Operation latency in seconds (`operation`, `outcome` labels). |
+| `servicebuslite_faults_injected_total` | counter | Injected faults (`operation`, `fault_type` labels; present when fault injection is enabled). |
 | `servicebuslite_messages_sent_total` | counter | Committed ingress messages. |
 | `servicebuslite_messages_routed_copies_total` | counter | Committed subscription copies. |
 | `servicebuslite_messages_delivered_total` | counter | Committed deliveries (incl. retries and deferred retrieval). |
@@ -123,4 +125,4 @@ With `Azure.Messaging.ServiceBus` 7.21.0, start a W3C `Activity` around `SendMes
 
 ## What is never exported or logged
 
-Operation logs, OTLP spans/metrics, Prometheus `/metrics`, and Activity metadata exports omit message bodies (except local Explorer body capture when explicitly enabled), application properties, DLQ descriptions, raw entity names/paths (hashed in operation logs, omitted in OTLP/Prometheus), raw query strings, SAS credentials, `Authorization` headers, cookies, lock tokens, SQL expressions, and exception text. OTLP and Prometheus also omit message IDs, correlation IDs, and connection endpoints. Use synthetic data only ([SECURITY.md](../SECURITY.md)).
+Operation logs, OTLP spans/metrics, Prometheus `/metrics`, and Activity metadata exports omit message bodies (except local Explorer body capture when explicitly enabled), application properties, DLQ descriptions, raw entity names/paths (hashed in operation logs, omitted in OTLP/Prometheus), raw query strings, SAS credentials, `Authorization` headers, cookies, lock tokens, SQL expressions, and exception text. Injected-fault telemetry follows the same rules: rule IDs and fault types are bounded labels, and `fault_entity` uses the hashed operation target rather than a raw entity name. OTLP and Prometheus also omit message IDs, correlation IDs, and connection endpoints. Use synthetic data only ([SECURITY.md](../SECURITY.md)).

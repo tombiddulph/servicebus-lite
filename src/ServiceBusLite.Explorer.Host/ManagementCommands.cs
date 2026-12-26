@@ -34,6 +34,7 @@ internal static class ManagementCommands
     internal sealed record CancelRequest(MessageKey Key, bool Confirm);
     internal sealed record SearchRequest(MessageSearchQuery Query,
         [property: JsonNumberHandling(JsonNumberHandling.AllowReadingFromString)] long FromSequence = 0);
+    internal sealed record ClearFaultsRequest(bool Confirm);
 
     public static void MapManagementCommands(this IEndpointRouteBuilder routes, LocalManagementCapabilities capabilities)
     {
@@ -166,6 +167,34 @@ internal static class ManagementCommands
                 }));
         }
 
+        if ((capabilities & LocalManagementCapabilities.FaultInjection) != 0)
+        {
+            group.MapPost("/faults", (HttpContext context, IAntiforgery proof) =>
+                RunAsync<SaveFaultRule>(context, proof, JsonContext.SaveFaultRule, (request, ct) =>
+                {
+                    var faults = context.RequestServices.GetRequiredService<IFaultManager>();
+                    return Task.FromResult(Results.Json(faults.AddRule(request), JsonContext.FaultRuleSet,
+                        statusCode: 201));
+                }));
+            group.MapDelete("/faults/{id}", (HttpContext context, IAntiforgery proof, string id) =>
+                RunValidatedAsync(context, proof, ct =>
+                {
+                    var faults = context.RequestServices.GetRequiredService<IFaultManager>();
+                    return Task.FromResult(Results.Json(faults.RemoveRule(id), JsonContext.FaultRuleSet));
+                }));
+            group.MapDelete("/faults", (HttpContext context, IAntiforgery proof) =>
+                RunAsync<ClearFaultsRequest>(context, proof, JsonContext.ClearFaultsRequest, (request, ct) =>
+                {
+                    if (!request.Confirm)
+                    {
+                        return Task.FromResult(Error(400, "InvalidRequest"));
+                    }
+
+                    var faults = context.RequestServices.GetRequiredService<IFaultManager>();
+                    return Task.FromResult(Results.Json(faults.ClearRules(), JsonContext.FaultRuleSet));
+                }));
+        }
+
         if ((capabilities & LocalManagementCapabilities.RuleManager) != 0)
         {
             group.MapPost("/rules", (HttpContext context, IAntiforgery proof) =>
@@ -253,15 +282,49 @@ internal static class ManagementCommands
         }
         catch (ManagementException ex)
         {
-            return Error(ex.Error switch
-            {
-                ManagementError.InvalidRequest => 400,
-                ManagementError.NotFound => 404,
-                ManagementError.StaleTarget => 409,
-                _ => 503
-            }, ex.Error.ToString());
+            return MapManagementError(ex);
+        }
+        catch (ArgumentException)
+        {
+            return Error(400, "InvalidRequest");
         }
     }
+
+    private static async Task<IResult> RunValidatedAsync(HttpContext context, IAntiforgery proof,
+        Func<CancellationToken, Task<IResult>> execute)
+    {
+        if (!await proof.IsRequestValidAsync(context))
+        {
+            return Error(403, "Forbidden");
+        }
+
+        var ct = context.RequestAborted;
+        try
+        {
+            return await execute(ct);
+        }
+        catch (ManagementException ex)
+        {
+            return MapManagementError(ex);
+        }
+        catch (ArgumentException)
+        {
+            return Error(400, "InvalidRequest");
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+    }
+
+    private static IResult MapManagementError(ManagementException ex) =>
+        Error(ex.Error switch
+        {
+            ManagementError.InvalidRequest => 400,
+            ManagementError.NotFound => 404,
+            ManagementError.StaleTarget => 409,
+            _ => 503
+        }, ex.Error.ToString());
 
     private static IResult Error(int status, string code) =>
         Results.Json(new ErrorResponse(code), JsonContext.ErrorResponse, statusCode: status);

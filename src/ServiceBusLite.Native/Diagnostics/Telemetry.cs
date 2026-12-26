@@ -30,6 +30,18 @@ internal static class Telemetry
         "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-");
     private static readonly Counter<long> Operations = Meter.CreateCounter<long>(
         "servicebuslite.operations", "{operation}");
+    private static readonly Counter<long> FaultsInjected = Meter.CreateCounter<long>(
+        "servicebuslite.faults.injected", "{fault}");
+
+    internal static void RecordFaultInjected(string operation, string faultType)
+    {
+        var tags = new TagList
+        {
+            { "operation", operation },
+            { "fault_type", faultType }
+        };
+        FaultsInjected.Add(1, tags);
+    }
 
     internal static bool MetricsEnabled => Operations.Enabled;
     internal static bool OperationLogsEnabled =>
@@ -94,7 +106,7 @@ internal static class Telemetry
         return operation;
     }
 
-    private static string BuildTarget(string? kind, string? method, string? identity)
+    internal static string BuildTarget(string? kind, string? method, string? identity)
     {
         if (string.IsNullOrEmpty(kind))
         {
@@ -170,10 +182,12 @@ internal static class Telemetry
     }
 
     private static void WriteOperationLog(string operation, string target, string outcome,
-        double durationMs, string traceId, string spanId)
+        double durationMs, string traceId, string spanId, string? faultType = null,
+        string? faultRuleId = null, string? faultOperation = null, string? faultEntity = null)
     {
         try
         {
+            bool faulted = faultType is not null;
             var line = JsonSerializer.Serialize(new OperationLog(
                 DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture),
                 "operation",
@@ -182,7 +196,12 @@ internal static class Telemetry
                 outcome,
                 Math.Round(durationMs, 3),
                 traceId,
-                spanId), TelemetryJsonContext.Default.OperationLog);
+                spanId,
+                faulted ? true : null,
+                faultType,
+                faultRuleId,
+                faultOperation,
+                faultEntity), TelemetryJsonContext.Default.OperationLog);
             Console.Out.WriteLine(line);
         }
         catch
@@ -202,6 +221,10 @@ internal static class Telemetry
         private bool _pending;
         private bool _succeeded;
         private ActivityTraceId? _logTraceId;
+        private string? _faultType;
+        private string? _faultRuleId;
+        private string? _faultOperation;
+        private string? _faultEntity;
 
         internal Operation(string name, bool tracing, bool logging,
             string? targetKind, string? targetMethod, string? targetIdentity)
@@ -269,6 +292,14 @@ internal static class Telemetry
 
         internal void Succeed() => _succeeded = true;
 
+        internal void MarkFault(string faultType, string ruleId, string operation, string? entityTarget)
+        {
+            _faultType = faultType;
+            _faultRuleId = ruleId;
+            _faultOperation = operation;
+            _faultEntity = entityTarget;
+        }
+
         public void Dispose()
         {
             // A failure before decoding still gets a root span.
@@ -280,6 +311,18 @@ internal static class Telemetry
             var outcome = _succeeded ? "success" : "failure";
             _activity?.SetTag("servicebuslite.operation", _name);
             _activity?.SetTag("servicebuslite.outcome", outcome);
+            if (_faultType is not null)
+            {
+                _activity?.SetTag("servicebuslite.fault_injected", true);
+                _activity?.SetTag("servicebuslite.fault_type", _faultType);
+                _activity?.SetTag("servicebuslite.fault_rule_id", _faultRuleId);
+                _activity?.SetTag("servicebuslite.fault_operation", _faultOperation);
+                if (_faultEntity is not null)
+                {
+                    _activity?.SetTag("servicebuslite.fault_entity", _faultEntity);
+                }
+            }
+
             if (!_succeeded)
             {
                 _activity?.SetStatus(ActivityStatusCode.Error);
@@ -291,7 +334,8 @@ internal static class Telemetry
                 var spanId = _activity?.SpanId ?? ActivitySpanId.CreateRandom();
                 var elapsed = Stopwatch.GetElapsedTime(_startTimestamp).TotalMilliseconds;
                 WriteOperationLog(_name, _target ?? "unknown", outcome, elapsed,
-                    traceId.ToHexString(), spanId.ToHexString());
+                    traceId.ToHexString(), spanId.ToHexString(),
+                    _faultType, _faultRuleId, _faultOperation, _faultEntity);
             }
 
             var tags = new TagList
@@ -318,7 +362,17 @@ internal static class Telemetry
         [property: JsonPropertyName("outcome")] string Outcome,
         [property: JsonPropertyName("duration_ms")] double DurationMs,
         [property: JsonPropertyName("trace_id")] string TraceId,
-        [property: JsonPropertyName("span_id")] string SpanId);
+        [property: JsonPropertyName("span_id")] string SpanId,
+        [property: JsonPropertyName("fault_injected"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        bool? FaultInjected,
+        [property: JsonPropertyName("fault_type"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        string? FaultType,
+        [property: JsonPropertyName("fault_rule_id"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        string? FaultRuleId,
+        [property: JsonPropertyName("fault_operation"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        string? FaultOperation,
+        [property: JsonPropertyName("fault_entity"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        string? FaultEntity);
 }
 
 [JsonSourceGenerationOptions(DefaultIgnoreCondition = JsonIgnoreCondition.Never)]

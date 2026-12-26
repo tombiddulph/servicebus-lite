@@ -48,6 +48,11 @@ internal static class ManagementApi
             reads.MapGet("/snapshots", async (ISnapshotManager snapshots, CancellationToken ct) =>
                 Results.Json(await snapshots.ListSnapshotsAsync(ct), ManagementApiJsonContext.Default.SnapshotList));
         }
+        if ((capabilities & LocalManagementCapabilities.FaultInjection) != 0)
+        {
+            reads.MapGet("/faults", (IFaultManager faults) =>
+                Results.Json(faults.GetRules(), ManagementApiJsonContext.Default.FaultRuleSet));
+        }
         reads.MapGet("/entities", async (HttpRequest request, IManagementReader reader, CancellationToken ct) =>
         {
             var q = request.Query;

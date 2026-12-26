@@ -10,6 +10,8 @@ using Microsoft.Azure.Amqp.Transaction;
 using Microsoft.Azure.Amqp.Transport;
 using ServiceBusLite.Broker.Configuration;
 using ServiceBusLite.Native.Codec;
+using ServiceBusLite.Native.Diagnostics;
+using ServiceBusLite.Native.Faults;
 using ServiceBusLite.Security;
 
 namespace ServiceBusLite.Native.Transport;
@@ -853,6 +855,51 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
         if (linkState.SessionHook is { } sessionHook)
         {
             return BeginSessionAttach(linkState, sessionHook, timeout, callback, state);
+        }
+
+        if (!linkState.LocalReceiver && linkState.Kind == NativeLinkKind.Entity &&
+            _hooks.Faults is { } faults && linkState.Entity is { } receiverEntity)
+        {
+            NativeFaultDecision? fault = faults.Intercept(
+                global::ServiceBusLite.Management.FaultOperation.Receive, receiverEntity.Address);
+            if (fault is not null)
+            {
+                using NativeOperation? operation = NativeFaultTelemetry.StartForFault(fault, "receive",
+                    receiverEntity.RootQueue.TopicName is null ? "queue" : "topic", receiverEntity.Address);
+                switch (fault.Type)
+                {
+                    case global::ServiceBusLite.Management.FaultType.Latency:
+                        try
+                        {
+                            using var cts = CancellationTokenSource.CreateLinkedTokenSource(
+                                linkState.ClosedCts.Token);
+                            if (timeout > TimeSpan.Zero && timeout != TimeSpan.MaxValue)
+                            {
+                                cts.CancelAfter(timeout);
+                            }
+
+                            NativeFaultManager.Wait(fault, cts.Token);
+                        }
+                        catch (OperationCanceledException)
+                        {
+                            throw new AmqpException(AmqpErrorCode.DetachForced,
+                                "The link open timed out while injecting latency.");
+                        }
+
+                        operation?.Succeed();
+                        break;
+                    case global::ServiceBusLite.Management.FaultType.ServerBusy:
+                        throw NativeFaultErrors.ServerBusy();
+                    case global::ServiceBusLite.Management.FaultType.MessageLockLost:
+                        throw NativeFaultErrors.MessageLockLost();
+                    case global::ServiceBusLite.Management.FaultType.SessionLockLost:
+                        throw NativeFaultErrors.SessionLockLost();
+                    case global::ServiceBusLite.Management.FaultType.DetachLink:
+                        throw new AmqpException(NativeFaultErrors.DetachForcedError());
+                    case global::ServiceBusLite.Management.FaultType.CloseConnection:
+                        throw new AmqpException(NativeFaultErrors.ConnectionForcedError());
+                }
+            }
         }
 
         Volatile.Write(ref linkState.HookAttached, 1);

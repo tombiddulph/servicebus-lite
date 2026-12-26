@@ -26,6 +26,10 @@
                     {
                         <NavLink href="activity"><Glyph Name="activity" />Activity</NavLink>
                     }
+                    @if (Services.GetService(typeof(ServiceBusLite.Management.IFaultManager)) is not null)
+                    {
+                        <NavLink href="faults"><Glyph Name="fault" />Fault injection</NavLink>
+                    }
                     @if (Services.GetService(typeof(IMetricReader)) is not null)
                     {
                         <NavLink href="metrics"><Glyph Name="metrics" />Metrics</NavLink>
