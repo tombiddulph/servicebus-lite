@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Net;
 using System.Net.WebSockets;
 using Microsoft.Azure.Amqp;
@@ -121,11 +122,21 @@ internal sealed class NativeWebSocketTransport : TransportBase
         }
         else if (args.ByteBufferList is { } buffers)
         {
-            for (int i = 0; i < buffers.Count; i++)
+            // Some SDK WebSocket adapters only consume complete binary frames.
+            // Keep the AMQP write together instead of sending continuation frames.
+            var rented = ArrayPool<byte>.Shared.Rent(buffers.Sum(buffer => buffer.Length));
+            try
             {
-                var buffer = buffers[i];
-                await _socket.SendAsync(buffer.Buffer.AsMemory(buffer.Offset, buffer.Length), WebSocketMessageType.Binary, i == buffers.Count - 1, CancellationToken.None).ConfigureAwait(false);
-                count += buffer.Length;
+                foreach (var buffer in buffers)
+                {
+                    buffer.Buffer.AsSpan(buffer.Offset, buffer.Length).CopyTo(rented.AsSpan(count));
+                    count += buffer.Length;
+                }
+                await _socket.SendAsync(rented.AsMemory(0, count), WebSocketMessageType.Binary, true, CancellationToken.None).ConfigureAwait(false);
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(rented);
             }
         }
         return count;
