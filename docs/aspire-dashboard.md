@@ -16,19 +16,16 @@ events.AddSubscription("west");
 
 ## Explorer and the private management channel
 
-- `WithManagementUi()` sets `SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED=true` on
-  the headless native broker container (pass `false` to disable it). It does
-  **not** enable Explorer in the container, set a browser origin, expose an
-  Explorer URL, or start a dashboard link. The broker keeps serving `/health`,
-  AMQP, and SDK Atom administration either way.
-- The broker image is headless and has no Explorer, Razor, SignalR, shell, or
-  `dotnet`. Explorer is a separate managed application per
-  [Aspire hosting](aspire.md#explorer-and-the-private-management-channel). The
-  private named-pipe channel is scoped to the same OS user and namespace; a
-  broker container has its own filesystem, pipe namespace, and user home, so a
-  separately managed Explorer on the host, in another container, or in a sidecar
-  cannot connect across that boundary. Loopback port publishing does not bridge
-  it. For Explorer in Aspire without Docker, use
+- `WithManagementUi()` selects the matching `servicebus-lite-explorer` image
+  and adds an **Explorer** dashboard link. The bundled processes communicate via
+  private in-container IPC. Aspire maps port 5301 through a loopback endpoint
+  and pins the browser origin to its allocated port. Pass `false` to return to
+  the headless image. The broker still serves `/health`, AMQP and SDK Atom
+  administration separately.
+- Do not make the Explorer endpoint public. Other containers on the Aspire
+  network can reach it; use trusted local workloads and synthetic data only.
+  A separately managed Explorer cannot access the broker's private IPC across
+  container boundaries. For Explorer in Aspire without Docker, use
   [`AddServiceBusLiteTool`](aspire-tool.md) with
   `.WithManagementUi(true, explorerPath)`, which assigns an isolated
   `SERVICEBUSLITE_LOCAL_MANAGEMENT_INSTANCE` channel and launches a companion

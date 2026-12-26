@@ -41,16 +41,19 @@ if (uiOrigin is not null && !ExplorerHosting.ValidOrigin(uiOrigin, scheme))
 
 try
 {
-    await using var host = await ExplorerHostServer.StartAsync(new ExplorerHostOptions
+    var containerBind = string.Equals(Environment.GetEnvironmentVariable("SERVICEBUSLITE_EXPLORER_CONTAINER_BIND"), "true", StringComparison.OrdinalIgnoreCase);
+    var options = new ExplorerHostOptions
     {
         Port = port,
+        MappedPorts = containerBind,
         HttpsCertificatePath = certificatePath,
         UiOrigin = uiOrigin,
         LocalManagement = managementInstance is null ? null : new LocalManagementClientOptions
         {
             Instance = managementInstance
         }
-    });
+    };
+    await using var host = await StartHostAsync(options, containerBind);
     Console.WriteLine($"Explorer ready on {host.Endpoint.GetLeftPart(UriPartial.Authority)}/$explorer/. " +
         $"Local management capabilities: {host.Capabilities}. Use synthetic data only.");
     Console.Out.Flush();
@@ -68,6 +71,23 @@ catch (Exception ex) when (ex.GetBaseException() is SocketException)
 catch (IOException ex)
 {
     return Fail($"Cannot start Explorer: {ex.Message}");
+}
+
+static async Task<ExplorerHostServer> StartHostAsync(ExplorerHostOptions options, bool waitForBroker)
+{
+    var deadline = DateTime.UtcNow.AddSeconds(30);
+    while (true)
+    {
+        try
+        {
+            return await ExplorerHostServer.StartAsync(options);
+        }
+        catch (InvalidOperationException ex) when (waitForBroker && DateTime.UtcNow < deadline &&
+            ex.Message.StartsWith("Cannot connect to the local management endpoint.", StringComparison.Ordinal))
+        {
+            await Task.Delay(500);
+        }
+    }
 }
 
 static int ReadPort(string name, int fallback)

@@ -103,7 +103,7 @@ public class ServiceBusLiteResourceTests
         var ct = deadline.Token;
         var builder = DistributedApplication.CreateBuilder(new DistributedApplicationOptions { DisableDashboard = true });
         var tag = Environment.GetEnvironmentVariable("SERVICEBUSLITE_TEST_IMAGE_TAG")!;
-        var bus = builder.AddServiceBusLite("messaging").WithLocalImage(tag).WithManagementUi();
+        var bus = builder.AddServiceBusLite("messaging").WithLocalImage(tag);
         var broken = builder.AddServiceBusLite("broken").WithLocalImage(tag)
             .WithEnvironment("SERVICEBUSLITE_CONFIG_PATH", "/missing.json");
         var consumer = builder.AddExecutable("consumer", "dotnet", ".", "--version")
@@ -148,6 +148,35 @@ public class ServiceBusLiteResourceTests
         await receiver.CompleteMessageAsync(message, ct);
         await admin.DeleteQueueAsync(queue, ct);
         Assert.False((await admin.QueueExistsAsync(queue, ct)).Value);
+    }
+
+    [ExplorerImageFact]
+    public async Task Bundled_explorer_serves_the_dashboard_link()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+        var builder = DistributedApplication.CreateBuilder(new DistributedApplicationOptions { DisableDashboard = true });
+        var bus = builder.AddServiceBusLite("messaging").WithManagementUi()
+            .WithImage(Environment.GetEnvironmentVariable("SERVICEBUSLITE_TEST_EXPLORER_IMAGE")!, "latest")
+            .WithImageRegistry(null).WithImagePullPolicy(ImagePullPolicy.Never);
+        await using var app = builder.Build();
+        await app.StartAsync(deadline.Token);
+        await app.ResourceNotifications.WaitForResourceHealthyAsync("messaging", WaitBehavior.StopOnResourceUnavailable, deadline.Token);
+        using var client = new HttpClient();
+        var origin = $"http://localhost:{bus.Resource.ExplorerEndpoint.Port}";
+        using var response = await client.GetAsync($"{origin}/$explorer/", deadline.Token);
+        response.EnsureSuccessStatusCode();
+        Assert.Contains("text/html", response.Content.Headers.ContentType?.MediaType);
+    }
+
+    private sealed class ExplorerImageFactAttribute : FactAttribute
+    {
+        public ExplorerImageFactAttribute()
+        {
+            if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("SERVICEBUSLITE_TEST_EXPLORER_IMAGE")))
+            {
+                Skip = "Set SERVICEBUSLITE_TEST_EXPLORER_IMAGE to a local bundled Explorer image name.";
+            }
+        }
     }
 
     private sealed class LocalImageFactAttribute : FactAttribute

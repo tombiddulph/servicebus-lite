@@ -70,7 +70,8 @@ local IPC rather than sharing broker objects. The broker must opt in with
   loopback ports do not bridge the channel. Use a host-process broker and the
   Explorer host on the same machine for local Explorer work. A custom image that
   runs both broker and Explorer as the same user in one container can use the
-  channel; the published Docker image is broker-only.
+  channel. The default Docker image is broker-only; the optional bundled
+  Explorer image described below runs both processes in one container.
 - **Fail-closed and bounded:** protocol version 1 is negotiated in the handshake,
   the client receives only the broker's advertised capabilities, and requests
   and responses are validated and time-limited by the broker. Missing or
@@ -85,6 +86,33 @@ local IPC rather than sharing broker objects. The broker must opt in with
   [SECURITY.md](../SECURITY.md) and [browser-safety.md](browser-safety.md)).
   Stopping the Explorer host stops its UI and JSON API; the broker keeps
   serving AMQP, `/health`, and SDK Atom administration.
+
+## Bundled Docker image
+
+The opt-in `ghcr.io/tombiddulph/servicebus-lite-explorer` image uses the same
+version tags as the broker image. It starts the native broker and managed
+Explorer as the same unprivileged user, with private IPC enabled automatically.
+The default broker image remains headless.
+
+```sh
+docker run --rm --name servicebus-lite \
+  -p 127.0.0.1:5672:5672 -p 127.0.0.1:5300:5300 \
+  -p 127.0.0.1:5301:5301 \
+  ghcr.io/tombiddulph/servicebus-lite-explorer:0.2.0-preview.1
+```
+
+Open `http://127.0.0.1:5301/$explorer/`. Publish **all** ports on host
+loopback only, and use synthetic data. Explorer listens on container interfaces
+to allow Docker port forwarding; other containers on the same network can
+reach it and can forge Host and Origin headers. Those checks protect browsers,
+not untrusted network peers. Do not use an untrusted shared container network.
+The supervisor stops both services when either fails or the container stops.
+See [the design note](container-explorer-design.md).
+
+For read-only MCP over stdio, configure the client to run `docker exec -i
+servicebus-lite dotnet /app/mcp/ServiceBusLite.Mcp.dll`. Do not allocate a TTY:
+stdout is the protocol. Docker daemon access is privileged; only trusted
+clients should be allowed to execute commands in the container.
 
 ## Core workflows
 
@@ -156,4 +184,4 @@ See [Review and recover dead letters](management-api.md#review-and-recover-dead-
 
 - **Topic routing and diagnostics:** See [diagnostic-workflows.md](diagnostic-workflows.md) for rule simulation, routing preview with [samples/Config.json](../samples/Config.json), retry tracing, templates, and captured-body replay.
 - **Configuration ownership and persistence:** By default topics, subscriptions, and rules loaded from `Config.json` are read-only for administration and Explorer; create your own entities to edit rules. Set `SERVICEBUSLITE_CONFIG_EDITABLE=true` on the broker (or `ServiceBusLiteOptions.AllowConfigurationEdits = true` in `.NET` tests) to report configured entities as editable and allow entity/rule edits from SDK administration and Explorer. Once a configured topic, subscription, or rule is edited or deleted at runtime, the divergence is recorded in SQLite and takes precedence over `Config.json` on restarts and reloads; untouched configured entities continue to follow the file. Set `SERVICEBUSLITE_CONFIG_WATCH=true` (with `SERVICEBUSLITE_CONFIG_PATH`) to hot-reload `Config.json` changes; invalid files log a warning and keep the running topology, and removal of non-empty/in-use/referenced entities is skipped and logged rather than deleting messages. Setting edits apply to future deliveries only. Set `SERVICEBUSLITE_METADATA_PATH` to a writable SQLite path to persist entities and messages across restarts; restarts always invalidate instance IDs, edit versions, active reviews, and lock handles. Snapshots are process-local and are cleared on restart, while a restored SQLite snapshot is written durably to the database.
-- **API, SDK, and hosting:** Use the [local management API](management-api.md) for automation and check [compatibility.md](compatibility.md) for portable SDK features. See [dotnet-tool.md](dotnet-tool.md), [docker.md](docker.md), the [Aspire hosting package](../src/ServiceBusLite.Aspire.Hosting/README.md), and the [Aspire sample](../samples/Aspire/README.md) for deployment options. Docker and Aspire container brokers are headless and cannot share the private channel across a container boundary; run the Explorer host on the same OS user and namespace as a host-process broker. Stop the Explorer host to close its UI and API.
+- **API, SDK, and hosting:** Use the [local management API](management-api.md) for automation and check [compatibility.md](compatibility.md) for portable SDK features. See [dotnet-tool.md](dotnet-tool.md), [docker.md](docker.md), the [Aspire hosting package](../src/ServiceBusLite.Aspire.Hosting/README.md), and the [Aspire sample](../samples/Aspire/README.md) for deployment options. The default Docker image is headless; use the bundled image for container Explorer access.
