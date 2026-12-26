@@ -139,7 +139,7 @@ See the [0.1.1 release](https://github.com/tombiddulph/servicebus-lite/releases/
 | **Docker image** | `ghcr.io/tombiddulph/servicebus-lite:0.1.1` · `tombiddulph/servicebus-lite:0.1.1` (headless Native AOT broker) | [Docker](docker.md) |
 | **Native broker** | Windows, Linux, and Apple Silicon macOS archives | [Native downloads](native-binaries.md) |
 | **Explorer host** | Portable Explorer ZIP or source | [Explorer guide](management-ui.md) |
-| **MCP server (local preview)** | Build the separate .NET 11 tool from source | [MCP setup and tool reference](mcp.md) |
+| **MCP server (preview)** | Install the separate `ServiceBusLite.Mcp` .NET 11 tool | [MCP setup and tool reference](mcp.md) |
 | **In-process test host** | `dotnet add package ServiceBusLite.Testing --version 0.1.1` | [In-process testing](testing.md) |
 | **Aspire hosting** | `dotnet add package ServiceBusLite.Aspire.Hosting --version 0.1.1` | [Aspire hosting](../src/ServiceBusLite.Aspire.Hosting/README.md) |
 

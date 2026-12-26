@@ -64,6 +64,39 @@ class PreviewTests(unittest.TestCase):
         self.tags = "sha\trefs/tags/v0.2.0-preview.2"
         self.assertEqual(self.discover()[1], "0.2.0-preview.3")
 
+    def test_initial_mcp_publication_and_missing_mirror(self):
+        self.versions = {"0.2.0-preview.1"}
+        self.tags = "sha\trefs/tags/v0.2.0-preview.1"
+        original_http, original_gh = self.http, self.gh
+
+        def first_package(url):
+            if "/servicebuslite.mcp/" in url.lower():
+                raise preview.NotFound("HTTP 404")
+            return original_http(url)
+
+        def first_mirror(endpoint):
+            if "/ServiceBusLite.Mcp/" in endpoint:
+                raise preview.NotFound("HTTP 404")
+            return original_gh(endpoint)
+
+        self.http, self.gh = first_package, first_mirror
+        self.assertEqual(self.discover()[1], "0.2.0-preview.2")
+        self.versions.add("0.2.0-preview.2")
+        self.tags += "\nsha\trefs/tags/v0.2.0-preview.2"
+        with self.assertRaisesRegex(preview.DiscoveryError, "Partial release 0.2.0-preview.2"):
+            self.discover()
+        self.http = original_http
+        with self.assertRaisesRegex(preview.DiscoveryError, "github:ServiceBusLite.Mcp"):
+            self.discover()
+
+    def test_github_package_403_is_not_a_new_package(self):
+        for status, missing in ((403, False), (404, True)):
+            failure = preview.subprocess.CalledProcessError(1, "gh", stderr=f"gh: Error (HTTP {status})")
+            with patch.object(preview.subprocess, "check_output", side_effect=failure):
+                with self.assertRaises(preview.DiscoveryError) as raised:
+                    preview.gh_pages("users/test/packages/nuget/ServiceBusLite.Mcp/versions")
+                self.assertEqual(isinstance(raised.exception, preview.NotFound), missing)
+
     def test_invalid(self):
         for value in ("v0.2.0", "0.02.0", "1.0.0", "0.2.0-preview.1", "0.2.0+build"):
             with self.subTest(value=value), self.assertRaises(preview.DiscoveryError):

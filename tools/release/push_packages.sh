@@ -29,7 +29,7 @@ case "$registry" in
     ;;
 esac
 
-packages=(ServiceBusLite ServiceBusLite.Aspire.Hosting ServiceBusLite.Testing)
+packages=(ServiceBusLite ServiceBusLite.Aspire.Hosting ServiceBusLite.Testing ServiceBusLite.Mcp)
 case "${RECOVERY:-false}" in
   false)
     to_push=("${packages[@]}")

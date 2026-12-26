@@ -31,6 +31,7 @@ PACKAGES = (
     "ServiceBusLite",
     "ServiceBusLite.Aspire.Hosting",
     "ServiceBusLite.Testing",
+    "ServiceBusLite.Mcp",
 )
 
 REGISTRIES = {
@@ -622,7 +623,7 @@ def plan_recovery(
     opener: urllib.request.OpenerDirector | None = None,
     timeout: float = TIMEOUT_SECONDS,
 ) -> list[tuple[str, str]]:
-    """Inspect all three packages upfront and return ('skip'|'push', package_id) pairs."""
+    """Inspect all packages upfront and return ('skip'|'push', package_id) pairs."""
     if registry not in REGISTRIES:
         raise RecoveryError(f"Unsupported package registry: {registry!r}")
     validate_version(version)

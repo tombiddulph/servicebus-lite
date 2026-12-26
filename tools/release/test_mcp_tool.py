@@ -105,16 +105,17 @@ class McpToolTests(unittest.TestCase):
 
     def test_rejects_missing_or_forbidden_mcp_package_contents(self) -> None:
         bad = [
-            self.package(remove="README.md"),
-            self.package(extra={"tools/net11.0/any/ServiceBusLite.Native.dll": b"native"}),
-            self.package(extra={"tools/net11.0/any/ServiceBusLite.Mcp.pdb": b"pdb"}),
-            self.package(extra={"secrets.json": b"{}"}),
-            self.package(license_expr="MIT"),
-            self.package(command="wrong-command"),
-            self.package(readme=b"different"),
+            {"remove": "README.md"},
+            {"extra": {"tools/net11.0/any/ServiceBusLite.Native.dll": b"native"}},
+            {"extra": {"tools/net11.0/any/ServiceBusLite.Mcp.pdb": b"pdb"}},
+            {"extra": {"secrets.json": b"{}"}},
+            {"license_expr": "MIT"},
+            {"command": "wrong-command"},
+            {"readme": b"different"},
         ]
-        for package in bad:
-            with self.subTest(package=package.name, contents=sorted(zipfile.ZipFile(package).namelist())):
+        for kwargs in bad:
+            with self.subTest(kwargs=kwargs):
+                package = self.package(**kwargs)
                 with self.assertRaises(mcp_tool.McpPackageError):
                     mcp_tool.verify_mcp_package(package, self.root, VERSION)
 

@@ -10,7 +10,7 @@ Coding agent ── stdio ──► ServiceBusLite.Mcp ──┐
 Browser ── loopback ──► Explorer (optional) ────┘
 ```
 
-Start with [installation](#install-from-a-local-build), choose a [client](#configure-your-client),
+Start with [installation](#install-the-preview), choose a [client](#configure-your-client),
 then [compare two routing decisions](#reproduce-a-routing-decision) or go to the
 [tool reference](#tool-reference).
 
@@ -21,12 +21,25 @@ The tools omit message bodies, arbitrary message application properties and exce
 descriptions. They cannot receive, settle, send or modify messages, edit rules or enable capture.
 See [SECURITY.md](../SECURITY.md) before connecting an agent.
 
-## Install from a local build
+## Install the preview
+
+For releases starting with `0.2.0-preview.2`, install the .NET 11 tool from
+NuGet.org and pin it to the same version as your broker:
+
+```sh
+dotnet tool install --global ServiceBusLite.Mcp --version 0.2.0-preview.2
+```
+
+Configure your MCP client to launch `servicebus-lite-mcp` on your PATH or use
+the absolute path to the installed command. For builds that have not yet been
+published, use the local feed instructions below.
 
 For a running bundled Explorer container, an MCP client can instead launch
 `docker exec -i servicebus-lite dotnet /app/mcp/ServiceBusLite.Mcp.dll`
 (no TTY). This runs as the broker's user in its IPC namespace. Docker access is
 privileged; the MCP server itself remains read-only and opens no listener.
+
+## Install from a local build
 
 These commands use the [.NET 11 SDK](../global.json) from the repository root. They
 build a local preview with a fixed version so the client always runs the same package.

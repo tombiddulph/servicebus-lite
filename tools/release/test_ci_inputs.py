@@ -126,7 +126,7 @@ class CiInputsTests(unittest.TestCase):
         package_id = release.ARTIFACTS[key]["id"]
         package_types = (
             '<packageTypes><packageType name="DotnetTool" /></packageTypes>'
-            if key == "tool"
+            if key in ("tool", "mcp")
             else ""
         )
         nuspec = (
@@ -159,6 +159,8 @@ class CiInputsTests(unittest.TestCase):
                     "tools/net11.0/any/DotnetToolSettings.xml": b'<tool Name="servicebus-lite" />',
                 }
             )
+        elif key == "mcp":
+            files["tools/net11.0/any/ServiceBusLite.Mcp.dll"] = b"mcp"
         elif key == "aspire":
             files.update(
                 {
@@ -553,11 +555,11 @@ class CiInputsTests(unittest.TestCase):
                 )
 
     def test_version_resolution_rejects_mismatches_and_non_public_versions(self):
-        with patch.object(release, "read_versions", return_value=("0.1.1", "0.1.1", "0.1.1", "0.1.0")):
+        with patch.object(release, "read_versions", return_value=("0.1.1",) * 4 + ("0.1.0",)):
             self.assertRaises(ci.CheckError, ci.resolve_version)
-        with patch.object(release, "read_versions", return_value=("1.0.0",) * 4):
+        with patch.object(release, "read_versions", return_value=("1.0.0",) * 5):
             self.assertRaises(ci.CheckError, ci.resolve_version)
-        with patch.object(release, "read_versions", return_value=("0.2.0-preview.1",) * 4):
+        with patch.object(release, "read_versions", return_value=("0.2.0-preview.1",) * 5):
             self.assertEqual(ci.resolve_version(), "0.2.0-preview.1")
 
     def test_existing_output_subdirectories_are_rejected_before_api_calls(self):

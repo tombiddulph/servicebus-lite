@@ -6,7 +6,7 @@ Operational procedures for verifying, promoting, and maintaining releases. For v
 
 Configure [NuGet trusted publishing](https://www.nuget.org/account/trustedpublishing) for GitHub owner `tombiddulph`, repository `servicebus-lite`, workflow `nuget.yml`, and environment `nuget`:
 
-- Scope **Glob Patterns and Packages** to `ServiceBusLite`, `ServiceBusLite.Aspire.Hosting` and `ServiceBusLite.Testing` (one ID per line). Since preview.2 published `ServiceBusLite.Testing`, restrict permissions to new versions of owned IDs.
+- Scope **Glob Patterns and Packages** to `ServiceBusLite`, `ServiceBusLite.Aspire.Hosting`, `ServiceBusLite.Testing` and `ServiceBusLite.Mcp` (one ID per line). Allow initial publication of the MCP ID for its first release, then restrict permissions to new versions of owned IDs.
 - Store the policy creator's NuGet profile name in the `nuget` environment secret `NUGET_USER` (never a password or API key).
 - Restrict the `nuget` environment to `main`, require owner review (self-review enabled for sole maintainer), and disable administrator bypass.
 - Test authentication by dispatching **Release** on `main` in `login` mode. It requests `id-token: write` without checkout, build, or upload, and issues a one-hour temporary key. Authentication alone does not establish package ownership or authorise a release.
@@ -98,11 +98,11 @@ Older commits retain their original workflow.
 
 ## Prepare a preview PR
 
-Use this step for a new public preview of the three packages, broker image
+Use this step for a new public preview of the four packages, broker image
 and downloads. Choose the intended stable version, e.g. `0.2.0`. Leave off
-the `v` and `-preview.N`. The optional MCP package stays separate.
+the `v` and `-preview.N`. The MCP server ships as a separate .NET tool.
 
-The repository's workflow token needs read access to each of the three
+The repository's workflow token needs read access to each of the four
 GitHub NuGet packages and the GHCR image. Check each package's Actions
 access if discovery fails. If repository settings prevent Actions from
 creating PRs, leave `dry_run` enabled and use [local preparation](#local-preparation)
@@ -165,9 +165,9 @@ The owner dispatches [Release](../../.github/workflows/nuget.yml) from `main`. P
 
 1. **Confirm CI on the merged SHA:** Wait for **Test** and **Native AOT** to pass. Keep `main` fixed until publication finishes. Verify `docs/release-notes/<version>.github.md`, review distribution rights and confirm immutable releases are enabled in repository settings.
 2. **Dispatch `prepare`:** Use the exact version without `v`. Approving `release-candidate` permits a **publicly downloadable** seven-day Actions artifact (15 files for `0.1.1`). Integration `all` and `arm64` run alongside assembly and verification. Record the preparation run ID, artifact ID and `SHA256SUMS` digest. A failed preparation is ineligible even if an artifact exists. For a separate dry run, use `rehearse`; it cannot publish a release.
-3. **Review and dispatch `publish`:** Complete the checklist below and verify the three packages, OCI index and image, native archives, Explorer ZIP, notices, checksums and notes. Supply the approved preparation and checksum with the exact version. Publication uses those files without recompiling. Qualification and registry verification check the candidate SHA, the absence of the version tag and the required jobs for this version.
-4. **Approve each registry once:** Pause merges to `main` and external pushes until the release finishes. Record the run ID, artifact ID and `SHA256SUMS` digest from the build. Approve `dockerhub` and `ghcr` separately. The package jobs wait for the default Aspire image index to be anonymously readable at the approved GHCR digest. Review the build SHA and checksums before approving `nuget` and `github-packages` separately. Each job pushes the tool, Aspire and Testing in that order. All four jobs verify the same artifact without rebuilding. After indexing, smoke-test an AppHost with the default image and tool versions, without local overrides.
-5. **Publish GitHub release:** After all uploads succeed, verify registry visibility and consumer installs, confirm immutable releases are still enabled, and approve `github-release`. This creates `v<version>` at the tested SHA, uploads three packages, the multi-platform archive, index report, licence, notices, release notes, selected native archives, Explorer ZIP and `SHA256SUMS`, verifies GitHub asset digests, and checks the `immutable` flag. A stable `0.MINOR.PATCH` release publishes with `prerelease: false` and `make_latest: true`; a `0.MINOR.PATCH-preview.N` release stays a non-latest prerelease.
+3. **Review and dispatch `publish`:** Verify the four packages, OCI index and image, archives, notices, checksums and notes. Supply the approved preparation and checksum with the exact version. Publication uses those files without recompiling.
+4. **Approve each registry once:** Pause merges and external pushes. Record the run ID, artifact ID and `SHA256SUMS` digest. Approve `dockerhub` and `ghcr` separately. The package jobs wait for the default Aspire image index to be anonymously readable at the approved GHCR digest. Review the build SHA and checksums before approving `nuget` and `github-packages` separately. Each job pushes the tool, Aspire, Testing and MCP in that order. Verify the new MCP package's visibility on first publication. Smoke-test an AppHost with the default image and tool versions and install the exact MCP version.
+5. **Publish GitHub release:** After all uploads succeed, verify registry visibility and consumer installs, confirm immutable releases are still enabled, and approve `github-release`. This creates `v<version>` at the tested SHA, uploads four packages, the multi-platform archive, index report, licence, notices, release notes, selected native archives, Explorer ZIP and `SHA256SUMS`, verifies GitHub asset digests, and checks the `immutable` flag. A stable `0.MINOR.PATCH` release publishes with `prerelease: false` and `make_latest: true`; a `0.MINOR.PATCH-preview.N` release stays a non-latest prerelease.
 6. **Handle failures conservatively:** Never auto-retry or overwrite published versions. Inspect destinations, tags, and drafts, preserve evidence, and cut a new version for fixes.
 
 ### Interrupted registry publication
@@ -185,10 +185,10 @@ Use **Release → recover** only for an interrupted upload of an unchanged, appr
 
 - [ ] **Native broker:** Extract `servicebus-lite-{version}-{rid}.zip` (`win-x64`, `win-arm64`) or `servicebus-lite-{version}-{rid}.tar.gz` (`linux-x64`, `linux-arm64`, `osx-arm64`) on each matching platform. Launch `ServiceBusLite.Native` (`.exe` on Windows) with its bundled SQLite library and verify persistence across restart.
 - [ ] **Explorer:** Extract `servicebus-lite-{version}-explorer.zip` separately. Run `dotnet ServiceBusLite.Explorer.Host.dll` with the ASP.NET Core 11 runtime and verify the same-user channel against the matching broker.
-- [ ] **Checksums:** Confirm `SHA256SUMS` covers the other 14 files, including all six archives, exactly once.
+- [ ] **Checksums:** From `0.2.0-preview.2`, confirm `SHA256SUMS` covers the other 15 files, including all six archives, exactly once.
 
 - [ ] **.NET tool (`ServiceBusLite.0.1.1.nupkg`):** Install from a local feed, run `servicebus-lite`, and verify the README .NET SDK example.
-- [ ] **Optional MCP tool (`ServiceBusLite.Mcp.0.1.1.nupkg`), only if separately approved for publication:** Run the manual checks in [`tools/release/README.md`](../../tools/release/README.md#optional-mcp-tool-package) (`mcp_tool.py verify` and `.github/scripts/mcp-package-smoke.sh`). It is not part of the three-package managed feed or existing publication jobs; do not add it to automatic publication without a separate trusted-publishing and release-owner review.
+- [ ] **MCP tool (`ServiceBusLite.Mcp.<version>.nupkg`):** Follow the [package checks](../../tools/release/README.md#mcp-tool-package) and verify the installed `servicebus-lite-mcp` command against the matching broker.
 - [ ] **Aspire hosting library (`ServiceBusLite.Aspire.Hosting.0.1.1.nupkg`):** Restore `samples/Aspire` from a local feed across both target frameworks (`net10.0` and `net11.0`).
 - [ ] **Testing library (`ServiceBusLite.Testing.0.1.1.nupkg`):** Run `bash tests/embedded/run.sh /absolute/path/to/feed 0.1.1` with the candidate package.
 - [ ] **Linux image (`servicebus-lite:0.1.1`):** Confirm non-root user, OCI revision label, `/app` notices, and loopback startup.

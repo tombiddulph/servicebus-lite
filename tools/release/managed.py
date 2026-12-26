@@ -5,6 +5,7 @@ The artifact layout is rooted at:
   feed/ServiceBusLite.<version>.nupkg
   feed/ServiceBusLite.Aspire.Hosting.<version>.nupkg
   feed/ServiceBusLite.Testing.<version>.nupkg
+  feed/ServiceBusLite.Mcp.<version>.nupkg
   explorer/<raw ServiceBusLite.Explorer.Host publish tree>
 
 Used by both the Test workflow on main pushes and private_rehearsal.py so
@@ -23,20 +24,25 @@ import subprocess
 import sys
 from typing import Callable
 import xml.etree.ElementTree as ET
+import zipfile
+import mcp_tool
 
 TOOL_ID = "ServiceBusLite"
 ASPIRE_ID = "ServiceBusLite.Aspire.Hosting"
 TESTING_ID = "ServiceBusLite.Testing"
-PACKAGE_KEYS = ("tool", "aspire", "testing")
+MCP_ID = "ServiceBusLite.Mcp"
+PACKAGE_KEYS = ("tool", "aspire", "testing", "mcp")
 PACKAGE_IDS = {
     "tool": TOOL_ID,
     "aspire": ASPIRE_ID,
     "testing": TESTING_ID,
+    "mcp": MCP_ID,
 }
 PROJECTS = {
     "tool": "src/ServiceBusLite.Tool/ServiceBusLite.Tool.csproj",
     "aspire": "src/ServiceBusLite.Aspire.Hosting/ServiceBusLite.Aspire.Hosting.csproj",
     "testing": "src/ServiceBusLite.Testing/ServiceBusLite.Testing.csproj",
+    "mcp": "src/ServiceBusLite.Mcp/ServiceBusLite.Mcp.csproj",
 }
 NATIVE_PROJECT = "src/ServiceBusLite.Native/ServiceBusLite.Native.csproj"
 EXPLORER_HOST_PROJECT = "src/ServiceBusLite.Explorer.Host/ServiceBusLite.Explorer.Host.csproj"
@@ -358,7 +364,7 @@ def build_managed(
     env: dict[str, str] | None = None,
     run_fn: Runner | None = None,
 ) -> tuple[dict[str, Path], Path]:
-    """Build all three release-quality NuGet packages and Explorer publish into output_dir."""
+    """Build all four release-quality NuGet packages and Explorer publish into output_dir."""
     repo = repo.resolve()
     resolved_version = read_managed_version(repo, version)
     output_root = Path(os.path.abspath(str(output_dir)))
@@ -417,7 +423,13 @@ def build_managed(
         env=env,
         run_fn=run_fn,
     )
-    return validate_managed_dir(output_root, resolved_version)
+    packages, explorer = validate_managed_dir(output_root, resolved_version)
+    try:
+        mcp_tool.verify_mcp_package(packages["mcp"], repo, resolved_version)
+        mcp_tool.verify_broker_package_independent(packages["tool"], repo, resolved_version)
+    except (mcp_tool.McpPackageError, OSError, ValueError, zipfile.BadZipFile) as error:
+        raise ManagedError(f"Managed package verification failed: {error}") from error
+    return packages, explorer
 
 
 def main(argv: list[str] | None = None) -> int:

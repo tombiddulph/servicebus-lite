@@ -50,6 +50,7 @@ Opt in to this exact version; stable installations remain available.
 
 ```sh
 dnx ServiceBusLite@{version}
+dotnet tool install --global ServiceBusLite.Mcp --version {version}
 dotnet add package ServiceBusLite.Aspire.Hosting --version {version}
 dotnet add package ServiceBusLite.Testing --version {version}
 docker pull ghcr.io/tombiddulph/servicebus-lite:{version}

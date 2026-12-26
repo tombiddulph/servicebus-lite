@@ -7,7 +7,7 @@ Tools for offline candidate verification (`private_rehearsal.py`), multi-arch co
 
 ## Local rehearsal (`private_rehearsal.py`)
 
-Builds and verifies the four registry artefacts locally; never publishes, uploads, creates releases, or edits workflows.
+Builds and verifies the four NuGet packages and headless image locally; never publishes, uploads, creates releases, or edits workflows.
 
 **Prerequisites:** Clean git tree, .NET 11 SDK, Docker, and local NuGet cache (`~/.nuget/packages` or `SBL_OFFLINE_NUGET_SOURCE`). Direct .NET builds run offline (`unshare -n` on Linux where available). The OCI archive builds the strict Native AOT broker from the root `Dockerfile` using `docker build --pull=false` (failing closed if cached base images are absent; dependency restore allowed), saves a tar, and removes only its temporary tag. Rehearsal also publishes the separate managed Explorer host to verify its offline assets and broker boundary. Rehearsal does not replace Test/Integration lanes, container smoke tests, or manual accessibility checks.
 
@@ -46,8 +46,8 @@ to collect the managed output and native archives from trusted `main` pushes.
 `prepare` runs `qualify.py` to dispatch and follow both Integration suites in
 parallel with candidate assembly. After candidate approval, the seven-day
 release artifact is publicly downloadable. `publish` consumes that prepared
-artifact. `rehearse` remains a dry run. `SHA256SUMS` covers all 14 other
-assets (15 total). See the [runbook](../../docs/maintainers/release-runbook.md)
+artifact. `rehearse` remains a dry run. `SHA256SUMS` covers all 15 other
+assets (16 total with MCP). See the [runbook](../../docs/maintainers/release-runbook.md)
 for approval and expiry rules.
 
 `downloads.release_rids(version)` controls the required Native AOT jobs and archive inventory. For `0.1.0` only, the four Linux and Windows jobs must pass in a single `main` push at the candidate SHA; the macOS CI job can remain queued. Other versions require all five platforms, including the successful `Retrieve hybrid macOS archive` job and verified `native-osx-arm64` artifact.
@@ -62,31 +62,31 @@ integration lane and in the default offline command above.
 
 ## Local staging layout
 
-- `artifacts/` — `ServiceBusLite.<version>.nupkg`, `ServiceBusLite.Aspire.Hosting.<version>.nupkg`, `ServiceBusLite.Testing.<version>.nupkg`, `servicebus-lite-<version>.oci.tar`
+- `artifacts/` — `ServiceBusLite.<version>.nupkg`, `ServiceBusLite.Aspire.Hosting.<version>.nupkg`, `ServiceBusLite.Testing.<version>.nupkg`, `ServiceBusLite.Mcp.<version>.nupkg`, `servicebus-lite-<version>.oci.tar`
 - `inventories/` — package/archive entries, metadata, dependency licences, OCI labels/layers
 - `notices/` — `*.NOTICE.txt` files and `notice-report.json`
 - `provenance.json`, `release-notes.md`, `checksums.sha256` — commit/artefact manifest (`publicationAuthorized: false`) and SHA-256 index
 - `approvals/*.json`, `evidence/tests.json` — optional operator-supplied gate inputs
 
-## Optional MCP tool package
+## MCP tool package
 
 The optional read-only MCP server is a separate `ServiceBusLite.Mcp` .NET tool
-(`servicebus-lite-mcp`). It is **not** part of `managed.py`, the three-package
-release feed, `private_rehearsal.py` candidate promotion, or any NuGet
-publication job. Its dependencies and notices are tracked in
+(`servicebus-lite-mcp`). Starting with `0.2.0-preview.2`, it travels through the
+same managed feed, verification and release approvals as the other packages.
+Its dependencies and notices are tracked in
 [`THIRD-PARTY-NOTICES.md`](../../THIRD-PARTY-NOTICES.md) and verified by the
 Test workflow's notice check and the `mcp-package` smoke job on Linux and
 Windows.
 
-For a local manual release check (subject to the normal release-owner process;
-no workflow publishes this package or changes trusted-publishing credentials):
+For a local manual release check:
 
 ```sh
 dotnet restore src/ServiceBusLite.Mcp/ServiceBusLite.Mcp.csproj
 python3 tools/release/generate_notices.py --check --mcp-assets src/ServiceBusLite.Mcp/obj/project.assets.json
-python3 tools/release/mcp_tool.py pack --feed /tmp/sbl-mcp-feed --work /tmp/sbl-mcp-work --version 0.1.1
+version=$(dotnet msbuild src/ServiceBusLite.Mcp/ServiceBusLite.Mcp.csproj -getProperty:PackageVersion)
+python3 tools/release/mcp_tool.py pack --feed /tmp/sbl-mcp-feed --work /tmp/sbl-mcp-work --version "$version"
 python3 tools/release/mcp_tool.py verify \
-  --package /tmp/sbl-mcp-feed/ServiceBusLite.Mcp.0.1.1.nupkg --version 0.1.1
+  --package "/tmp/sbl-mcp-feed/ServiceBusLite.Mcp.$version.nupkg" --version "$version"
 bash .github/scripts/mcp-package-smoke.sh
 ```
 
