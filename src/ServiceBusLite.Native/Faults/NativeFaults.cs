@@ -22,6 +22,12 @@ internal sealed record NativeFaultDecision(
     int DelayMilliseconds,
     string? EntityPath);
 
+internal sealed record NativeFaultObservation(
+    DateTimeOffset TimestampUtc,
+    FaultOperation Operation,
+    string? EntityPath,
+    NativeFaultDecision? Decision);
+
 internal static class NativeFaultErrors
 {
     internal const string ServerBusyCondition = "com.microsoft:server-busy";
@@ -104,6 +110,7 @@ internal sealed class NativeFaultManager : IFaultManager
     private readonly DiagnosticHistory? _history;
     private readonly int _seed;
     private readonly List<RuleState> _rules = [];
+    private readonly List<Func<NativeFaultObservation, SaveFaultRule?>> _observers = [];
     private ulong _state;
 
     internal NativeFaultManager(
@@ -152,14 +159,7 @@ internal sealed class NativeFaultManager : IFaultManager
         string? normalizedPath = FaultRuleValidation.NormalizeEntityPath(rule.EntityPath);
         lock (_gate)
         {
-            string id = string.IsNullOrEmpty(rule.Id) ? Guid.NewGuid().ToString("N") : rule.Id;
-            if (_rules.Any(existing => string.Equals(existing.Id, id, StringComparison.OrdinalIgnoreCase)))
-            {
-                throw new ManagementException(ManagementError.InvalidRequest, "A fault rule with this id already exists.");
-            }
-
-            _rules.Add(new RuleState(id, normalizedPath, rule.Operation, rule.Type, rule.Probability,
-                rule.MaxTriggers, rule.DelayMilliseconds, rule.ActiveFromUtc, rule.ActiveUntilUtc));
+            AddRuleLocked(rule, normalizedPath);
             return new FaultRuleSet([.. _rules.Select(existing => existing.Snapshot())], Enabled: true, Seed: _seed);
         }
     }
@@ -186,6 +186,66 @@ internal sealed class NativeFaultManager : IFaultManager
         {
             _rules.Clear();
             return new FaultRuleSet([], Enabled: true, Seed: _seed);
+        }
+    }
+
+    internal IDisposable RegisterObserver(
+        Func<NativeFaultObservation, SaveFaultRule?> observer,
+        SaveFaultRule? initialRule = null)
+    {
+        ArgumentNullException.ThrowIfNull(observer);
+        string? normalizedPath = null;
+        if (initialRule is not null)
+        {
+            FaultRuleValidation.Validate(initialRule);
+            normalizedPath = FaultRuleValidation.NormalizeEntityPath(initialRule.EntityPath);
+        }
+
+        lock (_gate)
+        {
+            if (initialRule is not null)
+            {
+                AddRuleLocked(initialRule, normalizedPath);
+            }
+
+            _observers.Add(observer);
+        }
+
+        return new ObserverRegistration(this, observer);
+    }
+
+    internal void RemoveRules(IEnumerable<string> ids)
+    {
+        ArgumentNullException.ThrowIfNull(ids);
+        var set = new HashSet<string>(ids, StringComparer.OrdinalIgnoreCase);
+        if (set.Count == 0)
+        {
+            return;
+        }
+
+        lock (_gate)
+        {
+            _rules.RemoveAll(rule => set.Contains(rule.Id));
+        }
+    }
+
+    private void AddRuleLocked(SaveFaultRule rule, string? normalizedPath)
+    {
+        string id = string.IsNullOrEmpty(rule.Id) ? Guid.NewGuid().ToString("N") : rule.Id;
+        if (_rules.Any(existing => string.Equals(existing.Id, id, StringComparison.OrdinalIgnoreCase)))
+        {
+            throw new ManagementException(ManagementError.InvalidRequest, "A fault rule with this id already exists.");
+        }
+
+        _rules.Add(new RuleState(id, normalizedPath, rule.Operation, rule.Type, rule.Probability,
+            rule.MaxTriggers, rule.DelayMilliseconds, rule.ActiveFromUtc, rule.ActiveUntilUtc));
+    }
+
+    private void UnregisterObserver(Func<NativeFaultObservation, SaveFaultRule?> observer)
+    {
+        lock (_gate)
+        {
+            _observers.Remove(observer);
         }
     }
 
@@ -248,6 +308,19 @@ internal sealed class NativeFaultManager : IFaultManager
                     rule.DelayMilliseconds, entityPath);
                 break;
             }
+
+            if (_observers.Count > 0)
+            {
+                var observation = new NativeFaultObservation(now, operation, entityPath, decision);
+                for (int index = 0; index < _observers.Count; index++)
+                {
+                    if (_observers[index](observation) is { } nextRule)
+                    {
+                        FaultRuleValidation.Validate(nextRule);
+                        AddRuleLocked(nextRule, FaultRuleValidation.NormalizeEntityPath(nextRule.EntityPath));
+                    }
+                }
+            }
         }
 
         if (decision is not null)
@@ -269,14 +342,14 @@ internal sealed class NativeFaultManager : IFaultManager
             FaultRuleValidation.TypeLabel(decision.Type));
     }
 
-    private static bool IsApplicable(FaultType type, FaultOperation operation) => type switch
+    internal static bool IsApplicable(FaultType type, FaultOperation operation) => type switch
     {
         FaultType.MessageLockLost or FaultType.SessionLockLost =>
             operation is FaultOperation.Settle or FaultOperation.RenewLock,
         _ => true
     };
 
-    private static bool MatchesEntity(string? rulePath, string? entityPath)
+    internal static bool MatchesEntity(string? rulePath, string? entityPath)
     {
         if (rulePath is null)
         {
@@ -330,6 +403,21 @@ internal sealed class NativeFaultManager : IFaultManager
         var delay = TimeSpan.FromMilliseconds(Math.Min(decision.DelayMilliseconds,
             FaultRuleValidation.MaxDelayMilliseconds));
         Task.Delay(delay, cancellationToken).GetAwaiter().GetResult();
+    }
+
+    private sealed class ObserverRegistration(
+        NativeFaultManager owner,
+        Func<NativeFaultObservation, SaveFaultRule?> observer) : IDisposable
+    {
+        private int _disposed;
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) == 0)
+            {
+                owner.UnregisterObserver(observer);
+            }
+        }
     }
 
     private sealed class RuleState
