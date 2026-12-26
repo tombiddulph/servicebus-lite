@@ -275,6 +275,34 @@ public sealed class ExplorerHostTests
     }
 
     [Fact]
+    public async Task Session_ids_round_trip_through_send_and_routing_preview_json_commands()
+    {
+        var services = new LocalTestServices();
+        await using var server = await StartServerAsync(services);
+        await using var host = await StartHostAsync(server);
+        var session = await SessionAsync(host);
+        using var http = session.Client;
+        var draft = new
+        {
+            destination = new { kind = "Queue", name = "orders", instanceId = ManagementExamples.Orders.InstanceId },
+            body = "aGVsbG8=",
+            sessionId = "order-42",
+            replyToSessionId = "reply-7"
+        };
+
+        using var sent = await http.PostAsJsonAsync(Api + "send", draft);
+        sent.EnsureSuccessStatusCode();
+        var recorded = Assert.Single(services.Sends);
+        Assert.Equal("order-42", recorded.SessionId);
+        Assert.Equal("reply-7", recorded.ReplyToSessionId);
+
+        using var preview = await http.PostAsJsonAsync(Api + "preview-routing", draft);
+        preview.EnsureSuccessStatusCode();
+        Assert.Equal("order-42", services.LastPreviewRequest?.SessionId);
+        Assert.Equal("reply-7", services.LastPreviewRequest?.ReplyToSessionId);
+    }
+
+    [Fact]
     public async Task Pinned_origin_rejects_other_loopback_authorities_and_siblings()
     {
         var port = FreePort();
