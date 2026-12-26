@@ -90,6 +90,12 @@ Use this step for a new public preview of the three packages, broker image
 and downloads. Choose the intended stable version, e.g. `0.2.0`. Leave off
 the `v` and `-preview.N`. The optional MCP package stays separate.
 
+The repository's workflow token needs read access to each of the three
+GitHub NuGet packages and the GHCR image. Check each package's Actions
+access if discovery fails. If repository settings prevent Actions from
+creating PRs, leave `dry_run` enabled and use [local preparation](#local-preparation)
+for the PR. Resolve open PRs changing the central version first.
+
 1. Run [preview preparation](../../.github/workflows/preview.yml) from
    `main` as the repository owner with `dry_run` enabled. Inspect the
    proposed version, source commit and diff. The dry run reserves no number.

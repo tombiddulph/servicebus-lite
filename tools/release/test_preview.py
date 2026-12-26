@@ -27,10 +27,13 @@ class PreviewTests(unittest.TestCase):
         if "--tags" in args:
             return self.tags
         if "log" in args:
+            self.assertIn("--diff-merges=first-parent", args)
             return self.history
         raise AssertionError(args)
 
     def gh(self, endpoint):
+        if "/pulls/42/files?" in endpoint:
+            return [{"filename": "Directory.Build.props", "patch": "+    <Version>0.2.0-preview.1</Version>"}]
         if "/pulls?" in endpoint:
             return self.prs
         if "/releases?" in endpoint:
@@ -80,6 +83,9 @@ class PreviewTests(unittest.TestCase):
             self.discover()
 
     def test_open_pr_and_unavailable_registry(self):
+        self.prs = [{"number": 42, "state": "open", "title": "Update defaults"}]
+        with self.assertRaisesRegex(preview.DiscoveryError, "open PR"):
+            self.discover()
         self.prs = [{"number": 42, "state": "open", "title": "Release 0.2.0-preview.1"}]
         with self.assertRaisesRegex(preview.DiscoveryError, "open PR"):
             self.discover()

@@ -70,6 +70,9 @@ class CandidateEditsTests(unittest.TestCase):
         with self.assertRaisesRegex(release.CheckError, "changelog"):
             promotion.check_preview_notes(self.repo, version)
         path = self.repo / "CHANGELOG.md"
+        path.write_text(f"# Changelog\n\n## [{version}](url) - 2026-12-26\n\n## [Older]\n\nEarlier.\n")
+        with self.assertRaisesRegex(release.CheckError, "changelog"):
+            promotion.check_preview_notes(self.repo, version)
         path.write_text(f"# Changelog\n\n## [Unreleased]\n\n## [{version}]\n\nReviewed changes.\n")
         promotion.check_preview_notes(self.repo, version)
 

@@ -62,6 +62,18 @@ def remote_sha(repo):
     return lines[0].split()[0]
 
 
+def changes_version(number):
+    files = gh_pages(f"repos/{OWNER}/{REPO}/pulls/{number}/files?per_page=100")
+    if len(files) >= 3000:
+        raise DiscoveryError(f"GitHub may have truncated the file list for PR #{number}")
+    for item in files:
+        if item.get("filename") == "Directory.Build.props":
+            patch = item.get("patch")
+            if not patch or re.search(r"(?m)^[+-].*<Version>", patch):
+                return True
+    return False
+
+
 def discover(repo, base):
     validate_base(base)
     sha = remote_sha(repo)
@@ -72,19 +84,20 @@ def discover(repo, base):
     refs = run("git", "ls-remote", "--tags", "origin", cwd=repo)
     tags = {line.split("refs/tags/", 1)[1].removesuffix("^{}") for line in refs.splitlines() if "refs/tags/" in line}
     # Additions across all main history include candidates that were subsequently replaced.
-    history = run("git", "log", "--format=", "-p", "--no-ext-diff", sha, "--", "Directory.Build.props", "CHANGELOG.md", cwd=repo)
+    history = run("git", "log", "--format=", "-p", "--diff-merges=first-parent", "--no-ext-diff",
+                  sha, "--", "Directory.Build.props", "CHANGELOG.md", cwd=repo)
     pattern = re.compile(rf"(?<![0-9A-Za-z.])v?({re.escape(base)}(?:-preview\.[1-9][0-9]*)?)(?![0-9A-Za-z.+-])")
     # Ignore example commands and incidental mentions in changelog prose.
     declarations = re.findall(r"(?m)^\+\s*(?:<Version>|## \[)([^<\]\n]+)", history)
     merged = {v for v in declarations if pattern.fullmatch(v)}
     prs = gh_pages(f"repos/{OWNER}/{REPO}/pulls?state=open&base=main&per_page=100")
     for pr in prs:
-        if not isinstance(pr, dict) or pr.get("state") not in ("open", "closed"):
+        if not isinstance(pr, dict) or not isinstance(pr.get("number"), int) or pr.get("state") != "open":
             raise DiscoveryError("Invalid GitHub pull request response")
         title = pr.get("title") or ""
         branch = (pr.get("head") or {}).get("ref") or ""
-        if pr["state"] == "open" and (pattern.search(title) or pattern.search(branch)
-                                      or branch.startswith(f"preview/{base}-preview.")):
+        if (pattern.search(title) or pattern.search(branch) or branch.startswith(f"preview/{base}-preview.")
+                or changes_version(pr["number"])):
             raise DiscoveryError(f"Conflicting open PR #{pr.get('number')}; resolve it first")
     registries = {}
     for package in PACKAGES:

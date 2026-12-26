@@ -286,7 +286,7 @@ def check_preview_notes(repo: Path, version: str) -> None:
             raise release.CheckError(f"Complete the draft release notes in {path.name}")
     changelog = (repo / "CHANGELOG.md").read_text(encoding="utf-8")
     section = changelog.partition(f"\n## [{version}]")[2].partition("\n## ")[0]
-    if not section.strip() or "DRAFT" in section or "Human review required:" in section:
+    if not section.partition("\n")[2].strip() or "DRAFT" in section or "Human review required:" in section:
         raise release.CheckError(f"Complete the changelog for {version}")
 
 
