@@ -20,7 +20,7 @@ bash tests/masstransit/run.sh
 
 Override default ports (`15671`/`15301`) with `SERVICEBUSLITE_MASSTRANSIT_AMQP_PORT` and `SERVICEBUSLITE_MASSTRANSIT_ADMIN_PORT`. The script builds the broker and probe, requires free ports, and runs three checks against fresh broker instances:
 
-1. `blockers` mode: verifies expected failures for unsupported default MassTransit settings.
+1. `blockers` mode: verifies expected failures for unsupported default MassTransit settings and checks finite subscription `AutoDeleteOnIdle`.
 2. `scenario` mode: verifies standalone `ForwardTo` (subscription and queue), MassTransit default queue consume topology, send/consume, retries, `_error` fault routing, SQL-filtered publish/consume, request/response, and bus restart idempotence.
 3. Broker restart on the same SQLite database followed by a second `scenario` run.
 
@@ -45,7 +45,6 @@ var bus = Bus.Factory.CreateUsingAzureServiceBus(cfg =>
 
     cfg.ReceiveEndpoint("mt-queue", endpoint =>
     {
-        endpoint.AutoDeleteOnIdle = TimeSpan.MaxValue;
         endpoint.Consumer<QueueConsumer>();
         endpoint.UseMessageRetry(retry => retry.Immediate(2));
     });
@@ -66,6 +65,5 @@ Default MassTransit configuration does not work unmodified against `servicebus-l
 | --- | --- |
 | `Host(Uri, ServiceBusClient, ServiceBusAdministrationClient)` | MassTransit `Host(connectionString)` sends HTTP administration requests to the AMQP port; pass separate clients for the AMQP and HTTP admin endpoints. |
 | `SetNamespaceSeparatorTo("_")` | MassTransit's default `/` separator creates slash topic paths, which `servicebus-lite` rejects with HTTP 404. |
-| `endpoint.AutoDeleteOnIdle = TimeSpan.MaxValue` | MassTransit copies the queue's default `AutoDeleteOnIdle` (`P427D`) onto its `ForwardTo` subscription, and `servicebus-lite` rejects finite subscription `AutoDeleteOnIdle` with HTTP 400 (`SubscriptionEndpoint` omits it; `ConfigureConsumeTopology = false` skips creating the subscription). |
-| `OverrideDefaultBusEndpointQueueName("mt-bus")` | `servicebus-lite` accepts but does not enforce queue `AutoDeleteOnIdle`; a fixed name avoids accumulating duplicate auto-generated bus queues across restarts. |
+| `OverrideDefaultBusEndpointQueueName("mt-bus")` | A fixed name avoids accumulating auto-generated bus queues across immediate restarts before their idle timeout expires. |
 | Set SQL filter keys as headers / `ApplicationProperties` | MassTransit serialises the message payload into the body; SQL rules (such as `region = 'west'`) evaluate broker application properties. |

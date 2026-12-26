@@ -111,15 +111,11 @@ static async Task RunScenarioAsync(int amqpPort, int adminPort, bool httpsAdmin)
             // servicebus-lite rejects '/' in entity names; MassTransit defaults to '/'.
             cfg.SetNamespaceSeparatorTo("_");
 
-            // Keep the lazily created bus reply queue stable across restarts because
-            // servicebus-lite accepts but does not enforce queue AutoDeleteOnIdle.
+            // Keep the lazily created bus reply queue stable across immediate restarts.
             cfg.OverrideDefaultBusEndpointQueueName(busQueueName);
 
             cfg.ReceiveEndpoint(queueName, endpoint =>
             {
-                // MassTransit's subscription uses ForwardTo (now supported) and copies
-                // this AutoDeleteOnIdle into the subscription; only MaxValue/omitted is accepted.
-                endpoint.AutoDeleteOnIdle = TimeSpan.MaxValue;
                 endpoint.Consumer<QueueConsumer>();
                 endpoint.Consumer<QueryConsumer>();
                 endpoint.Consumer<RetryConsumer>();
@@ -432,8 +428,8 @@ static async Task RunBlockersAsync(int amqpPort, int adminPort, bool httpsAdmin)
         await ExpectStartFailureAsync("default slash namespace separator", slashBus, expectedStatus: 404);
     }
 
-    // 3. ForwardTo is now supported, but the default receive endpoint copies its
-    //    AutoDeleteOnIdle=P427D onto the subscription; servicebus-lite still returns HTTP 400.
+    // 3. The default receive endpoint copies AutoDeleteOnIdle=P427D onto its
+    //    forwarding subscription. Verify that this supported configuration starts.
     await using (var client = new ServiceBusClient(amqpConnectionString))
     {
         var forwardingBus = Bus.Factory.CreateUsingAzureServiceBus(cfg =>
@@ -442,27 +438,37 @@ static async Task RunBlockersAsync(int amqpPort, int adminPort, bool httpsAdmin)
             cfg.SetNamespaceSeparatorTo("_");
             cfg.ReceiveEndpoint("blocker-forward-queue", endpoint => endpoint.Consumer<BlockerEventConsumer>());
         });
-        await ExpectStartFailureAsync("default receive endpoint AutoDeleteOnIdle P427D", forwardingBus, expectedStatus: 400);
+        try
+        {
+            await forwardingBus.StartAsync(TimeSpan.FromSeconds(20));
+            await WaitForHealthyAsync(forwardingBus, TimeSpan.FromSeconds(5));
+            var subscription = (await admin.GetSubscriptionAsync("MassTransitProbe_BlockerEvent", "blocker-forward-queue")).Value;
+            if (subscription.AutoDeleteOnIdle != TimeSpan.FromDays(427))
+            {
+                throw new InvalidOperationException("Default receive endpoint subscription AutoDeleteOnIdle was not preserved.");
+            }
+            Console.WriteLine("Default receive endpoint AutoDeleteOnIdle P427D: OK");
+        }
+        finally
+        {
+            await forwardingBus.StopAsync(TimeSpan.FromSeconds(5));
+        }
     }
 
-    // 4. Direct SDK evidence that servicebus-lite still rejects finite subscription AutoDeleteOnIdle.
-    var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-    try
+    // 4. Verify finite subscription AutoDeleteOnIdle through the SDK as well.
+    using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+    await admin.CreateTopicAsync("blocker-options-topic", cancellation.Token);
+    var sdkSubscription = await admin.CreateSubscriptionAsync(
+        new CreateSubscriptionOptions("blocker-options-topic", "autodelete-subscription")
+        {
+            AutoDeleteOnIdle = TimeSpan.FromDays(427)
+        },
+        cancellation.Token);
+    if (sdkSubscription.Value.AutoDeleteOnIdle != TimeSpan.FromDays(427))
     {
-        await admin.CreateTopicAsync("blocker-options-topic", cancellation.Token);
-        await ExpectAdminFailureAsync(
-            "subscription AutoDeleteOnIdle P427D",
-            () => admin.CreateSubscriptionAsync(
-                new CreateSubscriptionOptions("blocker-options-topic", "autodelete-subscription")
-                {
-                    AutoDeleteOnIdle = TimeSpan.FromDays(427)
-                },
-                cancellation.Token));
+        throw new InvalidOperationException("Subscription AutoDeleteOnIdle was not preserved.");
     }
-    finally
-    {
-        cancellation.Dispose();
-    }
+    Console.WriteLine("SDK subscription AutoDeleteOnIdle P427D: OK");
 
     Console.WriteLine("MassTransit blockers: expected unsupported behavior reproduced");
 }
@@ -521,21 +527,6 @@ static async Task ExpectStartFailureAsync(string name, IBusControl bus, int? exp
             // The bus never became ready in the expected failure path.
         }
     }
-}
-
-static async Task ExpectAdminFailureAsync(string name, Func<Task> operation)
-{
-    try
-    {
-        await operation();
-    }
-    catch (Exception exception) when (FindHttpStatus(exception) == 400)
-    {
-        Console.WriteLine($"blocker {name}: observed HTTP 400 ({exception.GetType().Name})");
-        return;
-    }
-
-    throw new InvalidOperationException($"blocker {name}: unexpectedly succeeded");
 }
 
 static int? FindHttpStatus(Exception exception)

@@ -16,5 +16,7 @@
     <!-- The Unix management regression test connects over the real local channel. -->
     <ProjectReference Include="../../src/ServiceBusLite.Management/ServiceBusLite.Management.csproj" />
     <None Include="../aspire-distributed/Probe.csproj;../aspire-distributed/Program.cs" Link="Probe/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <!-- The copied probe can run outside the repository with a custom artifacts path. -->
+    <None Include="../../Directory.Build.props;../../Directory.Packages.props" Link="Probe/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

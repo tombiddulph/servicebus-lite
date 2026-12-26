@@ -102,8 +102,8 @@ positive integer.
   [duplicate-detection.md](duplicate-detection.md).
 - **Optional AMQP TLS and SAS:** see [tls-and-sas.md](tls-and-sas.md).
 - **MassTransit 8.5.13:** requires local-only overrides (separate AMQP/HTTP
-  clients, non-`/` separator, stable bus queue name, and
-  `AutoDeleteOnIdle = TimeSpan.MaxValue`); see
+  clients, non-`/` separator and stable bus queue name). The preview supports
+  the default finite subscription `AutoDeleteOnIdle`; see
   [tests/masstransit/README.md](../tests/masstransit/README.md).
 - **Partitioning compatibility:** partitioned entities are not simulated, but
   `EnablePartitioning` on queues and topics, plus message `PartitionKey` and
