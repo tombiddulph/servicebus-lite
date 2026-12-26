@@ -214,6 +214,45 @@ matches, `ForwardTo` hops, enqueue, receive, abandon, defer, expiry,
 dead-letter, and `ForwardDeadLetteredMessagesTo` hops. Traces remain queryable
 by the original or rule-rewritten message id.
 
+## Scoped flow recording and baseline comparison
+
+To detect routing or settlement regressions across integration test runs, start
+an opt-in, bounded recording scope on `ServiceBusLiteHost` and compare
+versioned `MessageFlowBaseline` exports:
+
+```csharp
+using var recording = host.StartFlowRecording(new MessageFlowRecordingOptions
+{
+    MaxFlows = 1_000,
+    MaxSteps = 10_000,
+    MaxStepsPerFlow = 256,
+});
+
+// Send messages and let consumers settle them
+MessageFlowBaseline actual = recording.Stop();
+
+// Opt-in versioned JSON baseline export/import (metadata only; no payloads)
+await actual.SaveAsync("baselines/parcel-accepted.json");
+MessageFlowBaseline expected = await MessageFlowBaseline.LoadAsync("baselines/parcel-accepted.json");
+
+MessageFlowComparisonResult result = MessageFlowComparer.Compare(expected, actual);
+expected.AssertMatches(actual); // throws MessageFlowComparisonException with full diff
+```
+
+- **Separate from broker snapshots:** Flow recordings capture normalized
+  routing paths, counts, and terminal outcomes only; they are separate from
+  restorable broker snapshots (`SnapshotAsync`/`RestoreAsync`) and never
+  include message payloads.
+- **Deterministic comparison:** Generated identifiers (`FlowId`, `MessageId`,
+  `CorrelationId`, sequence numbers), timestamps, lock renewals, and ordering
+  between independent branches are ignored. Differences report missing
+  deliveries, extra deliveries, changed terminal outcomes, and incomplete
+  recordings.
+- **Fail-closed completeness:** Recordings truncated by `MaxFlows`,
+  `MaxSteps`, or `MaxStepsPerFlow`, captured before `Stop()`, disposed early,
+  or interrupted by `RestoreAsync()` or host disposal are marked incomplete and
+  never produce a passing comparison.
+
 To build a local package from the repository, run
 `dotnet pack src/ServiceBusLite.Testing -o ./artifacts` and add the resulting
 directory as a NuGet source alongside nuget.org. Reference version `0.1.1`
