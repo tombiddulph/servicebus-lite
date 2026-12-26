@@ -212,7 +212,7 @@ The separate Explorer host reads its own settings:
 ## Out of scope
 
 - Production use, SLAs, high availability, or geo-disaster recovery
-- Partitioned entities, JMS, and AMQP over WebSockets
+- Partitioned entities (no partitioning is simulated; `EnablePartitioning` and `PartitionKey` are accepted as compatibility metadata), JMS, and AMQP over WebSockets
 - Microsoft Entra ID / RBAC, virtual networks, remote Azure namespaces, and ARM management plane
 
 See [docs/scope.md](docs/scope.md) for the full feature matrix and quota policy.

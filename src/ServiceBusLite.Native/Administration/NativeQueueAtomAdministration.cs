@@ -113,6 +113,12 @@ internal static class NativeQueueAtomAdministration
                 return;
             }
 
+            if (!updating && options.EnablePartitioning)
+            {
+                TopicAdministration.WarnPartitioning(
+                    $"Queue '{name}' enables partitioning; partitioning is accepted as compatibility metadata and is not simulated.");
+            }
+
             await WriteEntryAsync(context, store, queue);
         }
         catch (Exception ex) when (ex is XmlException or FormatException or OverflowException or
