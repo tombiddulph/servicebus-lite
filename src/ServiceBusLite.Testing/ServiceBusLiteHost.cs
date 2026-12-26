@@ -1,8 +1,10 @@
+using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using Azure.Messaging.ServiceBus;
 using Azure.Messaging.ServiceBus.Administration;
 using ServiceBusLite.Administration;
+using ServiceBusLite.Broker;
 using ServiceBusLite.Broker.Configuration;
 using ServiceBusLite.Management;
 using ServiceBusLite.Native.Administration;
@@ -14,11 +16,19 @@ public sealed class ServiceBusLiteOptions
     public string? DatabasePath { get; set; }
     public string? ConfigurationPath { get; set; }
     public DateTimeOffset? InitialTime { get; set; }
+
+    /// <summary>
+    /// Record lightweight in-memory message flow traces for <see cref="ServiceBusLiteHost.GetMessageFlow"/>.
+    /// Enabled by default for test hosts and has no effect on standalone broker processes.
+    /// </summary>
+    public bool EnableFlowTracing { get; set; } = true;
 }
 
 /// <summary>Owns an isolated broker and two loopback listeners for one test fixture.</summary>
 public sealed class ServiceBusLiteHost : IAsyncDisposable
 {
+    private static readonly TimeSpan DefaultWaitTimeout = TimeSpan.FromSeconds(5);
+
     private readonly AmqpHost _broker;
     private readonly NativeAdministrationServer _server;
     private readonly TimeProvider _clock;
@@ -38,6 +48,9 @@ public sealed class ServiceBusLiteHost : IAsyncDisposable
     public string AdministrationConnectionString { get; }
     public ServiceBusAdministrationClient Administration { get; }
     public DateTimeOffset UtcNow => _clock.GetUtcNow();
+
+    /// <summary>Whether this host records message flow traces.</summary>
+    public bool FlowTracingEnabled => _broker.FlowTracker is not null;
 
     public static async Task<ServiceBusLiteHost> StartAsync(
         Action<ServiceBusLiteOptions>? configure = null, CancellationToken cancellationToken = default)
@@ -63,7 +76,7 @@ public sealed class ServiceBusLiteHost : IAsyncDisposable
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var port = GetAvailablePort();
-                var broker = new AmqpHost(port, store, timeProvider: clock);
+                var broker = new AmqpHost(port, store, timeProvider: clock, enableFlowTracing: options.EnableFlowTracing);
                 try
                 {
                     broker.Start();
@@ -146,6 +159,275 @@ public sealed class ServiceBusLiteHost : IAsyncDisposable
         return _broker.ListSnapshotsAsync(cancellationToken);
     }
 
+    /// <summary>
+    /// Returns a non-consuming snapshot of all messages in a queue, subscription, or dead-letter
+    /// subqueue. Reading never locks messages and never increments delivery count.
+    /// </summary>
+    public IReadOnlyList<InspectedMessage> GetMessages(
+        TestEntity entity,
+        TestSubQueue subQueue = TestSubQueue.Main)
+    {
+        ObjectDisposedException.ThrowIf(_disposed != 0, this);
+        MessageQueue queue = ResolveQueue(entity, subQueue);
+        return ReadMessages(queue);
+    }
+
+    public IReadOnlyList<InspectedMessage> GetMessages(
+        string topic,
+        string subscription,
+        TestSubQueue subQueue = TestSubQueue.Main) =>
+        GetMessages(new TestEntity(topic, subscription), subQueue);
+
+    public Task<IReadOnlyList<InspectedMessage>> GetMessagesAsync(
+        TestEntity entity,
+        TestSubQueue subQueue = TestSubQueue.Main,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return Task.FromResult(GetMessages(entity, subQueue));
+    }
+
+    public Task<IReadOnlyList<InspectedMessage>> GetMessagesAsync(
+        string topic,
+        string subscription,
+        TestSubQueue subQueue = TestSubQueue.Main,
+        CancellationToken cancellationToken = default) =>
+        GetMessagesAsync(new TestEntity(topic, subscription), subQueue, cancellationToken);
+
+    /// <summary>
+    /// Waits for the first message matching <paramref name="predicate"/> on the selected entity
+    /// and subqueue. The wait is driven by broker state notifications and wakes when
+    /// <see cref="AdvanceTime"/> activates schedules or moves expired messages to dead letters.
+    /// </summary>
+    public async Task<InspectedMessage> WaitForMessageAsync(
+        TestEntity entity,
+        Func<InspectedMessage, bool>? predicate = null,
+        TimeSpan? timeout = null,
+        TestSubQueue subQueue = TestSubQueue.Main,
+        CancellationToken cancellationToken = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed != 0, this);
+        cancellationToken.ThrowIfCancellationRequested();
+        TimeSpan budget = ValidateTimeout(timeout);
+        MessageQueue queue = ResolveQueue(entity, subQueue);
+        string display = subQueue == TestSubQueue.DeadLetter
+            ? $"{entity.Path} (DeadLetter)"
+            : entity.Path;
+        long start = Stopwatch.GetTimestamp();
+
+        while (true)
+        {
+            long version = queue.ChangeVersion;
+            IReadOnlyList<InspectedMessage> messages = ReadMessages(queue);
+            foreach (InspectedMessage message in messages)
+            {
+                if (predicate is null || predicate(message))
+                {
+                    return message;
+                }
+            }
+
+            if (budget == TimeSpan.Zero)
+            {
+                throw WaitTimedOut(entity, display, budget, predicate is null);
+            }
+
+            TimeSpan remaining = Remaining(budget, start);
+            if (remaining <= TimeSpan.Zero)
+            {
+                throw WaitTimedOut(entity, display, budget, predicate is null);
+            }
+
+            await queue.WaitForChangeAsync(version, remaining, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    public Task<InspectedMessage> WaitForMessageAsync(
+        string topic,
+        string subscription,
+        Func<InspectedMessage, bool>? predicate = null,
+        TimeSpan? timeout = null,
+        TestSubQueue subQueue = TestSubQueue.Main,
+        CancellationToken cancellationToken = default) =>
+        WaitForMessageAsync(new TestEntity(topic, subscription), predicate, timeout, subQueue, cancellationToken);
+
+    /// <summary>
+    /// Waits for <paramref name="messageId"/> in the entity's dead-letter queue, optionally
+    /// verifying its dead-letter reason, and returns the inspected dead-letter message.
+    /// </summary>
+    public async Task<InspectedMessage> AssertDeadLetteredAsync(
+        TestEntity entity,
+        string messageId,
+        string? expectedReason = null,
+        TimeSpan? timeout = null,
+        CancellationToken cancellationToken = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed != 0, this);
+        ArgumentException.ThrowIfNullOrWhiteSpace(messageId);
+        cancellationToken.ThrowIfCancellationRequested();
+        TimeSpan budget = ValidateTimeout(timeout);
+        MessageQueue main = ResolveQueue(entity, TestSubQueue.Main);
+        MessageQueue deadLetter = ResolveQueue(entity, TestSubQueue.DeadLetter);
+        long start = Stopwatch.GetTimestamp();
+
+        while (true)
+        {
+            long version = deadLetter.ChangeVersion;
+            IReadOnlyList<InspectedMessage> deadLetters = ReadMessages(deadLetter);
+            InspectedMessage[] matches = [.. deadLetters.Where(message =>
+                string.Equals(message.MessageId, messageId, StringComparison.Ordinal))];
+            if (matches.Length > 0)
+            {
+                if (expectedReason is null)
+                {
+                    return matches[0];
+                }
+
+                foreach (InspectedMessage match in matches)
+                {
+                    if (string.Equals(match.DeadLetterReason, expectedReason, StringComparison.Ordinal))
+                    {
+                        return match;
+                    }
+                }
+
+                string actual = string.Join(", ", matches.Select(match =>
+                    match.DeadLetterReason is null ? "<null>" : $"'{match.DeadLetterReason}'"));
+                throw new InvalidOperationException(
+                    $"Message '{messageId}' was dead-lettered on '{entity.Path}' with reason {actual}, " +
+                    $"but expected '{expectedReason}'. Dead-letter description: '{matches[0].DeadLetterErrorDescription ?? "<null>"}'. " +
+                    $"Current entity state: {DescribeEntity(entity)}.");
+            }
+
+            TimeSpan remaining = budget == TimeSpan.Zero ? TimeSpan.Zero : Remaining(budget, start);
+            if (remaining <= TimeSpan.Zero)
+            {
+                IReadOnlyList<InspectedMessage> mainMessages = ReadMessages(main);
+                InspectedMessage? stillQueued = mainMessages.FirstOrDefault(message =>
+                    string.Equals(message.MessageId, messageId, StringComparison.Ordinal));
+                if (stillQueued is not null)
+                {
+                    throw new InvalidOperationException(
+                        $"Message '{messageId}' was not found in the dead-letter queue of '{entity.Path}' " +
+                        $"after {budget}; it is still in the main queue (sequence {stillQueued.SequenceNumber}, " +
+                        $"state {stillQueued.State}, delivery count {stillQueued.DeliveryCount}). " +
+                        $"Current entity state: {DescribeEntity(entity)}.");
+                }
+
+                throw new InvalidOperationException(
+                    $"Message '{messageId}' was not found in the dead-letter queue of '{entity.Path}' " +
+                    $"after {budget}. Current entity state: {DescribeEntity(entity)}.");
+            }
+
+            await deadLetter.WaitForChangeAsync(version, remaining, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    public Task<InspectedMessage> AssertDeadLetteredAsync(
+        string topic,
+        string subscription,
+        string messageId,
+        string? expectedReason = null,
+        TimeSpan? timeout = null,
+        CancellationToken cancellationToken = default)
+    {
+        // A three-string call can also be (queue/subscription path, messageId, expectedReason).
+        // Distinguish the forms by whether the first argument names a live topic.
+        if (!_broker.Routing.TryGetTopic(topic, out _))
+        {
+            return AssertDeadLetteredAsync(new TestEntity(topic), subscription, messageId, timeout, cancellationToken);
+        }
+
+        return AssertDeadLetteredAsync(new TestEntity(topic, subscription), messageId, expectedReason, timeout,
+            cancellationToken);
+    }
+
+    /// <summary>Returns the recorded flow trace for a message, including routing and forwarding hops.</summary>
+    public MessageFlowTrace GetMessageFlow(string messageId)
+    {
+        ObjectDisposedException.ThrowIf(_disposed != 0, this);
+        ArgumentException.ThrowIfNullOrWhiteSpace(messageId);
+        ServiceBusLite.Broker.Diagnostics.MessageFlowTracker tracker = RequireFlowTracker();
+        if (!tracker.TryGetTrace(messageId, out ServiceBusLite.Broker.Diagnostics.MessageFlowTracker.FlowTrace trace))
+        {
+            throw new InvalidOperationException(
+                $"No message flow was recorded for message id '{messageId}'. " +
+                $"Known message ids: {FormatKnownMessageIds(tracker)}.");
+        }
+
+        return MapFlow(trace);
+    }
+
+    public bool TryGetMessageFlow(string messageId, out MessageFlowTrace trace)
+    {
+        ObjectDisposedException.ThrowIf(_disposed != 0, this);
+        ArgumentException.ThrowIfNullOrWhiteSpace(messageId);
+        if (_broker.FlowTracker is { } tracker &&
+            tracker.TryGetTrace(messageId, out ServiceBusLite.Broker.Diagnostics.MessageFlowTracker.FlowTrace raw))
+        {
+            trace = MapFlow(raw);
+            return true;
+        }
+
+        trace = null!;
+        return false;
+    }
+
+    public IReadOnlyList<MessageFlowTrace> GetMessageFlows()
+    {
+        ObjectDisposedException.ThrowIf(_disposed != 0, this);
+        ServiceBusLite.Broker.Diagnostics.MessageFlowTracker tracker = RequireFlowTracker();
+        return Array.AsReadOnly([.. tracker.GetTraces().Select(MapFlow)]);
+    }
+
+    /// <summary>
+    /// Waits for a message flow trace to appear (or satisfy <paramref name="predicate"/>) and returns it.
+    /// </summary>
+    public async Task<MessageFlowTrace> TraceMessageFlowAsync(
+        string messageId,
+        Func<MessageFlowTrace, bool>? predicate = null,
+        TimeSpan? timeout = null,
+        CancellationToken cancellationToken = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed != 0, this);
+        ArgumentException.ThrowIfNullOrWhiteSpace(messageId);
+        cancellationToken.ThrowIfCancellationRequested();
+        TimeSpan budget = ValidateTimeout(timeout);
+        ServiceBusLite.Broker.Diagnostics.MessageFlowTracker tracker = RequireFlowTracker();
+        long start = Stopwatch.GetTimestamp();
+
+        while (true)
+        {
+            long version = tracker.Version;
+            if (tracker.TryGetTrace(messageId, out ServiceBusLite.Broker.Diagnostics.MessageFlowTracker.FlowTrace raw))
+            {
+                MessageFlowTrace mapped = MapFlow(raw);
+                if (predicate is null || predicate(mapped))
+                {
+                    return mapped;
+                }
+            }
+
+            TimeSpan remaining = budget == TimeSpan.Zero ? TimeSpan.Zero : Remaining(budget, start);
+            if (remaining <= TimeSpan.Zero)
+            {
+                string progress = tracker.TryGetTrace(messageId, out ServiceBusLite.Broker.Diagnostics.MessageFlowTracker.FlowTrace current)
+                    ? $"Current trace: {current}"
+                    : $"Known message ids: {FormatKnownMessageIds(tracker)}";
+                throw new TimeoutException(
+                    $"Timed out after {budget} waiting for flow of message '{messageId}' to satisfy the condition. {progress}.");
+            }
+
+            await tracker.WaitForChangeAsync(version, remaining, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    public Task<MessageFlowTrace> TraceMessageFlowAsync(
+        string messageId,
+        TimeSpan timeout,
+        CancellationToken cancellationToken = default) =>
+        TraceMessageFlowAsync(messageId, predicate: null, timeout, cancellationToken);
+
     public async ValueTask DisposeAsync()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
@@ -156,6 +438,175 @@ public sealed class ServiceBusLiteHost : IAsyncDisposable
         using var store = _server.Store;
         using var broker = _broker;
         await _server.DisposeAsync();
+    }
+
+    private MessageQueue ResolveQueue(TestEntity entity, TestSubQueue subQueue)
+    {
+        if (entity.Path is null || string.IsNullOrWhiteSpace(entity.Path))
+        {
+            throw new ArgumentException("An entity path is required.", nameof(entity));
+        }
+
+        if (!Enum.IsDefined(subQueue))
+        {
+            throw new ArgumentOutOfRangeException(nameof(subQueue));
+        }
+
+        if (!_broker.Registry.TryGet(entity.Path, out var binding) || binding.IsDeadLetter)
+        {
+            throw new InvalidOperationException(
+                $"Entity '{entity.Path}' was not found in this broker host. Create it before inspecting messages.");
+        }
+
+        if (binding.RootQueue.TopicName is not null)
+        {
+            throw new InvalidOperationException(
+                $"Entity '{entity.Path}' is a topic. Inspect a queue or subscription instead.");
+        }
+
+        MessageQueue queue = binding.RootQueue;
+        return subQueue == TestSubQueue.DeadLetter ? queue.DeadLetterQueue : queue;
+    }
+
+    private IReadOnlyList<InspectedMessage> ReadMessages(MessageQueue queue)
+    {
+        using var scope = _broker.Routing.LockForwardingClosure(queue);
+        return MessageInspector.ReadQueue(queue);
+    }
+
+    private TimeoutException WaitTimedOut(TestEntity entity, string display, TimeSpan budget, bool anyMessage)
+    {
+        string expectation = anyMessage ? "a message" : "a matching message";
+        return new TimeoutException(
+            $"Timed out after {budget} waiting for {expectation} on '{display}'. " +
+            $"Current entity state: {DescribeEntity(entity)}.");
+    }
+
+    private string DescribeEntity(TestEntity entity)
+    {
+        if (!_broker.Registry.TryGet(entity.Path, out var binding) || binding.IsDeadLetter ||
+            binding.RootQueue.TopicName is not null)
+        {
+            return $"'{entity.Path}' (entity no longer exists)";
+        }
+
+        MessageQueue queue = binding.RootQueue;
+        using var scope = _broker.Routing.LockForwardingClosure(queue);
+        QueueSnapshot main = queue.Inspect(maxMessages: 100);
+        QueueSnapshot deadLetter = queue.DeadLetterQueue.Inspect(maxMessages: 100);
+        return $"'{entity.Path}': main {DescribeSnapshot(main)}; dead-letter {DescribeSnapshot(deadLetter)}";
+    }
+
+    private static string DescribeSnapshot(QueueSnapshot snapshot)
+    {
+        QueueCounts counts = snapshot.Counts;
+        string summary = $"total={counts.Total} (Active={counts.Active}, Locked={counts.Locked}, " +
+            $"Deferred={counts.Deferred}, Scheduled={counts.Scheduled})";
+        if (snapshot.Messages.Count == 0)
+        {
+            return summary;
+        }
+
+        string messages = string.Join("; ", snapshot.Messages.Take(10).Select(message =>
+            $"seq={message.SequenceNumber} id='{message.MessageId}' state={message.State} " +
+            $"deliveryCount={message.DeliveryCount}" +
+            (message.DeadLetterReason is null ? string.Empty : $" reason='{message.DeadLetterReason}'")));
+        if (snapshot.Messages.Count > 10)
+        {
+            messages += "; ...";
+        }
+
+        return $"{summary}, messages=[{messages}]";
+    }
+
+    private ServiceBusLite.Broker.Diagnostics.MessageFlowTracker RequireFlowTracker() =>
+        _broker.FlowTracker ?? throw new InvalidOperationException(
+            "Message flow tracing is disabled for this host. Start the host with ServiceBusLiteOptions.EnableFlowTracing = true.");
+
+    private static string FormatKnownMessageIds(ServiceBusLite.Broker.Diagnostics.MessageFlowTracker tracker)
+    {
+        IReadOnlyList<string> ids = tracker.GetKnownMessageIds();
+        if (ids.Count == 0)
+        {
+            return "<none>";
+        }
+
+        return string.Join(", ", ids.Take(20).Select(id => $"'{id}'")) +
+            (ids.Count > 20 ? $", ... ({ids.Count} total)" : string.Empty);
+    }
+
+    private static MessageFlowTrace MapFlow(ServiceBusLite.Broker.Diagnostics.MessageFlowTracker.FlowTrace trace)
+    {
+        var steps = new MessageFlowStep[trace.Steps.Count];
+        for (int index = 0; index < steps.Length; index++)
+        {
+            steps[index] = MapStep(trace.Steps[index]);
+        }
+
+        return new MessageFlowTrace(
+            trace.FlowId,
+            trace.MessageId,
+            trace.CorrelationId,
+            Array.AsReadOnly(trace.MessageIds.ToArray()),
+            Array.AsReadOnly(steps));
+    }
+
+    private static MessageFlowStep MapStep(ServiceBusLite.Broker.Diagnostics.MessageFlowTracker.FlowStep step) =>
+        new(
+            step.TimestampUtc,
+            MapKind(step.Kind),
+            step.FlowId,
+            step.MessageId,
+            step.CorrelationId,
+            step.SourceEntity,
+            step.TargetEntity,
+            step.Topic,
+            step.Subscription,
+            step.RuleName,
+            step.Action,
+            step.SequenceNumber,
+            step.Reason,
+            step.Detail);
+
+    private static MessageFlowStepKind MapKind(ServiceBusLite.Broker.Diagnostics.MessageFlowStepKind kind) => kind switch
+    {
+        ServiceBusLite.Broker.Diagnostics.MessageFlowStepKind.Published => MessageFlowStepKind.Published,
+        ServiceBusLite.Broker.Diagnostics.MessageFlowStepKind.RuleMatched => MessageFlowStepKind.RuleMatched,
+        ServiceBusLite.Broker.Diagnostics.MessageFlowStepKind.Forwarded => MessageFlowStepKind.Forwarded,
+        ServiceBusLite.Broker.Diagnostics.MessageFlowStepKind.DeadLetterForwarded => MessageFlowStepKind.DeadLetterForwarded,
+        ServiceBusLite.Broker.Diagnostics.MessageFlowStepKind.Enqueued => MessageFlowStepKind.Enqueued,
+        ServiceBusLite.Broker.Diagnostics.MessageFlowStepKind.Scheduled => MessageFlowStepKind.Scheduled,
+        ServiceBusLite.Broker.Diagnostics.MessageFlowStepKind.Activated => MessageFlowStepKind.Activated,
+        ServiceBusLite.Broker.Diagnostics.MessageFlowStepKind.Received => MessageFlowStepKind.Received,
+        ServiceBusLite.Broker.Diagnostics.MessageFlowStepKind.ReceivedAndDeleted => MessageFlowStepKind.ReceivedAndDeleted,
+        ServiceBusLite.Broker.Diagnostics.MessageFlowStepKind.Abandoned => MessageFlowStepKind.Abandoned,
+        ServiceBusLite.Broker.Diagnostics.MessageFlowStepKind.Deferred => MessageFlowStepKind.Deferred,
+        ServiceBusLite.Broker.Diagnostics.MessageFlowStepKind.DeferredRetrieved => MessageFlowStepKind.DeferredRetrieved,
+        ServiceBusLite.Broker.Diagnostics.MessageFlowStepKind.Completed => MessageFlowStepKind.Completed,
+        ServiceBusLite.Broker.Diagnostics.MessageFlowStepKind.LockRenewed => MessageFlowStepKind.LockRenewed,
+        ServiceBusLite.Broker.Diagnostics.MessageFlowStepKind.LockExpired => MessageFlowStepKind.LockExpired,
+        ServiceBusLite.Broker.Diagnostics.MessageFlowStepKind.Expired => MessageFlowStepKind.Expired,
+        ServiceBusLite.Broker.Diagnostics.MessageFlowStepKind.DeadLettered => MessageFlowStepKind.DeadLettered,
+        ServiceBusLite.Broker.Diagnostics.MessageFlowStepKind.Cancelled => MessageFlowStepKind.Cancelled,
+        ServiceBusLite.Broker.Diagnostics.MessageFlowStepKind.Removed => MessageFlowStepKind.Removed,
+        _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "Unknown message flow step kind."),
+    };
+
+    private static TimeSpan ValidateTimeout(TimeSpan? timeout)
+    {
+        TimeSpan budget = timeout ?? DefaultWaitTimeout;
+        if (budget < TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(nameof(timeout), "Timeout must be non-negative.");
+        }
+
+        return budget;
+    }
+
+    private static TimeSpan Remaining(TimeSpan budget, long start)
+    {
+        TimeSpan elapsed = Stopwatch.GetElapsedTime(start);
+        return elapsed >= budget ? TimeSpan.Zero : budget - elapsed;
     }
 
     private static int GetAvailablePort()

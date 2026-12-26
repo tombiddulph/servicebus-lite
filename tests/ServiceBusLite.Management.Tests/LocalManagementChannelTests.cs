@@ -169,10 +169,19 @@ public sealed class LocalManagementChannelTests
         Assert.True(client.Capabilities.HasFlag(LocalManagementCapabilities.Receiver));
         Assert.True(client.Capabilities.HasFlag(LocalManagementCapabilities.Removal));
 
+        services.Examples.Entities[0] = services.Examples.Entities[0] with { RequiresSession = true };
+        var listed = await client.ListEntitiesAsync(
+            new EntityQuery(EntityKind.Queue, Search: "orders", Limit: 1, ExactName: true), default);
+        Assert.True(Assert.Single(listed.Items).RequiresSession);
+
         var send = await ((IMessageSender)client).SendAsync(
-            new SendRequest(Orders, "hello"u8.ToArray(), MessageId: "m1"), default);
+            new SendRequest(Orders, "hello"u8.ToArray(), MessageId: "m1", SessionId: "order-42",
+                ReplyToSessionId: "reply-7"), default);
         Assert.Equal("m1", send.MessageId);
-        Assert.Equal("hello"u8.ToArray(), Assert.Single(services.Sends).Body.ToArray());
+        var recorded = Assert.Single(services.Sends);
+        Assert.Equal("hello"u8.ToArray(), recorded.Body.ToArray());
+        Assert.Equal("order-42", recorded.SessionId);
+        Assert.Equal("reply-7", recorded.ReplyToSessionId);
 
         await ((IMessageSender)client).CancelAsync(new MessageKey(Orders, Subqueue.Main, 7), default);
         Assert.Equal(7, Assert.Single(services.Cancels).SequenceNumber);
@@ -183,8 +192,11 @@ public sealed class LocalManagementChannelTests
         Assert.Equal(99, redrive.SequenceNumber);
         Assert.Equal("orders", Assert.Single(services.Redrives).Confirmation);
 
-        var routing = client.Preview(new SendRequest(Orders, "routing"u8.ToArray()), default);
+        var routing = client.Preview(new SendRequest(Orders, "routing"u8.ToArray(), SessionId: "order-42",
+            ReplyToSessionId: "reply-7"), default);
         Assert.Equal("all", Assert.Single(routing.Subscriptions).Name);
+        Assert.Equal("order-42", services.LastPreviewRequest?.SessionId);
+        Assert.Equal("reply-7", services.LastPreviewRequest?.ReplyToSessionId);
 
         var metrics = ((IMetricReader)client).GetMetrics(15);
         Assert.Equal(1, Assert.Single(metrics.Samples).Entities![Orders].Gauges.Active);

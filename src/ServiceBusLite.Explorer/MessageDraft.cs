@@ -12,6 +12,7 @@ internal sealed class MessageDraft
     public const int MaxBytes = 256 * 1024;
     public const int MaxCount = 100;
     public const int MaxRate = 100;
+    public const int MaxSessionIdLength = 128;
     public static readonly string[] PropertyTypes = ["string", "boolean", "int", "long", "double", "float",
         "byte", "ubyte", "short", "ushort", "uint", "ulong", "uuid", "timestamp", "binary", "char", "symbol",
         "decimal32", "decimal64", "decimal128", "com.microsoft:datetime-offset", "null"];
@@ -20,7 +21,7 @@ internal sealed class MessageDraft
 
     public string Body = "";
     public string Format = "Text";
-    public string? ContentType, Subject, CorrelationId, ReplyTo, MessageId;
+    public string? ContentType, Subject, CorrelationId, ReplyTo, MessageId, SessionId, ReplyToSessionId;
     public bool UseMessageId;
     public decimal? TtlSeconds;
     public DateTime? ScheduleUtc;
@@ -48,6 +49,8 @@ internal sealed class MessageDraft
         CorrelationId = source.Summary.CorrelationId;
         MessageId = source.Summary.MessageId;
         ReplyTo = source.SystemProperties.GetValueOrDefault("reply-to")?.Value;
+        SessionId = source.SystemProperties.GetValueOrDefault("group-id")?.Value;
+        ReplyToSessionId = source.SystemProperties.GetValueOrDefault("reply-to-group-id")?.Value;
         if (uint.TryParse(source.SystemProperties.GetValueOrDefault("ttl")?.Value, out var ttl)
             && ttl is > 0 and < uint.MaxValue)
         {
@@ -163,7 +166,8 @@ internal sealed class MessageDraft
         }
     }
 
-    public SendRequest Prepare(EntityId destination, DateTimeOffset now, int counter = 1)
+    public SendRequest Prepare(EntityId destination, DateTimeOffset now, int counter = 1,
+        bool requiresSession = false)
     {
         if (destination.Kind is not (EntityKind.Queue or EntityKind.Topic))
         {
@@ -202,6 +206,24 @@ internal sealed class MessageDraft
             .Replace("{{guid}}", guid.ToString("D"))
             .Replace("{{utc}}", now.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture));
         string? Optional(string? value) => string.IsNullOrEmpty(value) ? null : Expand(value);
+        var sessionId = Optional(SessionId);
+        var replyToSessionId = Optional(ReplyToSessionId);
+        if (requiresSession && string.IsNullOrWhiteSpace(sessionId))
+        {
+            throw new FormatException("Enter a session ID for this session-enabled queue.");
+        }
+
+        if (sessionId is not null &&
+            (string.IsNullOrWhiteSpace(sessionId) || sessionId.Length > MaxSessionIdLength))
+        {
+            throw new FormatException($"Session ID must contain 1 to {MaxSessionIdLength} characters.");
+        }
+
+        if (replyToSessionId is not null &&
+            (string.IsNullOrWhiteSpace(replyToSessionId) || replyToSessionId.Length > MaxSessionIdLength))
+        {
+            throw new FormatException($"Reply-to session ID must contain 1 to {MaxSessionIdLength} characters.");
+        }
 
         byte[] body;
         if (Format == "Base64")
@@ -231,6 +253,7 @@ internal sealed class MessageDraft
 
         return new(destination, body, properties, UseMessageId ? MessageId : guid.ToString("N"), Optional(CorrelationId),
             Optional(Subject), string.IsNullOrEmpty(ContentType) ? null : ContentType, Optional(ReplyTo),
-            TtlSeconds is { } seconds ? TimeSpan.FromMilliseconds((long)(seconds * 1000)) : null, schedule);
+            TtlSeconds is { } seconds ? TimeSpan.FromMilliseconds((long)(seconds * 1000)) : null, schedule,
+            sessionId, replyToSessionId);
     }
 }

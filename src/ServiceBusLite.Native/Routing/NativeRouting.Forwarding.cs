@@ -1,6 +1,7 @@
 using Microsoft.Azure.Amqp;
 using ServiceBusLite.Broker;
 using ServiceBusLite.Broker.Configuration;
+using ServiceBusLite.Broker.Diagnostics;
 using ServiceBusLite.Native.Codec;
 using ServiceBusLite.Native.Transport;
 using BrokerMessage = ServiceBusLite.Broker.Message;
@@ -96,6 +97,31 @@ internal sealed partial class NativeRouting
             return [(source, message, scheduledFor)];
         }
 
+        if (source.FlowTracker is { } tracker)
+        {
+            if (message.FlowId is not { } flowId)
+            {
+                flowId = MessageFlowTracker.NewFlowId();
+                message.FlowId = flowId;
+            }
+
+            string? targetTopic = _topics.ContainsKey(target) ? target : null;
+            tracker.Record(new Broker.Diagnostics.MessageFlowRecord(
+                flowId,
+                Broker.Diagnostics.MessageFlowStepKind.Forwarded,
+                message.MessageId,
+                message.CorrelationId,
+                source.Name,
+                target,
+                targetTopic,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null));
+        }
+
         return ResolveForwarding(message, scheduledFor, target, path);
     }
 
@@ -136,7 +162,9 @@ internal sealed partial class NativeRouting
                     property => property.Value is byte[] bytes ? bytes.ToArray() : property.Value),
                 DiagnosticBody = message.DiagnosticBody,
                 DeadLetterReason = reason,
-                DeadLetterDescription = description
+                DeadLetterDescription = description,
+                FlowId = message.FlowId,
+                FlowStarted = message.FlowStarted
             };
             IReadOnlyList<(MessageQueue Queue, BrokerMessage Message, DateTimeOffset? ScheduledFor)> targets =
                 ResolveForwarding(copy, null, target, path);

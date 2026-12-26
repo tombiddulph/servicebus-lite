@@ -2,6 +2,7 @@ using System.Runtime.CompilerServices;
 using ServiceBusLite.Management;
 
 [assembly: InternalsVisibleTo("ServiceBusLite.UI.Tests")]
+[assembly: InternalsVisibleTo("ServiceBusLite.Explorer.Host.Tests")]
 
 namespace ServiceBusLite.Explorer;
 
