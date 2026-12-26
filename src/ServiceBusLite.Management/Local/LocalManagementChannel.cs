@@ -273,6 +273,8 @@ public sealed record LocalManagementExport(byte[] Json, IReadOnlyList<long> Stal
 [JsonSerializable(typeof(MissingEntityReport))]
 [JsonSerializable(typeof(MessageTraceQuery))]
 [JsonSerializable(typeof(MessageTraceResult))]
+[JsonSerializable(typeof(DeadLetterDeliveryQuery))]
+[JsonSerializable(typeof(DeadLetterDeliveryHistory))]
 [JsonSerializable(typeof(WaitingEntitiesQuery))]
 [JsonSerializable(typeof(WaitingEntityItem))]
 [JsonSerializable(typeof(WaitingEntitiesPage))]

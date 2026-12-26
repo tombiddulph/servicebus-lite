@@ -318,6 +318,15 @@ public sealed partial class LocalManagementClient : IMessageSender, IRedrive, IR
             LocalManagementJsonContext.Default.MessageTraceResult).GetAwaiter().GetResult();
     }
 
+    public DeadLetterDeliveryHistory GetDeadLetterDeliveryHistory(DeadLetterDeliveryQuery query)
+    {
+        LocalValidation.Validate(query);
+        EnsureCapability(LocalManagementCapabilities.Activity);
+        return InvokeSync(LocalOperation.GetDeadLetterDeliveryHistory,
+            LocalPayload.Encode(query, LocalManagementJsonContext.Default.DeadLetterDeliveryQuery),
+            LocalManagementJsonContext.Default.DeadLetterDeliveryHistory).GetAwaiter().GetResult();
+    }
+
     public Task<WaitingEntitiesPage> ListWaitingEntitiesAsync(WaitingEntitiesQuery? query = null,
         CancellationToken cancellationToken = default) =>
         InvokeAsync(LocalOperation.ListWaitingEntities,

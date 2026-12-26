@@ -1,0 +1,200 @@
+@using ServiceBusLite.Management
+
+@if (History is null)
+{
+    <p role="status">Delivery attempt history is unavailable on this connection.</p>
+}
+else
+{
+    var sample = History.Sample;
+    <div class="dlq-history" aria-label="Dead-letter delivery attempts and settlements">
+        <p class="dlq-history-meta">
+            <strong>Origin:</strong> @OriginLabel(sample.Origin) ·
+            <strong>History:</strong> @History.Status ·
+            <strong>Observed attempts:</strong> @sample.ObservedDeliveryAttempts
+            @if (sample.OriginalSequenceNumber is long originalSeq)
+            {
+                <span> · <strong>Main sequence:</strong> #@originalSeq</span>
+            }
+            @if (sample.InstanceId is Guid instanceId)
+            {
+                <span> · <strong>Instance:</strong> <code>@instanceId.ToString("N")[..8]</code></span>
+            }
+        </p>
+        <p class="dlq-history-caption">
+            Retained metadata only; lock tokens and message bodies are omitted, and the dead-letter message is untouched.
+        </p>
+
+        @if (History.Gaps.Count > 0 || History.Notes.Count > 0)
+        {
+            <div class="dlq-gaps" role="status" aria-label="Dead-letter history gaps and notes">
+                @foreach (var gap in History.Gaps)
+                {
+                    <p class="dlq-gap"><strong>Gap (@gap.Kind):</strong> @gap.Message</p>
+                }
+                @foreach (var note in History.Notes)
+                {
+                    <p class="dlq-note">@note.Message</p>
+                }
+            </div>
+        }
+
+        @if (History.Attempts.Count == 0)
+        {
+            @if (History.Status == DeadLetterHistoryStatus.Unavailable)
+            {
+                <p role="status">No retained delivery attempts were found for dead letter #@sample.SequenceNumber.</p>
+            }
+            else
+            {
+                <p role="status">No receiver delivery attempts occurred before this message was dead-lettered.</p>
+            }
+        }
+        else
+        {
+            <div class="message-rows" role="region" aria-label="Delivery attempts" tabindex="0">
+                <table aria-label="Delivery attempts">
+                    <thead>
+                        <tr>
+                            <th scope="col">Attempt</th>
+                            <th scope="col">Delivered (UTC)</th>
+                            <th scope="col">Settled / expired (UTC)</th>
+                            <th scope="col">Observed outcome</th>
+                            <th scope="col">Lock renewals</th>
+                            <th scope="col">Dead-lettered</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var attempt in History.Attempts)
+                        {
+                            <tr @key="attempt.AttemptNumber">
+                                <td>#@attempt.AttemptNumber</td>
+                                <td>@(attempt.DeliveredAtUtc is DateTimeOffset delivered ? delivered.UtcDateTime.ToString("yyyy-MM-dd HH:mm:ss.fff") : "—")</td>
+                                <td>@(attempt.SettledAtUtc is DateTimeOffset settled ? settled.UtcDateTime.ToString("yyyy-MM-dd HH:mm:ss.fff") : "—")</td>
+                                <td>@(attempt.Outcome ?? "Unknown (not retained)")</td>
+                                <td>@(attempt.LockRenewed ? attempt.LockRenewalCount.ToString() : "0")</td>
+                                <td>@(attempt.LedToDeadLetter ? "Yes" : "No")</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+
+        @if (History.Timeline.Count > 0)
+        {
+            <details class="dlq-timeline">
+                <summary>Observed settlement timeline (@History.Timeline.Count events)</summary>
+                <div class="message-rows" role="region" aria-label="Observed settlement timeline" tabindex="0">
+                    <table aria-label="Observed settlement timeline">
+                        <thead>
+                            <tr>
+                                <th scope="col">Time (UTC)</th>
+                                <th scope="col">Outcome</th>
+                                <th scope="col">Entity</th>
+                                <th scope="col">Sequence</th>
+                                <th scope="col">Attempt</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var ev in History.Timeline)
+                            {
+                                <tr @key="ev.Position">
+                                    <td>@ev.TimestampUtc.UtcDateTime.ToString("yyyy-MM-dd HH:mm:ss.fff")</td>
+                                    <td>@ev.Outcome</td>
+                                    <td>
+                                        @if (ev.SourceEntityPath is not null)
+                                        {
+                                            <span>@ev.SourceEntityPath → @(ev.EntityPath ?? "—")</span>
+                                        }
+                                        else
+                                        {
+                                            <span>@(ev.EntityPath ?? "—")</span>
+                                        }
+                                    </td>
+                                    <td>@(ev.SequenceNumber?.ToString() ?? "—")</td>
+                                    <td>@(ev.DeliveryAttempt?.ToString() ?? "—")</td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            </details>
+        }
+
+        @if (History.RelatedDeliveries.Count > 0)
+        {
+            <section class="dlq-related" aria-label="Distinguished original and redrive deliveries">
+                <h4>Distinguished original and redrive deliveries (@History.RelatedDeliveries.Count)</h4>
+                @foreach (var related in History.RelatedDeliveries)
+                {
+                    <article class="dlq-related-card" @key="related.InstanceId">
+                        <p>
+                            <strong>@RelationshipLabel(related.Relationship)</strong> ·
+                            Instance <code>@related.InstanceId.ToString("N")[..8]</code>
+                            @if (related.MainSequenceNumber is long mainSeq)
+                            {
+                                <span> · Main #@mainSeq</span>
+                            }
+                            @if (related.DeadLetterSequenceNumber is long dlqSeq)
+                            {
+                                <span> · DLQ #@dlqSeq</span>
+                            }
+                            @if (related.RedrivenAtUtc is DateTimeOffset redrivenAt)
+                            {
+                                <span> · Redriven @redrivenAt.UtcDateTime.ToString("yyyy-MM-dd HH:mm:ss.fff") UTC</span>
+                            }
+                        </p>
+                        @if (related.Attempts.Count > 0)
+                        {
+                            <ul>
+                                @foreach (var attempt in related.Attempts)
+                                {
+                                    <li @key="attempt.AttemptNumber">
+                                        Attempt #@attempt.AttemptNumber: @(attempt.Outcome ?? "Unknown")
+                                        @if (attempt.DeliveredAtUtc is DateTimeOffset d)
+                                        {
+                                            <span> · delivered @d.UtcDateTime.ToString("HH:mm:ss.fff") UTC</span>
+                                        }
+                                        @if (attempt.SettledAtUtc is DateTimeOffset s)
+                                        {
+                                            <span> · settled @s.UtcDateTime.ToString("HH:mm:ss.fff") UTC</span>
+                                        }
+                                        @if (attempt.LedToDeadLetter)
+                                        {
+                                            <span> · led to DLQ</span>
+                                        }
+                                    </li>
+                                }
+                            </ul>
+                        }
+                        else
+                        {
+                            <p>Observed outcomes: @string.Join(", ", related.Outcomes)</p>
+                        }
+                    </article>
+                }
+            </section>
+        }
+    </div>
+}
+
+@code {
+    [Parameter] public DeadLetterDeliveryHistory? History { get; set; }
+
+    private static string OriginLabel(DeadLetterDeliveryOrigin origin) => origin switch
+    {
+        DeadLetterDeliveryOrigin.Original => "Original delivery",
+        DeadLetterDeliveryOrigin.Redrive => "Redrive (replayed from an earlier dead letter)",
+        _ => "Unknown (retained history incomplete)"
+    };
+
+    private static string RelationshipLabel(DeadLetterRelatedKind relationship) => relationship switch
+    {
+        DeadLetterRelatedKind.OriginalDelivery => "Original delivery (prior to redrive)",
+        DeadLetterRelatedKind.PriorRedrive => "Prior redrive",
+        DeadLetterRelatedKind.LaterRedrive => "Later redrive (broker-observed)",
+        DeadLetterRelatedKind.SeparateSendSameMessageId => "Separate send sharing MessageId (not a broker-observed redrive)",
+        _ => relationship.ToString()
+    };
+}

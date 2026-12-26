@@ -128,6 +128,26 @@ internal static class ManagementApi
                 return Results.Json(activity.TraceMessage(query),
                     ManagementApiJsonContext.Default.MessageTraceResult);
             });
+            reads.MapGet("/dead-letter-history", (HttpRequest request, IActivityReader activity) =>
+            {
+                var q = request.Query;
+                CheckFields(q, "brokerInstanceId", "entity", "sequenceNumber", "maxAttempts", "maxEvents", "maxRelated");
+                Guid? brokerInstanceId = q.ContainsKey("brokerInstanceId") ? Instance(q, "brokerInstanceId") : null;
+                string entity = Required(q, "entity");
+                long sequenceNumber = Number(q, "sequenceNumber");
+                if (sequenceNumber == 0)
+                {
+                    throw Invalid();
+                }
+
+                int maxAttempts = q.ContainsKey("maxAttempts") ? BoundedInt(q, "maxAttempts", 1, 100) : 64;
+                int maxEvents = q.ContainsKey("maxEvents") ? BoundedInt(q, "maxEvents", 1, 256) : 100;
+                int maxRelated = q.ContainsKey("maxRelated") ? BoundedInt(q, "maxRelated", 1, 25) : 10;
+                var query = new DeadLetterDeliveryQuery(entity, sequenceNumber, brokerInstanceId,
+                    maxAttempts, maxEvents, maxRelated);
+                return Results.Json(activity.GetDeadLetterDeliveryHistory(query),
+                    ManagementApiJsonContext.Default.DeadLetterDeliveryHistory);
+            });
         }
         reads.MapGet("/waiting-entities", async (HttpRequest request, IManagementReader reader, CancellationToken ct) =>
         {

@@ -21,4 +21,5 @@ public sealed record MessageSnapshot(
     string? DeadLetterReason, string? DeadLetterDescription, string? ContentType = null, string? CorrelationId = null)
 {
     internal Guid? PublicationId { get; init; }
+    internal Guid? DiagnosticInstanceId { get; init; }
 }

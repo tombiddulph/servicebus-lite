@@ -57,7 +57,8 @@ internal enum LocalOperation
     AdvanceBrokerClock,
     GetMissingEntities,
     TraceMessage,
-    ListWaitingEntities
+    ListWaitingEntities,
+    GetDeadLetterDeliveryHistory
 }
 
 internal sealed record LocalSearchRequest(MessageSearchQuery Query,
@@ -159,7 +160,7 @@ internal static class LocalProtocol
         LocalOperation.GetMetrics => LocalManagementCapabilities.Metrics,
         LocalOperation.GetActivityStatus or LocalOperation.ReadActivity or LocalOperation.GetConnections or
             LocalOperation.ReadCapturedBody or LocalOperation.GetMissingEntities or
-            LocalOperation.TraceMessage => LocalManagementCapabilities.Activity,
+            LocalOperation.TraceMessage or LocalOperation.GetDeadLetterDeliveryHistory => LocalManagementCapabilities.Activity,
         LocalOperation.SetActivityCapture or LocalOperation.ClearActivityHistory or
             LocalOperation.SetBodyCapture => LocalManagementCapabilities.ActivityCapture,
         LocalOperation.ListConfigurationDefinitions or LocalOperation.ExportConfiguration or

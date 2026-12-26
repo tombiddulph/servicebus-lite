@@ -72,6 +72,11 @@
                 </dl>
                 @if (ExplorerServices.Supports<IActivityReader>(Services, Reader))
                 {
+                    @if (Selection.Subqueue == Subqueue.DeadLetter)
+                    {
+                        <h3>Delivery attempts and settlements</h3>
+                        <DeadLetterAttemptsView History="deadLetterHistory" />
+                    }
                     <h3>Message flow trace</h3>
                     <MessageTraceView Trace="trace" OnSelectPublication="TracePublication" />
                 }
@@ -124,6 +129,7 @@
     [Parameter] public MessageSummary? Snapshot { get; set; }
     private MessageSummary? previous;
     private MessageTraceResult? trace;
+    private DeadLetterDeliveryHistory? deadLetterHistory;
     private MessageDetail? detail;
     private ElementReference inspector;
     private bool ready, showJson;
@@ -221,9 +227,23 @@
     {
         if (detail is null) return;
         trace = null;
+        deadLetterHistory = null;
         if (view == "Lifecycle" && ExplorerServices.Resolve<IActivityReader>(Services, Reader) is { } activity)
         {
             var entityPath = EntityPathFor(Selection);
+            if (Selection.Subqueue == Subqueue.DeadLetter)
+            {
+                try
+                {
+                    deadLetterHistory = activity.GetDeadLetterDeliveryHistory(
+                        new DeadLetterDeliveryQuery(entityPath, Selection.SequenceNumber));
+                }
+                catch (ManagementException)
+                {
+                    deadLetterHistory = null;
+                }
+            }
+
             var resolved = activity.TraceMessage(new MessageTraceQuery(
                 EntityPath: entityPath,
                 SequenceNumber: Selection.SequenceNumber));

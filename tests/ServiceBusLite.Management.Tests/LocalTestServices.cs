@@ -42,6 +42,8 @@ internal sealed class LocalTestServices : IManagementReader, IMessageSender, IRe
     public ActivityQuery? LastActivityQuery { get; set; }
     public MessageTraceQuery? LastTraceQuery { get; set; }
     public Func<MessageTraceQuery, MessageTraceResult>? TraceHandler { get; set; }
+    public DeadLetterDeliveryQuery? LastDeadLetterHistoryQuery { get; set; }
+    public Func<DeadLetterDeliveryQuery, DeadLetterDeliveryHistory>? DeadLetterHistoryHandler { get; set; }
     public RuleTrial? LastTrial { get; set; }
     public int SaveRuleCalls { get; set; }
     public int DeleteRuleCalls { get; set; }
@@ -252,6 +254,64 @@ internal sealed class LocalTestServices : IManagementReader, IMessageSender, IRe
                 new TraceNote(TraceNoteKind.NoRelatedSends,
                     "No separate sends in retained history matched this message's correlation or trace metadata.")
             ]);
+    }
+
+    public DeadLetterDeliveryHistory GetDeadLetterDeliveryHistory(DeadLetterDeliveryQuery query)
+    {
+        LastDeadLetterHistoryQuery = query;
+        if (DeadLetterHistoryHandler is { } handler)
+        {
+            return handler(query);
+        }
+
+        var brokerId = Guid.Parse("20000000-0000-0000-0000-000000000001");
+        string mainPath = query.EntityPath.EndsWith("/$deadletterqueue", StringComparison.OrdinalIgnoreCase)
+            ? query.EntityPath[..^"/$deadletterqueue".Length]
+            : query.EntityPath;
+        string dlqPath = mainPath + "/$deadletterqueue";
+        var instanceId = PublicationId;
+        var delivered1 = new DeadLetterTimelineEvent(2, ManagementExamples.Now, "Delivered", mainPath, null, 1, 1, null, false);
+        var abandoned1 = new DeadLetterTimelineEvent(3, ManagementExamples.Now.AddSeconds(1), "Abandoned", mainPath, null, 1, 1, null, false);
+        var delivered2 = new DeadLetterTimelineEvent(4, ManagementExamples.Now.AddSeconds(2), "Delivered", mainPath, null, 1, 2, null, false);
+        var lockExpired2 = new DeadLetterTimelineEvent(5, ManagementExamples.Now.AddSeconds(32), "LockExpired", mainPath, null, 1, 2, null, false);
+        var deadLettered = new DeadLetterTimelineEvent(6, ManagementExamples.Now.AddSeconds(32), "DeadLettered", dlqPath, null, query.SequenceNumber, 2, null, true);
+
+        return new DeadLetterDeliveryHistory(
+            brokerId,
+            DeadLetterHistoryStatus.Complete,
+            CaptureEnabled: true,
+            LatestPosition: 10,
+            MissingThrough: 0,
+            Sample: new DeadLetterSampleSummary(
+                mainPath,
+                dlqPath,
+                query.SequenceNumber,
+                OriginalSequenceNumber: 1,
+                EnqueuedAtUtc: ManagementExamples.Now,
+                DeadLetteredAtUtc: ManagementExamples.Now.AddSeconds(32),
+                ExistsInDeadLetterQueue: true,
+                DeadLetterDeliveryCount: 0,
+                ObservedDeliveryAttempts: 2,
+                DeadLetterReason: "MaxDeliveryCountExceeded",
+                DeadLetterReasonOmitted: false,
+                MessageId: "label-job-1",
+                CorrelationId: null,
+                Subject: "LabelPrintJob",
+                InstanceId: instanceId,
+                ParentInstanceId: null,
+                RootInstanceId: instanceId,
+                Origin: DeadLetterDeliveryOrigin.Original),
+            Attempts:
+            [
+                new DeadLetterDeliveryAttempt(1, delivered1.TimestampUtc, abandoned1.TimestampUtc, "Abandoned",
+                    false, 0, false, [delivered1, abandoned1]),
+                new DeadLetterDeliveryAttempt(2, delivered2.TimestampUtc, lockExpired2.TimestampUtc, "LockExpired",
+                    false, 0, true, [delivered2, lockExpired2, deadLettered])
+            ],
+            Timeline: [delivered1, abandoned1, delivered2, lockExpired2, deadLettered],
+            RelatedDeliveries: [],
+            Gaps: [],
+            Notes: []);
     }
 
     public void SetCapture(bool enabled) => CaptureEnabled = enabled;

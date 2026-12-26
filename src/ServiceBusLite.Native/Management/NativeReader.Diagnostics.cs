@@ -19,6 +19,9 @@ internal sealed partial class NativeReader
     public MessageTraceResult TraceMessage(MessageTraceQuery query) =>
         host.DiagnosticsSource.TraceMessage(query);
 
+    public DeadLetterDeliveryHistory GetDeadLetterDeliveryHistory(DeadLetterDeliveryQuery query) =>
+        host.DiagnosticsSource.GetDeadLetterDeliveryHistory(query);
+
     public void SetCapture(bool enabled) => host.DiagnosticsSource.SetCapture(enabled);
 
     public void ClearHistory() => host.DiagnosticsSource.ClearHistory();

@@ -409,6 +409,20 @@ internal static class LocalValidation
         }
     }
 
+    public static void Validate(DeadLetterDeliveryQuery? query)
+    {
+        if (query is null ||
+            string.IsNullOrWhiteSpace(query.EntityPath) ||
+            query.EntityPath.Length > 512 ||
+            query.SequenceNumber <= 0 ||
+            query.MaxAttempts is < 1 or > 100 ||
+            query.MaxEvents is < 1 or > 256 ||
+            query.MaxRelated is < 1 or > 25)
+        {
+            throw Invalid();
+        }
+    }
+
     public static void Validate(WaitingEntitiesQuery? query) =>
         WaitingEntitiesOperations.Validate(query);
 
