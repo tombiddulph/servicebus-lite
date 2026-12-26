@@ -296,6 +296,83 @@ public sealed class AdministrationAtomTests
             (await http.GetAsync("/configured-topic/Subscriptions/configured-sub/Rules/configured-rule")).StatusCode);
     }
 
+
+    [Fact]
+    public async Task Atom_responses_include_runtime_metadata_required_by_official_clients()
+    {
+        using var store = new QueueMetadataStore();
+        await using var server = await NativeAdministrationServer.StartAsync(store, isReady: () => true);
+        using var http = AdministrationTestSupport.Client(server);
+        XNamespace atom = AdministrationTestSupport.Atom;
+        XNamespace serviceBus = AdministrationTestSupport.ServiceBus;
+        XNamespace serviceBusMetrics = "http://schemas.microsoft.com/netservices/2011/06/servicebus";
+
+        using (var response = await http.GetAsync("/$namespaceinfo"))
+        {
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            XElement info = XElement.Parse(await response.Content.ReadAsStringAsync())
+                .Element(atom + "content")!.Element(serviceBus + "NamespaceInfo")!;
+            Assert.Equal("Standard", info.Element(serviceBus + "MessagingSKU")?.Value);
+            Assert.True(DateTimeOffset.TryParse(info.Element(serviceBus + "CreatedTime")?.Value, out _));
+            Assert.True(DateTimeOffset.TryParse(info.Element(serviceBus + "ModifiedTime")?.Value, out _));
+        }
+
+        using (await AdministrationTestSupport.PutAtomAsync(http, "metadata-queue",
+            AdministrationTestSupport.QueueEntry("4")))
+        {
+        }
+        using (var response = await http.GetAsync("/metadata-queue"))
+        {
+            XElement description = XElement.Parse(await response.Content.ReadAsStringAsync())
+                .Element(atom + "content")!.Element(serviceBus + "QueueDescription")!;
+            Assert.True(DateTimeOffset.TryParse(description.Element(serviceBus + "CreatedAt")?.Value, out _));
+            Assert.Equal("256", description.Element(serviceBus + "MaxMessageSizeInKilobytes")?.Value);
+            Assert.NotNull(description.Element(serviceBus + "CountDetails")?
+                .Element(serviceBusMetrics + "ActiveMessageCount"));
+        }
+
+        using (await AdministrationTestSupport.PutAtomAsync(http, "metadata-topic",
+            AdministrationTestSupport.TopicEntry()))
+        {
+        }
+        using (var response = await http.GetAsync("/metadata-topic"))
+        {
+            XElement description = XElement.Parse(await response.Content.ReadAsStringAsync())
+                .Element(atom + "content")!.Element(serviceBus + "TopicDescription")!;
+            Assert.Equal("false", description.Element(serviceBus + "EnableSubscriptionPartitioning")?.Value);
+            Assert.Equal("256", description.Element(serviceBus + "MaxMessageSizeInKilobytes")?.Value);
+            Assert.True(DateTimeOffset.TryParse(description.Element(serviceBus + "UpdatedAt")?.Value, out _));
+        }
+
+        using (await AdministrationTestSupport.PutAtomAsync(http, "metadata-topic/Subscriptions/sub",
+            AdministrationTestSupport.SubscriptionEntry()))
+        {
+        }
+        using (var response = await http.GetAsync("/metadata-topic/Subscriptions/sub"))
+        {
+            XElement description = XElement.Parse(await response.Content.ReadAsStringAsync())
+                .Element(atom + "content")!.Element(serviceBus + "SubscriptionDescription")!;
+            Assert.Equal("PT1M", description.Element(serviceBus + "LockDuration")?.Value);
+            Assert.Equal("10", description.Element(serviceBus + "MaxDeliveryCount")?.Value);
+            Assert.True(DateTimeOffset.TryParse(description.Element(serviceBus + "CreatedAt")?.Value, out _));
+            Assert.NotNull(description.Element(serviceBus + "CountDetails")?
+                .Element(serviceBusMetrics + "TransferMessageCount"));
+        }
+
+        using (await AdministrationTestSupport.PutAtomAsync(
+            http, "metadata-topic/Subscriptions/sub/Rules/rule",
+            AdministrationTestSupport.RuleEntry("rule")))
+        {
+        }
+        using (var response = await http.GetAsync("/metadata-topic/Subscriptions/sub/Rules/rule"))
+        {
+            XElement rule = XElement.Parse(await response.Content.ReadAsStringAsync())
+                .Element(atom + "content")!.Element(serviceBus + "RuleDescription")!;
+            XElement action = rule.Element(serviceBus + "Action")!;
+            Assert.Equal("EmptyRuleAction", action.Attribute(AdministrationTestSupport.Xsi + "type")?.Value);
+        }
+    }
+
     [Fact]
     public async Task Durable_queue_topic_subscription_and_rule_metadata_survives_restart()
     {

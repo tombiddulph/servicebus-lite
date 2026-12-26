@@ -194,6 +194,13 @@ internal static class NativeQueueAtomAdministration
         Default("EntityAvailabilityStatus", "Available");
         Default("EnablePartitioning", false);
         Default("EnableExpress", false);
+        Default("IsAnonymousAccessible", false);
+        if (description.Element(XName.Get("AuthorizationRules", ServiceBusNamespace)) is null)
+        {
+            description.Add(new XElement(XName.Get("AuthorizationRules", ServiceBusNamespace)));
+        }
+        Default("SupportOrdering", true);
+        Default("MaxMessageSizeInKilobytes", 256L);
         return description;
     }
 }

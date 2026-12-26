@@ -36,8 +36,8 @@ a subset or requires a workaround. **Unverified** = no passing run recorded.
 | [.NET 7.21.0](../tests/ServiceBusLite.Conformance/ServiceBusLite.Conformance.csproj) | Tested: [lifecycle](../tests/ServiceBusLite.Conformance/ServiceBusRoundTripTests.cs), [batches](../tests/ServiceBusLite.Conformance/BatchRoundTripTests.cs), [concurrency](../tests/ServiceBusLite.Conformance/SettlementLoadTests.cs), [recovery](../tests/ServiceBusLite.Conformance/RestartRecoveryTests.cs) | Tested: [queue CRUD](../tests/ServiceBusLite.Conformance/Administration/QueueAdministrationTests.cs), [pagination](../tests/ServiceBusLite.Conformance/Administration/QueuePaginationTests.cs), [subscriptions and rules](../tests/ServiceBusLite.Conformance/Administration/SubscriptionRuleAdministrationTests.cs) |
 | [Python 7.15.0](../tests/python/requirements.txt) | Tested: [send, peek-lock, complete, abandon/redelivery, dead-letter metadata, deferred retrieval, missing queue](../tests/python/smoke_test.py) | Tested: [queue, topic, subscription and rule (SQL and correlation) CRUD, pagination and runtime properties](../tests/python/smoke_test.py). The 7.15.0 administration client hardcodes `https://` and ignores `UseDevelopmentEmulator=true`; the smoke test uses a scheme-rewriting transport against the plaintext emulator endpoint. |
 | [JavaScript 7.10.0](../tests/javascript/package.json) | Tested: [send, peek-lock, complete, abandon/redelivery, dead-letter metadata, deferred retrieval](../tests/javascript/smoke.js) | Tested: [queue, topic, subscription and rule (SQL and correlation) CRUD, pagination, runtime properties and namespace lookup](../tests/javascript/smoke.js). See [JavaScript administration](#javascript-administration). |
-| Java 21, `azure-messaging-servicebus` 7.19.2 | Tested: [live suite](../tests/java/README.md) (send, receive, peek, settlement, deferred retrieval, DLQ metadata, SQL routing, mapped missing-entity errors) | Unsupported: client hardcodes `https://{host}` and drops custom port. |
-| Go 1.27.5, `azservicebus` 1.11.0 | Tested: [loopback suite](../tests/go/suite_test.go) (send, peek, settlement, deferred retrieval, DLQ metadata, SQL routing, mapped `CodeNotFound` missing-entity errors) | Unsupported: client requires HTTPS. |
+| Java 21, `azure-messaging-servicebus` 7.19.2 | Tested: [live suite](../tests/java/README.md) (send, receive, peek, settlement, deferred retrieval, DLQ metadata, SQL routing, mapped missing-entity errors) | Partial: [opt-in HTTPS `:443` probe](../tests/java/README.md#https-administration-on-port-443) covers queue, topic, subscription, rule, namespace and runtime-property operations. Plain HTTP `:5300` is unsupported because the client hardcodes `https://{host}` and drops custom ports. |
+| Go 1.27.5, `azservicebus` 1.11.0 | Tested: [loopback suite](../tests/go/suite_test.go) (send, peek, settlement, deferred retrieval, DLQ metadata, SQL routing, mapped `CodeNotFound` missing-entity errors) | Partial: [opt-in HTTPS probe](../tests/go/README.md#https-administration-on-port-443) covers queue, topic, subscription, rule, namespace and runtime-property operations over port `443` and custom HTTPS ports. Plain HTTP `:5300` is unsupported because the client always dials HTTPS and ignores `UseDevelopmentEmulator=true`. |
 | Rust 1.100.1, `azure_messaging_servicebus` 0.22.0 (Git `da945e0`) | Partial: [AMQPS probe](../tests/rust/README.md) on 5671 covers body, properties, peek-lock, abandon/redelivery, complete and dead-letter inspection. Close the first connection before opening the DLQ receiver. | Unverified; uses the broker’s startup queue. |
 
 **Java 7.19.2 notes:** the broker preserves unsigned AMQP message-ID types on
@@ -104,9 +104,15 @@ not establish parity for every property, overload or error response.
 With broker [HTTPS administration enabled](https.md), .NET 7.21.0 passed
 [queue CRUD and listing](../tests/ServiceBusLite.Conformance/HttpsAdministrationTests.cs)
 and the MassTransit 8.5.13 topology scenario passed with a trusted temporary
-certificate. Python, Go and Java administration over HTTPS remain unverified;
-Java 7.19.2 also requires the default HTTPS port. The table above covers HTTP.
-Explorer has its own HTTPS switch on port `5301`.
+certificate. Java 7.19.2 and Go `azservicebus` 1.11.0 also pass queue, topic,
+subscription, rule, namespace and runtime-property administration over HTTPS on
+port `443` with a temporary CA; the probes are
+[`tests/java/run-https-admin.sh`](../tests/java/run-https-admin.sh) and
+[`tests/go/run-https-admin.sh`](../tests/go/run-https-admin.sh). Java requires
+the default HTTPS port `443`, while Go also accepts custom HTTPS ports (the Go
+smoke suite uses an unprivileged port). Plain HTTP `:5300` administration
+remains unsupported for Java and Go. Python administration over HTTPS remains
+unverified. Explorer has its own HTTPS switch on port `5301`.
 
 ## Frameworks and packaging
 
@@ -148,8 +154,9 @@ Explorer has its own HTTPS switch on port `5301`.
   deletion). Use SDK-created entities for provisioning tests.
 - `AutoDeleteOnIdle` is enforced on dynamic queues, topics, and subscriptions
   with Azure's 5-minute minimum window (`TimeSpan.MaxValue` /
-  `P10675199DT2H48M5.4775807S` disables auto-deletion; shorter durations return
-  HTTP `400`). Idle timers reset on sends, receives, peeks, settlements,
+  `P10675199DT2H48M5.4775807S` disables auto-deletion; near-maximum millisecond-
+  rounded values such as Java's `P10675199DT2H48M5.477S` are also treated as
+  disabled; shorter durations return HTTP `400`). Idle timers reset on sends, receives, peeks, settlements,
   attached links, management requests, and individual entity administration
   calls (list feeds do not reset idle time). Activity on a subscription keeps
   its parent topic alive. Entities with attached links or inbound `ForwardTo` /

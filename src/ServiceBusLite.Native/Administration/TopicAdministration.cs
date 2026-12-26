@@ -203,12 +203,19 @@ internal static class TopicAdministration
         Default("DuplicateDetectionHistoryTimeWindow", TimeSpan.FromMinutes(1));
         Default("EnableBatchedOperations", true);
         Default("FilteringMessagesBeforePublishing", false);
+        Default("IsAnonymousAccessible", false);
+        if (description.Element(ns + "AuthorizationRules") is null)
+        {
+            description.Add(new XElement(ns + "AuthorizationRules"));
+        }
         Default("Status", "Active");
         Default("SupportOrdering", false);
         Default("AutoDeleteOnIdle", TimeSpan.MaxValue);
         Default("EnablePartitioning", false);
         Default("EntityAvailabilityStatus", "Available");
+        Default("EnableSubscriptionPartitioning", false);
         Default("EnableExpress", false);
+        Default("MaxMessageSizeInKilobytes", 256L);
         var counted = (topics.ReadCounts?.Invoke(topic.Name) ?? default)
             .Apply(description, now, accessedAt);
         string relativePath = AtomFeed.Segment(topic.Name);
