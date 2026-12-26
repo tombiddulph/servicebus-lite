@@ -14,12 +14,21 @@ else
 fi
 dotnet new console -f net11.0 -o "$work/consumer" --no-restore
 dotnet add "$work/consumer" package ServiceBusLite.Testing --version "$version" --no-restore
-awk '/^```csharp$/ { show=1; next } /^```$/ { show=0 } show' docs/testing.md > "$work/consumer/Program.cs"
+# The snapshot example continues the quickstart. Fault injection starts its own host.
+awk -v main="$work/consumer/Program.cs" -v fault="$work/fault.cs" '
+  /^## / { section=$0 }
+  /^```csharp$/ { show=1; next }
+  /^```$/ { show=0 }
+  show { print > (section == "## Fault injection" ? fault : main) }
+' docs/testing.md
 export NUGET_PACKAGES="$work/packages"
 dotnet restore "$work/consumer" --source "$feed" --source https://api.nuget.org/v3/index.json
 # Check that NuGet selected the local bytes before running the example.
 cmp "$feed/ServiceBusLite.Testing.$version.nupkg" \
   "$NUGET_PACKAGES/servicebuslite.testing/$version/servicebuslite.testing.$version.nupkg"
-output=$(dotnet run --project "$work/consumer" --no-restore)
-grep -Fxq hello <<< "$output"
+dotnet run --project "$work/consumer" --no-restore | tee "$work/output"
+grep -Fxq hello "$work/output"
+mv "$work/fault.cs" "$work/consumer/Program.cs"
+touch "$work/consumer/Program.cs"
+dotnet run --project "$work/consumer" --no-restore
 echo "Embedded broker example passed."

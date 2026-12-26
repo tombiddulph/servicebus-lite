@@ -5,10 +5,11 @@ dynamic IPv4 loopback ports, an empty namespace, and in-memory storage by defaul
 No child process, Docker, Explorer, or environment configuration is needed.
 The .NET and ASP.NET Core 11 runtimes are required.
 
-Add the package to your .NET 11 test project from NuGet.org:
+The examples below use APIs introduced in `0.2.0-preview.1`. To opt in,
+add the preview package to your .NET 11 test project from NuGet.org:
 
 ```sh
-dotnet add package ServiceBusLite.Testing --version 0.1.1
+dotnet add package ServiceBusLite.Testing --version 0.2.0-preview.1
 ```
 
 ```csharp
@@ -80,9 +81,12 @@ the host. Each host accepts placeholder credentials; use synthetic data only.
 Fault injection is strictly opt-in and off by default. Set
 `EnableFaultInjection = true` (never enabled implicitly), optionally set
 `FaultInjectionSeed` for reproducible probabilistic rules, and configure rules
-through `ServiceBusLiteHost`:
+through `ServiceBusLiteHost`. This standalone example starts its own host:
 
 ```csharp
+using ServiceBusLite.Management;
+using ServiceBusLite.Testing;
+
 await using var host = await ServiceBusLiteHost.StartAsync(o =>
 {
     o.EnableFaultInjection = true;
@@ -148,7 +152,7 @@ routes fail closed.
 
 ## Snapshots and restore
 
-Save named, process-local snapshots and restore them during a test:
+Using `host` from the first example, save and restore a named, process-local snapshot:
 
 ```csharp
 await host.SnapshotAsync("seeded");
