@@ -26,7 +26,9 @@ internal static class ManagementCommands
             new JsonStringEnumConverter<SettlementAction>(allowIntegerValues: false),
             new JsonStringEnumConverter<SettlementOutcome>(allowIntegerValues: false),
             new JsonStringEnumConverter<ManagementError>(allowIntegerValues: false),
-            new JsonStringEnumConverter<RedriveOutcome>(allowIntegerValues: false)
+            new JsonStringEnumConverter<RedriveOutcome>(allowIntegerValues: false),
+            new JsonStringEnumConverter<RoutingHopOutcome>(allowIntegerValues: false),
+            new JsonStringEnumConverter<RoutingPreviewIssueKind>(allowIntegerValues: false)
         }
     };
     private static readonly ManagementCommandJsonContext JsonContext = new(Json);
@@ -35,6 +37,32 @@ internal static class ManagementCommands
     internal sealed record SearchRequest(MessageSearchQuery Query,
         [property: JsonNumberHandling(JsonNumberHandling.AllowReadingFromString)] long FromSequence = 0);
     internal sealed record ClearFaultsRequest(bool Confirm);
+    internal sealed record PreviewRoutingRequest(
+        EntityId Destination,
+        ReadOnlyMemory<byte> Body,
+        IReadOnlyDictionary<string, PropertyValue>? ApplicationProperties = null,
+        string? MessageId = null,
+        string? CorrelationId = null,
+        string? Subject = null,
+        string? ContentType = null,
+        string? ReplyTo = null,
+        TimeSpan? TimeToLive = null,
+        DateTimeOffset? ScheduledFor = null,
+        string? SessionId = null,
+        string? ReplyToSessionId = null,
+        string? PartitionKey = null,
+        bool Recursive = false,
+        int? MaxDepth = null,
+        int? MaxHops = null,
+        int? MaxEvaluatedRules = null,
+        int? MaxCopies = null)
+    {
+        public SendRequest ToSendRequest() => new(Destination, Body, ApplicationProperties, MessageId,
+            CorrelationId, Subject, ContentType, ReplyTo, TimeToLive, ScheduledFor, SessionId,
+            ReplyToSessionId, PartitionKey);
+
+        public RoutingPreviewOptions ToOptions() => new(Recursive, MaxDepth, MaxHops, MaxEvaluatedRules, MaxCopies);
+    }
 
     public static void MapManagementCommands(this IEndpointRouteBuilder routes, LocalManagementCapabilities capabilities)
     {
@@ -51,10 +79,16 @@ internal static class ManagementCommands
         if ((capabilities & LocalManagementCapabilities.RoutingPreview) != 0)
         {
             group.MapPost("/preview-routing", (HttpContext context, IAntiforgery proof) =>
-                RunAsync<SendRequest>(context, proof, JsonContext.SendRequest, (request, ct) =>
+                RunAsync<PreviewRoutingRequest>(context, proof, JsonContext.PreviewRoutingRequest, (request, ct) =>
                 {
                     var routing = context.RequestServices.GetRequiredService<IRoutingPreview>();
-                    return Task.FromResult(Results.Json(routing.Preview(request, ct), JsonContext.RoutingPreview));
+                    var sendRequest = request.ToSendRequest();
+                    var options = request.ToOptions();
+                    var result = options.Recursive || options.MaxDepth is not null || options.MaxHops is not null ||
+                        options.MaxEvaluatedRules is not null || options.MaxCopies is not null
+                        ? routing.Preview(sendRequest, options, ct)
+                        : routing.Preview(sendRequest, ct);
+                    return Task.FromResult(Results.Json(result, JsonContext.RoutingPreview));
                 }));
         }
 

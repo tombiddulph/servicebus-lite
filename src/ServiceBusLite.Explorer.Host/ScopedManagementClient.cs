@@ -78,6 +78,10 @@ internal sealed class ScopedManagementClient : IManagementReader, IMessageSender
     public RoutingPreview Preview(SendRequest request, CancellationToken cancellationToken) =>
         RunSync(client => client.Preview(request, cancellationToken));
 
+    public RoutingPreview Preview(SendRequest request, RoutingPreviewOptions options,
+        CancellationToken cancellationToken) =>
+        RunSync(client => client.Preview(request, options, cancellationToken));
+
     public Task<EntitySnapshot> GetAsync(EntityTarget target, CancellationToken cancellationToken) =>
         RunAsync(cancellationToken, (client, ct) => ((IEntityManager)client).GetAsync(target, ct));
 

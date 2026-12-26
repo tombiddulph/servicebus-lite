@@ -207,8 +207,24 @@ public sealed class LocalManagementChannelTests
         var routing = client.Preview(new SendRequest(Orders, "routing"u8.ToArray(), SessionId: "order-42",
             ReplyToSessionId: "reply-7"), default);
         Assert.Equal("all", Assert.Single(routing.Subscriptions).Name);
+        Assert.False(routing.Recursive);
         Assert.Equal("order-42", services.LastPreviewRequest?.SessionId);
         Assert.Equal("reply-7", services.LastPreviewRequest?.ReplyToSessionId);
+
+        var recursiveRouting = client.Preview(
+            new SendRequest(Orders, "routing"u8.ToArray()),
+            new RoutingPreviewOptions(Recursive: true, MaxDepth: 4),
+            default);
+        Assert.True(recursiveRouting.Recursive);
+        Assert.Equal(4, services.LastPreviewOptions?.MaxDepth);
+        Assert.Equal(2, recursiveRouting.Hops?.Count);
+        Assert.Equal("depot-bristol", Assert.Single(recursiveRouting.FinalDeliveries!).Name);
+        Assert.Equal("SET depot = 'bristol'", Assert.Single(Assert.Single(recursiveRouting.Subscriptions).Rules).Action);
+        var invalidLimit = Assert.Throws<ManagementException>(() => client.Preview(
+            new SendRequest(Orders, "routing"u8.ToArray()),
+            new RoutingPreviewOptions(Recursive: true, MaxDepth: RoutingPreviewOptions.MaxAllowedDepth + 1),
+            default));
+        Assert.Equal(ManagementError.InvalidRequest, invalidLimit.Error);
 
         var metrics = ((IMetricReader)client).GetMetrics(15);
         Assert.Equal(1, Assert.Single(metrics.Samples).Entities![Orders].Gauges.Active);

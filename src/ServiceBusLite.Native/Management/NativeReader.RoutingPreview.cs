@@ -1,59 +1,133 @@
 using Microsoft.Azure.Amqp;
+using ServiceBusLite.Broker;
 using ServiceBusLite.Broker.Configuration;
 using ServiceBusLite.Broker.Filters;
 using ServiceBusLite.Broker.Routing;
 using ServiceBusLite.Management;
 using ServiceBusLite.Native.Codec;
 using ServiceBusLite.Native.Routing;
+using ServiceBusLite.Native.Transport;
 
 namespace ServiceBusLite;
 
 internal sealed partial class NativeReader
 {
-    public RoutingPreview Preview(SendRequest request, CancellationToken cancellationToken)
+    public RoutingPreview Preview(SendRequest request, CancellationToken cancellationToken) =>
+        Preview(request, new RoutingPreviewOptions(), cancellationToken);
+
+    public RoutingPreview Preview(SendRequest request, RoutingPreviewOptions options,
+        CancellationToken cancellationToken)
     {
-        if (request?.Destination?.Kind != EntityKind.Topic)
+        if (request?.Destination?.Kind != EntityKind.Topic || options is null ||
+            options.MaxDepth is < 1 or > RoutingPreviewOptions.MaxAllowedDepth ||
+            options.MaxHops is < 1 or > RoutingPreviewOptions.MaxAllowedHops ||
+            options.MaxEvaluatedRules is < 1 or > RoutingPreviewOptions.MaxAllowedEvaluatedRules ||
+            options.MaxCopies is < 1 or > RoutingPreviewOptions.MaxAllowedCopies)
         {
             throw Invalid();
         }
 
-        TopicConfiguration topic = WithBroker(() =>
+        (TopicConfiguration rootTopic, RoutingTopologySnapshot? topology) = WithBroker(() =>
         {
             Resolve(request.Destination);
-            if (!host.Routing.TryGetTopic(request.Destination.Name, out var runtime) ||
+            if (!host.Routing.TryGetTopic(request.Destination.Name, out NativeTopicRuntime runtime) ||
                 runtime.Scheduled.InstanceId != request.Destination.InstanceId)
             {
                 throw new ManagementException(ManagementError.StaleTarget, "Entity changed. Refresh the entity list.");
             }
 
-            return runtime.Configuration;
+            TopicConfiguration liveRoot = SnapshotTopic(runtime);
+            if (!options.Recursive)
+            {
+                return (liveRoot, (RoutingTopologySnapshot?)null);
+            }
+
+            var topics = new Dictionary<string, TopicConfiguration>(StringComparer.OrdinalIgnoreCase);
+            foreach (NativeTopicRuntime topicRuntime in host.Routing.GetTopics())
+            {
+                topics[topicRuntime.Name] = SnapshotTopic(topicRuntime);
+            }
+
+            topics[liveRoot.Name] = liveRoot;
+
+            var queues = new Dictionary<string, QueueConfiguration>(StringComparer.OrdinalIgnoreCase);
+            foreach (NativeEntityBinding binding in host.Registry.Snapshot())
+            {
+                if (!binding.AllowSend || binding.IsDeadLetter || binding.RootQueue.TopicName is not null)
+                {
+                    continue;
+                }
+
+                MessageQueue queue = binding.RootQueue;
+                queues[queue.Name] = new QueueConfiguration(
+                    queue.Name,
+                    new QueueProperties(
+                        DeadLetteringOnMessageExpiration: null,
+                        DefaultMessageTimeToLive: null,
+                        DuplicateDetectionHistoryTimeWindow: null,
+                        LockDuration: null,
+                        MaxDeliveryCount: null,
+                        RequiresDuplicateDetection: null,
+                        RequiresSession: queue.RequiresSession,
+                        ForwardDeadLetteredMessagesTo: queue.Options.ForwardDeadLetteredMessagesTo,
+                        ForwardTo: queue.Options.ForwardTo,
+                        Status: queue.Options.Status));
+            }
+
+            return (liveRoot, new RoutingTopologySnapshot(topics, queues));
         }, cancellationToken);
-        var observed = clock.GetUtcNow();
-        var message = ManagementSend.Create(request);
+
+        DateTimeOffset observed = clock.GetUtcNow();
+        Broker.Message message = ManagementSend.Create(request);
         try
         {
             AmqpEnvelope envelope = AmqpMessageCodec.DecodeEnvelope(message.PayloadMemory);
-            var (system, application) = NativeTopicPublisher.ReadProperties(envelope);
-            var results = new List<SubscriptionResult>();
-            var remaining = 500;
-            foreach (SubscriptionConfiguration sub in topic.Subscriptions)
+            (Dictionary<string, object?> system, Dictionary<string, object?> application) =
+                NativeTopicPublisher.ReadProperties(envelope);
+
+            if (!options.Recursive)
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                remaining -= Math.Max(1, sub.Rules.Count);
-                if (remaining < 0)
+                int remaining = options.MaxEvaluatedRules ?? RoutingPreviewOptions.MaxAllowedEvaluatedRules;
+                var results = new List<SubscriptionResult>(rootTopic.Subscriptions.Count);
+                foreach (SubscriptionConfiguration sub in rootTopic.Subscriptions)
                 {
-                    throw new ManagementException(ManagementError.InvalidRequest, "Preview supports up to 500 rules.");
+                    cancellationToken.ThrowIfCancellationRequested();
+                    remaining -= Math.Max(1, sub.Rules.Count);
+                    if (remaining < 0)
+                    {
+                        throw new ManagementException(ManagementError.InvalidRequest,
+                            "Preview supports up to 500 rules.");
+                    }
+
+                    SubscriptionPreview preview = SubscriptionRouter.Preview(sub, system, application, store.SqlOptions);
+                    results.Add(MapSubscription(preview, sub.Properties.ForwardTo));
                 }
 
-                SubscriptionPreview preview = SubscriptionRouter.Preview(sub, system, application, store.SqlOptions);
-                var rules = preview.Rules.Select(rule => new RuleResult(rule.Name, rule.IsImplicitDefault,
-                    rule.CopyIndex, [.. rule.Changes.Select(change => new PropertyChange(change.Name,
-                        change.ExistedBefore ? ManagementEnvelope.Property(change.Before) : null,
-                        ManagementEnvelope.Property(change.After)))])).ToArray();
-                results.Add(new(sub.Name, preview.CopyCount, rules));
+                return new RoutingPreview(observed, results, Note: RoutingPreview.DefaultNote);
             }
 
-            return new(observed, results);
+            var limits = new RoutingPreviewLimits(
+                MaxDepth: options.MaxDepth ?? RoutingPreviewLimits.DefaultMaxDepth,
+                MaxHops: options.MaxHops ?? RoutingPreviewLimits.DefaultMaxHops,
+                MaxEvaluatedRules: options.MaxEvaluatedRules ?? RoutingPreviewLimits.DefaultMaxEvaluatedRules,
+                MaxCopies: options.MaxCopies ?? RoutingPreviewLimits.DefaultMaxCopies);
+            RecursiveRoutingPreview recursive = RoutingTopologyPreview.PreviewTopic(
+                topology!, rootTopic.Name, system, application, store.SqlOptions, limits, cancellationToken);
+
+            SubscriptionResult[] subscriptions = [.. recursive.Subscriptions.Select(MapSubscriptionNode)];
+            RoutingHop[] hops = [.. recursive.Hops.Select(MapHop)];
+            RoutingDelivery[] finalDeliveries = [.. recursive.FinalDeliveries.Select(MapDelivery)];
+            RoutingPreviewIssue[] issues = [.. recursive.Issues.Select(MapIssue)];
+
+            return new RoutingPreview(
+                observed,
+                subscriptions,
+                Recursive: true,
+                Hops: hops,
+                FinalDeliveries: finalDeliveries,
+                Issues: issues,
+                Truncated: recursive.Truncated,
+                Note: RoutingPreview.DefaultNote);
         }
         catch (Exception ex) when (ex is AmqpException or InvalidDataException or ArgumentException or
             InvalidOperationException or InvalidCastException or OverflowException or SqlParseException)
@@ -61,4 +135,93 @@ internal sealed partial class NativeReader
             throw new ManagementException(ManagementError.InvalidRequest, "Cannot encode or preview this draft.");
         }
     }
+
+    private static TopicConfiguration SnapshotTopic(NativeTopicRuntime runtime)
+    {
+        TopicConfiguration configuration = runtime.Configuration;
+        SubscriptionConfiguration[] subscriptions =
+        [
+            .. configuration.Subscriptions.Select(sub =>
+            {
+                string? liveForwardTo = runtime.Subscriptions.TryGetValue(sub.Name, out MessageQueue? queue)
+                    ? queue.Options.ForwardTo
+                    : sub.Properties.ForwardTo;
+                return string.Equals(liveForwardTo, sub.Properties.ForwardTo, StringComparison.Ordinal)
+                    ? sub
+                    : sub with { Properties = sub.Properties with { ForwardTo = liveForwardTo } };
+            })
+        ];
+        return configuration with { Subscriptions = subscriptions };
+    }
+
+    private static SubscriptionResult MapSubscriptionNode(RoutingSubscriptionNode node) =>
+        MapSubscription(node.Preview, node.ForwardTo);
+
+    private static SubscriptionResult MapSubscription(SubscriptionPreview preview, string? forwardTo)
+    {
+        RuleResult[] rules =
+        [
+            .. preview.Rules.Select(rule => new RuleResult(
+                rule.Name,
+                rule.IsImplicitDefault,
+                rule.CopyIndex,
+                [
+                    .. rule.Changes.Select(change => new PropertyChange(
+                        change.Name,
+                        change.ExistedBefore ? ManagementEnvelope.Property(change.Before) : null,
+                        ManagementEnvelope.Property(change.After)))
+                ],
+                rule.ActionExpression))
+        ];
+        return new SubscriptionResult(preview.SubscriptionName, preview.CopyCount, rules,
+            string.IsNullOrWhiteSpace(forwardTo) ? null : forwardTo);
+    }
+
+    private static RoutingHop MapHop(RoutingHopPreview hop) => new(
+        hop.Depth,
+        MapRef(hop.From),
+        hop.SourceCopyIndex,
+        hop.ToName,
+        hop.ToKind is { } kind ? MapKind(kind) : null,
+        MapOutcome(hop.Status),
+        hop.ForwardTo,
+        hop.Subscriptions is null ? null : [.. hop.Subscriptions.Select(MapSubscriptionNode)],
+        hop.Detail);
+
+    private static RoutingDelivery MapDelivery(RoutingFinalDelivery delivery) =>
+        new(MapKind(delivery.Kind), delivery.Name, delivery.Topic, delivery.Copies);
+
+    private static RoutingPreviewIssue MapIssue(RoutingIssue issue) =>
+        new(MapIssueKind(issue.Kind), MapRef(issue.Source), issue.Target, issue.Message);
+
+    private static RoutingEntityRef MapRef(RoutingNodeRef node) =>
+        new(MapKind(node.Kind), node.Name, node.Topic);
+
+    private static EntityKind MapKind(RoutingNodeKind kind) => kind switch
+    {
+        RoutingNodeKind.Queue => EntityKind.Queue,
+        RoutingNodeKind.Topic => EntityKind.Topic,
+        RoutingNodeKind.Subscription => EntityKind.Subscription,
+        _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, null)
+    };
+
+    private static RoutingHopOutcome MapOutcome(RoutingHopStatus status) => status switch
+    {
+        RoutingHopStatus.Delivered => RoutingHopOutcome.Delivered,
+        RoutingHopStatus.Forwarded => RoutingHopOutcome.Forwarded,
+        RoutingHopStatus.Routed => RoutingHopOutcome.Routed,
+        RoutingHopStatus.NoMatch => RoutingHopOutcome.NoMatch,
+        RoutingHopStatus.MissingDestination => RoutingHopOutcome.MissingDestination,
+        RoutingHopStatus.CycleDetected => RoutingHopOutcome.CycleDetected,
+        RoutingHopStatus.LimitExceeded => RoutingHopOutcome.LimitExceeded,
+        _ => throw new ArgumentOutOfRangeException(nameof(status), status, null)
+    };
+
+    private static RoutingPreviewIssueKind MapIssueKind(RoutingIssueKind kind) => kind switch
+    {
+        RoutingIssueKind.MissingDestination => RoutingPreviewIssueKind.MissingDestination,
+        RoutingIssueKind.CycleDetected => RoutingPreviewIssueKind.CycleDetected,
+        RoutingIssueKind.LimitExceeded => RoutingPreviewIssueKind.LimitExceeded,
+        _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, null)
+    };
 }

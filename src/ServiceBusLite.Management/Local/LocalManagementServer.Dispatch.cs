@@ -29,6 +29,7 @@ public sealed partial class LocalManagementServer
         LocalOperation.CancelScheduled => CancelScheduledAsync(payload, cancellationToken),
         LocalOperation.RedriveMessage => RedriveMessageAsync(payload, cancellationToken),
         LocalOperation.PreviewRouting => PreviewRouting(payload, cancellationToken),
+        LocalOperation.PreviewRoutingRecursive => PreviewRoutingRecursive(payload, cancellationToken),
         LocalOperation.EntityGet => EntityGetAsync(payload, cancellationToken),
         LocalOperation.EntityCreate => EntityCreateAsync(payload, cancellationToken),
         LocalOperation.EntityUpdate => EntityUpdateAsync(payload, cancellationToken),
@@ -250,6 +251,16 @@ public sealed partial class LocalManagementServer
         LocalValidation.Validate(request);
         return Task.FromResult<JsonElement?>(LocalPayload.Encode(
             _routingPreview!.Preview(request, cancellationToken), LocalManagementJsonContext.Default.RoutingPreview));
+    }
+
+    private Task<JsonElement?> PreviewRoutingRecursive(JsonElement? payload, CancellationToken cancellationToken)
+    {
+        var request = LocalPayload.DecodeRequired(payload,
+            LocalManagementJsonContext.Default.LocalRoutingPreviewRequest);
+        LocalValidation.Validate(request);
+        return Task.FromResult<JsonElement?>(LocalPayload.Encode(
+            _routingPreview!.Preview(request.Request, request.Options, cancellationToken),
+            LocalManagementJsonContext.Default.RoutingPreview));
     }
 
     private async Task<JsonElement?> EntityGetAsync(JsonElement? payload, CancellationToken cancellationToken)

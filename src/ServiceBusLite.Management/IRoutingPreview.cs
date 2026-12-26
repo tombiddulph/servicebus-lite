@@ -3,9 +3,101 @@ namespace ServiceBusLite.Management;
 public interface IRoutingPreview
 {
     RoutingPreview Preview(SendRequest request, CancellationToken cancellationToken);
+
+    RoutingPreview Preview(SendRequest request, RoutingPreviewOptions options, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        return options.Recursive
+            ? throw new NotSupportedException("Recursive routing preview is not supported.")
+            : Preview(request, cancellationToken);
+    }
 }
 
-public sealed record RoutingPreview(DateTimeOffset ObservedAt, IReadOnlyList<SubscriptionResult> Subscriptions);
-public sealed record SubscriptionResult(string Name, int Copies, IReadOnlyList<RuleResult> Rules);
-public sealed record RuleResult(string Name, bool ImplicitDefault, int? CopyIndex, IReadOnlyList<PropertyChange> Changes);
+public sealed record RoutingPreviewOptions(
+    bool Recursive = false,
+    int? MaxDepth = null,
+    int? MaxHops = null,
+    int? MaxEvaluatedRules = null,
+    int? MaxCopies = null)
+{
+    public const int MaxAllowedDepth = 16;
+    public const int MaxAllowedHops = 64;
+    public const int MaxAllowedEvaluatedRules = 500;
+    public const int MaxAllowedCopies = 256;
+
+    internal bool IsDefaultFlat =>
+        !Recursive && MaxDepth is null && MaxHops is null && MaxEvaluatedRules is null && MaxCopies is null;
+}
+
+public sealed record RoutingPreview(
+    DateTimeOffset ObservedAt,
+    IReadOnlyList<SubscriptionResult> Subscriptions,
+    bool Recursive = false,
+    IReadOnlyList<RoutingHop>? Hops = null,
+    IReadOnlyList<RoutingDelivery>? FinalDeliveries = null,
+    IReadOnlyList<RoutingPreviewIssue>? Issues = null,
+    bool Truncated = false,
+    string? Note = null)
+{
+    public const string DefaultNote =
+        "Prediction uses current rules and forwarding settings without publishing messages. " +
+        "Rules may change before delivery, and messages published by consumers cannot be predicted.";
+}
+
+public sealed record SubscriptionResult(
+    string Name,
+    int Copies,
+    IReadOnlyList<RuleResult> Rules,
+    string? ForwardTo = null);
+
+public sealed record RuleResult(
+    string Name,
+    bool ImplicitDefault,
+    int? CopyIndex,
+    IReadOnlyList<PropertyChange> Changes,
+    string? Action = null);
+
 public sealed record PropertyChange(string Name, PropertyValue? Before, PropertyValue After);
+
+public sealed record RoutingEntityRef(EntityKind Kind, string Name, string? Topic = null);
+
+public enum RoutingHopOutcome
+{
+    Delivered,
+    Forwarded,
+    Routed,
+    NoMatch,
+    MissingDestination,
+    CycleDetected,
+    LimitExceeded
+}
+
+public sealed record RoutingHop(
+    int Depth,
+    RoutingEntityRef From,
+    int? SourceCopyIndex,
+    string ToName,
+    EntityKind? ToKind,
+    RoutingHopOutcome Outcome,
+    string? ForwardTo = null,
+    IReadOnlyList<SubscriptionResult>? Subscriptions = null,
+    string? Detail = null);
+
+public sealed record RoutingDelivery(
+    EntityKind Kind,
+    string Name,
+    string? Topic,
+    int Copies);
+
+public enum RoutingPreviewIssueKind
+{
+    MissingDestination,
+    CycleDetected,
+    LimitExceeded
+}
+
+public sealed record RoutingPreviewIssue(
+    RoutingPreviewIssueKind Kind,
+    RoutingEntityRef Source,
+    string Target,
+    string Message);

@@ -19,6 +19,8 @@ internal sealed class LocalTestServices : IManagementReader, IMessageSender, IRe
     public EntityQuery? LastEntityQuery { get; set; }
     public List<SendRequest> Sends { get; } = [];
     public SendRequest? LastPreviewRequest { get; private set; }
+    public RoutingPreviewOptions? LastPreviewOptions { get; private set; }
+    public Func<SendRequest, RoutingPreviewOptions, RoutingPreview>? PreviewHandler { get; set; }
     public List<MessageKey> Cancels { get; } = [];
     public List<RedriveRequest> Redrives { get; } = [];
     public bool BlockSends { get; set; }
@@ -125,8 +127,52 @@ internal sealed class LocalTestServices : IManagementReader, IMessageSender, IRe
     public RoutingPreview Preview(SendRequest request, CancellationToken cancellationToken)
     {
         LastPreviewRequest = request;
+        LastPreviewOptions = null;
         return new(ManagementExamples.Now, [new SubscriptionResult("all", 1,
-            [new RuleResult("default", ImplicitDefault: true, CopyIndex: 0, [])])]);
+            [new RuleResult("default", ImplicitDefault: true, CopyIndex: 0, [])])],
+            Note: RoutingPreview.DefaultNote);
+    }
+
+    public RoutingPreview Preview(SendRequest request, RoutingPreviewOptions options,
+        CancellationToken cancellationToken)
+    {
+        LastPreviewRequest = request;
+        LastPreviewOptions = options;
+        if (PreviewHandler is { } handler)
+        {
+            return handler(request, options);
+        }
+
+        if (!options.Recursive)
+        {
+            return Preview(request, cancellationToken);
+        }
+
+        return new(
+            ManagementExamples.Now,
+            [new SubscriptionResult("westbound", 1,
+                [new RuleResult("west", ImplicitDefault: false, CopyIndex: 0,
+                    [new PropertyChange("depot", null, new PropertyValue("string", "bristol"))],
+                    Action: "SET depot = 'bristol'")],
+                ForwardTo: "regional")],
+            Recursive: true,
+            Hops:
+            [
+                new RoutingHop(1, new RoutingEntityRef(EntityKind.Subscription, "westbound", request.Destination.Name),
+                    0, "regional", EntityKind.Topic, RoutingHopOutcome.Routed,
+                    Subscriptions:
+                    [
+                        new SubscriptionResult("bristol", 1,
+                            [new RuleResult("to-bristol", ImplicitDefault: false, CopyIndex: 0, [])],
+                            ForwardTo: "depot-bristol")
+                    ]),
+                new RoutingHop(2, new RoutingEntityRef(EntityKind.Subscription, "bristol", "regional"),
+                    0, "depot-bristol", EntityKind.Queue, RoutingHopOutcome.Delivered)
+            ],
+            FinalDeliveries: [new RoutingDelivery(EntityKind.Queue, "depot-bristol", null, 1)],
+            Issues: [],
+            Truncated: false,
+            Note: RoutingPreview.DefaultNote);
     }
 
     public ActivityStatus GetActivityStatus() =>

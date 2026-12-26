@@ -211,6 +211,34 @@ public sealed class ExplorerHostTests
         preview.EnsureSuccessStatusCode();
         using var routing = JsonDocument.Parse(await preview.Content.ReadAsStringAsync());
         Assert.Equal("all", routing.RootElement.GetProperty("subscriptions")[0].GetProperty("name").GetString());
+        Assert.False(routing.RootElement.GetProperty("recursive").GetBoolean());
+
+        using var recursivePreview = await session.Client.PostAsJsonAsync(Api + "preview-routing", new
+        {
+            destination = entity,
+            body = Convert.ToBase64String("hello"u8.ToArray()),
+            recursive = true,
+            maxDepth = 5
+        });
+        recursivePreview.EnsureSuccessStatusCode();
+        using var recursiveRouting = JsonDocument.Parse(await recursivePreview.Content.ReadAsStringAsync());
+        Assert.True(recursiveRouting.RootElement.GetProperty("recursive").GetBoolean());
+        Assert.Equal(5, services.LastPreviewOptions?.MaxDepth);
+        Assert.Equal("depot-bristol",
+            recursiveRouting.RootElement.GetProperty("finalDeliveries")[0].GetProperty("name").GetString());
+        Assert.Equal("Delivered",
+            recursiveRouting.RootElement.GetProperty("hops")[1].GetProperty("outcome").GetString());
+        Assert.Contains("current rules", recursiveRouting.RootElement.GetProperty("note").GetString(),
+            StringComparison.OrdinalIgnoreCase);
+
+        using var invalidRecursive = await session.Client.PostAsJsonAsync(Api + "preview-routing", new
+        {
+            destination = entity,
+            body = Convert.ToBase64String("hello"u8.ToArray()),
+            recursive = true,
+            maxDepth = 99
+        });
+        Assert.Equal(HttpStatusCode.BadRequest, invalidRecursive.StatusCode);
 
         using var search = await session.Client.PostAsJsonAsync(Api + "search",
             new { query = new { entity, subject = "created" }, fromSequence = 0 });

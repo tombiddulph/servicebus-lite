@@ -231,6 +231,8 @@ public sealed record LocalManagementExport(byte[] Json, IReadOnlyList<long> Stal
 [JsonSerializable(typeof(SendResult))]
 [JsonSerializable(typeof(RedriveRequest))]
 [JsonSerializable(typeof(RoutingPreview))]
+[JsonSerializable(typeof(RoutingPreviewOptions))]
+[JsonSerializable(typeof(LocalRoutingPreviewRequest))]
 [JsonSerializable(typeof(LocalCancelScheduledRequest))]
 [JsonSerializable(typeof(EntityTarget))]
 [JsonSerializable(typeof(EntitySnapshot))]

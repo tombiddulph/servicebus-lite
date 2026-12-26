@@ -190,6 +190,7 @@
                             @if (Destination.Kind == EntityKind.Topic && ExplorerServices.Supports<IRoutingPreview>(Services, Sender))
                             {
                                 <button @onclick="() => RunAsync(Operation.Simulate)">Preview routing</button>
+                                <label class="substitute"><input type="checkbox" @bind="recursivePreview" /> Follow forwarding</label>
                             }
                         </div>
                     }
@@ -216,7 +217,7 @@
                     {
                         <section aria-label="Routing preview">
                             <h2>@Target.Name · @preview.ObservedAt.UtcDateTime.ToString("HH:mm:ss") UTC</h2>
-                            <p>Prediction for one publish. Nothing sent. Rules can change before delivery.</p>
+                            <p>@(preview.Note ?? RoutingPreview.DefaultNote)</p>
                             @if (preview.Subscriptions.Count == 0)
                             {
                                 <p>No subscriptions. No copies would be delivered.</p>
@@ -224,17 +225,99 @@
                             @foreach (var subscription in preview.Subscriptions)
                             {
                                 <details>
-                                    <summary>@subscription.Name · Copies: @subscription.Copies</summary>
+                                    <summary>@subscription.Name · Copies: @subscription.Copies@(subscription.ForwardTo is not null ? $" → {subscription.ForwardTo}" : "")</summary>
                                     @foreach (var rule in subscription.Rules)
                                     {
                                         <p>@rule.Name @(rule.ImplicitDefault ? "(implicit)" : ""):
                                             @(rule.CopyIndex is int index ? $"copy {index + 1}" : "no match")</p>
+                                        @if (rule.Action is not null)
+                                        {
+                                            <p class="rule-action">Action: <code>@rule.Action</code></p>
+                                        }
                                         @foreach (var change in rule.Changes)
                                         {
                                             <p>@change.Name: @Describe(change.Before) → @Describe(change.After)</p>
                                         }
                                     }
                                 </details>
+                            }
+                            @if (preview.Recursive)
+                            {
+                                @if (preview.Issues is { Count: > 0 } || preview.Truncated)
+                                {
+                                    <section class="routing-issues" aria-label="Routing preview issues">
+                                        <h3>Issues</h3>
+                                        @if (preview.Truncated)
+                                        {
+                                            <p role="alert">Traversal reached a preview limit; results may be incomplete.</p>
+                                        }
+                                        @if (preview.Issues is not null)
+                                        {
+                                            @foreach (var issue in preview.Issues)
+                                            {
+                                                <p role="alert"><strong>@FormatIssueKind(issue.Kind)</strong> (@FormatEntity(issue.Source) → @issue.Target): @issue.Message</p>
+                                            }
+                                        }
+                                    </section>
+                                }
+                                <section class="routing-deliveries" aria-label="Final destinations">
+                                    <h3>Final destinations</h3>
+                                    @if (preview.FinalDeliveries is { Count: > 0 })
+                                    {
+                                        <ul>
+                                            @foreach (var delivery in preview.FinalDeliveries)
+                                            {
+                                                <li>@FormatDelivery(delivery) · Copies: @delivery.Copies</li>
+                                            }
+                                        </ul>
+                                    }
+                                    else
+                                    {
+                                        <p>No final destinations would receive a copy.</p>
+                                    }
+                                </section>
+                                @if (preview.Hops is { Count: > 0 })
+                                {
+                                    <section class="routing-hops" aria-label="Forwarding hops">
+                                        <h3>Forwarding hops</h3>
+                                        @foreach (var hop in preview.Hops)
+                                        {
+                                            <details class="routing-hop" open="@(hop.Outcome is RoutingHopOutcome.MissingDestination or RoutingHopOutcome.CycleDetected or RoutingHopOutcome.LimitExceeded)">
+                                                <summary>Hop @hop.Depth · @FormatEntity(hop.From)@(hop.SourceCopyIndex is int copyIdx ? $" (copy {copyIdx + 1})" : "") → @(hop.ToKind is { } toKind ? $"{toKind} " : "")@hop.ToName · @FormatOutcome(hop.Outcome)</summary>
+                                                @if (hop.ForwardTo is not null)
+                                                {
+                                                    <p>Forwards to: @hop.ForwardTo</p>
+                                                }
+                                                @if (hop.Detail is not null)
+                                                {
+                                                    <p role="@(hop.Outcome is RoutingHopOutcome.MissingDestination or RoutingHopOutcome.CycleDetected or RoutingHopOutcome.LimitExceeded ? "alert" : null)">@hop.Detail</p>
+                                                }
+                                                @if (hop.Subscriptions is { Count: > 0 })
+                                                {
+                                                    @foreach (var sub in hop.Subscriptions)
+                                                    {
+                                                        <details class="routing-hop-sub">
+                                                            <summary>@sub.Name · Copies: @sub.Copies@(sub.ForwardTo is not null ? $" → {sub.ForwardTo}" : "")</summary>
+                                                            @foreach (var rule in sub.Rules)
+                                                            {
+                                                                <p>@rule.Name @(rule.ImplicitDefault ? "(implicit)" : ""):
+                                                                    @(rule.CopyIndex is int index ? $"copy {index + 1}" : "no match")</p>
+                                                                @if (rule.Action is not null)
+                                                                {
+                                                                    <p class="rule-action">Action: <code>@rule.Action</code></p>
+                                                                }
+                                                                @foreach (var change in rule.Changes)
+                                                                {
+                                                                    <p>@change.Name: @Describe(change.Before) → @Describe(change.After)</p>
+                                                                }
+                                                            }
+                                                        </details>
+                                                    }
+                                                }
+                                            </details>
+                                        }
+                                    </section>
+                                }
                             }
                         </section>
                     }
@@ -337,6 +420,32 @@
     private CancellationTokenSource? batch;
     private static string Describe(PropertyValue? property) =>
         property is null ? "absent" : $"{property.Type} {property.Value}";
+    private static string FormatEntity(RoutingEntityRef entity) =>
+        entity.Kind == EntityKind.Subscription && entity.Topic is not null
+            ? $"{entity.Topic}/{entity.Name}"
+            : $"{entity.Kind} {entity.Name}";
+    private static string FormatDelivery(RoutingDelivery delivery) =>
+        delivery.Kind == EntityKind.Subscription && delivery.Topic is not null
+            ? $"Subscription {delivery.Topic}/{delivery.Name}"
+            : $"{delivery.Kind} {delivery.Name}";
+    private static string FormatOutcome(RoutingHopOutcome outcome) => outcome switch
+    {
+        RoutingHopOutcome.Delivered => "Delivered",
+        RoutingHopOutcome.Forwarded => "Forwarded",
+        RoutingHopOutcome.Routed => "Routed",
+        RoutingHopOutcome.NoMatch => "No match",
+        RoutingHopOutcome.MissingDestination => "Missing destination",
+        RoutingHopOutcome.CycleDetected => "Cycle detected",
+        RoutingHopOutcome.LimitExceeded => "Limit exceeded",
+        _ => outcome.ToString()
+    };
+    private static string FormatIssueKind(RoutingPreviewIssueKind kind) => kind switch
+    {
+        RoutingPreviewIssueKind.MissingDestination => "Missing destination",
+        RoutingPreviewIssueKind.CycleDetected => "Cycle detected",
+        RoutingPreviewIssueKind.LimitExceeded => "Limit exceeded",
+        _ => kind.ToString()
+    };
 
     private enum Operation { LoadBody, Format, Minify, Import, Export, PreviewBatch, Simulate, ReviewMove, Send }
     private const string BodyTab = "Body", PropertiesTab = "Properties", AdvancedTab = "Advanced",
@@ -347,7 +456,7 @@
     private ElementReference dialog, keep, bodyEditor;
     private IJSObjectReference module = default!;
     private MessageDraft draft = default!;
-    private bool busy, review, discard, plain, focusErrorTab;
+    private bool busy, review, discard, plain, focusErrorTab, recursivePreview;
     private bool CanSendByKey => !Replay && !Move && sample is null && preview is null;
     private string activeTab = BodyTab;
     private string? status, error;
@@ -561,7 +670,12 @@
                 case Operation.Simulate:
                 case Operation.ReviewMove:
                     if (destination.Kind == EntityKind.Topic)
-                        preview = ExplorerServices.Require<IRoutingPreview>(Services, Sender).Preview(request, lifetime.Token);
+                    {
+                        var routing = ExplorerServices.Require<IRoutingPreview>(Services, Sender);
+                        preview = operation == Operation.Simulate && recursivePreview
+                            ? routing.Preview(request, new RoutingPreviewOptions(Recursive: true), lifetime.Token)
+                            : routing.Preview(request, lifetime.Token);
+                    }
                     sample = request;
                     if (operation == Operation.ReviewMove && preview is not null) activeTab = PreviewTab;
                     break;

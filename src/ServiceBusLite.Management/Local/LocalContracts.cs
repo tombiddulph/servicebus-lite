@@ -51,7 +51,8 @@ internal enum LocalOperation
     FaultRuleList,
     FaultRuleAdd,
     FaultRuleRemove,
-    FaultRuleClear
+    FaultRuleClear,
+    PreviewRoutingRecursive
 }
 
 internal sealed record LocalSearchRequest(MessageSearchQuery Query,
@@ -85,6 +86,8 @@ internal sealed record LocalCompareRequest(byte[] File);
 internal sealed record LocalCompareResponse(IReadOnlyList<string> Messages);
 
 internal sealed record LocalCancelScheduledRequest(MessageKey Key, bool Confirm);
+
+internal sealed record LocalRoutingPreviewRequest(SendRequest Request, RoutingPreviewOptions Options);
 
 internal sealed record LocalSimulateRequest(RuleDefinition Rule, IReadOnlyDictionary<string, JsonElement> Sample);
 
@@ -157,7 +160,8 @@ internal static class LocalProtocol
             LocalOperation.CompareConfiguration => LocalManagementCapabilities.ConfigurationPreview,
         LocalOperation.SendMessage or LocalOperation.CancelScheduled => LocalManagementCapabilities.Sender,
         LocalOperation.RedriveMessage => LocalManagementCapabilities.Redrive,
-        LocalOperation.PreviewRouting => LocalManagementCapabilities.RoutingPreview,
+        LocalOperation.PreviewRouting or LocalOperation.PreviewRoutingRecursive =>
+            LocalManagementCapabilities.RoutingPreview,
         LocalOperation.EntityGet or LocalOperation.EntityCreate or LocalOperation.EntityUpdate or
             LocalOperation.EntityDelete => LocalManagementCapabilities.EntityManager,
         LocalOperation.RuleGet or LocalOperation.RuleCreate or LocalOperation.RuleUpdate or
