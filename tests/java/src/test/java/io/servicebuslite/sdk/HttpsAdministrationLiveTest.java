@@ -78,7 +78,7 @@ class HttpsAdministrationLiveTest {
                     .connectionString(CONNECTION_STRING)
                     .transportType(AmqpTransportType.AMQP_WEB_SOCKETS)
                     .retryOptions(LiveTestSupport.retryOptions(
-                            1, Duration.ofMillis(100), Duration.ofSeconds(1), Duration.ofSeconds(10)));
+                            0, Duration.ofMillis(100), Duration.ofSeconds(1), Duration.ofSeconds(10)));
             String body = "websocket-" + UUID.randomUUID();
             String id = UUID.randomUUID().toString();
             try (ServiceBusSenderClient sender = builder.sender().queueName(queue).buildClient();
