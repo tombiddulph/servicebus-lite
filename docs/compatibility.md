@@ -139,7 +139,8 @@ WSS need a trusted local certificate even when using development credentials.
 If AMQP TLS is configured, the broker requires `SERVICEBUSLITE_ADMIN_HTTPS_PEM`
 for WebSockets too.
 
-The upgrade uses `AMQPWSB10`. Binary traffic passes through the broker's
+The upgrade accepts `amqp` and `AMQPWSB10`, with or without a trailing slash
+on the endpoint. Binary traffic passes through the broker's
 normal SASL and CBS negotiation, connection limits and 256 KiB message limit.
 The HTTP administration API remains unauthenticated. Keep it on loopback
 and use synthetic data. This endpoint is for SDK processes; browser requests

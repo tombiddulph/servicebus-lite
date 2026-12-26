@@ -81,12 +81,11 @@ try
         socket.Abort();
     }
 
-    var connection = $"Endpoint=sb://127.0.0.1:{port};SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;";
+    var connection = "Endpoint=sb://127.0.0.1;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;";
     await using var client = new ServiceBusClient(connection, new ServiceBusClientOptions
     {
         TransportType = ServiceBusTransportType.AmqpWebSockets,
-        CustomEndpointAddress = new Uri($"amqps://127.0.0.1:{port}"),
-        CertificateValidationCallback = (_, cert, _, _) => ValidCertificate(cert),
+        CustomEndpointAddress = new Uri($"wss://127.0.0.1:{port}"),
         WebProxy = new WebProxy(),
         RetryOptions = new ServiceBusRetryOptions { MaxRetries = 0, TryTimeout = TimeSpan.FromSeconds(10) }
     });

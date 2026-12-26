@@ -28,7 +28,9 @@ for _ in {1..100}; do
             export NODE_EXTRA_CA_CERTS="$work/cert" SSL_CERT_FILE="$work/cert"
             "$@" "$port" "$work/cert"
         else
-            dotnet run --project tests/websockets/WebSocketsProbe.csproj -- "$port" "$work/cert"
+            dotnet build tests/websockets/WebSocketsProbe.csproj -c Release
+            SSL_CERT_FILE="$work/cert" dotnet run --no-build -c Release \
+                --project tests/websockets/WebSocketsProbe.csproj -- "$port" "$work/cert"
         fi
         exit 0
     fi

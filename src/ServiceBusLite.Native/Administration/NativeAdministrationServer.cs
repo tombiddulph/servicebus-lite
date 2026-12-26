@@ -181,7 +181,6 @@ public sealed class NativeAdministrationServer : IAsyncDisposable
     private static async Task AcceptWebSocketAsync(
         HttpContext context, Transport.NativeListener listener, CancellationToken stopping)
     {
-        const string protocol = "AMQPWSB10";
         var request = context.Request;
         var connection = context.Connection;
         if (request.Headers.Keys.Any(name => name.StartsWith("Sec-Fetch-", StringComparison.OrdinalIgnoreCase)))
@@ -189,8 +188,10 @@ public sealed class NativeAdministrationServer : IAsyncDisposable
             context.Response.StatusCode = StatusCodes.Status403Forbidden;
             return;
         }
-        if (request.Path.Value != "/$servicebus/websocket" || !context.WebSockets.IsWebSocketRequest ||
-            !context.WebSockets.WebSocketRequestedProtocols.Contains(protocol, StringComparer.Ordinal) ||
+        var protocol = context.WebSockets.WebSocketRequestedProtocols
+            .FirstOrDefault(value => value is "amqp" or "AMQPWSB10");
+        if (request.Path.Value is not ("/$servicebus/websocket" or "/$servicebus/websocket/") ||
+            !context.WebSockets.IsWebSocketRequest || protocol is null ||
             connection.LocalIpAddress is null || connection.RemoteIpAddress is null)
         {
             context.Response.StatusCode = StatusCodes.Status400BadRequest;
