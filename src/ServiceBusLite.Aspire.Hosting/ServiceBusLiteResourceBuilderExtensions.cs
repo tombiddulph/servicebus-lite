@@ -51,7 +51,8 @@ public static class ServiceBusLiteResourceBuilderExtensions
     {
         ArgumentNullException.ThrowIfNull(builder);
         ArgumentException.ThrowIfNullOrWhiteSpace(tag);
-        return builder.WithImage("servicebus-lite", tag)
+        var dashboard = ServiceBusLiteDashboardExtensions.EnsureDashboard(builder);
+        return builder.WithImage(dashboard.LocalManagement ? "servicebus-lite-explorer" : "servicebus-lite", tag)
             .WithImageRegistry(null)
             .WithImagePullPolicy(ImagePullPolicy.Never);
     }

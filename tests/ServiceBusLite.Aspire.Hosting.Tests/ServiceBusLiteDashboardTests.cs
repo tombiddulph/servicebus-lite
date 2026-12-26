@@ -17,6 +17,24 @@ public class ServiceBusLiteDashboardTests
     private static readonly XNamespace ServiceBusNs = "http://schemas.microsoft.com/netservices/2010/10/servicebus/connect";
 
     [Fact]
+    public void Management_ui_toggles_image_and_local_override_in_either_order()
+    {
+        var bus = Host().AddServiceBusLite("messaging").WithLocalImage("custom").WithManagementUi().WithManagementUi();
+        Assert.True(bus.Resource.TryGetContainerImageName(out var image));
+        Assert.Equal("servicebus-lite-explorer:custom", image);
+        Assert.Equal("localhost", bus.Resource.ExplorerEndpoint.EndpointAnnotation.TargetHost);
+        Assert.Single(bus.Resource.Annotations.OfType<EndpointAnnotation>(), e => e.Name == "explorer");
+        bus.WithManagementUi(false);
+        Assert.True(bus.Resource.TryGetContainerImageName(out image));
+        Assert.Equal("servicebus-lite:custom", image);
+        Assert.DoesNotContain(bus.Resource.Annotations.OfType<EndpointAnnotation>(), e => e.Name == "explorer");
+        bus.WithManagementUi().WithLocalImage("other");
+        Assert.True(bus.Resource.TryGetContainerImageName(out image));
+        Assert.Equal("servicebus-lite-explorer:other", image);
+        Assert.Equal(ImagePullPolicy.Never, Assert.Single(bus.Resource.Annotations.OfType<ContainerImagePullPolicyAnnotation>()).ImagePullPolicy);
+    }
+
+    [Fact]
     public async Task Always_on_dashboard_metadata_and_health_link_present_without_WithManagementUi()
     {
         var builder = Host().AddServiceBusLite("messaging");
@@ -45,13 +63,19 @@ public class ServiceBusLiteDashboardTests
         {
             var bus = builder.Resource;
             Assert.Null(bus.HttpEndpoint.EndpointAnnotation.Port);
-            Assert.Equal(2, bus.Annotations.OfType<EndpointAnnotation>().Count());
+            Assert.Equal(3, bus.Annotations.OfType<EndpointAnnotation>().Count());
             Assert.Single(bus.Annotations.OfType<HealthCheckAnnotation>());
             Assert.Single(bus.Annotations.OfType<ResourceIconAnnotation>());
             var env = await Resolve(builder, port);
             Assert.Equal("true", env["SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED"]);
             Assert.Equal($"http://localhost:{port}/health", Link(bus, "Health"));
-            Assert.DoesNotContain(bus.Annotations.OfType<ResourceUrlAnnotation>(), IsExplorerLink);
+            Assert.Equal($"http://localhost:{port + 100}/$explorer/", Link(bus, "Explorer"));
+            Assert.Equal($"http://localhost:{port + 100}", env["SERVICEBUSLITE_EXPLORER_ORIGIN"]);
+            Assert.True(bus.TryGetContainerImageName(out var image));
+            Assert.Equal("ghcr.io/tombiddulph/servicebus-lite-explorer:0.2.0-preview.1", image);
+            Assert.True(bus.ExplorerEndpoint.EndpointAnnotation.IsProxied);
+            Assert.False(bus.ExplorerEndpoint.EndpointAnnotation.IsExternal);
+            Assert.Equal(5301, bus.ExplorerEndpoint.TargetPort);
             Assert.DoesNotContain(env.Keys, IsLegacyUiEnvironmentKey);
             Assert.Empty(bus.Annotations.OfType<OtlpExporterAnnotation>());
             Assert.DoesNotContain(env.Keys, key => key.StartsWith("OTEL_", StringComparison.Ordinal) || key == "SERVICEBUSLITE_OTEL_ENABLED");
@@ -95,7 +119,14 @@ public class ServiceBusLiteDashboardTests
         foreach (IResource resource in new IResource[] { bus, queue.Resource })
         {
             var links = resource.Annotations.OfType<ResourceUrlAnnotation>();
-            Assert.DoesNotContain(links, IsExplorerLink);
+            if (resource == bus && enabled)
+            {
+                Assert.Single(links, IsExplorerLink);
+            }
+            else
+            {
+                Assert.DoesNotContain(links, IsExplorerLink);
+            }
             Assert.DoesNotContain(links, link =>
                 link.Url.Contains(secret) || link.Url.Contains("SharedAccessKey") || link.Url.Contains("x-otlp-api-key"));
         }
@@ -112,7 +143,7 @@ public class ServiceBusLiteDashboardTests
         builder.WithManagementUi();
         await Resolve(builder, 32164);
         Assert.Equal("http://localhost:32164/health", Link(builder.Resource, "Health"));
-        Assert.DoesNotContain(builder.Resource.Annotations.OfType<ResourceUrlAnnotation>(), IsExplorerLink);
+        Assert.Equal("http://localhost:32264/$explorer/", Link(builder.Resource, "Explorer"));
         Assert.Empty(queue.Resource.Annotations.OfType<ResourceUrlAnnotation>());
         Assert.Empty(topic.Resource.Annotations.OfType<ResourceUrlAnnotation>());
         Assert.Empty(west.Resource.Annotations.OfType<ResourceUrlAnnotation>());
@@ -308,6 +339,10 @@ public class ServiceBusLiteDashboardTests
         var bus = builder.Resource;
         var http = bus.HttpEndpoint.EndpointAnnotation;
         http.AllocatedEndpoint = new(http, "localhost", port);
+        if (bus.Annotations.OfType<EndpointAnnotation>().FirstOrDefault(e => e.Name == "explorer") is { } explorer)
+        {
+            explorer.AllocatedEndpoint = new(explorer, "localhost", port + 100);
+        }
         var network = KnownNetworkIdentifiers.DefaultAspireContainerNetwork;
         http.AllAllocatedEndpoints.AddOrUpdateAllocatedEndpoint(network,
             new(http, bus.Name, 5300, EndpointBindingMode.SingleAddress, null, network));

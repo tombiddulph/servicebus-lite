@@ -6,17 +6,34 @@ namespace Aspire.Hosting;
 public static class ServiceBusLiteDashboardExtensions
 {
     /// <summary>
-    /// Opts in to the broker's private local management channel for a separately managed Explorer process.
-    /// The channel uses a fixed .NET named pipe scoped to the current OS user and cannot cross a container boundary.
+    /// Runs the bundled Explorer image with a local dashboard endpoint.
     /// </summary>
     /// <param name="builder">The broker resource.</param>
-    /// <param name="enabled">Set to false to disable the private management channel.</param>
+    /// <param name="enabled">Set to false to return to the headless image.</param>
     /// <returns>The broker resource builder.</returns>
     [AspireExport]
     public static IResourceBuilder<ServiceBusLiteResource> WithManagementUi(
         this IResourceBuilder<ServiceBusLiteResource> builder, bool enabled = true)
     {
-        EnsureDashboard(builder).LocalManagement = enabled;
+        var dashboard = EnsureDashboard(builder);
+        if (dashboard.LocalManagement == enabled)
+        {
+            return builder;
+        }
+
+        dashboard.LocalManagement = enabled;
+        var image = builder.Resource.Annotations.OfType<ContainerImageAnnotation>().Single();
+        image.Image = enabled ? image.Image + "-explorer" : image.Image.EndsWith("-explorer", StringComparison.Ordinal) ? image.Image[..^9] : image.Image;
+        if (enabled)
+        {
+            builder.WithHttpEndpoint(targetPort: 5301, name: "explorer", isProxied: true);
+            builder.WithEndpoint("explorer", endpoint => endpoint.TargetHost = "localhost");
+        }
+        else
+        {
+            var endpoint = builder.Resource.Annotations.OfType<EndpointAnnotation>().Single(e => e.Name == "explorer");
+            builder.Resource.Annotations.Remove(endpoint);
+        }
         return builder;
     }
 
@@ -44,8 +61,7 @@ public static class ServiceBusLiteDashboardExtensions
     }
 
     /// <summary>
-    /// Retained for source compatibility. A headless native broker container has no in-container Explorer and its
-    /// private named pipe cannot be reached across container boundaries, so no Explorer link is added.
+    /// Retained for source compatibility. No entity-specific Explorer link is added.
     /// </summary>
     /// <param name="builder">The queue resource builder.</param>
     /// <returns>The queue resource builder.</returns>
@@ -58,8 +74,7 @@ public static class ServiceBusLiteDashboardExtensions
     }
 
     /// <summary>
-    /// Retained for source compatibility. A headless native broker container has no in-container Explorer and its
-    /// private named pipe cannot be reached across container boundaries, so no Explorer link is added.
+    /// Retained for source compatibility. No entity-specific Explorer link is added.
     /// </summary>
     /// <param name="builder">The topic resource builder.</param>
     /// <returns>The topic resource builder.</returns>
@@ -72,8 +87,7 @@ public static class ServiceBusLiteDashboardExtensions
     }
 
     /// <summary>
-    /// Retained for source compatibility. A headless native broker container has no in-container Explorer and its
-    /// private named pipe cannot be reached across container boundaries, so no Explorer link is added.
+    /// Retained for source compatibility. No entity-specific Explorer link is added.
     /// </summary>
     /// <param name="builder">The subscription resource builder.</param>
     /// <returns>The subscription resource builder.</returns>
@@ -138,10 +152,22 @@ public static class ServiceBusLiteDashboardExtensions
         dashboard = new();
         bus.Annotations.Add(dashboard);
         ConfigureCommonDashboard(builder, bus);
+        var explorer = bus.GetEndpoint("explorer", KnownNetworkIdentifiers.LocalhostNetwork);
         builder.WithEnvironment(context =>
         {
             context.EnvironmentVariables["SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED"] =
                 dashboard.LocalManagement ? "true" : "false";
+            if (dashboard.LocalManagement)
+            {
+                context.EnvironmentVariables["SERVICEBUSLITE_EXPLORER_ORIGIN"] = $"http://localhost:{explorer.Port}";
+            }
+        });
+        builder.WithUrls(context =>
+        {
+            if (dashboard.LocalManagement)
+            {
+                context.Urls.Add(new ResourceUrlAnnotation { DisplayText = "Explorer", Url = $"http://localhost:{explorer.Port}/$explorer/" });
+            }
         });
         return dashboard;
     }

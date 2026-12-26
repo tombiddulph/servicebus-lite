@@ -57,14 +57,16 @@ commands in the Aspire dashboard.
 
 ## Explorer and the private management channel
 
-Explorer is a **separate managed application** per the
-[ADR](design/adr-native-aot.md). It is not hosted by the native broker image and
-Aspire does not add Explorer routes, links or in-container UI environment
-variables to the container broker.
+`.WithManagementUi()` switches from the headless broker image to the matching
+`ghcr.io/tombiddulph/servicebus-lite-explorer` image and adds an **Explorer**
+dashboard link. The bundled Explorer and broker share private in-container IPC.
+Aspire assigns a loopback host port for container port 5301 and pins the browser
+origin to that port. Do not expose it publicly; other containers on the Aspire
+network can reach it, so use only trusted local workloads and synthetic data.
+Pass `false` to return to the headless image. For a local image override,
+`.WithLocalImage(tag)` uses `servicebus-lite-explorer:<tag>` when UI is enabled.
 
-`.WithManagementUi()` opts the broker into the private local management channel
-by setting `SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED=true` (pass `false` to
-disable it). The channel is scoped to the current OS user, with optional
+The management channel is scoped to the current OS user, with optional
 instance isolation via `SERVICEBUSLITE_LOCAL_MANAGEMENT_INSTANCE`:
 
 - **Transport:** by default, the .NET named pipe
@@ -86,17 +88,8 @@ instance isolation via `SERVICEBUSLITE_LOCAL_MANAGEMENT_INSTANCE`:
   unset). The broker holds an exclusive lock per descriptor so one broker is
   active per channel instance at once, while distinct instance IDs allow
   multiple concurrent host-process brokers and Explorer instances per OS user.
-- **Container limitation:** the broker container has its own filesystem, pipe
-  namespace and user home. A separately managed Explorer running on the host, in
-  another container, or in a sidecar **cannot connect across that container
-  boundary**, even with `SERVICEBUSLITE_LOCAL_MANAGEMENT_INSTANCE`. Loopback port
-  publishing does not bridge the private channel. `WithManagementUi()` on
-  `AddServiceBusLite` therefore does not expose a dashboard URL or start
-  Explorer, and `WithExplorerLink()` on queues, topics and subscriptions is a
-  compatibility no-op. Enabling the flag in a container is useful only when a
-  separately managed Explorer runs inside the same container/user namespace
-  (for example via a custom image that bundles both processes). For local
-  Explorer work in Aspire, use `AddServiceBusLiteTool` with
+- **Container limitation:** separately managed Explorer processes cannot connect
+  across the container boundary. For Docker-free Explorer use `AddServiceBusLiteTool` with
   `.WithManagementUi(true, explorerPath)` (or the source-only in-process host
   below), or run a host-process broker and Explorer host directly on the same
   machine.

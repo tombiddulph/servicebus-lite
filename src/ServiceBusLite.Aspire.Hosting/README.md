@@ -44,11 +44,14 @@ builder.Build().Run();
   For local NuGet feed and Aspire CLI setup, see
   [CLI discovery and TypeScript exports](https://github.com/tombiddulph/servicebus-lite/blob/main/docs/aspire-exports.md).
 - The broker admin listener serves `/health` and SDK Atom administration only.
-  Explorer is a separate managed application and is not hosted by this image.
-  On container resources, `.WithManagementUi()` opts into the broker's private
-  per-user named-pipe channel (`SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED=true`,
-  which cannot cross a container boundary) without adding UI links; on
-  host-process tool resources (`AddServiceBusLiteTool`), `.WithManagementUi(true, explorerPath)`
+  On container resources, `.WithManagementUi()` switches to the matching
+  `ghcr.io/tombiddulph/servicebus-lite-explorer` image, starts the bundled
+  Explorer over private in-container IPC, and adds an **Explorer** dashboard link.
+  Aspire assigns a loopback host port for container port 5301; do not change it
+  to a public binding. Other containers on the same network can reach the UI:
+  use only trusted local workloads and synthetic data. With `.WithLocalImage(tag)`,
+  the corresponding local image is `servicebus-lite-explorer:<tag>`.
+  On host-process tool resources (`AddServiceBusLiteTool`), `.WithManagementUi(true, explorerPath)`
   scopes an isolated per-broker management channel (`SERVICEBUSLITE_LOCAL_MANAGEMENT_INSTANCE`)
   and can launch a companion `ServiceBusLite.Explorer.Host` resource. See
   [Aspire hosting](https://github.com/tombiddulph/servicebus-lite/blob/main/docs/aspire.md).
@@ -79,7 +82,7 @@ Give each broker a distinct resource name for separate configuration keys.
 
 ## Guides and options
 
-- [Aspire hosting guide](https://github.com/tombiddulph/servicebus-lite/blob/main/docs/aspire.md) — headless native broker, private management channel limits, topology, persistence and telemetry
+- [Aspire hosting guide](https://github.com/tombiddulph/servicebus-lite/blob/main/docs/aspire.md) — broker, bundled Explorer, topology, persistence and telemetry
 - [Orders walkthrough sample](https://github.com/tombiddulph/servicebus-lite/blob/main/samples/Aspire/README.md) — end-to-end .NET 11 API and worker tutorial
 - [Topology and persistence](https://github.com/tombiddulph/servicebus-lite/blob/main/docs/aspire-topology.md) — `AddQueue`, `AddTopic`, `AddSubscription`, SQL/correlation rules, `WithConfigFile` and SQLite `WithDataVolume()` / `WithDataBindMount()`
 - [Dashboard and telemetry](https://github.com/tombiddulph/servicebus-lite/blob/main/docs/aspire-dashboard.md) — `WithDiagnostics()` and `WithOperationLogs()`
