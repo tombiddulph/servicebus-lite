@@ -11,7 +11,7 @@ if (args.Length != 2 || !int.TryParse(args[0], out var port) || port is < 1 or >
 
 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
 var ct = timeout.Token;
-using var certificate = X509Certificate2.CreateFromPemFile(args[1]);
+using var certificate = X509Certificate2.CreateFromPem(File.ReadAllText(args[1]));
 var uri = new Uri($"wss://127.0.0.1:{port}/$servicebus/websocket");
 bool ValidCertificate(X509Certificate? actual) =>
     actual is not null && actual.GetRawCertData().AsSpan().SequenceEqual(certificate.RawData);
@@ -90,14 +90,14 @@ try
         WebProxy = new WebProxy(),
         RetryOptions = new ServiceBusRetryOptions { MaxRetries = 0, TryTimeout = TimeSpan.FromSeconds(10) }
     });
-    await using var sender = client.CreateSender("native-smoke");
-    await using var receiver = client.CreateReceiver("native-smoke");
+    await using var sender = client.CreateSender("orders");
+    await using var receiver = client.CreateReceiver("orders");
     var id = Guid.NewGuid().ToString("N");
     await sender.SendMessageAsync(new ServiceBusMessage("websocket probe") { MessageId = id }, ct);
     var message = await receiver.ReceiveMessageAsync(TimeSpan.FromSeconds(10), ct);
     if (message?.MessageId != id || message.Body.ToString() != "websocket probe")
     {
-        throw new InvalidOperationException("SDK received an unexpected message; use a fresh native-smoke queue.");
+        throw new InvalidOperationException("SDK received an unexpected message; use a fresh orders queue.");
     }
     await receiver.AbandonMessageAsync(message, cancellationToken: ct);
     message = await receiver.ReceiveMessageAsync(TimeSpan.FromSeconds(10), ct);

@@ -149,6 +149,7 @@ public static class Program
             {
                 return Fail("Run Explorer separately from the headless broker.", 1);
             }
+            var webSockets = ReadFlag("SERVICEBUSLITE_AMQP_WEBSOCKETS_ENABLED");
             var localManagement = ReadFlag("SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED");
             var managementInstance = Environment.GetEnvironmentVariable(LocalManagementChannel.InstanceEnvironmentVariable);
             if (managementInstance is not null)
@@ -222,6 +223,7 @@ public static class Program
                 {
                     MetricsWriter = (context, ct) => host.DiagnosticsSource.Prometheus.WriteResponseAsync(context, ct),
                     StartOperation = Diagnostics.NativeTelemetry.StartHttpOperation,
+                    WebSocketListener = webSockets ? host.Listener : null,
                     Faults = host.Faults
                 },
                 httpsCertificatePath: Environment.GetEnvironmentVariable("SERVICEBUSLITE_ADMIN_HTTPS_PEM")).ConfigureAwait(false);

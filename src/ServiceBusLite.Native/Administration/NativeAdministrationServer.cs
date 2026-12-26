@@ -78,6 +78,11 @@ public sealed class NativeAdministrationServer : IAsyncDisposable
                 "Metrics are enabled but no metrics writer is configured in NativeAdministrationHooks.");
         }
 
+        if (effectiveHooks.WebSocketListener?.Options.TlsCertificate is not null && httpsCertificatePath is null)
+        {
+            throw new InvalidOperationException(
+                "AMQP over WebSockets requires SERVICEBUSLITE_ADMIN_HTTPS_PEM when AMQP TLS is enabled.");
+        }
         bool ownsStore = store is null;
         QueueMetadataStore effectiveStore = store ?? new QueueMetadataStore();
         WebApplication? app = null;
@@ -112,6 +117,13 @@ public sealed class NativeAdministrationServer : IAsyncDisposable
             });
             app = builder.Build();
             app.UseNativeAdministrationBoundary(listenOnAllInterfaces, adminAlias);
+            if (effectiveHooks.WebSocketListener is { } listener)
+            {
+                app.UseWebSockets();
+                var stopping = app.Lifetime.ApplicationStopping;
+                app.MapGet("/$servicebus/websocket", (HttpContext context) =>
+                    AcceptWebSocketAsync(context, listener, stopping));
+            }
             app.UseRouting();
 
             app.MapGet("/health", (HttpContext context) =>
@@ -164,6 +176,38 @@ public sealed class NativeAdministrationServer : IAsyncDisposable
 
             throw;
         }
+    }
+
+    private static async Task AcceptWebSocketAsync(
+        HttpContext context, Transport.NativeListener listener, CancellationToken stopping)
+    {
+        const string protocol = "AMQPWSB10";
+        var request = context.Request;
+        var connection = context.Connection;
+        if (request.Headers.Keys.Any(name => name.StartsWith("Sec-Fetch-", StringComparison.OrdinalIgnoreCase)))
+        {
+            context.Response.StatusCode = StatusCodes.Status403Forbidden;
+            return;
+        }
+        if (request.Path.Value != "/$servicebus/websocket" || !context.WebSockets.IsWebSocketRequest ||
+            !context.WebSockets.WebSocketRequestedProtocols.Contains(protocol, StringComparer.Ordinal) ||
+            connection.LocalIpAddress is null || connection.RemoteIpAddress is null)
+        {
+            context.Response.StatusCode = StatusCodes.Status400BadRequest;
+            return;
+        }
+        if (!listener.IsStarted || stopping.IsCancellationRequested)
+        {
+            context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+            return;
+        }
+
+        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted, stopping);
+        using var socket = await context.WebSockets.AcceptWebSocketAsync(protocol).ConfigureAwait(false);
+        await listener.AcceptWebSocketAsync(socket,
+            new IPEndPoint(connection.LocalIpAddress, connection.LocalPort),
+            new IPEndPoint(connection.RemoteIpAddress, connection.RemotePort),
+            request.IsHttps, lifetime.Token).ConfigureAwait(false);
     }
 
     private static async Task HandleRequestAsync(
