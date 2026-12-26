@@ -20,7 +20,7 @@ internal sealed partial class NativeTransactions
                     throw new AmqpException(new Error
                     {
                         Condition = AmqpErrorCode.NotFound,
-                        Description = "The messaging entity could not be found.",
+                        Description = $"The messaging entity '{owner.EntityName}' could not be found.",
                     });
                 }
 

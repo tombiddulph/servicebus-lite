@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"net/url"
 	"os"
 	"strconv"
@@ -16,7 +17,6 @@ import (
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
 	"github.com/Azure/azure-sdk-for-go/sdk/messaging/azservicebus"
 	"github.com/Azure/azure-sdk-for-go/sdk/messaging/azservicebus/admin"
-	"github.com/Azure/go-amqp"
 )
 
 const (
@@ -207,6 +207,62 @@ func assertEmptyReceiveTimesOut(t *testing.T, ctx context.Context, receiver *azs
 	}
 }
 
+func adminBaseURL(t *testing.T) string {
+	t.Helper()
+	raw := adminConnectionString(t)
+	for _, part := range strings.Split(raw, ";") {
+		key, value, ok := strings.Cut(part, "=")
+		if !ok || !strings.EqualFold(strings.TrimSpace(key), "Endpoint") {
+			continue
+		}
+		parsed, err := url.Parse(strings.TrimSpace(value))
+		if err != nil || parsed.Host == "" {
+			t.Fatalf("parse administration endpoint: %v", err)
+		}
+		return "http://" + parsed.Host
+	}
+	t.Fatal("administration connection string has no endpoint")
+	return ""
+}
+
+func createIsolatedQueue(t *testing.T, name string) {
+	t.Helper()
+	baseURL := adminBaseURL(t)
+	entry := `<entry xmlns="http://www.w3.org/2005/Atom"><content type="application/xml">` +
+		`<QueueDescription xmlns="http://schemas.microsoft.com/netservices/2010/10/servicebus/connect"/>` +
+		`</content></entry>`
+	client := &http.Client{Timeout: 10 * time.Second}
+	request, err := http.NewRequest(http.MethodPut, baseURL+"/"+url.PathEscape(name), strings.NewReader(entry))
+	if err != nil {
+		t.Fatalf("create queue request: %v", err)
+	}
+	request.Header.Set("Content-Type", "application/atom+xml;type=entry")
+	response, err := client.Do(request)
+	if err != nil {
+		t.Fatalf("create queue %s: %v", name, err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("create queue %s returned HTTP %d", name, response.StatusCode)
+	}
+	t.Cleanup(func() {
+		deleteRequest, err := http.NewRequest(http.MethodDelete, baseURL+"/"+url.PathEscape(name), nil)
+		if err != nil {
+			t.Logf("delete queue request: %v", err)
+			return
+		}
+		deleteResponse, err := client.Do(deleteRequest)
+		if err != nil {
+			t.Logf("delete queue %s: %v", name, err)
+			return
+		}
+		deleteResponse.Body.Close()
+		if deleteResponse.StatusCode != http.StatusOK && deleteResponse.StatusCode != http.StatusNotFound {
+			t.Logf("delete queue %s returned HTTP %d", name, deleteResponse.StatusCode)
+		}
+	})
+}
+
 func requireString(t *testing.T, value *string, label string) string {
 	t.Helper()
 	if value == nil || *value == "" {
@@ -389,7 +445,21 @@ func TestMissingEntitiesFailWithBoundedNotFoundErrors(t *testing.T) {
 		t.Fatal("missing queue receive waited for the timeout instead of failing as not found")
 	}
 	if !isNotFoundError(err) {
-		t.Fatalf("missing queue receive returned %T %v, want not-found error", err, err)
+		t.Fatalf("missing queue receive returned %T %v, want azservicebus.CodeNotFound", err, err)
+	}
+
+	sender := newSender(t, client, missingQueue)
+	sendCtx, sendCancel := context.WithTimeout(ctx, 8*time.Second)
+	err = sender.SendMessage(sendCtx, &azservicebus.Message{Body: []byte("missing")}, nil)
+	sendCancel()
+	if err == nil {
+		t.Fatal("missing queue send succeeded")
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		t.Fatal("missing queue send waited for the timeout instead of failing as not found")
+	}
+	if !isNotFoundError(err) {
+		t.Fatalf("missing queue send returned %T %v, want azservicebus.CodeNotFound", err, err)
 	}
 
 	missingSubscription := subscriptionReceiver(t, client, topicName, missingQueue)
@@ -406,17 +476,128 @@ func TestMissingEntitiesFailWithBoundedNotFoundErrors(t *testing.T) {
 		t.Fatal("missing subscription receive waited for the timeout instead of failing as not found")
 	}
 	if !isNotFoundError(err) {
-		t.Fatalf("missing subscription receive returned %T %v, want not-found error", err, err)
+		t.Fatalf("missing subscription receive returned %T %v, want azservicebus.CodeNotFound", err, err)
 	}
 }
 
 func isNotFoundError(err error) bool {
 	var serviceBusErr *azservicebus.Error
-	if errors.As(err, &serviceBusErr) && serviceBusErr.Code == azservicebus.CodeNotFound {
-		return true
+	return errors.As(err, &serviceBusErr) && serviceBusErr.Code == azservicebus.CodeNotFound
+}
+
+func TestIsolatedQueueAbandonDeadLetterAndDeferred(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+
+	name := fmt.Sprintf("go-sdk-isolated-%d", time.Now().UnixNano())
+	createIsolatedQueue(t, name)
+	client := newMessagingClient(t)
+	sender := newSender(t, client, name)
+	receiver := queueReceiver(t, client, name, nil)
+	deadLetters := queueReceiver(t, client, name, &azservicebus.ReceiverOptions{SubQueue: azservicebus.SubQueueDeadLetter})
+
+	// Abandon and redelivery: delivery counts are 1-based in azservicebus.
+	body := fmt.Sprintf("go-sdk-abandon-%d", time.Now().UnixNano())
+	messageID := sendBody(t, ctx, sender, body, map[string]any{"scenario": "isolated-abandon"})
+	first := receiveOne(t, ctx, receiver, name)
+	if string(first.Body) != body || first.MessageID != messageID {
+		t.Fatal("first delivery did not match the sent message")
 	}
-	var amqpErr *amqp.Error
-	return errors.As(err, &amqpErr) && amqpErr.Condition == amqp.ErrCondNotFound
+	if first.DeliveryCount != 1 {
+		t.Fatalf("first DeliveryCount = %d, want 1", first.DeliveryCount)
+	}
+	sequence := requireInt64(t, first.SequenceNumber, "first sequence number")
+	if err := receiver.AbandonMessage(ctx, first, nil); err != nil {
+		t.Fatalf("abandon message: %v", err)
+	}
+	redelivered := receiveOne(t, ctx, receiver, name)
+	if string(redelivered.Body) != body || redelivered.MessageID != messageID {
+		t.Fatal("redelivered message did not match the sent message")
+	}
+	if redelivered.DeliveryCount != 2 {
+		t.Fatalf("redelivered DeliveryCount = %d, want 2", redelivered.DeliveryCount)
+	}
+	if requireInt64(t, redelivered.SequenceNumber, "redelivered sequence number") != sequence {
+		t.Fatal("redelivery changed the message sequence number")
+	}
+	if err := receiver.CompleteMessage(ctx, redelivered, nil); err != nil {
+		t.Fatalf("complete redelivered message: %v", err)
+	}
+	assertEmptyReceiveTimesOut(t, ctx, receiver, name)
+
+	// Dead-letter metadata round-trip.
+	dlqBody := fmt.Sprintf("go-sdk-dlq-%d", time.Now().UnixNano())
+	dlqID := sendBody(t, ctx, sender, dlqBody, map[string]any{"scenario": "isolated-dlq"})
+	toDeadLetter := receiveOne(t, ctx, receiver, name)
+	reason := "GoSmoke"
+	description := "dead-lettered by the Go compatibility smoke"
+	if err := receiver.DeadLetterMessage(ctx, toDeadLetter, &azservicebus.DeadLetterOptions{
+		Reason:           &reason,
+		ErrorDescription: &description,
+	}); err != nil {
+		t.Fatalf("dead-letter message: %v", err)
+	}
+	assertEmptyReceiveTimesOut(t, ctx, receiver, name)
+	dead := receiveOne(t, ctx, deadLetters, name+"/$DeadLetterQueue")
+	if string(dead.Body) != dlqBody || dead.MessageID != dlqID {
+		t.Fatal("dead-lettered message did not match the sent message")
+	}
+	if requireString(t, dead.DeadLetterReason, "dead-letter reason") != reason ||
+		requireString(t, dead.DeadLetterErrorDescription, "dead-letter description") != description {
+		t.Fatal("dead-letter metadata was not preserved")
+	}
+	if err := deadLetters.CompleteMessage(ctx, dead, nil); err != nil {
+		t.Fatalf("complete dead-letter message: %v", err)
+	}
+	assertEmptyReceiveTimesOut(t, ctx, deadLetters, name+"/$DeadLetterQueue")
+
+	// Deferred retrieval by sequence number and not-found after completion.
+	deferBody := fmt.Sprintf("go-sdk-defer-%d", time.Now().UnixNano())
+	deferID := sendBody(t, ctx, sender, deferBody, map[string]any{"scenario": "isolated-defer"})
+	toDefer := receiveOne(t, ctx, receiver, name)
+	deferSequence := requireInt64(t, toDefer.SequenceNumber, "deferred sequence number")
+	if err := receiver.DeferMessage(ctx, toDefer, nil); err != nil {
+		t.Fatalf("defer message: %v", err)
+	}
+	assertEmptyReceiveTimesOut(t, ctx, receiver, name)
+
+	deferredCtx, deferredCancel := context.WithTimeout(ctx, 10*time.Second)
+	deferred, err := receiver.ReceiveDeferredMessages(deferredCtx, []int64{deferSequence}, nil)
+	deferredCancel()
+	if err != nil {
+		t.Fatalf("receive deferred message: %v", err)
+	}
+	if len(deferred) != 1 {
+		t.Fatalf("receive deferred returned %d messages, want 1", len(deferred))
+	}
+	resumed := deferred[0]
+	if string(resumed.Body) != deferBody || resumed.MessageID != deferID {
+		t.Fatal("deferred message did not match the sent message")
+	}
+	if requireInt64(t, resumed.SequenceNumber, "resumed sequence number") != deferSequence {
+		t.Fatal("deferred message sequence number changed")
+	}
+	if resumed.State != azservicebus.MessageStateDeferred {
+		t.Fatalf("deferred message state = %v, want MessageStateDeferred", resumed.State)
+	}
+	if err := receiver.CompleteMessage(ctx, resumed, nil); err != nil {
+		t.Fatalf("complete deferred message: %v", err)
+	}
+	assertEmptyReceiveTimesOut(t, ctx, receiver, name)
+
+	missingCtx, missingCancel := context.WithTimeout(ctx, 10*time.Second)
+	missingDeferred, err := receiver.ReceiveDeferredMessages(missingCtx, []int64{deferSequence}, nil)
+	missingCancel()
+	if len(missingDeferred) != 0 {
+		t.Fatalf("completed deferred sequence returned %d messages", len(missingDeferred))
+	}
+	if err == nil {
+		t.Fatal("completed deferred sequence succeeded")
+	}
+	var serviceBusErr *azservicebus.Error
+	if !errors.As(err, &serviceBusErr) || serviceBusErr.Code != azservicebus.CodeNotFound {
+		t.Fatalf("completed deferred sequence returned %T %v, want azservicebus.CodeNotFound", err, err)
+	}
 }
 
 func TestOfficialAdministrationClientDoesNotSupportEmulatorConfig(t *testing.T) {

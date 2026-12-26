@@ -5,6 +5,7 @@ using Microsoft.Azure.Amqp.Framing;
 using Microsoft.Azure.Amqp.Transaction;
 using ServiceBusLite.Broker;
 using ServiceBusLite.Native.Codec;
+using ServiceBusLite.Native.Routing;
 using ServiceBusLite.Native.Transport;
 using BrokerMessage = ServiceBusLite.Broker.Message;
 
@@ -40,6 +41,11 @@ internal sealed partial class NativeTransactions
             var pending = new List<NativeTransactionSend>(messages.Count);
             foreach (BrokerMessage message in messages)
             {
+                if (PartitionKeyValidation.Exception(message.PartitionKey, message.SessionId, requireSessionMatch: true) is { } partitionError)
+                {
+                    throw partitionError;
+                }
+
                 if (queue.RequiresSession && string.IsNullOrWhiteSpace(message.SessionId))
                 {
                     throw new AmqpException(
@@ -197,7 +203,7 @@ internal sealed partial class NativeTransactions
             throw new AmqpException(new Error
             {
                 Condition = AmqpErrorCode.NotFound,
-                Description = "The messaging entity could not be found.",
+                Description = $"The messaging entity '{entity.EntityName}' could not be found.",
             });
         }
 

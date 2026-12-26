@@ -12,7 +12,8 @@ public sealed record SendRequest(EntityId Destination, ReadOnlyMemory<byte> Body
     IReadOnlyDictionary<string, PropertyValue>? ApplicationProperties = null,
     string? MessageId = null, string? CorrelationId = null, string? Subject = null,
     string? ContentType = null, string? ReplyTo = null, TimeSpan? TimeToLive = null,
-    DateTimeOffset? ScheduledFor = null, string? SessionId = null, string? ReplyToSessionId = null);
+    DateTimeOffset? ScheduledFor = null, string? SessionId = null, string? ReplyToSessionId = null,
+    string? PartitionKey = null);
 
 public sealed record SendResult(string MessageId,
     [property: JsonNumberHandling(JsonNumberHandling.WriteAsString | JsonNumberHandling.AllowReadingFromString)]

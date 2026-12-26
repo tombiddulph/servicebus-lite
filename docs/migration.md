@@ -70,8 +70,8 @@ allowed; duplicate or unknown keys fail startup with the offending JSON path.
 |---|---|
 | `UserConfig` | `Namespaces` (exactly one), optional `Logging.Type` (parsed only; does not configure broker logging) |
 | Namespace | `Name`, `Queues`, `Topics` |
-| Queue `Properties` | `Status`, `DeadLetteringOnMessageExpiration`, `DefaultMessageTimeToLive`, `DuplicateDetectionHistoryTimeWindow`, `LockDuration`, `MaxDeliveryCount`, `RequiresDuplicateDetection`, `RequiresSession`, local `ForwardTo`, `ForwardDeadLetteredMessagesTo` |
-| Topic `Properties` | `Status`, `DefaultMessageTimeToLive`, `DuplicateDetectionHistoryTimeWindow`, `RequiresDuplicateDetection` |
+| Queue `Properties` | `Status`, `DeadLetteringOnMessageExpiration`, `DefaultMessageTimeToLive`, `DuplicateDetectionHistoryTimeWindow`, `EnablePartitioning` (compatibility metadata, not simulated), `LockDuration`, `MaxDeliveryCount`, `RequiresDuplicateDetection`, `RequiresSession`, local `ForwardTo`, `ForwardDeadLetteredMessagesTo` |
+| Topic `Properties` | `Status`, `DefaultMessageTimeToLive`, `DuplicateDetectionHistoryTimeWindow`, `EnablePartitioning` (compatibility metadata, not simulated), `RequiresDuplicateDetection` |
 | Subscription `Properties` | `Status`, `DeadLetteringOnMessageExpiration`, `DefaultMessageTimeToLive`, `LockDuration`, `MaxDeliveryCount`, `RequiresSession`, local `ForwardTo`, `ForwardDeadLetteredMessagesTo`, `Rules` |
 | Rule `Properties` | `FilterType: "Sql"` (`SqlFilter.SqlExpression`, optional `Action.SqlExpression`) or `FilterType: "Correlation"` (`CorrelationFilter` scalar properties; no SQL actions) |
 
@@ -105,8 +105,14 @@ positive integer.
   clients, non-`/` separator, stable bus queue name, and
   `AutoDeleteOnIdle = TimeSpan.MaxValue`); see
   [tests/masstransit/README.md](../tests/masstransit/README.md).
-- **Unsupported features:** partitioned entities, JMS, AMQP over WebSockets,
-  global transactions, remote forwarding, Entra/RBAC, and ARM management; see
+- **Partitioning compatibility:** partitioned entities are not simulated, but
+  `EnablePartitioning` on queues and topics, plus message `PartitionKey` and
+  `ViaPartitionKey`, are accepted and round-tripped as compatibility metadata.
+  `PartitionKey` is limited to 128 characters and must match `SessionId` when
+  both are set on partitioned or session-enabled entities. A startup or
+  entity-creation warning notes that partitioning is not simulated.
+- **Unsupported features:** JMS, AMQP over WebSockets, global transactions,
+  remote forwarding, Entra/RBAC, and ARM management; see
   [scope.md](scope.md).
 
 ## Runtime administration and storage
@@ -167,15 +173,19 @@ client = ServiceBusClient.from_connection_string(
 port mapping is wrong, or `localhost` resolved to IPv6 while the listener binds
 IPv4 `127.0.0.1`. From another Docker container, use the shared network alias
 (`sb://messaging:5672`). Generic AMQP libraries without Azure CBS are
-unsupported. For Python queue CRUD, use `Config.json` or raw Atom HTTP requests
-as shown in [tests/python/smoke_test.py](../tests/python/smoke_test.py).
+unsupported. Python `ServiceBusAdministrationClient` 7.15.0 hardcodes
+`https://` even when `UseDevelopmentEmulator=true`; [tests/python/smoke_test.py](../tests/python/smoke_test.py)
+exercises the official serializer with a custom transport that rewrites the
+local administration URL to plain HTTP. For raw HTTP, use Atom requests over
+the mapped administration port.
 
 ### JavaScript administration
 
 Use `@azure/service-bus` (tested at 7.10.0) with separate AMQP and HTTP
 connection strings, both containing `UseDevelopmentEmulator=true`. Administration
-calls use `ServiceBusAdministrationClient` over HTTP, not AMQP. See
-[tests/javascript/smoke.js](../tests/javascript/smoke.js).
+calls use `ServiceBusAdministrationClient` over HTTP, not AMQP, and cover
+namespaces, queues, topics, subscriptions, SQL/correlation rules, pagination and
+runtime properties. See [tests/javascript/smoke.js](../tests/javascript/smoke.js).
 
 ### HTTPS defaults and transport selection
 

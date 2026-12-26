@@ -172,7 +172,7 @@ jobs:
     needs: [changes, pack]
     if: "!cancelled() && needs.changes.outputs.java != 'false'"
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - *checkout
       - &require-package
@@ -207,6 +207,12 @@ jobs:
         env:
           MAVEN_ARGS: -ntp -C -s tests/java/ci-settings.xml
         run: bash tests/java/run-live.sh
+      - name: Allow unprivileged HTTPS port 443
+        run: sudo sysctl -w net.ipv4.ip_unprivileged_port_start=443
+      - name: Run Java HTTPS 443 administration probe
+        env:
+          MAVEN_ARGS: -ntp -C -s tests/java/ci-settings.xml
+        run: bash tests/java/run-https-admin.sh
 
   python-sdk:
     name: Python SDK smoke
@@ -245,7 +251,7 @@ jobs:
     needs: [changes, pack]
     if: "!cancelled() && needs.changes.outputs.go != 'false'"
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - *checkout
       - *require-package
@@ -257,6 +263,9 @@ jobs:
           go-version-file: tests/go/go.mod
           cache: false
       - run: bash tests/go/ci-smoke.sh "$SERVICEBUSLITE_BROKER"
+      - name: Allow unprivileged HTTPS port 443
+        run: sudo sysctl -w net.ipv4.ip_unprivileged_port_start=443
+      - run: bash tests/go/run-https-admin.sh "$SERVICEBUSLITE_BROKER"
 
   rust-sdk:
     name: Rust SDK smoke

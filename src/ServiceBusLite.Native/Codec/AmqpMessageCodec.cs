@@ -787,7 +787,11 @@ public static class AmqpMessageCodec
     /// Creates an owned AMQP delivery message from a broker delivery using an
     /// explicit <see cref="MessageState"/> for <c>x-opt-message-state</c>.
     /// </summary>
-    public static AmqpMessage CreateDelivery(ReceivedMessage received, bool peek, MessageState state)
+    public static AmqpMessage CreateDelivery(
+        ReceivedMessage received,
+        bool peek,
+        MessageState state,
+        bool includeLockTokenAnnotation = false)
     {
         ArgumentNullException.ThrowIfNull(received);
         int wireState = WireMessageState(state);
@@ -883,13 +887,52 @@ public static class AmqpMessageCodec
         }
 
         AmqpSectionSpan? deliveryAnnotationsSpan = FindSection(envelope, AmqpSectionKind.DeliveryAnnotations);
+        byte[]? deliveryAnnotationBytes = null;
+        if (includeLockTokenAnnotation &&
+            received.LockToken is { Length: > 0 } lockTokenHex &&
+            lockTokenHex.Length % 2 == 0)
+        {
+            byte[]? lockTokenBytes = null;
+            try
+            {
+                lockTokenBytes = Convert.FromHexString(lockTokenHex);
+            }
+            catch (FormatException)
+            {
+            }
+
+            if (lockTokenBytes is { Length: 16 })
+            {
+                var deliveryAnnotations = new List<KeyValuePair<object?, object?>>();
+                if (envelope.DeliveryAnnotations is { } existingDeliveryAnnotations)
+                {
+                    foreach (KeyValuePair<object?, object?> entry in existingDeliveryAnnotations.Entries)
+                    {
+                        if (AmqpAnnotationCollection.FormatKey(entry.Key) is not "x-opt-lock-token")
+                        {
+                            deliveryAnnotations.Add(entry);
+                        }
+                    }
+                }
+
+                deliveryAnnotations.Add(new(
+                    new AmqpSymbol("x-opt-lock-token"),
+                    new Guid(lockTokenBytes)));
+                deliveryAnnotationBytes = EncodeMapSection(0x71, deliveryAnnotations);
+            }
+        }
+
         AmqpSectionSpan? propertiesSpan = FindSection(envelope, AmqpSectionKind.Properties);
         AmqpSectionSpan? applicationPropertiesSpan = FindSection(envelope, AmqpSectionKind.ApplicationProperties);
         AmqpSectionSpan? footerSpan = FindSection(envelope, AmqpSectionKind.Footer);
 
         var output = new ArrayBufferWriter<byte>(stored.Length + 256);
         WriteBytes(output, headerBytes);
-        if (deliveryAnnotationsSpan is { } delivery)
+        if (deliveryAnnotationBytes is not null)
+        {
+            WriteBytes(output, deliveryAnnotationBytes);
+        }
+        else if (deliveryAnnotationsSpan is { } delivery)
         {
             WriteBytes(output, stored.Span.Slice(delivery.Offset, delivery.Length));
         }

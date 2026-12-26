@@ -14,10 +14,14 @@ public static class AutoDeleteOnIdlePolicy
 {
     public static readonly TimeSpan MinimumWindow = TimeSpan.FromMinutes(5);
     public static readonly TimeSpan Disabled = TimeSpan.MaxValue;
+    // Some SDKs round-trip TimeSpan.MaxValue through millisecond-precision ISO-8601
+    // strings (for example P10675199DT2H48M5.477539S). Treat durations effectively
+    // equal to MaxValue as disabled so arithmetic cannot overflow DateTimeOffset.
+    private static readonly TimeSpan DisabledTolerance = TimeSpan.FromSeconds(1);
 
-    public static bool IsEnabled(TimeSpan? value) => value is { } duration && duration != Disabled;
+    public static bool IsEnabled(TimeSpan? value) => value is { } duration && IsEnabled(duration);
 
-    public static bool IsEnabled(TimeSpan value) => value != Disabled;
+    public static bool IsEnabled(TimeSpan value) => value < Disabled - DisabledTolerance;
 
     public static bool IsValid(TimeSpan value) => value >= MinimumWindow;
 }
@@ -35,7 +39,8 @@ public sealed record QueueProperties(
     string? ForwardDeadLetteredMessagesTo,
     string? ForwardTo,
     MessagingStatus Status = MessagingStatus.Active,
-    TimeSpan? AutoDeleteOnIdle = null);
+    TimeSpan? AutoDeleteOnIdle = null,
+    bool? EnablePartitioning = null);
 
 public sealed record TopicConfiguration(string Name, TopicProperties Properties, IReadOnlyList<SubscriptionConfiguration> Subscriptions);
 
@@ -44,7 +49,8 @@ public sealed record TopicProperties(
     TimeSpan? DuplicateDetectionHistoryTimeWindow,
     bool? RequiresDuplicateDetection,
     MessagingStatus Status = MessagingStatus.Active,
-    TimeSpan? AutoDeleteOnIdle = null);
+    TimeSpan? AutoDeleteOnIdle = null,
+    bool? EnablePartitioning = null);
 
 public sealed record SubscriptionConfiguration(
     string Name,

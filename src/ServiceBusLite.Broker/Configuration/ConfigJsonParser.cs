@@ -86,8 +86,8 @@ public static class ConfigJsonParser
         var properties = OptionalObject(obj, "Properties", path);
         Only(properties, $"{path}.Properties",
             "AutoDeleteOnIdle", "DeadLetteringOnMessageExpiration", "DefaultMessageTimeToLive",
-            "DuplicateDetectionHistoryTimeWindow", "ForwardDeadLetteredMessagesTo", "ForwardTo", "LockDuration",
-            "MaxDeliveryCount", "RequiresDuplicateDetection", "RequiresSession", "Status");
+            "DuplicateDetectionHistoryTimeWindow", "EnablePartitioning", "ForwardDeadLetteredMessagesTo", "ForwardTo",
+            "LockDuration", "MaxDeliveryCount", "RequiresDuplicateDetection", "RequiresSession", "Status");
 
         var result = new QueueProperties(
             OptionalBoolean(properties, "DeadLetteringOnMessageExpiration", $"{path}.Properties"),
@@ -100,7 +100,8 @@ public static class ConfigJsonParser
             OptionalForwarding(properties, "ForwardDeadLetteredMessagesTo", $"{path}.Properties"),
             OptionalForwarding(properties, "ForwardTo", $"{path}.Properties"),
             OptionalStatus(properties, "Status", $"{path}.Properties", MessagingStatusParser.ParseQueue),
-            OptionalAutoDeleteOnIdle(properties, $"{path}.Properties"));
+            OptionalAutoDeleteOnIdle(properties, $"{path}.Properties"),
+            OptionalBoolean(properties, "EnablePartitioning", $"{path}.Properties"));
 
         return new QueueConfiguration(name, result);
     }
@@ -113,13 +114,14 @@ public static class ConfigJsonParser
         var properties = OptionalObject(obj, "Properties", path);
         Only(properties, $"{path}.Properties",
             "AutoDeleteOnIdle", "DefaultMessageTimeToLive", "DuplicateDetectionHistoryTimeWindow",
-            "RequiresDuplicateDetection", "Status");
+            "EnablePartitioning", "RequiresDuplicateDetection", "Status");
         var topicProperties = new TopicProperties(
             OptionalDuration(properties, "DefaultMessageTimeToLive", $"{path}.Properties", mustBePositive: true),
             OptionalDuration(properties, "DuplicateDetectionHistoryTimeWindow", $"{path}.Properties", mustBePositive: true),
             OptionalBoolean(properties, "RequiresDuplicateDetection", $"{path}.Properties"),
             OptionalStatus(properties, "Status", $"{path}.Properties", MessagingStatusParser.ParseTopic),
-            OptionalAutoDeleteOnIdle(properties, $"{path}.Properties"));
+            OptionalAutoDeleteOnIdle(properties, $"{path}.Properties"),
+            OptionalBoolean(properties, "EnablePartitioning", $"{path}.Properties"));
 
         var subscriptions = ReadArray(obj, "Subscriptions", path, (subscription, subscriptionPath) =>
             ParseSubscription(subscription, subscriptionPath, sqlOptions));
