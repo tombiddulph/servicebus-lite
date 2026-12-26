@@ -34,7 +34,8 @@ builder.Build().Run();
 - `AddServiceBusLite` registers a local-only headless native broker container and
   rejects publishing; guard local registrations with
   `builder.ExecutionContext.IsRunMode` in deployable AppHosts.
-- By default `AddServiceBusLite` pulls `ghcr.io/tombiddulph/servicebus-lite:0.1.1`
+- By default `AddServiceBusLite` pulls `ghcr.io/tombiddulph/servicebus-lite:<package-version>`
+  using the exact Aspire hosting package version, including any preview suffix,
   with `ImagePullPolicy.Missing`. Chain `.WithLocalImage()` (or `.WithLocalImage(tag)`)
   to run a locally built `servicebus-lite:local` (`servicebus-lite:<tag>`) image with
   `ImagePullPolicy.Never` instead (replace earlier `.WithImageTag(tag)` calls so

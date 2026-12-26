@@ -1999,6 +1999,7 @@ PROTECTED_WORKFLOW_SHA256 = {
     "integration.yml": "721498e0ef4e3e6c769996e0d07fabac1799c6022e37bc42ca7595b012b0b53c",
     "native-aot.yml": "a5224f51e9eb0b0bb8b75a0dff901dd457df26fd4bdf7c5bca4a1c211637b349",
     "nuget.yml": "9af7b0008022e83bacf82b1f9a471c04f496bc7e52a61ae03d6ba0a382b63fd4",
+    "preview.yml": "0d1e2288234c7395810f1367aa0e9c10ea18d0675a4693803bb876f44ae97e62",
     "registries.yml": "fc3c94ca63d920c5010aaa6a7fddca5f36e024ca8505e4ece55be19c36035e28",
 }
 

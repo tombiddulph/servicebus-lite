@@ -84,6 +84,59 @@ that status as a successful build. A fresh hybrid failure or error fails the
 macOS job; an unclaimed attempt is skipped and cannot supply a release archive.
 Older commits retain their original workflow.
 
+## Prepare a preview PR
+
+Use this step for a new public preview of the three packages, broker image
+and downloads. Choose the intended stable version, e.g. `0.2.0`. Leave off
+the `v` and `-preview.N`. The optional MCP package stays separate.
+
+1. Run [preview preparation](../../.github/workflows/preview.yml) from
+   `main` as the repository owner with `dry_run` enabled. Inspect the
+   proposed version, source commit and diff. The dry run reserves no number.
+2. To request a PR, repeat with `dry_run` disabled. Review the new proposal
+   against the dry run: another merge or publication may have changed it.
+   Stop on a conflicting PR or incomplete upload and check the
+   [recovery procedure](#interrupted-registry-publication) before proceeding.
+3. Review the changelog and **both** release notes files. Supply any missing
+   user-visible changes, compatibility and upgrade guidance. Replace the
+   generated `DRAFT`, `TODO:` and human-review placeholders before merging;
+   Release `prepare` rejects unfinished preview notes. Check the exact
+   preview version in the tool, Aspire defaults, Testing package and image.
+   Keep the public quickstarts pinned to stable until a stable release.
+4. Confirm required PR checks actually ran on the reviewed commit. Actions
+   triggered by a PR created with `GITHUB_TOKEN` can require approval or
+   be suppressed. If checks are missing, push the reviewed edits as the owner
+   to trigger CI. Never bypass required checks.
+5. After merge, follow [protected promotion](#protected-promotion) using
+   the **full** version, e.g. `0.2.0-preview.1`. The preparation PR does
+   not dispatch Release. Release `prepare` creates a public artifact.
+
+### Local preparation
+
+Use a clean branch from current `origin/main`, Python 3 and authenticated
+GitHub CLI access including `read:packages`. Registry discovery requires
+network access. A permissions error does not mean a version is available.
+
+```sh
+git fetch origin main
+git switch --no-track -c prepare-preview origin/main
+python3 tools/release/preview.py --target-version 0.2.0
+# Use the exact values from the reviewed proposal:
+python3 tools/release/preview.py --target-version 0.2.0 --apply \
+  --expected-version 0.2.0-preview.1 --expected-sha "$REVIEWED_SHA"
+```
+
+Review new files with `git status` as well as `git diff`. Run
+`python3 -m unittest discover -s tools/release` and the Aspire tests,
+then commit the reviewed candidate and open a PR. If an automated PR
+already exists, update that branch instead of creating a competing one.
+
+After publication, install the exact preview from each feed and verify
+that a fresh stable-only install still selects stable. Check that the
+previous stable release remains GitHub's latest and that both registries
+serve the exact preview image tag. A stable release requires its own
+decision, version change, build and approvals.
+
 ## Protected promotion
 
 The owner dispatches [Release](../../.github/workflows/nuget.yml) from `main`. PRs and ordinary pushes cannot publish; GitHub Environment approvals govern public promotion.

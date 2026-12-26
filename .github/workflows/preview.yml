@@ -1,0 +1,133 @@
+name: Prepare preview PR
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_version:
+        description: Stable base version, without v or suffix
+        type: string
+        required: true
+      dry_run:
+        description: Only inspect the proposed changes
+        type: boolean
+        default: true
+
+permissions: {}
+
+concurrency:
+  group: servicebus-lite-preview-candidate
+  cancel-in-progress: false
+
+jobs:
+  inspect:
+    if: >-
+      github.repository_id == '1507281708' && github.ref == 'refs/heads/main' &&
+      github.actor_id == '16706554' && github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: read
+      packages: read
+    outputs:
+      version: ${{ steps.preview.outputs.version }}
+      sha: ${{ steps.preview.outputs.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Validate input
+        env:
+          TARGET_VERSION: ${{ inputs.target_version }}
+        run: |
+          [[ "$TARGET_VERSION" =~ ^0\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+      - name: Run release tooling tests
+        run: python3 -m unittest discover -s tools/release -p 'test_*.py'
+      - name: Inspect candidate
+        id: preview
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_VERSION: ${{ inputs.target_version }}
+        run: |
+          set -o pipefail
+          python3 tools/release/preview.py --target-version "$TARGET_VERSION" \
+            --github-output "$GITHUB_OUTPUT" | tee "$RUNNER_TEMP/preview.diff"
+          {
+            echo '### Proposed preview changes'
+            echo '```diff'
+            cat "$RUNNER_TEMP/preview.diff"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Explain owner-created PR fallback
+        run: |
+          cat >> "$GITHUB_STEP_SUMMARY" <<'EOF'
+          A PR created with `GITHUB_TOKEN` may not start required PR checks.
+          If checks are missing, close the bot PR and create an owner-authenticated
+          PR instead. On a clean, up-to-date local `main`, run:
+
+          ```sh
+          git switch -c preview-candidate
+          python3 tools/release/preview.py --target-version BASE
+          # Review the diff and read version and sha from the proposal.
+          python3 tools/release/preview.py --target-version BASE --apply --expected-version VERSION --expected-sha SHA
+          git add -A && git commit -m "Prepare preview VERSION"
+          git push -u origin preview-candidate
+          gh pr create --base main --head preview-candidate
+          ```
+          Replace BASE, VERSION and SHA with the reviewed values. Authenticate
+          the CLI with a token that can read packages and pull requests. Confirm
+          required checks actually start and pass; preparation never publishes.
+          EOF
+
+  create-pr:
+    needs: inspect
+    if: >-
+      needs.inspect.result == 'success' && inputs.dry_run == false &&
+      github.repository_id == '1507281708' && github.ref == 'refs/heads/main' &&
+      github.actor_id == '16706554' && github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      pull-requests: write
+      packages: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.inspect.outputs.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Recheck and apply candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_VERSION: ${{ inputs.target_version }}
+          VERSION: ${{ needs.inspect.outputs.version }}
+          SOURCE_SHA: ${{ needs.inspect.outputs.sha }}
+        run: |
+          [[ "$TARGET_VERSION" =~ ^0\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          [[ "$VERSION" =~ ^0\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-preview\.[1-9][0-9]*$ ]]
+          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$SOURCE_SHA"
+          git switch -c "preview/$VERSION-$GITHUB_RUN_ID"
+          python3 tools/release/preview.py --target-version "$TARGET_VERSION" \
+            --github-output "$RUNNER_TEMP/applied-output" --apply \
+            --expected-version "$VERSION" --expected-sha "$SOURCE_SHA"
+      - name: Create branch and PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.inspect.outputs.version }}
+          SOURCE_SHA: ${{ needs.inspect.outputs.sha }}
+        run: |
+          set -euo pipefail
+          branch="preview/$VERSION-$GITHUB_RUN_ID"
+          git add -A
+          git diff --cached --quiet && { echo "No candidate changes"; exit 1; }
+          git -c user.name=github-actions[bot] -c user.email=41898282+github-actions[bot]@users.noreply.github.com \
+            commit -m "Prepare preview $VERSION"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$SOURCE_SHA"
+          git -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
+            push origin "HEAD:refs/heads/$branch"
+          gh pr create --base main --head "$branch" --title "Prepare preview $VERSION" \
+            --body "Review the candidate and release notes. Confirm all required CI checks start and pass. This PR does not publish a release."

@@ -1,0 +1,108 @@
+import contextlib
+import io
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).parent))
+import preview
+
+
+class PreviewTests(unittest.TestCase):
+    def setUp(self):
+        self.history = ""
+        self.tags = ""
+        self.prs = []
+        self.versions = set()
+        self.partial = False
+        self.sha = "a" * 40
+
+    def run_git(self, *args, **kwargs):
+        if args[1:3] == ("rev-parse", "HEAD"):
+            return self.sha
+        if "--is-shallow-repository" in args:
+            return "false"
+        if "--tags" in args:
+            return self.tags
+        if "log" in args:
+            return self.history
+        raise AssertionError(args)
+
+    def gh(self, endpoint):
+        if "/pulls?" in endpoint:
+            return self.prs
+        if "/releases?" in endpoint:
+            return [{"tag_name": v} for v in self.versions]
+        if "/container/" in endpoint:
+            return [{"metadata": {"container": {"tags": list(self.versions)}}}]
+        return [{"name": v} for v in (set() if self.partial else self.versions)]
+
+    def http(self, url):
+        if "nuget.org" in url:
+            return {"versions": list(self.versions)}
+        return {"results": [{"name": v} for v in self.versions], "next": None}
+
+    def discover(self, base="0.2.0"):
+        with patch.object(preview, "remote_sha", return_value=self.sha), patch.object(preview, "run", side_effect=self.run_git), patch.object(preview, "gh_pages", side_effect=self.gh), patch.object(preview, "http_json", side_effect=self.http):
+            return preview.discover(Path("."), base)
+
+    def test_no_previews_and_unrelated_base(self):
+        self.history = "+## [0.3.0-preview.99]\n+Example: 0.2.0-preview.5\n"
+        self.assertEqual(self.discover()[1], "0.2.0-preview.1")
+
+    def test_merged_gaps_and_numeric_order(self):
+        self.history = "+## [0.2.0-preview.1]\n+    <Version>0.2.0-preview.9</Version>\n+## [0.2.0-preview.3]\n"
+        self.assertEqual(self.discover()[1], "0.2.0-preview.10")
+
+    def test_complete_release(self):
+        self.versions = {"0.2.0-preview.2"}
+        self.tags = "sha\trefs/tags/v0.2.0-preview.2"
+        self.assertEqual(self.discover()[1], "0.2.0-preview.3")
+
+    def test_invalid(self):
+        for value in ("v0.2.0", "0.02.0", "1.0.0", "0.2.0-preview.1", "0.2.0+build"):
+            with self.subTest(value=value), self.assertRaises(preview.DiscoveryError):
+                self.discover(value)
+
+    def test_stable_and_partial_and_duplicate(self):
+        self.versions = {"0.2.0"}
+        with self.assertRaisesRegex(preview.DiscoveryError, "Stable"):
+            self.discover()
+        self.versions = {"0.2.0-preview.1"}
+        self.partial = True
+        with self.assertRaisesRegex(preview.DiscoveryError, "Partial"):
+            self.discover()
+        self.partial = False
+        self.tags = "sha\trefs/tags/v0.2.0-preview.1\nsha\trefs/tags/0.2.0-preview.1"
+        with self.assertRaisesRegex(preview.DiscoveryError, "Duplicate"):
+            self.discover()
+
+    def test_open_pr_and_unavailable_registry(self):
+        self.prs = [{"number": 42, "state": "open", "title": "Release 0.2.0-preview.1"}]
+        with self.assertRaisesRegex(preview.DiscoveryError, "open PR"):
+            self.discover()
+        self.prs = []
+        with patch.object(preview, "remote_sha", return_value=self.sha), patch.object(preview, "run", side_effect=self.run_git), patch.object(preview, "gh_pages", side_effect=self.gh), patch.object(preview, "http_json", side_effect=preview.DiscoveryError("unavailable")):
+            with self.assertRaisesRegex(preview.DiscoveryError, "unavailable"):
+                preview.discover(Path("."), "0.2.0")
+
+    def test_apply_stale_refused_and_dry_run_output(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "file").write_text("old\n")
+            edits = {"file": b"new\n"}
+            with patch.object(preview, "ROOT", root), patch.object(preview, "run", side_effect=lambda *a, **k: "feature" if "--show-current" in a else ""), patch.object(preview, "discover", return_value=(self.sha, "0.2.0-preview.1", [])), patch.object(preview, "prepare_edits", return_value=(edits, {"file": b"old\n"})), contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()):
+                output = root / "output"
+                self.assertEqual(preview.main(["--target-version", "0.2.0", "--github-output", str(output)]), 0)
+                self.assertIn("+new", out.getvalue())
+                self.assertIn("version=0.2.0-preview.1", output.read_text())
+                self.assertEqual(preview.main(["--target-version", "0.2.0", "--apply", "--expected-version", "0.2.0-preview.2", "--expected-sha", self.sha]), 1)
+                self.assertEqual((root / "file").read_text(), "old\n")
+                self.assertEqual(preview.main(["--target-version", "0.2.0", "--apply", "--expected-version", "0.2.0-preview.1", "--expected-sha", self.sha]), 0)
+                self.assertEqual((root / "file").read_text(), "new\n")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -277,6 +277,19 @@ def bundle(temp, version, commit):
     return digest
 
 
+def check_preview_notes(repo: Path, version: str) -> None:
+    """Keep the preparation PR's placeholders out of the public artifact."""
+    for suffix in (".md", ".github.md"):
+        path = repo / "docs/release-notes" / f"{version}{suffix}"
+        text = path.read_text(encoding="utf-8")
+        if not text.strip() or "DRAFT — human review required" in text or "TODO:" in text:
+            raise release.CheckError(f"Complete the draft release notes in {path.name}")
+    changelog = (repo / "CHANGELOG.md").read_text(encoding="utf-8")
+    section = changelog.partition(f"\n## [{version}]")[2].partition("\n## ")[0]
+    if not section.strip() or "DRAFT" in section or "Human review required:" in section:
+        raise release.CheckError(f"Complete the changelog for {version}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("operation", choices=["preflight", "bundle", "recheck", "verify"])
@@ -288,6 +301,8 @@ def main():
     version = versions[0]
     inputs = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())["inputs"]
     check_dispatch(os.environ, inputs, version, commit, operation)
+    if operation == "preflight" and inputs["mode"] == "prepare" and "-preview." in version:
+        check_preview_notes(release.ROOT, version)
     temp = Path(os.environ["RUNNER_TEMP"])
     if operation == "bundle":
         digest = bundle(temp, version, commit)
