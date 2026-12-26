@@ -319,6 +319,20 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
         }
     }
 
+    private void RecordMissingLinkEntity(bool localReceiver, string address)
+    {
+        if (_hooks.MissingEntity is not { } record)
+        {
+            return;
+        }
+
+        var operation = localReceiver
+            ? global::ServiceBusLite.Management.MissingEntityOperation.AmqpSenderAttach
+            : global::ServiceBusLite.Management.MissingEntityOperation.AmqpReceiverAttach;
+        var entityType = NativeMissingEntityTracker.InferEntityType(address, preferQueueForSingleSegment: !localReceiver);
+        record(operation, entityType, address);
+    }
+
     private void OnAcceptTransport(TransportListener listener, TransportAsyncCallbackArgs args)
     {
         ArgumentNullException.ThrowIfNull(args);
@@ -599,6 +613,7 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
             else if (!_registry.TryGet(normalizedAddress, out entity))
             {
                 rejectError = NotFoundError(normalizedAddress);
+                RecordMissingLinkEntity(localReceiver, normalizedAddress);
             }
             else if (localReceiver)
             {
@@ -823,6 +838,7 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
             }
             if (!_registry.IsCurrent(binding))
             {
+                RecordMissingLinkEntity(linkState.LocalReceiver, binding.EntityName);
                 throw NotFound(binding.EntityName);
             }
 

@@ -13,12 +13,14 @@ namespace ServiceBusLite.Native.Diagnostics;
 internal sealed class NativeDiagnostics : IActivityReader, IActivityCapture, IMetricReader, IDisposable
 {
     private readonly Lock _gate = new();
+    private readonly NativeEntityRegistry _registry;
     private readonly Func<NativeListenerSnapshot>? _snapshot;
     private readonly Func<bool>? _isReady;
     private readonly TimeProvider _timeProvider;
     private readonly bool _listenForOperations;
     private readonly NativeMetricSource _source;
     private readonly NativeConnectionTracker _tracker = new();
+    private readonly NativeMissingEntityTracker _missingEntities;
     private LocalMetricSampler? _sampler;
     private NativePrometheusMetrics? _prometheus;
     private long _lastPosition;
@@ -34,11 +36,14 @@ internal sealed class NativeDiagnostics : IActivityReader, IActivityCapture, IMe
         bool listenForOperations = false)
     {
         ArgumentNullException.ThrowIfNull(registry);
+        _registry = registry;
         _snapshot = snapshot;
         _isReady = isReady;
         _timeProvider = timeProvider ?? TimeProvider.System;
         _listenForOperations = listenForOperations;
         History = history ?? new DiagnosticHistory(timeProvider: _timeProvider);
+        _missingEntities = new NativeMissingEntityTracker(_timeProvider);
+        _registry.Changed += OnEntityChanged;
         _source = new NativeMetricSource(
             registry, snapshot, History, isReady, databasePath, NativeDiagnosticsLimits.MaxEntities);
     }
@@ -68,6 +73,22 @@ internal sealed class NativeDiagnostics : IActivityReader, IActivityCapture, IMe
         }
 
         _tracker.Observe(connectionEvent);
+    }
+
+    internal void RecordMissingEntity(MissingEntityOperation operation, MissingEntityType entityType, string? target)
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            return;
+        }
+
+        _missingEntities.Record(operation, entityType, target);
+    }
+
+    public MissingEntitiesSnapshot GetMissingEntities()
+    {
+        EnsureNotDisposed();
+        return _missingEntities.GetSnapshot();
     }
 
     public LocalMetricSnapshot GetMetrics(int windowMinutes = 1)
@@ -274,6 +295,7 @@ internal sealed class NativeDiagnostics : IActivityReader, IActivityCapture, IMe
                 return;
             }
 
+            _registry.Changed -= OnEntityChanged;
             _sampler?.Dispose();
             _sampler = null;
             _prometheus?.Dispose();
@@ -301,6 +323,23 @@ internal sealed class NativeDiagnostics : IActivityReader, IActivityCapture, IMe
 
     private static ManagementException Invalid() =>
         new(ManagementError.InvalidRequest, "Invalid activity query.");
+
+    private void OnEntityChanged(NativeEntityChange change)
+    {
+        if (Volatile.Read(ref _disposed) != 0 ||
+            change.Kind != NativeEntityChangeKind.Added ||
+            change.Current is not { } binding)
+        {
+            return;
+        }
+
+        MissingEntityType entityType = binding.EntityName.Contains("/Subscriptions/", StringComparison.OrdinalIgnoreCase)
+            ? MissingEntityType.Subscription
+            : binding.RootQueue.TopicName is not null
+                ? MissingEntityType.Topic
+                : MissingEntityType.Queue;
+        _missingEntities.MarkResolved(binding.EntityName, entityType);
+    }
 
     private void EnsureNotDisposed() =>
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);

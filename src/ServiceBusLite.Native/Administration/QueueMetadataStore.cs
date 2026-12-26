@@ -22,6 +22,7 @@ public sealed partial class QueueMetadataStore : IDisposable
     internal Lock QueueSync { get; } = new();
     internal TimeProvider Clock { get; set; } = TimeProvider.System;
     internal Action<string, string?, DateTimeOffset>? EntityTouched { get; set; }
+    internal Action<Management.MissingEntityOperation, Management.MissingEntityType, string>? MissingEntityObserved { get; set; }
     internal string NamespaceName { get; private set; } = "local";
     internal Func<string, RuntimeCounts>? ReadCounts { get; set; }
     private readonly Dictionary<string, TopicMetadata> _topics = [with(StringComparer.OrdinalIgnoreCase)];

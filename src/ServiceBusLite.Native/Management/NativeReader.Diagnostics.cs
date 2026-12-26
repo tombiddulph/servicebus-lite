@@ -11,6 +11,8 @@ internal sealed partial class NativeReader
 
     public ConnectionActivity GetConnections() => host.DiagnosticsSource.GetConnections();
 
+    public MissingEntitiesSnapshot GetMissingEntities() => host.DiagnosticsSource.GetMissingEntities();
+
     public byte[]? ReadCapturedBody(Guid brokerInstanceId, long position) =>
         host.DiagnosticsSource.ReadCapturedBody(brokerInstanceId, position);
 

@@ -4,6 +4,7 @@ using System.Xml.Linq;
 using Microsoft.AspNetCore.Http;
 using ServiceBusLite.Administration;
 using ServiceBusLite.Broker;
+using ServiceBusLite.Management;
 
 namespace ServiceBusLite.Native.Administration;
 
@@ -16,7 +17,10 @@ internal static class NativeQueueAtomAdministration
     private const string AtomNamespace = "http://www.w3.org/2005/Atom";
     private const string ServiceBusNamespace = "http://schemas.microsoft.com/netservices/2010/10/servicebus/connect";
 
-    public static async Task<bool> TryHandleAsync(HttpContext context, QueueMetadataStore store)
+    public static async Task<bool> TryHandleAsync(
+        HttpContext context,
+        QueueMetadataStore store,
+        Action<MissingEntityOperation, MissingEntityType, string>? recordMissing = null)
     {
         string? path = context.Request.Path.Value?.Trim('/');
         if (string.Equals(path, "$Resources/queues", StringComparison.OrdinalIgnoreCase))
@@ -44,6 +48,7 @@ internal static class NativeQueueAtomAdministration
                 if (existing is null)
                 {
                     context.Response.StatusCode = StatusCodes.Status404NotFound;
+                    recordMissing?.Invoke(MissingEntityOperation.AdminLookup, MissingEntityType.Unknown, path);
                     return true;
                 }
 
@@ -52,15 +57,21 @@ internal static class NativeQueueAtomAdministration
                 return true;
 
             case "PUT":
-                await PutQueueAsync(context, store, path);
+                await PutQueueAsync(context, store, path, recordMissing);
                 return true;
 
             case "DELETE":
                 try
                 {
-                    context.Response.StatusCode = store.TryRemove(path)
-                        ? StatusCodes.Status200OK
-                        : StatusCodes.Status404NotFound;
+                    if (store.TryRemove(path))
+                    {
+                        context.Response.StatusCode = StatusCodes.Status200OK;
+                    }
+                    else
+                    {
+                        context.Response.StatusCode = StatusCodes.Status404NotFound;
+                        recordMissing?.Invoke(MissingEntityOperation.AdminDelete, MissingEntityType.Unknown, path);
+                    }
                 }
                 catch (InvalidOperationException)
                 {
@@ -74,7 +85,11 @@ internal static class NativeQueueAtomAdministration
         }
     }
 
-    private static async Task PutQueueAsync(HttpContext context, QueueMetadataStore store, string name)
+    private static async Task PutQueueAsync(
+        HttpContext context,
+        QueueMetadataStore store,
+        string name,
+        Action<MissingEntityOperation, MissingEntityType, string>? recordMissing)
     {
         try
         {
@@ -110,6 +125,10 @@ internal static class NativeQueueAtomAdministration
                 context.Response.StatusCode = updating
                     ? StatusCodes.Status404NotFound
                     : StatusCodes.Status409Conflict;
+                if (updating)
+                {
+                    recordMissing?.Invoke(MissingEntityOperation.AdminUpdate, MissingEntityType.Queue, name);
+                }
                 return;
             }
 

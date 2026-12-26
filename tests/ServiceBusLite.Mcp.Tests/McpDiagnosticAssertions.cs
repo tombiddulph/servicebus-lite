@@ -15,6 +15,7 @@ internal static class McpDiagnostics
         "get_entity",
         "get_message_counts",
         "get_metrics",
+        "get_missing_entities",
         "get_namespace",
         "inspect_dead_letters",
         "list_entities",

@@ -57,6 +57,7 @@ public sealed partial class LocalManagementServer
         LocalOperation.SnapshotDelete => DeleteSnapshotAsync(payload, cancellationToken),
         LocalOperation.GetBrokerClock => Task.FromResult(GetBrokerClock()),
         LocalOperation.AdvanceBrokerClock => Task.FromResult(AdvanceBrokerClock(payload)),
+        LocalOperation.GetMissingEntities => Task.FromResult(GetMissingEntities()),
         _ => throw new ManagementException(ManagementError.InvalidRequest, "The request operation is invalid.")
     };
 
@@ -448,4 +449,8 @@ public sealed partial class LocalManagementServer
         return LocalPayload.Encode(_clockManager!.Advance(request.Elapsed),
             LocalManagementJsonContext.Default.BrokerClockStatus);
     }
+
+    private JsonElement? GetMissingEntities() =>
+        LocalPayload.Encode(_activityReader!.GetMissingEntities(),
+            LocalManagementJsonContext.Default.MissingEntitiesSnapshot);
 }

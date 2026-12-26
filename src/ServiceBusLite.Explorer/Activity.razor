@@ -14,16 +14,23 @@
 else if (status is not null)
 {
     <div class="activity-actions">
-        <button aria-pressed="@(connections is null ? "true" : "false")" @onclick="ShowEvents">Live activity &amp; history</button>
-        <button aria-pressed="@(connections is null ? "false" : "true")" @onclick="ShowConnections">Connections</button>
+        <button aria-pressed="@(activeView == ActivityView.Events ? "true" : "false")" @onclick="ShowEvents">Live activity &amp; history</button>
+        <button aria-pressed="@(activeView == ActivityView.Connections ? "true" : "false")" @onclick="ShowConnections">Connections</button>
+        <button aria-pressed="@(activeView == ActivityView.MissingEntities ? "true" : "false")" @onclick="ShowMissingEntities">
+            @(unresolvedMissingCount > 0 ? $"Missing entities ({unresolvedMissingCount})" : "Missing entities")
+        </button>
     </div>
     @if (restarted)
     {
         <p role="status">Broker restarted. History from the previous run is unavailable.</p>
     }
-    @if (connections is not null)
+    @if (activeView == ActivityView.Connections && connections is not null)
     {
         <ActivityConnections Snapshot="connections" />
+    }
+    else if (activeView == ActivityView.MissingEntities && missingEntities is not null)
+    {
+        <ActivityMissingEntities Snapshot="missingEntities" />
     }
     else
     {
@@ -187,12 +194,17 @@ else if (status is not null)
 }
 
 @code {
+    private enum ActivityView { Events, Connections, MissingEntities }
+
     private readonly PeriodicTimer timer = new(TimeSpan.FromSeconds(1));
     private IActivityReader? reader;
     private ActivityStatus? status;
     private ActivityPage page = new([], null);
     private ActivityEvent? selected;
     private ConnectionActivity? connections;
+    private MissingEntitiesSnapshot? missingEntities;
+    private ActivityView activeView = ActivityView.Events;
+    private int unresolvedMissingCount;
     private string entity = "", result = "", id = "";
     private string? download, replayNote, bodyExport;
     private MessageDraft? preview;
@@ -204,13 +216,27 @@ else if (status is not null)
     private bool paused, restarted, canReplay;
     private static readonly IReadOnlyDictionary<string, PropertyValue> NoProperties = new Dictionary<string, PropertyValue>();
 
+    [SupplyParameterFromQuery(Name = "view")] public string? View { get; set; }
+
     protected override void OnInitialized()
     {
         reader = Services.GetService(typeof(IActivityReader)) as IActivityReader;
         management = Services.GetService(typeof(IManagementReader)) as IManagementReader;
         canReplay = Services.GetService(typeof(IMessageSender)) is not null;
+        if (string.Equals(View, "missing", StringComparison.OrdinalIgnoreCase))
+            activeView = ActivityView.MissingEntities;
+        else if (string.Equals(View, "connections", StringComparison.OrdinalIgnoreCase))
+            activeView = ActivityView.Connections;
         if (reader is not null && RendererInfo.IsInteractive)
-            Refresh();
+        {
+            status = reader.GetActivityStatus();
+            latest = status.Latest;
+            RefreshMissingSummary();
+            if (activeView == ActivityView.Connections)
+                connections = reader.GetConnections();
+            else if (activeView == ActivityView.Events)
+                Load();
+        }
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
@@ -232,13 +258,19 @@ else if (status is not null)
 
     private bool Refresh()
     {
-        if (connections is not null)
+        int previousMissingCount = unresolvedMissingCount;
+        RefreshMissingSummary();
+        if (activeView == ActivityView.Connections)
         {
             ShowConnections();
             return true;
         }
+        if (activeView == ActivityView.MissingEntities)
+        {
+            return true;
+        }
         var next = reader!.GetActivityStatus();
-        if (status == next) return false;
+        if (status == next) return unresolvedMissingCount != previousMissingCount;
         if (status is not null && status.BrokerInstanceId != next.BrokerInstanceId)
         {
             restarted = true;
@@ -393,15 +425,31 @@ else if (status is not null)
         Refresh();
     }
 
+    private void RefreshMissingSummary()
+    {
+        missingEntities = reader!.GetMissingEntities();
+        unresolvedMissingCount = missingEntities.Items.Count(item => !item.Resolved);
+    }
+
     private void ShowConnections()
     {
         pending = null;
         ResetBody();
+        activeView = ActivityView.Connections;
         connections = reader!.GetConnections();
+    }
+
+    private void ShowMissingEntities()
+    {
+        pending = null;
+        ResetBody();
+        activeView = ActivityView.MissingEntities;
+        RefreshMissingSummary();
     }
 
     private void ShowEvents()
     {
+        activeView = ActivityView.Events;
         connections = null;
         Refresh();
     }

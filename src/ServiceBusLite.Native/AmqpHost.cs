@@ -83,6 +83,7 @@ public sealed partial class AmqpHost : IDisposable
             _queues = new NativeQueues(store, _clock, enableFlowTracing);
             DiagnosticsSource = new NativeDiagnostics(Registry, Snapshot, Registry.History, isReady: () => IsReady,
                 databasePath: store.DatabasePath, timeProvider: _clock, listenForOperations: false);
+            store.MissingEntityObserved = DiagnosticsSource.RecordMissingEntity;
             if (faultInjection is { Enabled: true })
             {
                 Faults = new NativeFaultManager(faultInjection, DiagnosticsSource.History, _clock);
@@ -112,7 +113,7 @@ public sealed partial class AmqpHost : IDisposable
                 Faults = Faults,
             };
             _management = new NativeManagementEndpoint(Registry, AuthorizeManagement, _sessions.ResolveSessionOwner,
-                Store, Faults);
+                Store, Faults, DiagnosticsSource.RecordMissingEntity);
             _listener = new NativeListener(new NativeListenerOptions
             {
                 Port = port,
@@ -123,7 +124,7 @@ public sealed partial class AmqpHost : IDisposable
             {
                 Delivery = _delivery, Management = _management, Cbs = _cbs, Grants = _grants,
                 SessionAttach = _sessions, Coordinator = _transactions, ConnectionEvent = DiagnosticsSource.OnConnectionEvent,
-                Faults = Faults
+                MissingEntity = DiagnosticsSource.RecordMissingEntity, Faults = Faults
             });
         }
         catch
@@ -148,7 +149,8 @@ public sealed partial class AmqpHost : IDisposable
 
         string path = Uri.UnescapeDataString(uri.AbsolutePath).Trim('/');
         const string managementSuffix = "/$management";
-        if (path.EndsWith(managementSuffix, StringComparison.OrdinalIgnoreCase))
+        bool isManagement = path.EndsWith(managementSuffix, StringComparison.OrdinalIgnoreCase);
+        if (isManagement)
         {
             path = path[..^managementSuffix.Length].TrimEnd('/');
         }
@@ -158,6 +160,10 @@ public sealed partial class AmqpHost : IDisposable
             return (202, "Accepted");
         }
 
+        DiagnosticsSource.RecordMissingEntity(
+            isManagement ? Management.MissingEntityOperation.AmqpManagementAttach : Management.MissingEntityOperation.AmqpAttach,
+            NativeMissingEntityTracker.InferEntityType(path, preferQueueForSingleSegment: false),
+            path);
         return (404, $"The messaging entity '{path}' could not be found.");
     }
 
@@ -217,6 +223,11 @@ public sealed partial class AmqpHost : IDisposable
         _transactions?.Dispose();
         _sessions?.Dispose();
         _cbs?.Dispose();
+        if (Store is not null && DiagnosticsSource is not null &&
+            Store.MissingEntityObserved == DiagnosticsSource.RecordMissingEntity)
+        {
+            Store.MissingEntityObserved = null;
+        }
         DiagnosticsSource?.Dispose();
         _queues?.Dispose();
         _ownedStore?.Dispose();

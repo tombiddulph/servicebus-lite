@@ -54,6 +54,7 @@ internal sealed partial class NativeManagementEndpoint : NativeEndpointHook, IDi
     private readonly NativeManagementSessionOwnerResolver? _sessionOwnerResolver;
     private readonly QueueMetadataStore? _store;
     private readonly NativeFaultManager? _faults;
+    private readonly Action<ServiceBusLite.Management.MissingEntityOperation, ServiceBusLite.Management.MissingEntityType, string>? _onMissingEntity;
     private int _disposed;
 
     internal NativeManagementEndpoint(
@@ -61,7 +62,8 @@ internal sealed partial class NativeManagementEndpoint : NativeEndpointHook, IDi
         NativeManagementAuthorizer authorizer,
         NativeManagementSessionOwnerResolver? sessionOwnerResolver = null,
         QueueMetadataStore? store = null,
-        NativeFaultManager? faults = null)
+        NativeFaultManager? faults = null,
+        Action<ServiceBusLite.Management.MissingEntityOperation, ServiceBusLite.Management.MissingEntityType, string>? onMissingEntity = null)
     {
         ArgumentNullException.ThrowIfNull(registry);
         ArgumentNullException.ThrowIfNull(authorizer);
@@ -70,6 +72,7 @@ internal sealed partial class NativeManagementEndpoint : NativeEndpointHook, IDi
         _sessionOwnerResolver = sessionOwnerResolver;
         _store = store;
         _faults = faults;
+        _onMissingEntity = onMissingEntity;
     }
 
     public override void OnAttach(NativeEndpointAttachContext context)
@@ -92,6 +95,14 @@ internal sealed partial class NativeManagementEndpoint : NativeEndpointHook, IDi
 
         if (!_registry.TryGet(entityPath, out NativeEntityBinding binding))
         {
+            if (IsAuthorizedForAnyManagementRight(context.Link.ConnectionId, entityPath))
+            {
+                _onMissingEntity?.Invoke(
+                    ServiceBusLite.Management.MissingEntityOperation.AmqpManagementAttach,
+                    NativeMissingEntityTracker.InferEntityType(entityPath, preferQueueForSingleSegment: false),
+                    entityPath);
+            }
+
             throw new AmqpException(AmqpErrorCode.NotFound, $"The messaging entity '{entityPath}' could not be found.");
         }
 
@@ -564,6 +575,20 @@ internal sealed partial class NativeManagementEndpoint : NativeEndpointHook, IDi
         }
         catch (Exception exception) when (
             exception is AmqpException or InvalidOperationException or ObjectDisposedException or ArgumentException)
+        {
+            return false;
+        }
+    }
+
+    private bool IsAuthorizedForAnyManagementRight(long connectionId, string entityPath)
+    {
+        try
+        {
+            return _authorizer(connectionId, entityPath, PeekOperation) ||
+                _authorizer(connectionId, entityPath, ScheduleOperation) ||
+                _authorizer(connectionId, entityPath, string.Empty);
+        }
+        catch (Exception exception) when (exception is not (OutOfMemoryException or StackOverflowException))
         {
             return false;
         }
