@@ -57,7 +57,9 @@ public class ServiceBusLiteDashboardTests
     [Fact]
     public async Task Management_channel_and_health_use_the_browser_port_of_each_AppHost()
     {
-        var first = Host().AddServiceBusLite("messaging").WithManagementUi();
+        var first = Host().AddServiceBusLite("messaging");
+        Assert.True(first.Resource.TryGetContainerImageName(out var headlessImage));
+        first.WithManagementUi();
         var second = Host().AddServiceBusLite("messaging").WithManagementUi();
         foreach (var (builder, port) in new[] { (first, 32161), (second, 32162) })
         {
@@ -72,7 +74,7 @@ public class ServiceBusLiteDashboardTests
             Assert.Equal($"http://localhost:{port + 100}/$explorer/", Link(bus, "Explorer"));
             Assert.Equal($"http://localhost:{port + 100}", env["SERVICEBUSLITE_EXPLORER_ORIGIN"]);
             Assert.True(bus.TryGetContainerImageName(out var image));
-            Assert.Equal("ghcr.io/tombiddulph/servicebus-lite-explorer:0.2.0-preview.1", image);
+            Assert.Equal(headlessImage.Replace("servicebus-lite:", "servicebus-lite-explorer:", StringComparison.Ordinal), image);
             Assert.True(bus.ExplorerEndpoint.EndpointAnnotation.IsProxied);
             Assert.False(bus.ExplorerEndpoint.EndpointAnnotation.IsExternal);
             Assert.Equal(5301, bus.ExplorerEndpoint.TargetPort);
