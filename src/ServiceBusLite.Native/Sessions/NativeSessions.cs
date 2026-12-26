@@ -83,7 +83,7 @@ internal sealed class NativeSessions : NativeSessionAttachHook, IDisposable
         {
             if (!_registry.IsCurrent(entity))
             {
-                return Reject(NotFound());
+                return Reject(NotFound(entity.EntityName));
             }
 
             if (!queue.RequiresSession)
@@ -102,7 +102,7 @@ internal sealed class NativeSessions : NativeSessionAttachHook, IDisposable
         }
         catch (ObjectDisposedException)
         {
-            return Reject(NotFound());
+            return Reject(NotFound(entity.EntityName));
         }
 
         string? requested = context.SessionId;
@@ -121,7 +121,7 @@ internal sealed class NativeSessions : NativeSessionAttachHook, IDisposable
                 {
                     if (!_registry.IsCurrent(entity))
                     {
-                        return Reject(NotFound());
+                        return Reject(NotFound(entity.EntityName));
                     }
 
                     lease = queue.TryAcquireSession(requested, owner);
@@ -129,7 +129,7 @@ internal sealed class NativeSessions : NativeSessionAttachHook, IDisposable
             }
             catch (ObjectDisposedException)
             {
-                return Reject(NotFound());
+                return Reject(NotFound(entity.EntityName));
             }
             catch (InvalidOperationException)
             {
@@ -165,7 +165,7 @@ internal sealed class NativeSessions : NativeSessionAttachHook, IDisposable
 
                 if (!_registry.IsCurrent(entity))
                 {
-                    return Reject(NotFound());
+                    return Reject(NotFound(entity.EntityName));
                 }
 
                 immediate = queue.AcquireNextSession(owner);
@@ -173,7 +173,7 @@ internal sealed class NativeSessions : NativeSessionAttachHook, IDisposable
         }
         catch (ObjectDisposedException)
         {
-            return Reject(NotFound());
+            return Reject(NotFound(entity.EntityName));
         }
         catch (InvalidOperationException)
         {
@@ -970,11 +970,11 @@ internal sealed class NativeSessions : NativeSessionAttachHook, IDisposable
             ? new Error { Condition = "com.microsoft:server-busy", Description = "Message storage is busy." }
             : new Error { Condition = AmqpErrorCode.InternalError, Description = "Message storage failed." };
 
-    private static Error NotFound() =>
+    private static Error NotFound(string entityName) =>
         new()
         {
             Condition = AmqpErrorCode.NotFound,
-            Description = "The messaging entity could not be found.",
+            Description = $"The messaging entity '{entityName}' could not be found.",
         };
 
     private static Error Disabled() =>

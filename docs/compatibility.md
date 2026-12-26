@@ -34,18 +34,28 @@ a subset or requires a workaround. **Unverified** = no passing run recorded.
 | Client | AMQP/TCP messaging | HTTP administration |
 |---|---|---|
 | [.NET 7.21.0](../tests/ServiceBusLite.Conformance/ServiceBusLite.Conformance.csproj) | Tested: [lifecycle](../tests/ServiceBusLite.Conformance/ServiceBusRoundTripTests.cs), [batches](../tests/ServiceBusLite.Conformance/BatchRoundTripTests.cs), [concurrency](../tests/ServiceBusLite.Conformance/SettlementLoadTests.cs), [recovery](../tests/ServiceBusLite.Conformance/RestartRecoveryTests.cs) | Tested: [queue CRUD](../tests/ServiceBusLite.Conformance/Administration/QueueAdministrationTests.cs), [pagination](../tests/ServiceBusLite.Conformance/Administration/QueuePaginationTests.cs), [subscriptions and rules](../tests/ServiceBusLite.Conformance/Administration/SubscriptionRuleAdministrationTests.cs) |
-| [Python 7.15.0](../tests/python/requirements.txt) | Partial: [send, peek-lock, complete, missing queue](../tests/python/smoke_test.py) | Unverified SDK (smoke uses `urllib` for queue CRUD). |
-| [JavaScript 7.10.0](../tests/javascript/package.json) | Partial: [send, peek-lock, complete](../tests/javascript/smoke.js) | Partial: [queue CRUD and pagination](../tests/javascript/smoke.js). See [JavaScript administration limits](#javascript-administration-limits). |
-| Java 21, `azure-messaging-servicebus` 7.19.2 | Tested: [live suite](../tests/java/README.md) (send, receive, peek, settlement, DLQ metadata, SQL routing) | Unsupported: client hardcodes `https://{host}` and drops custom port. |
-| Go 1.27.5, `azservicebus` 1.11.0 | Partial: [loopback suite](../tests/go/suite_test.go) (settlement, DLQ metadata, SQL routing); missing entities return raw AMQP errors | Unsupported: client requires HTTPS. |
+| [Python 7.15.0](../tests/python/requirements.txt) | Tested: [send, peek-lock, complete, abandon/redelivery, dead-letter metadata, deferred retrieval, missing queue](../tests/python/smoke_test.py) | Tested: [queue, topic, subscription and rule (SQL and correlation) CRUD, pagination and runtime properties](../tests/python/smoke_test.py). The 7.15.0 administration client hardcodes `https://` and ignores `UseDevelopmentEmulator=true`; the smoke test uses a scheme-rewriting transport against the plaintext emulator endpoint. |
+| [JavaScript 7.10.0](../tests/javascript/package.json) | Tested: [send, peek-lock, complete, abandon/redelivery, dead-letter metadata, deferred retrieval](../tests/javascript/smoke.js) | Tested: [queue, topic, subscription and rule (SQL and correlation) CRUD, pagination, runtime properties and namespace lookup](../tests/javascript/smoke.js). See [JavaScript administration](#javascript-administration). |
+| Java 21, `azure-messaging-servicebus` 7.19.2 | Tested: [live suite](../tests/java/README.md) (send, receive, peek, settlement, deferred retrieval, DLQ metadata, SQL routing, mapped missing-entity errors) | Partial: [opt-in HTTPS `:443` probe](../tests/java/README.md#https-administration-on-port-443) covers queue, topic, subscription, rule, namespace and runtime-property operations. Plain HTTP `:5300` is unsupported because the client hardcodes `https://{host}` and drops custom ports. |
+| Go 1.27.5, `azservicebus` 1.11.0 | Tested: [loopback suite](../tests/go/suite_test.go) (send, peek, settlement, deferred retrieval, DLQ metadata, SQL routing, mapped `CodeNotFound` missing-entity errors) | Partial: [opt-in HTTPS probe](../tests/go/README.md#https-administration-on-port-443) covers queue, topic, subscription, rule, namespace and runtime-property operations over port `443` and custom HTTPS ports. Plain HTTP `:5300` is unsupported because the client always dials HTTPS and ignores `UseDevelopmentEmulator=true`. |
 | Rust 1.100.1, `azure_messaging_servicebus` 0.22.0 (Git `da945e0`) | Partial: [AMQPS probe](../tests/rust/README.md) on 5671 covers body, properties, peek-lock, abandon/redelivery, complete and dead-letter inspection. Close the first connection before opening the DLQ receiver. | Unverified; uses the broker’s startup queue. |
 
 **Java 7.19.2 notes:** the broker preserves unsigned AMQP message-ID types on
 management responses, echoes settlement outcome types, and accepts both
-symbol-keyed (.NET) and string-keyed (Java/Go) DLQ error-info maps. Missing
-entities surface as `GENERAL_ERROR` (timed send) or a terminated-receiver
-`RuntimeException` (timed receive) wrapping `NOT_FOUND` rather than
-`MESSAGING_ENTITY_NOT_FOUND`. See [tests/java/README.md](../tests/java/README.md).
+symbol-keyed (.NET) and string-keyed (Java/Go) DLQ error-info maps. Timed sends
+to a missing entity map to `MESSAGING_ENTITY_NOT_FOUND`; the receiver API still
+terminates the receiver and surfaces a `RuntimeException` wrapping an
+`AmqpException` with condition `NOT_FOUND`. Requesting a completed deferred
+sequence with the single-message receiver call surfaces `GENERAL_ERROR`
+wrapping Reactor's `NoSuchElementException` because 7.19.2 turns a 404
+`com.microsoft:message-not-found` reply into an empty deferred flux. See
+[tests/java/README.md](../tests/java/README.md).
+
+**Go 1.11.0 notes:** missing entity receivers and senders surface
+`*azservicebus.Error` with `Code` `azservicebus.CodeNotFound`, matching the
+broker's entity-not-found CBS `put-token` 404 response. Deferred retrieval
+returns `MessageStateDeferred` and can be completed through the management link;
+a completed deferred sequence surfaces `CodeNotFound`.
 
 ### Synthetic managed identity
 
@@ -55,15 +65,15 @@ passed the [isolated AMQPS probe](managed-identity.md) with system-assigned
 and in Docker. Coverage includes send, receive, settlement, redelivery, peek
 and rejection of an invalid header and bearer. Other SDKs are unverified.
 
-### JavaScript administration limits
+### JavaScript administration
 
-In a Linux x64 Native AOT probe, `@azure/service-bus` 7.10.0 failed to
-parse responses for `getNamespaceProperties`, `getQueueRuntimeProperties`,
-`createTopic`, `createSubscription` and `getTopicRuntimeProperties`. The
-client expects Atom entry IDs and runtime XML metadata that the broker
-omits. A create request can take effect before the SDK reports a parsing
-error. Check the entity in Explorer before retrying. Rule administration
-remains unverified.
+`@azure/service-bus` 7.10.0 administration is verified in
+[tests/javascript/smoke.js](../tests/javascript/smoke.js): namespace lookup,
+queue/topic/subscription/rule CRUD and pagination, runtime properties for all
+entity types, SQL and correlation rules, and deletion. Atom entries include
+loopback `<id>` URLs, published/updated/author/self-link metadata, explicit
+default description fields, and runtime count details in the prefixed namespace
+expected by the SDK.
 
 ### .NET administration
 
@@ -81,19 +91,28 @@ include subscriptions and scheduled publications. Reading counters does
 not trigger expiration or delivery.
 
 `GetNamespacePropertiesAsync` returns the configured namespace name
-(`local` by default). Azure provisioning details such as SKU, capacity,
-aliases and creation times are not simulated. Do not rely on SDK defaults
-for entity byte sizes, timestamps or transfer counts. Calling each operation
-does not establish parity for every property, overload or error response.
+(`local` by default) plus compatibility metadata (`Messaging` type, `Standard`
+SKU, one unit, current timestamps and an empty alias). Entity responses include
+Atom IDs and per-entity runtime metadata; timestamps reflect broker activity or
+current time rather than original provisioning history, and `SizeInBytes` and
+transfer counts are zero-valued compatibility metadata. Atom `DELETE` returns
+HTTP 200 with an empty body for SDK compatibility. Calling each operation does
+not establish parity for every property, overload or error response.
 
 ### HTTPS administration
 
 With broker [HTTPS administration enabled](https.md), .NET 7.21.0 passed
 [queue CRUD and listing](../tests/ServiceBusLite.Conformance/HttpsAdministrationTests.cs)
 and the MassTransit 8.5.13 topology scenario passed with a trusted temporary
-certificate. Python, Go and Java administration over HTTPS remain unverified;
-Java 7.19.2 also requires the default HTTPS port. The table above covers HTTP.
-Explorer has its own HTTPS switch on port `5301`.
+certificate. Java 7.19.2 and Go `azservicebus` 1.11.0 also pass queue, topic,
+subscription, rule, namespace and runtime-property administration over HTTPS on
+port `443` with a temporary CA; the probes are
+[`tests/java/run-https-admin.sh`](../tests/java/run-https-admin.sh) and
+[`tests/go/run-https-admin.sh`](../tests/go/run-https-admin.sh). Java requires
+the default HTTPS port `443`, while Go also accepts custom HTTPS ports (the Go
+smoke suite uses an unprivileged port). Plain HTTP `:5300` administration
+remains unsupported for Java and Go. Python administration over HTTPS remains
+unverified. Explorer has its own HTTPS switch on port `5301`.
 
 ## Frameworks and packaging
 
@@ -115,8 +134,18 @@ Explorer has its own HTTPS switch on port `5301`.
 
 - Single local namespace with unvalidated placeholder credentials by default
   (see [SECURITY.md](../SECURITY.md)).
-- Unsupported: AMQP over WebSockets, partitioned entities, JMS, Entra ID / RBAC,
-  and ARM management. See [scope](scope.md).
+- Unsupported: AMQP over WebSockets, partitioned entities (no partitioning is
+  simulated), JMS, Entra ID / RBAC, and ARM management. See [scope](scope.md).
+- Partitioning compatibility metadata: queue and topic descriptions accept and
+  round-trip immutable `EnablePartitioning` (including `Config.json` and SQLite
+  persistence; changing it after creation returns HTTP `400`). Messages
+  preserve `PartitionKey` and `ViaPartitionKey` across sends, receives, peeks,
+  forwarding, and transactions. `PartitionKey` is limited to 128 characters and
+  must match `SessionId` when both are set on partitioned or session-enabled
+  entities (mismatch is rejected with `amqp:invalid-field`; local management
+  sends return `InvalidRequest`).
+  Partitioned queues, topics, and startup `Config.json` entries log a concise
+  warning that partitioning is not simulated.
 - Packaging: the headless broker uses Native AOT on Windows, Linux and macOS and `Microsoft.Azure.Amqp`;
   the broker and `.NET` tool ship no AMQPNetLite dependency. Explorer is a
   separate managed process, not part of the broker image or tool.
@@ -125,8 +154,9 @@ Explorer has its own HTTPS switch on port `5301`.
   deletion). Use SDK-created entities for provisioning tests.
 - `AutoDeleteOnIdle` is enforced on dynamic queues, topics, and subscriptions
   with Azure's 5-minute minimum window (`TimeSpan.MaxValue` /
-  `P10675199DT2H48M5.4775807S` disables auto-deletion; shorter durations return
-  HTTP `400`). Idle timers reset on sends, receives, peeks, settlements,
+  `P10675199DT2H48M5.4775807S` disables auto-deletion; near-maximum millisecond-
+  rounded values such as Java's `P10675199DT2H48M5.477S` are also treated as
+  disabled; shorter durations return HTTP `400`). Idle timers reset on sends, receives, peeks, settlements,
   attached links, management requests, and individual entity administration
   calls (list feeds do not reset idle time). Activity on a subscription keeps
   its parent topic alive. Entities with attached links or inbound `ForwardTo` /

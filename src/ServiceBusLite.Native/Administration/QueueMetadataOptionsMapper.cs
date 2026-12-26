@@ -44,7 +44,8 @@ internal static class QueueMetadataOptionsMapper
             Status = Status(root),
             ForwardTo = Forwarding(root, "ForwardTo"),
             ForwardDeadLetteredMessagesTo = Forwarding(root, "ForwardDeadLetteredMessagesTo"),
-            AutoDeleteOnIdle = Duration(root, "AutoDeleteOnIdle") ?? defaults.AutoDeleteOnIdle
+            AutoDeleteOnIdle = Duration(root, "AutoDeleteOnIdle") ?? defaults.AutoDeleteOnIdle,
+            EnablePartitioning = Boolean(root, "EnablePartitioning") ?? defaults.EnablePartitioning
         };
         if (options.LockDuration <= TimeSpan.Zero || options.DefaultTimeToLive <= TimeSpan.Zero ||
             options.MaxDeliveryCount <= 0 || options.DuplicateDetectionHistoryTimeWindow <= TimeSpan.Zero)
@@ -58,6 +59,29 @@ internal static class QueueMetadataOptionsMapper
         }
 
         return options;
+    }
+
+    internal static bool IsPartitioned(string? descriptionXml)
+    {
+        if (string.IsNullOrWhiteSpace(descriptionXml))
+        {
+            return false;
+        }
+
+        try
+        {
+            using var reader = XmlReader.Create(new StringReader(descriptionXml), new XmlReaderSettings
+            {
+                DtdProcessing = DtdProcessing.Prohibit,
+                XmlResolver = null
+            });
+            return XDocument.Load(reader, LoadOptions.None).Root is { } root &&
+                (Boolean(root, "EnablePartitioning") ?? false);
+        }
+        catch (XmlException)
+        {
+            return false;
+        }
     }
 
     internal static void NormalizeForwarding(XElement root, QueueOptions options)

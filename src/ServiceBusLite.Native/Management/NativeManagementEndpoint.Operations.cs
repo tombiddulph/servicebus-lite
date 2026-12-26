@@ -5,6 +5,7 @@ using Microsoft.Azure.Amqp.Encoding;
 using Microsoft.Data.Sqlite;
 using ServiceBusLite.Broker;
 using ServiceBusLite.Native.Codec;
+using ServiceBusLite.Native.Routing;
 using ServiceBusLite.Native.Transport;
 
 namespace ServiceBusLite.Native.Management;
@@ -57,8 +58,9 @@ internal sealed partial class NativeManagementEndpoint
 
         if (!_registry.IsCurrent(registration.Binding))
         {
-            return TryEncodeReply(requestPayload, Status(404), EmptyMap()) ??
-                EncodeReplyWithoutRequest(Status(404));
+            string description = $"The messaging entity '{registration.Binding.EntityName}' could not be found.";
+            return TryEncodeReply(requestPayload, Status(404, description, "amqp:not-found"), EmptyMap()) ??
+                EncodeReplyWithoutRequest(Status(404, description, "amqp:not-found"));
         }
 
         registration.Binding.RootQueue.RecordActivity();
@@ -282,7 +284,7 @@ internal sealed partial class NativeManagementEndpoint
         bool includeLockToken,
         MessageState? stateOverride = null)
     {
-        byte[] payload = EncodeDelivery(received, peek, stateOverride);
+        byte[] payload = EncodeDelivery(received, peek, stateOverride, includeLockToken);
         var map = new AmqpMap { [new MapKey("message")] = payload };
         if (includeLockToken && received.LockToken is { } token)
         {
@@ -292,12 +294,17 @@ internal sealed partial class NativeManagementEndpoint
         return map;
     }
 
-    private static byte[] EncodeDelivery(ReceivedMessage received, bool peek, MessageState? stateOverride = null)
+    private static byte[] EncodeDelivery(
+        ReceivedMessage received,
+        bool peek,
+        MessageState? stateOverride = null,
+        bool includeLockTokenAnnotation = false)
     {
         using AmqpMessage wireMessage = AmqpMessageCodec.CreateDelivery(
             received,
             peek,
-            stateOverride ?? received.State);
+            stateOverride ?? received.State,
+            includeLockTokenAnnotation);
         wireMessage.Deserialize(SectionFlag.All);
         return AmqpMessageCodec.Encode(wireMessage);
     }
@@ -332,6 +339,11 @@ internal sealed partial class NativeManagementEndpoint
             Broker.Message ensured = AmqpMessageCodec.DecodeSend(payload, AmqpMessageCodec.MessageFormat)[0];
             byte[] storedPayload = ensured.Payload;
             AmqpEnvelope decoded = AmqpMessageCodec.DecodeEnvelope(storedPayload);
+            if (PartitionKeyValidation.Exception(decoded.PartitionKey, decoded.SessionId, requireSessionMatch: true) is { } partitionError)
+            {
+                throw partitionError;
+            }
+
             if (queue.RequiresSession && string.IsNullOrWhiteSpace(decoded.Properties?.GroupId))
             {
                 throw new ArgumentException("SessionId is required when scheduling to a session-enabled entity.");
