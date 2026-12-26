@@ -34,18 +34,28 @@ a subset or requires a workaround. **Unverified** = no passing run recorded.
 | Client | AMQP/TCP messaging | HTTP administration |
 |---|---|---|
 | [.NET 7.21.0](../tests/ServiceBusLite.Conformance/ServiceBusLite.Conformance.csproj) | Tested: [lifecycle](../tests/ServiceBusLite.Conformance/ServiceBusRoundTripTests.cs), [batches](../tests/ServiceBusLite.Conformance/BatchRoundTripTests.cs), [concurrency](../tests/ServiceBusLite.Conformance/SettlementLoadTests.cs), [recovery](../tests/ServiceBusLite.Conformance/RestartRecoveryTests.cs) | Tested: [queue CRUD](../tests/ServiceBusLite.Conformance/Administration/QueueAdministrationTests.cs), [pagination](../tests/ServiceBusLite.Conformance/Administration/QueuePaginationTests.cs), [subscriptions and rules](../tests/ServiceBusLite.Conformance/Administration/SubscriptionRuleAdministrationTests.cs) |
-| [Python 7.15.0](../tests/python/requirements.txt) | Partial: [send, peek-lock, complete, missing queue](../tests/python/smoke_test.py) | Unverified SDK (smoke uses `urllib` for queue CRUD). |
-| [JavaScript 7.10.0](../tests/javascript/package.json) | Partial: [send, peek-lock, complete](../tests/javascript/smoke.js) | Partial: [queue CRUD and pagination](../tests/javascript/smoke.js). See [JavaScript administration limits](#javascript-administration-limits). |
-| Java 21, `azure-messaging-servicebus` 7.19.2 | Tested: [live suite](../tests/java/README.md) (send, receive, peek, settlement, DLQ metadata, SQL routing) | Unsupported: client hardcodes `https://{host}` and drops custom port. |
-| Go 1.27.5, `azservicebus` 1.11.0 | Partial: [loopback suite](../tests/go/suite_test.go) (settlement, DLQ metadata, SQL routing); missing entities return raw AMQP errors | Unsupported: client requires HTTPS. |
+| [Python 7.15.0](../tests/python/requirements.txt) | Tested: [send, peek-lock, complete, abandon/redelivery, dead-letter metadata, deferred retrieval, missing queue](../tests/python/smoke_test.py) | Tested: [queue, topic, subscription and rule (SQL and correlation) CRUD, pagination and runtime properties](../tests/python/smoke_test.py). The 7.15.0 administration client hardcodes `https://` and ignores `UseDevelopmentEmulator=true`; the smoke test uses a scheme-rewriting transport against the plaintext emulator endpoint. |
+| [JavaScript 7.10.0](../tests/javascript/package.json) | Tested: [send, peek-lock, complete, abandon/redelivery, dead-letter metadata, deferred retrieval](../tests/javascript/smoke.js) | Tested: [queue, topic, subscription and rule (SQL and correlation) CRUD, pagination, runtime properties and namespace lookup](../tests/javascript/smoke.js). See [JavaScript administration](#javascript-administration). |
+| Java 21, `azure-messaging-servicebus` 7.19.2 | Tested: [live suite](../tests/java/README.md) (send, receive, peek, settlement, deferred retrieval, DLQ metadata, SQL routing, mapped missing-entity errors) | Unsupported: client hardcodes `https://{host}` and drops custom port. |
+| Go 1.27.5, `azservicebus` 1.11.0 | Tested: [loopback suite](../tests/go/suite_test.go) (send, peek, settlement, deferred retrieval, DLQ metadata, SQL routing, mapped `CodeNotFound` missing-entity errors) | Unsupported: client requires HTTPS. |
 | Rust 1.100.1, `azure_messaging_servicebus` 0.22.0 (Git `da945e0`) | Partial: [AMQPS probe](../tests/rust/README.md) on 5671 covers body, properties, peek-lock, abandon/redelivery, complete and dead-letter inspection. Close the first connection before opening the DLQ receiver. | Unverified; uses the broker’s startup queue. |
 
 **Java 7.19.2 notes:** the broker preserves unsigned AMQP message-ID types on
 management responses, echoes settlement outcome types, and accepts both
-symbol-keyed (.NET) and string-keyed (Java/Go) DLQ error-info maps. Missing
-entities surface as `GENERAL_ERROR` (timed send) or a terminated-receiver
-`RuntimeException` (timed receive) wrapping `NOT_FOUND` rather than
-`MESSAGING_ENTITY_NOT_FOUND`. See [tests/java/README.md](../tests/java/README.md).
+symbol-keyed (.NET) and string-keyed (Java/Go) DLQ error-info maps. Timed sends
+to a missing entity map to `MESSAGING_ENTITY_NOT_FOUND`; the receiver API still
+terminates the receiver and surfaces a `RuntimeException` wrapping an
+`AmqpException` with condition `NOT_FOUND`. Requesting a completed deferred
+sequence with the single-message receiver call surfaces `GENERAL_ERROR`
+wrapping Reactor's `NoSuchElementException` because 7.19.2 turns a 404
+`com.microsoft:message-not-found` reply into an empty deferred flux. See
+[tests/java/README.md](../tests/java/README.md).
+
+**Go 1.11.0 notes:** missing entity receivers and senders surface
+`*azservicebus.Error` with `Code` `azservicebus.CodeNotFound`, matching the
+broker's entity-not-found CBS `put-token` 404 response. Deferred retrieval
+returns `MessageStateDeferred` and can be completed through the management link;
+a completed deferred sequence surfaces `CodeNotFound`.
 
 ### Synthetic managed identity
 
@@ -55,15 +65,15 @@ passed the [isolated AMQPS probe](managed-identity.md) with system-assigned
 and in Docker. Coverage includes send, receive, settlement, redelivery, peek
 and rejection of an invalid header and bearer. Other SDKs are unverified.
 
-### JavaScript administration limits
+### JavaScript administration
 
-In a Linux x64 Native AOT probe, `@azure/service-bus` 7.10.0 failed to
-parse responses for `getNamespaceProperties`, `getQueueRuntimeProperties`,
-`createTopic`, `createSubscription` and `getTopicRuntimeProperties`. The
-client expects Atom entry IDs and runtime XML metadata that the broker
-omits. A create request can take effect before the SDK reports a parsing
-error. Check the entity in Explorer before retrying. Rule administration
-remains unverified.
+`@azure/service-bus` 7.10.0 administration is verified in
+[tests/javascript/smoke.js](../tests/javascript/smoke.js): namespace lookup,
+queue/topic/subscription/rule CRUD and pagination, runtime properties for all
+entity types, SQL and correlation rules, and deletion. Atom entries include
+loopback `<id>` URLs, published/updated/author/self-link metadata, explicit
+default description fields, and runtime count details in the prefixed namespace
+expected by the SDK.
 
 ### .NET administration
 
@@ -81,10 +91,13 @@ include subscriptions and scheduled publications. Reading counters does
 not trigger expiration or delivery.
 
 `GetNamespacePropertiesAsync` returns the configured namespace name
-(`local` by default). Azure provisioning details such as SKU, capacity,
-aliases and creation times are not simulated. Do not rely on SDK defaults
-for entity byte sizes, timestamps or transfer counts. Calling each operation
-does not establish parity for every property, overload or error response.
+(`local` by default) plus compatibility metadata (`Messaging` type, `Standard`
+SKU, one unit, current timestamps and an empty alias). Entity responses include
+Atom IDs and per-entity runtime metadata; timestamps reflect broker activity or
+current time rather than original provisioning history, and `SizeInBytes` and
+transfer counts are zero-valued compatibility metadata. Atom `DELETE` returns
+HTTP 200 with an empty body for SDK compatibility. Calling each operation does
+not establish parity for every property, overload or error response.
 
 ### HTTPS administration
 

@@ -57,8 +57,9 @@ internal sealed partial class NativeManagementEndpoint
 
         if (!_registry.IsCurrent(registration.Binding))
         {
-            return TryEncodeReply(requestPayload, Status(404), EmptyMap()) ??
-                EncodeReplyWithoutRequest(Status(404));
+            string description = $"The messaging entity '{registration.Binding.EntityName}' could not be found.";
+            return TryEncodeReply(requestPayload, Status(404, description, "amqp:not-found"), EmptyMap()) ??
+                EncodeReplyWithoutRequest(Status(404, description, "amqp:not-found"));
         }
 
         registration.Binding.RootQueue.RecordActivity();
@@ -282,7 +283,7 @@ internal sealed partial class NativeManagementEndpoint
         bool includeLockToken,
         MessageState? stateOverride = null)
     {
-        byte[] payload = EncodeDelivery(received, peek, stateOverride);
+        byte[] payload = EncodeDelivery(received, peek, stateOverride, includeLockToken);
         var map = new AmqpMap { [new MapKey("message")] = payload };
         if (includeLockToken && received.LockToken is { } token)
         {
@@ -292,12 +293,17 @@ internal sealed partial class NativeManagementEndpoint
         return map;
     }
 
-    private static byte[] EncodeDelivery(ReceivedMessage received, bool peek, MessageState? stateOverride = null)
+    private static byte[] EncodeDelivery(
+        ReceivedMessage received,
+        bool peek,
+        MessageState? stateOverride = null,
+        bool includeLockTokenAnnotation = false)
     {
         using AmqpMessage wireMessage = AmqpMessageCodec.CreateDelivery(
             received,
             peek,
-            stateOverride ?? received.State);
+            stateOverride ?? received.State,
+            includeLockTokenAnnotation);
         wireMessage.Deserialize(SectionFlag.All);
         return AmqpMessageCodec.Encode(wireMessage);
     }

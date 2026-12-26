@@ -589,13 +589,13 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
             }
             else if (!_registry.TryGet(normalizedAddress, out entity))
             {
-                rejectError = NotFoundError();
+                rejectError = NotFoundError(normalizedAddress);
             }
             else if (localReceiver)
             {
                 if (entity.IsDeadLetter || !entity.AllowSend)
                 {
-                    rejectError = NotFoundError();
+                    rejectError = NotFoundError(normalizedAddress);
                 }
                 else if (_hooks.Delivery is null)
                 {
@@ -814,7 +814,7 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
             }
             if (!_registry.IsCurrent(binding))
             {
-                throw NotFound();
+                throw NotFound(binding.EntityName);
             }
 
             // The SDK expects a disabled sender to attach and reject each transfer.
@@ -1038,7 +1038,7 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
                 }
                 else if (!_registry.IsCurrent(entity))
                 {
-                    result = NativeInboundResult.Reject(new AmqpException(NotFoundError()));
+                    result = NativeInboundResult.Reject(new AmqpException(NotFoundError(entity.EntityName)));
                 }
                 else if (!entity.CanSend)
                 {
@@ -1217,7 +1217,7 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
         {
             if (change.Kind == NativeEntityChangeKind.Deleted)
             {
-                link.Handle.Close(NotFoundError());
+                link.Handle.Close(NotFoundError(link.Entity?.EntityName));
                 continue;
             }
 
@@ -1664,8 +1664,14 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
         }
     }
 
-    private static Error NotFoundError() =>
-        new() { Condition = AmqpErrorCode.NotFound, Description = "The messaging entity could not be found." };
+    private static Error NotFoundError(string? entityName = null) =>
+        new()
+        {
+            Condition = AmqpErrorCode.NotFound,
+            Description = string.IsNullOrWhiteSpace(entityName)
+                ? "The messaging entity could not be found."
+                : $"The messaging entity '{entityName}' could not be found."
+        };
 
     private static Error Unauthorized() =>
         new() { Condition = AmqpErrorCode.UnauthorizedAccess, Description = "Unauthorized." };
@@ -1673,7 +1679,7 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
     private static Error DisabledError() =>
         new() { Condition = "com.microsoft:entity-disabled", Description = "The messaging entity is disabled for this operation." };
 
-    private static AmqpException NotFound() => new(NotFoundError());
+    private static AmqpException NotFound(string? entityName = null) => new(NotFoundError(entityName));
 
     private static AmqpException Disabled() => new(DisabledError());
 

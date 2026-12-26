@@ -148,24 +148,21 @@ public static class SubscriptionRuleXmlParser
             case "TrueFilter":
             case "FalseFilter":
                 var expression = type == "TrueFilter" ? "1=1" : "1=0";
-                OnlyChildren(filter, "SqlExpression", "Parameters");
+                OnlyChildren(filter, "SqlExpression", "Parameters", "CompatibilityLevel", "RequiresPreprocessing");
                 if (filter.Element(ServiceBus + "SqlExpression") is { } constant && constant.Value != expression)
                 {
                     throw Unsupported(filter);
                 }
 
                 EmptyParameters(filter);
-                if (description.Element(ServiceBus + "Action") is not null)
-                {
-                    throw Unsupported(description.Element(ServiceBus + "Action")!);
-                }
+                ExpectNoActionOrEmpty(description);
 
                 ValidateSql(() => SqlFilter.Parse(expression, sqlOptions),
                     $"{propertiesPath}.SqlFilter.SqlExpression", "filter");
                 ruleFilter = new SqlRuleFilter(expression);
                 break;
             case "SqlFilter":
-                OnlyChildren(filter, "SqlExpression", "Parameters");
+                OnlyChildren(filter, "SqlExpression", "Parameters", "CompatibilityLevel", "RequiresPreprocessing");
                 EmptyParameters(filter);
                 var sqlExpression = RequiredStringChild(filter, "SqlExpression",
                     $"{propertiesPath}.SqlFilter.SqlExpression");
@@ -173,34 +170,53 @@ public static class SubscriptionRuleXmlParser
                     $"{propertiesPath}.SqlFilter.SqlExpression", "filter");
                 if (description.Element(ServiceBus + "Action") is { } sqlAction)
                 {
-                    if (XsiType(sqlAction) != "SqlRuleAction")
+                    var actionType = XsiType(sqlAction);
+                    if (actionType == "EmptyRuleAction")
+                    {
+                        OnlyChildren(sqlAction);
+                    }
+                    else if (actionType == "SqlRuleAction")
+                    {
+                        OnlyChildren(sqlAction, "SqlExpression", "Parameters", "CompatibilityLevel", "RequiresPreprocessing");
+                        EmptyParameters(sqlAction);
+                        actionExpression = RequiredStringChild(sqlAction, "SqlExpression",
+                            $"{propertiesPath}.Action.SqlExpression");
+                        ValidateSql(() => SqlAction.Parse(actionExpression, sqlOptions),
+                            $"{propertiesPath}.Action.SqlExpression", "action");
+                    }
+                    else
                     {
                         throw Unsupported(sqlAction);
                     }
-
-                    OnlyChildren(sqlAction, "SqlExpression", "Parameters");
-                    EmptyParameters(sqlAction);
-                    actionExpression = RequiredStringChild(sqlAction, "SqlExpression",
-                        $"{propertiesPath}.Action.SqlExpression");
-                    ValidateSql(() => SqlAction.Parse(actionExpression, sqlOptions),
-                        $"{propertiesPath}.Action.SqlExpression", "action");
                 }
+
                 ruleFilter = new SqlRuleFilter(sqlExpression);
                 break;
             case "CorrelationFilter":
                 ruleFilter = ParseCorrelationFilter(filter, $"{propertiesPath}.CorrelationFilter");
-                if (description.Element(ServiceBus + "Action") is not null)
-                {
-                    throw Unsupported(description.Element(ServiceBus + "Action")!);
-                }
-
+                ExpectNoActionOrEmpty(description);
                 break;
             default:
                 throw new NotSupportedException($"Service Bus rule filter '{type}' is not supported.");
         }
 
-        OnlyChildren(description, "Filter", "Action", "Name");
+        OnlyChildren(description, "Filter", "Action", "Name", "CreatedAt");
         return new RuleConfiguration(name, ruleFilter, actionExpression);
+    }
+
+    private static void ExpectNoActionOrEmpty(XElement description)
+    {
+        if (description.Element(ServiceBus + "Action") is not { } action)
+        {
+            return;
+        }
+
+        if (XsiType(action) != "EmptyRuleAction")
+        {
+            throw Unsupported(action);
+        }
+
+        OnlyChildren(action);
     }
 
     private static CorrelationRuleFilter ParseCorrelationFilter(XElement filter, string path)

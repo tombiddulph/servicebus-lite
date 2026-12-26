@@ -78,7 +78,7 @@ internal sealed partial class NativeRouting
             return new Error
             {
                 Condition = AmqpErrorCode.NotFound,
-                Description = "The messaging entity could not be found."
+                Description = $"The messaging entity '{topicName}' could not be found."
             };
         }
 
@@ -102,7 +102,7 @@ internal sealed partial class NativeRouting
     {
         if (!TryGetTopic(topicName, out NativeTopicRuntime runtime))
         {
-            throw NotFoundException();
+            throw NotFoundException(topicName);
         }
 
         return runtime;

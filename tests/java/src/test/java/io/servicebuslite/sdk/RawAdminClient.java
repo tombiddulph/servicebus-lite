@@ -57,7 +57,7 @@ final class RawAdminClient {
                     .DELETE()
                     .build();
             HttpResponse<String> response = http.send(request, HttpResponse.BodyHandlers.ofString());
-            if (response.statusCode() != 204 && response.statusCode() != 404) {
+            if (response.statusCode() != 200 && response.statusCode() != 204) {
                 throw new AssertionError("DELETE " + path + " returned " + response.statusCode() + ": " + response.body());
             }
         } catch (IOException exception) {

@@ -59,7 +59,7 @@ internal static class NativeQueueAtomAdministration
                 try
                 {
                     context.Response.StatusCode = store.TryRemove(path)
-                        ? StatusCodes.Status204NoContent
+                        ? StatusCodes.Status200OK
                         : StatusCodes.Status404NotFound;
                 }
                 catch (InvalidOperationException)
@@ -96,6 +96,10 @@ internal static class NativeQueueAtomAdministration
             XElement root = descriptions[0];
             root.Elements(XName.Get("MessageCount", ServiceBusNamespace)).Remove();
             root.Elements(XName.Get("CountDetails", ServiceBusNamespace)).Remove();
+            root.Elements(XName.Get("SizeInBytes", ServiceBusNamespace)).Remove();
+            root.Elements(XName.Get("CreatedAt", ServiceBusNamespace)).Remove();
+            root.Elements(XName.Get("UpdatedAt", ServiceBusNamespace)).Remove();
+            root.Elements(XName.Get("AccessedAt", ServiceBusNamespace)).Remove();
             QueueOptions options = QueueMetadataOptionsMapper.Parse(root);
             QueueMetadataOptionsMapper.NormalizeForwarding(root, options);
             var queue = new QueueMetadata(name, root.ToString(SaveOptions.DisableFormatting));
@@ -146,14 +150,13 @@ internal static class NativeQueueAtomAdministration
 
     private static XElement ToEntry(HttpContext context, QueueMetadataStore store, QueueMetadata queue)
     {
+        var now = store.Clock.GetUtcNow();
+        var accessedAt = store.GetQueueLastActivity(queue.Name) ?? now;
+        var description = (store.ReadCounts?.Invoke(queue.Name) ?? default)
+            .Apply(ResponseDescription(queue), now, accessedAt);
         // The JS client derives the name from the Atom ID. Never reflect the request Host.
-        string id = $"{context.Request.Scheme}://127.0.0.1:{context.Connection.LocalPort}/{Uri.EscapeDataString(queue.Name)}";
-        return new XElement(XName.Get("entry", AtomNamespace),
-            new XElement(XName.Get("id", AtomNamespace), id),
-            new XElement(XName.Get("title", AtomNamespace), queue.Name),
-            new XElement(XName.Get("content", AtomNamespace),
-                new XAttribute("type", "application/xml"),
-                (store.ReadCounts?.Invoke(queue.Name) ?? default).Apply(ResponseDescription(queue))));
+        string relativePath = AtomFeed.Segment(queue.Name);
+        return AtomFeed.CreateEntry(context, queue.Name, relativePath, description, now, store.NamespaceName);
     }
 
     private static XElement ResponseDescription(QueueMetadata queue)
@@ -182,6 +185,7 @@ internal static class NativeQueueAtomAdministration
         Default("MaxDeliveryCount", defaults.MaxDeliveryCount);
         Default("EnableBatchedOperations", true);
         Default("Status", "Active");
+        Default("EntityAvailabilityStatus", "Available");
         Default("EnablePartitioning", false);
         Default("EnableExpress", false);
         return description;
