@@ -19,6 +19,8 @@ public sealed record NativeAdministrationHooks
     /// marked successful for status codes below 400 and is always disposed.
     /// </summary>
     public Func<string, string, INativeAdministrationOperation?>? StartOperation { get; init; }
+
+    internal Faults.NativeFaultManager? Faults { get; init; }
 }
 
 /// <summary>

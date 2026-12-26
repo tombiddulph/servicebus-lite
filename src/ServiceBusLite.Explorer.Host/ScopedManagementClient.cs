@@ -14,7 +14,7 @@ namespace ServiceBusLite.Explorer.Host;
 /// </summary>
 internal sealed class ScopedManagementClient : IManagementReader, IMessageSender, IRedrive, IRoutingPreview,
     IActivityReader, IActivityCapture, IMetricReader, IConfigurationPreview, IEntityManager, IRuleManager,
-    IManagementReceiver, IMessageRemoval, IExplorerManagement, IAsyncDisposable, IDisposable
+    IManagementReceiver, IMessageRemoval, IFaultManager, IExplorerManagement, IAsyncDisposable, IDisposable
 {
     private readonly LocalManagementClientOptions _options;
     private readonly Lock _gate = new();
@@ -165,6 +165,14 @@ internal sealed class ScopedManagementClient : IManagementReader, IMessageSender
             throw LocalChannelErrors.Map(ex);
         }
     }
+
+    public FaultRuleSet GetRules() => RunSync(client => client.GetRules());
+
+    public FaultRuleSet AddRule(SaveFaultRule rule) => RunSync(client => client.AddRule(rule));
+
+    public FaultRuleSet RemoveRule(string id) => RunSync(client => client.RemoveRule(id));
+
+    public FaultRuleSet ClearRules() => RunSync(client => client.ClearRules());
 
     public IRemovalSession CreateRemovalSession()
     {

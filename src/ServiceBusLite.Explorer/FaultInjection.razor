@@ -1,0 +1,279 @@
+@page "/faults"
+@using System.Globalization
+@using ServiceBusLite.Management
+@implements IDisposable
+@inject IServiceProvider Services
+
+<link rel="stylesheet" href="@Assets["_content/ServiceBusLite.Explorer/faults.css"]" />
+<h1>Fault injection</h1>
+@if (manager is null)
+{
+    <p>Fault injection is not enabled on this broker. Start the broker with SERVICEBUSLITE_FAULT_INJECTION_ENABLED=true to opt in.</p>
+}
+else
+{
+    @if (rules is { } current && current.Rules.Any(IsActive))
+    {
+        <div class="fault-banner" role="alert">
+            <strong>Fault injection is active.</strong>
+            <span>@current.Rules.Count(IsActive) configured rule(s) can reject or disrupt broker operations.
+                Injected faults are synthetic test failures; use synthetic data only.</span>
+            <button type="button" class="danger" @onclick="ClearAll">Clear all faults</button>
+        </div>
+    }
+    @if (error is not null)
+    {
+        <p role="alert">@error</p>
+    }
+    <section aria-label="Add fault rule">
+        <div class="heading">
+            <h2>Add fault rule</h2>
+            <button type="button" @onclick="Refresh">Refresh</button>
+        </div>
+        <p>Rules are in-memory and reset on broker restart. Wildcard entity paths match every compatible operation.
+            A lock-lost fault only applies to Settle, RenewLock, or Any operations.</p>
+        <div class="fault-form">
+            <label>Entity path<input type="text" placeholder="* or orders" maxlength="512" @bind="entityPath" /></label>
+            <label>Operation
+                <select @bind="operation">
+                    @foreach (var value in Enum.GetValues<FaultOperation>())
+                    {
+                        <option value="@value">@value</option>
+                    }
+                </select>
+            </label>
+            <label>Fault type
+                <select @bind="type">
+                    @foreach (var value in Enum.GetValues<FaultType>())
+                    {
+                        <option value="@value">@value</option>
+                    }
+                </select>
+            </label>
+            <label>Probability (0–1)<input type="text" inputmode="decimal" @bind="probability" /></label>
+            <label>Max triggers<input type="text" inputmode="numeric" placeholder="Unlimited" @bind="maxTriggers" /></label>
+            <label>Delay ms<input type="text" inputmode="numeric" @bind="delayMilliseconds" /></label>
+            <label>Active from UTC<input type="text" placeholder="2026-01-01T00:00:00Z" @bind="activeFrom" /></label>
+            <label>Active until UTC<input type="text" placeholder="2026-01-01T01:00:00Z" @bind="activeUntil" /></label>
+            <button type="button" class="primary" @onclick="Add">Add fault rule</button>
+        </div>
+    </section>
+    <section aria-label="Configured fault rules">
+        <div class="heading">
+            <h2>Configured rules @(rules is null ? "" : $"({rules.Rules.Count})")</h2>
+        </div>
+        @if (rules is null)
+        {
+            <p>Loading fault rules…</p>
+        }
+        else if (rules.Rules.Count == 0)
+        {
+            <p>No fault rules configured. Operations complete normally.</p>
+        }
+        else
+        {
+            <div class="message-rows" role="region" aria-label="Fault rule list" tabindex="0">
+                <table aria-label="Fault rules">
+                    <thead>
+                        <tr>
+                            <th>Entity</th><th>Operation</th><th>Type</th><th>Probability</th>
+                            <th>Delay</th><th>Triggers</th><th>Window (UTC)</th><th>Rule ID</th><th>Action</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var rule in rules.Rules)
+                        {
+                            <tr @key="rule.Id" class="@(IsActive(rule) ? null : "exhausted")">
+                                <td>@(rule.EntityPath ?? "*")</td>
+                                <td>@rule.Operation</td>
+                                <td>@rule.Type</td>
+                                <td>@rule.Probability.ToString("G", CultureInfo.InvariantCulture)</td>
+                                <td>@(rule.DelayMilliseconds > 0 ? $"{rule.DelayMilliseconds} ms" : "—")</td>
+                                <td>@rule.TriggeredCount@(rule.MaxTriggers is { } max ? $" / {max}" : "/ ∞")</td>
+                                <td>@Window(rule)</td>
+                                <td><code>@rule.Id</code></td>
+                                <td><button type="button" @onclick="() => Remove(rule.Id)">Remove</button></td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+    </section>
+}
+
+@code {
+    private readonly PeriodicTimer timer = new(TimeSpan.FromSeconds(2));
+    private IFaultManager? manager;
+    private FaultRuleSet? rules;
+    private string? error;
+    private string entityPath = "";
+    private FaultOperation operation = FaultOperation.Send;
+    private FaultType type = FaultType.ServerBusy;
+    private string probability = "1";
+    private string maxTriggers = "";
+    private string delayMilliseconds = "0";
+    private string activeFrom = "";
+    private string activeUntil = "";
+
+    protected override void OnInitialized()
+    {
+        manager = Services.GetService(typeof(IFaultManager)) as IFaultManager;
+        if (manager is not null)
+        {
+            Refresh();
+        }
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || manager is null || !RendererInfo.IsInteractive)
+        {
+            return;
+        }
+
+        while (await timer.WaitForNextTickAsync())
+        {
+            Refresh();
+            StateHasChanged();
+        }
+    }
+
+    private static bool IsActive(FaultRule rule) =>
+        rule.MaxTriggers is not { } max || rule.TriggeredCount < max;
+
+    private static string Window(FaultRule rule) =>
+        rule.ActiveFromUtc is null && rule.ActiveUntilUtc is null
+            ? "Always"
+            : $"{rule.ActiveFromUtc?.ToString("yyyy-MM-dd HH:mm:ss") ?? "—"} → {rule.ActiveUntilUtc?.ToString("yyyy-MM-dd HH:mm:ss") ?? "—"}";
+
+    private void Refresh()
+    {
+        if (manager is null)
+        {
+            return;
+        }
+
+        try
+        {
+            rules = manager.GetRules();
+            error = null;
+        }
+        catch (Exception ex) when (ex is ManagementException or NotSupportedException or TimeoutException or IOException)
+        {
+            error = ex.Message;
+        }
+    }
+
+    private void Add()
+    {
+        if (manager is null)
+        {
+            return;
+        }
+
+        error = null;
+        if (!double.TryParse(probability, NumberStyles.Float, CultureInfo.InvariantCulture, out var parsedProbability))
+        {
+            error = "Probability must be a decimal number between 0 and 1.";
+            return;
+        }
+
+        int? parsedMax = null;
+        if (!string.IsNullOrWhiteSpace(maxTriggers))
+        {
+            if (!int.TryParse(maxTriggers, NumberStyles.None, CultureInfo.InvariantCulture, out int value))
+            {
+                error = "Max triggers must be a positive integer or blank.";
+                return;
+            }
+
+            parsedMax = value;
+        }
+
+        if (!int.TryParse(delayMilliseconds, NumberStyles.None, CultureInfo.InvariantCulture, out int delay))
+        {
+            error = "Delay ms must be a non-negative integer.";
+            return;
+        }
+
+        if (!TryParseUtc(activeFrom, out var parsedFrom) || !TryParseUtc(activeUntil, out var parsedUntil))
+        {
+            error = "Active windows must be ISO 8601 UTC timestamps like 2026-01-01T00:00:00Z.";
+            return;
+        }
+
+        try
+        {
+            var request = new SaveFaultRule(null,
+                string.IsNullOrWhiteSpace(entityPath) ? null : entityPath,
+                operation, type, parsedProbability, parsedMax, delay, parsedFrom, parsedUntil);
+            rules = manager.AddRule(request);
+            entityPath = "";
+            maxTriggers = "";
+            delayMilliseconds = "0";
+            activeFrom = "";
+            activeUntil = "";
+        }
+        catch (Exception ex) when (ex is ManagementException or ArgumentException or NotSupportedException)
+        {
+            error = ex.Message;
+        }
+    }
+
+    private static bool TryParseUtc(string text, out DateTimeOffset? value)
+    {
+        value = null;
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return true;
+        }
+
+        if (!DateTimeOffset.TryParse(text, CultureInfo.InvariantCulture,
+            DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var parsed))
+        {
+            return false;
+        }
+
+        value = parsed;
+        return true;
+    }
+
+    private void Remove(string id)
+    {
+        if (manager is null)
+        {
+            return;
+        }
+
+        try
+        {
+            rules = manager.RemoveRule(id);
+            error = null;
+        }
+        catch (Exception ex) when (ex is ManagementException or ArgumentException or NotSupportedException)
+        {
+            error = ex.Message;
+        }
+    }
+
+    private void ClearAll()
+    {
+        if (manager is null)
+        {
+            return;
+        }
+
+        try
+        {
+            rules = manager.ClearRules();
+            error = null;
+        }
+        catch (Exception ex) when (ex is ManagementException or NotSupportedException or TimeoutException or IOException)
+        {
+            error = ex.Message;
+        }
+    }
+
+    public void Dispose() => timer.Dispose();
+}

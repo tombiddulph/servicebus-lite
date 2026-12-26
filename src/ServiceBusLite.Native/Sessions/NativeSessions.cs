@@ -6,6 +6,10 @@ using Microsoft.Azure.Amqp.Transaction;
 using Microsoft.Data.Sqlite;
 using ServiceBusLite.Broker;
 using ServiceBusLite.Native.Codec;
+using FaultOperation = global::ServiceBusLite.Management.FaultOperation;
+using FaultType = global::ServiceBusLite.Management.FaultType;
+using ServiceBusLite.Native.Diagnostics;
+using ServiceBusLite.Native.Faults;
 using ServiceBusLite.Native.Transactions;
 using ServiceBusLite.Native.Transport;
 using BrokerMessage = ServiceBusLite.Broker.Message;
@@ -30,6 +34,7 @@ internal sealed class NativeSessions : NativeSessionAttachHook, IDisposable
     private readonly NativeEntityRegistry _registry;
     private readonly TimeProvider _time;
     private readonly Func<bool>? _isReady;
+    private readonly NativeFaultManager? _faults;
     private readonly Lock _gate = new();
     private readonly Dictionary<long, NativeSessionLease> _leasesByLink = [];
     private readonly Dictionary<long, Dictionary<string, NativeSessionLease>> _linksByConnection = [];
@@ -39,12 +44,14 @@ internal sealed class NativeSessions : NativeSessionAttachHook, IDisposable
     internal NativeSessions(
         NativeEntityRegistry registry,
         TimeProvider? timeProvider = null,
-        Func<bool>? isReady = null)
+        Func<bool>? isReady = null,
+        NativeFaultManager? faults = null)
     {
         ArgumentNullException.ThrowIfNull(registry);
         _registry = registry;
         _time = timeProvider ?? TimeProvider.System;
         _isReady = isReady;
+        _faults = faults;
     }
 
     internal int ActiveLeaseCount
@@ -63,6 +70,59 @@ internal sealed class NativeSessions : NativeSessionAttachHook, IDisposable
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(context);
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            return Reject(DetachForced("The listener is shutting down."));
+        }
+
+        NativeFaultDecision? fault = _faults?.Intercept(FaultOperation.Receive, context.Entity.Address);
+        if (fault is null)
+        {
+            return await AttachCoreAsync(context, cancellationToken).ConfigureAwait(false);
+        }
+
+        using NativeOperation? operation = NativeFaultTelemetry.StartForFault(
+            fault, "receive", "queue", context.Entity.Address);
+        switch (fault.Type)
+        {
+            case FaultType.Latency:
+                using (var linked = CancellationTokenSource.CreateLinkedTokenSource(
+                    cancellationToken, context.Link.Closed))
+                {
+                    try
+                    {
+                        await NativeFaultManager.WaitAsync(fault, linked.Token).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        return Reject(DetachForced("The link attach was cancelled."));
+                    }
+                }
+
+                break;
+            case FaultType.ServerBusy:
+                return Reject(NativeFaultErrors.ServerBusyError());
+            case FaultType.DetachLink:
+                context.Link.Close(NativeFaultErrors.DetachForced());
+                return Reject(NativeFaultErrors.DetachForcedError());
+            case FaultType.CloseConnection:
+                context.Link.CloseConnection(NativeFaultErrors.ConnectionForced());
+                return Reject(NativeFaultErrors.ConnectionForcedError());
+        }
+
+        NativeSessionAttachResult result = await AttachCoreAsync(context, cancellationToken).ConfigureAwait(false);
+        if (result.Error is null)
+        {
+            operation?.Succeed();
+        }
+
+        return result;
+    }
+
+    private async ValueTask<NativeSessionAttachResult> AttachCoreAsync(
+        NativeSessionAttachContext context,
+        CancellationToken cancellationToken)
+    {
         if (Volatile.Read(ref _disposed) != 0)
         {
             return Reject(DetachForced("The listener is shutting down."));

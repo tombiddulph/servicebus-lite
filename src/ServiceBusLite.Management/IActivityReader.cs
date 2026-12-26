@@ -38,7 +38,9 @@ public sealed record ActivityEvent(
     [property: JsonNumberHandling(JsonNumberHandling.WriteAsString | JsonNumberHandling.AllowReadingFromString)]
     long? SequenceNumber, int? DeliveryAttempt, string? RuleName,
     Guid InstanceId, Guid? ParentInstanceId, string? MessageId, string? CorrelationId,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? CapturedBodyBytes = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? CapturedBodyBytes = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? FaultType = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? FaultRuleId = null);
 
 public sealed record ConnectionActivity(IReadOnlyList<ActivityConnection> Connections, int SessionCount,
     IReadOnlyList<ActivityLink> Links, bool IsTruncated);

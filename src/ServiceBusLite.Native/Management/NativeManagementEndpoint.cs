@@ -3,6 +3,8 @@ using Microsoft.Azure.Amqp.Framing;
 using ServiceBusLite.Administration;
 using ServiceBusLite.Broker;
 using ServiceBusLite.Native.Codec;
+using ServiceBusLite.Native.Diagnostics;
+using ServiceBusLite.Native.Faults;
 using ServiceBusLite.Native.Transport;
 
 namespace ServiceBusLite.Native.Management;
@@ -51,13 +53,15 @@ internal sealed partial class NativeManagementEndpoint : NativeEndpointHook, IDi
     private readonly NativeManagementAuthorizer _authorizer;
     private readonly NativeManagementSessionOwnerResolver? _sessionOwnerResolver;
     private readonly QueueMetadataStore? _store;
+    private readonly NativeFaultManager? _faults;
     private int _disposed;
 
     internal NativeManagementEndpoint(
         NativeEntityRegistry registry,
         NativeManagementAuthorizer authorizer,
         NativeManagementSessionOwnerResolver? sessionOwnerResolver = null,
-        QueueMetadataStore? store = null)
+        QueueMetadataStore? store = null,
+        NativeFaultManager? faults = null)
     {
         ArgumentNullException.ThrowIfNull(registry);
         ArgumentNullException.ThrowIfNull(authorizer);
@@ -65,6 +69,7 @@ internal sealed partial class NativeManagementEndpoint : NativeEndpointHook, IDi
         _authorizer = authorizer;
         _sessionOwnerResolver = sessionOwnerResolver;
         _store = store;
+        _faults = faults;
     }
 
     public override void OnAttach(NativeEndpointAttachContext context)

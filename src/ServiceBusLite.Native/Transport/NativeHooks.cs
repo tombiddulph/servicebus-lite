@@ -94,6 +94,7 @@ internal sealed class NativeListenerHooks
     public NativeEndpointHook? Coordinator { get; init; }
     public NativeEndpointHook? Management { get; init; }
     public Action<NativeConnectionEvent>? ConnectionEvent { get; init; }
+    public Faults.NativeFaultManager? Faults { get; init; }
 }
 
 internal enum NativeLinkKind

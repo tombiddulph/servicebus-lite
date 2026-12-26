@@ -10,6 +10,9 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using ServiceBusLite.Administration;
+using ServiceBusLite.Management;
+using ServiceBusLite.Native.Diagnostics;
+using ServiceBusLite.Native.Faults;
 
 namespace ServiceBusLite.Native.Administration;
 
@@ -129,7 +132,7 @@ public sealed class NativeAdministrationServer : IAsyncDisposable
             }
 
             app.MapMethods("/{**path}", ["GET", "PUT", "DELETE"], (HttpContext context) =>
-                HandleRequestAsync(context, effectiveStore, effectiveHooks.StartOperation));
+                HandleRequestAsync(context, effectiveStore, effectiveHooks.StartOperation, effectiveHooks.Faults));
             await app.StartAsync(cancellationToken).ConfigureAwait(false);
 
             var addresses = app.Services.GetRequiredService<IServer>()
@@ -166,10 +169,44 @@ public sealed class NativeAdministrationServer : IAsyncDisposable
     private static async Task HandleRequestAsync(
         HttpContext context,
         QueueMetadataStore store,
-        Func<string, string, INativeAdministrationOperation?>? startOperation)
+        Func<string, string, INativeAdministrationOperation?>? startOperation,
+        NativeFaultManager? faults)
     {
+        string path = context.Request.Path.Value ?? string.Empty;
         using INativeAdministrationOperation? operation = startOperation?.Invoke(
-            context.Request.Method, context.Request.Path.Value ?? string.Empty);
+            context.Request.Method, path);
+        if (faults is not null)
+        {
+            NativeFaultDecision? fault = faults.Intercept(FaultOperation.Management, AdminEntityPath(path));
+            if (fault is not null)
+            {
+                string target = NativeTelemetry.Target("http", path);
+                if (operation is NativeOperation nativeOperation)
+                {
+                    nativeOperation.MarkFault(FaultRuleValidation.TypeLabel(fault.Type),
+                        fault.RuleId, FaultRuleValidation.OperationLabel(fault.Operation), target);
+                }
+
+                if (fault.Type == FaultType.Latency)
+                {
+                    try
+                    {
+                        await NativeFaultManager.WaitAsync(fault, context.RequestAborted).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)
+                    {
+                        throw;
+                    }
+                }
+                else
+                {
+                    context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+                    context.Response.Headers.CacheControl = "no-store";
+                    return;
+                }
+            }
+        }
+
         if (HttpMethods.IsGet(context.Request.Method) &&
             string.Equals(context.Request.Path.Value?.Trim('/'), "$namespaceinfo", StringComparison.OrdinalIgnoreCase))
         {
@@ -206,6 +243,25 @@ public sealed class NativeAdministrationServer : IAsyncDisposable
         }
 
         context.Response.StatusCode = StatusCodes.Status404NotFound;
+    }
+
+    private static string? AdminEntityPath(string path)
+    {
+        string trimmed = path.Trim('/');
+        if (trimmed.Length == 0 || trimmed.StartsWith('$') ||
+            trimmed.Equals("health", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.Equals("metrics", StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        string[] parts = trimmed.Split('/');
+        if (parts.Length >= 3 && parts[1].Equals("Subscriptions", StringComparison.OrdinalIgnoreCase))
+        {
+            return $"{parts[0]}/Subscriptions/{parts[2]}";
+        }
+
+        return parts.Length == 1 ? parts[0] : null;
     }
 
     private static void MarkSucceeded(HttpContext context, INativeAdministrationOperation? operation)

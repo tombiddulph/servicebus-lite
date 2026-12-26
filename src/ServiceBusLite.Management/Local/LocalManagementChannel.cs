@@ -87,7 +87,8 @@ public enum LocalManagementCapabilities
     Receiver = 1 << 8,
     Removal = 1 << 9,
     EntityManager = 1 << 10,
-    RuleManager = 1 << 11
+    RuleManager = 1 << 11,
+    FaultInjection = 1 << 12
 }
 
 public enum LocalChannelError
@@ -125,6 +126,7 @@ public sealed record LocalManagementServerOptions
     public IActivityCapture? ActivityCapture { get; init; }
     public IMetricReader? MetricReader { get; init; }
     public IConfigurationPreview? ConfigurationPreview { get; init; }
+    public IFaultManager? FaultManager { get; init; }
     public int MaxConnections { get; init; } = LocalManagementChannel.DefaultMaxConnections;
     public int MaxOwnerLeases { get; init; } = LocalManagementChannel.DefaultMaxOwnerLeases;
     public int MaxConcurrentRequests { get; init; } = LocalManagementChannel.DefaultMaxConcurrentRequests;
@@ -239,6 +241,10 @@ public sealed record LocalManagementExport(byte[] Json, IReadOnlyList<long> Stal
 [JsonSerializable(typeof(SaveRule))]
 [JsonSerializable(typeof(DeleteRule))]
 [JsonSerializable(typeof(LocalSimulateRequest))]
+[JsonSerializable(typeof(FaultRuleSet))]
+[JsonSerializable(typeof(FaultRule))]
+[JsonSerializable(typeof(SaveFaultRule))]
+[JsonSerializable(typeof(LocalRemoveFaultRuleRequest))]
 [JsonSerializable(typeof(ReceiveRequest))]
 [JsonSerializable(typeof(ReceiveResult))]
 [JsonSerializable(typeof(DeferredRequest))]

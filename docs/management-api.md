@@ -36,6 +36,7 @@ Send no body; URL-encode query values and supply each field once (case-insensiti
 | `/messages` | Target, `subqueue` (`Main`\|`DeadLetter`), optional `state` (`Active`\|`Locked`\|`Deferred`\|`Scheduled`), `fromSequence`, `limit` | Summary `items` and `nextSequence` (topics support `Main` schedules only). |
 | `/message` | Target, `subqueue`, positive `sequenceNumber` | `summary`, base64 `body`, body kind, section lengths, typed properties. |
 | `/body` | Same as `/message` | Raw bytes as `application/octet-stream` (`attachment; filename="message.bin"`). |
+| `/faults` | None (requires advertised `fault-injection` capability) | `enabled`, `seed`, and `rules` (`id`, `entityPath`, `operation`, `type`, `probability`, `maxTriggers`, `delayMilliseconds`, `activeFromUtc`, `activeUntilUtc`, `triggeredCount`). |
 | `/antiforgery` | None | `{ "requestToken": "…" }` and paired ASP.NET Core cookie. |
 
 - Responses use camelCase JSON, named enums, decimal **strings** for 64-bit sequences, and UTC timestamps with offsets.
@@ -125,6 +126,21 @@ A **draft** takes `destination` (queue/topic), base64 `body`, and optional `mess
 | `/preview-removal` | `entity`, `subqueue`, `sequenceNumbers`. Returns `eligible`, `skipped`, `stale`, `expiresAt`; replaces any prior review. |
 | `/remove` | `reviewId`, `entity`, `subqueue`, `confirmation` (exact entity name). Single-use removal of unchanged available items. |
 
+### Fault injection administration
+
+Available only when the broker advertises the `fault-injection` local
+management capability (opt in with `SERVICEBUSLITE_FAULT_INJECTION_ENABLED=true`
+or `ServiceBusLiteHost`). When disabled these routes return `404` or `405` and
+fail closed. Mutations require the normal `Origin`, cookie, and antiforgery
+proof described above.
+
+| Route | Body and effect |
+| --- | --- |
+| `GET /faults` | Returns `enabled`, `seed`, and configured `rules` including `triggeredCount`. |
+| `POST /faults` | `SaveFaultRule`: optional `id`, `entityPath` (`*`/omitted for all), `operation` (`Any`\|`Send`\|`Receive`\|`Settle`\|`RenewLock`\|`Management`), `type` (`ServerBusy`\|`MessageLockLost`\|`SessionLockLost`\|`Latency`\|`DetachLink`\|`CloseConnection`), optional `probability` (`0`–`1`), `maxTriggers`, `delayMilliseconds`, `activeFromUtc`, `activeUntilUtc`. Returns `201` with the updated rule set. Lock-lost faults require `Settle`, `RenewLock`, or `Any`; `Latency` requires `1`–`30000` ms delay and other types require `0`. |
+| `DELETE /faults/{id}` | Removes one rule; returns the updated rule set or `404`. |
+| `DELETE /faults` | `{ "confirm": true }` clears all rules; `false` returns `400`. |
+
 Dropping the cookie or rotating proof forfeits owned lock handles (locks expire normally). Never infer ownership from a peeked sequence.
 
 ### Entity and rule administration
@@ -148,6 +164,7 @@ Pass metadata `target` (`kind`, `name`, plus `topic` for subscriptions) and `ver
 | `/search` per call | 1,000 rows scanned, 100 details inspected, or 50 matches returned |
 | `/preview-routing` / `/preview-redrive` rules | 500 / 100 rules (empty subscriptions count as 1) |
 | `/receive` / batch sequences | `maxMessages` 1–100, `waitSeconds` 0–30; 1–100 distinct sequences on `/receive-deferred` and `/preview-*` |
+| Fault rules | Entity path at most 512 chars; rule ID 64 chars; probability 0–1; `maxTriggers` positive; latency delay 1–30000 ms |
 | Review TTL / interactions / lock handles | 2 min single-use review; up to 64 interactions (10 min idle), 1,000 handles each |
 
 ## Errors

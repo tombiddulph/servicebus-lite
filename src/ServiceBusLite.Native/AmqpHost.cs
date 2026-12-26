@@ -3,6 +3,7 @@ using ServiceBusLite.Broker.Filters;
 using ServiceBusLite.Native;
 using ServiceBusLite.Native.Management;
 using ServiceBusLite.Native.Diagnostics;
+using ServiceBusLite.Native.Faults;
 using ServiceBusLite.Native.Routing;
 using ServiceBusLite.Native.Sessions;
 using ServiceBusLite.Native.Transactions;
@@ -37,6 +38,7 @@ public sealed class AmqpHost : IDisposable
     public bool IsTls => _listener.Options.TlsCertificate is not null;
     public bool IsSasValidationEnabled { get; }
     internal NativeEntityRegistry Registry => _queues.Registry;
+    internal NativeFaultManager? Faults { get; }
     internal NativeListenerSnapshot Snapshot() => _listener.GetSnapshot();
     public Diagnostics.AmqpSnapshot GetAmqpSnapshot() => _listener.GetClientSnapshot();
     internal Broker.Diagnostics.DiagnosticHistory History => DiagnosticsSource.History;
@@ -44,7 +46,8 @@ public sealed class AmqpHost : IDisposable
         new NativeReader(this, Store, _clock, configFile);
 
     public AmqpHost(int port, QueueMetadataStore? store = null, bool listenOnAllInterfaces = false,
-        SqlOptions? sqlOptions = null, LocalSecurityOptions? security = null, TimeProvider? timeProvider = null)
+        SqlOptions? sqlOptions = null, LocalSecurityOptions? security = null, TimeProvider? timeProvider = null,
+        FaultInjectionOptions? faultInjection = null)
     {
         if (security?.Identity is not null && listenOnAllInterfaces)
         {
@@ -69,9 +72,14 @@ public sealed class AmqpHost : IDisposable
             _queues = new NativeQueues(store, _clock);
             DiagnosticsSource = new NativeDiagnostics(Registry, Snapshot, Registry.History, isReady: () => IsReady,
                 databasePath: store.DatabasePath, timeProvider: _clock, listenForOperations: false);
+            if (faultInjection is { Enabled: true })
+            {
+                Faults = new NativeFaultManager(faultInjection, DiagnosticsSource.History, _clock);
+            }
+
             _cbs = _grants is null ? NativeCbsEndpoint.CreateUnsecuredLoopback(_clock)
                 : new NativeCbsEndpoint(_grants.Validate, _clock);
-            _sessions = new NativeSessions(Registry, _clock, () => IsReady);
+            _sessions = new NativeSessions(Registry, _clock, () => IsReady, Faults);
             _transactions = new NativeTransactions(new NativeTransactionOptions
             {
                 Grants = _grants, TimeProvider = _clock, Registry = Registry, MessageStore = _queues.Storage,
@@ -85,8 +93,14 @@ public sealed class AmqpHost : IDisposable
                     }
                 }
             });
-            _delivery = new QueueDeliveryHook(_sessions) { Transactions = _transactions, Routing = Routing };
-            _management = new NativeManagementEndpoint(Registry, AuthorizeManagement, _sessions.ResolveSessionOwner, Store);
+            _delivery = new QueueDeliveryHook(_sessions)
+            {
+                Transactions = _transactions,
+                Routing = Routing,
+                Faults = Faults,
+            };
+            _management = new NativeManagementEndpoint(Registry, AuthorizeManagement, _sessions.ResolveSessionOwner,
+                Store, Faults);
             _listener = new NativeListener(new NativeListenerOptions
             {
                 Port = port,
@@ -96,7 +110,8 @@ public sealed class AmqpHost : IDisposable
             }, Registry, new NativeListenerHooks
             {
                 Delivery = _delivery, Management = _management, Cbs = _cbs, Grants = _grants,
-                SessionAttach = _sessions, Coordinator = _transactions, ConnectionEvent = DiagnosticsSource.OnConnectionEvent
+                SessionAttach = _sessions, Coordinator = _transactions, ConnectionEvent = DiagnosticsSource.OnConnectionEvent,
+                Faults = Faults
             });
         }
         catch

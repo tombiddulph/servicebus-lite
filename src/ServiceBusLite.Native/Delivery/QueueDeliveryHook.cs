@@ -7,11 +7,15 @@ using Microsoft.Data.Sqlite;
 using ServiceBusLite.Broker;
 using ServiceBusLite.Native.Codec;
 using ServiceBusLite.Native.Diagnostics;
+using ServiceBusLite.Native.Faults;
 using ServiceBusLite.Native.Sessions;
 using ServiceBusLite.Native.Routing;
 using ServiceBusLite.Native.Transactions;
 using ServiceBusLite.Native.Transport;
 using BrokerMessage = ServiceBusLite.Broker.Message;
+using FaultOperation = global::ServiceBusLite.Management.FaultOperation;
+using FaultType = global::ServiceBusLite.Management.FaultType;
+using FaultRuleValidation = global::ServiceBusLite.Management.FaultRuleValidation;
 
 namespace ServiceBusLite.Native.QueueDelivery;
 
@@ -46,6 +50,8 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
     internal NativeTransactions? Transactions { get; init; }
 
     internal NativeRouting? Routing { get; init; }
+
+    internal NativeFaultManager? Faults { get; init; }
 
     internal int ActiveLinkCount => _links.Count;
 
@@ -84,7 +90,7 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
         }
     }
 
-    public override ValueTask<NativeInboundResult> OnInboundMessageAsync(
+    public override async ValueTask<NativeInboundResult> OnInboundMessageAsync(
         NativeLinkHandle link,
         AmqpMessage message,
         CancellationToken cancellationToken)
@@ -94,19 +100,36 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
 
         if (Volatile.Read(ref _disposed) != 0)
         {
-            return ValueTask.FromResult(NativeInboundResult.Reject(
-                new AmqpException(AmqpErrorCode.ConnectionForced, "The delivery hook is shutting down.")));
+            return NativeInboundResult.Reject(
+                new AmqpException(AmqpErrorCode.ConnectionForced, "The delivery hook is shutting down."));
         }
 
         if (cancellationToken.IsCancellationRequested)
         {
-            return ValueTask.FromResult(NativeInboundResult.Release());
+            return NativeInboundResult.Release();
+        }
+
+        NativeFaultDecision? fault = null;
+        if (Faults is { } faults && link.Entity is { IsDeadLetter: false } sendEntity)
+        {
+            fault = faults.Intercept(FaultOperation.Send, sendEntity.Address);
+            if (fault is { Type: FaultType.Latency })
+            {
+                try
+                {
+                    await NativeFaultManager.WaitAsync(fault, cancellationToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    return NativeInboundResult.Release();
+                }
+            }
         }
 
         NativeInboundResult result;
         try
         {
-            result = EnqueueInbound(link, message);
+            result = EnqueueInbound(link, message, fault);
         }
         catch (SqliteException exception)
         {
@@ -135,7 +158,7 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
             }));
         }
 
-        return ValueTask.FromResult(result);
+        return result;
     }
 
     public override void OnOutboundCredit(NativeLinkHandle link, bool drain)
@@ -181,6 +204,8 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
         DeliveryState? sessionAcknowledgement = null;
         bool closeLockLost = false;
         bool succeeded = false;
+        bool detachFault = false;
+        bool closeConnectionFault = false;
         NativeOperation? operation = null;
         try
         {
@@ -204,7 +229,43 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
                     operation = StartSettlementOperation(state);
                     operation?.StartTrace(outstanding.Message.UserProperties);
                     bool retain = false;
-                    if (state.IsSession)
+                    bool injectedHandled = false;
+                    NativeFaultDecision? injectedFault = Faults?.Intercept(FaultOperation.Settle, state.Queue.Name);
+                    if (injectedFault is not null)
+                    {
+                        NativeFaultTelemetry.Mark(operation, injectedFault, "queue", state.Queue.Name);
+                        injectedHandled = true;
+                        switch (injectedFault.Type)
+                        {
+                            case FaultType.Latency:
+                                NativeFaultManager.Wait(injectedFault, state.Link.Closed);
+                                injectedHandled = false;
+                                break;
+                            case FaultType.ServerBusy:
+                                error = NativeFaultErrors.ServerBusyError();
+                                state.Outstanding[key] = outstanding;
+                                break;
+                            case FaultType.MessageLockLost:
+                                ReleaseFaultedLock(outstanding);
+                                error = NativeFaultErrors.MessageLockLostError();
+                                state.Outstanding.Remove(key);
+                                break;
+                            case FaultType.SessionLockLost:
+                                ReleaseFaultedLock(outstanding);
+                                error = NativeFaultErrors.SessionLockLostError();
+                                closeLockLost = state.IsSession;
+                                state.Outstanding.Remove(key);
+                                break;
+                            case FaultType.DetachLink:
+                                detachFault = true;
+                                break;
+                            case FaultType.CloseConnection:
+                                closeConnectionFault = true;
+                                break;
+                        }
+                    }
+
+                    if (!injectedHandled && state.IsSession)
                     {
                         NativeSessionSettlementResult result = _sessions!.Settle(
                             state.Link, outstanding.LockToken, requested, Transactions);
@@ -217,7 +278,7 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
                             ? !result.LockLost
                             : error is not null && !result.LockLost;
                     }
-                    else if (requested is TransactionalState transactional)
+                    else if (!injectedHandled && requested is TransactionalState transactional)
                     {
                         if (Transactions is not { } transactions)
                         {
@@ -268,7 +329,7 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
                             }
                         }
                     }
-                    else
+                    else if (!injectedHandled)
                     {
                         try
                         {
@@ -334,7 +395,11 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
                         }
                     }
 
-                    if (retain)
+                    if (injectedHandled)
+                    {
+                        // Fault handling already updated Outstanding or closed the link.
+                    }
+                    else if (retain)
                     {
                         state.Outstanding[key] = outstanding;
                     }
@@ -344,18 +409,38 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
                     }
                 }
 
-                DeliveryState acknowledgement = sessionAcknowledgement ?? SettlementAcknowledgement(requested, error);
-                bool settled = error is null && requested is not TransactionalState;
+                if (!detachFault && !closeConnectionFault)
+                {
+                    DeliveryState acknowledgement = sessionAcknowledgement ?? SettlementAcknowledgement(requested, error);
+                    bool settled = error is null && requested is not TransactionalState;
+                    try
+                    {
+                        link.SettleOutbound(delivery, acknowledgement, settled);
+                    }
+                    catch (Exception exception) when (exception is AmqpException or InvalidOperationException or ObjectDisposedException)
+                    {
+                        // The peer detached or the connection closed while acknowledging.
+                    }
+
+                    succeeded = error is null;
+                }
+            }
+
+            if (detachFault)
+            {
                 try
                 {
-                    link.SettleOutbound(delivery, acknowledgement, settled);
+                    link.Close(NativeFaultErrors.DetachForced());
                 }
                 catch (Exception exception) when (exception is AmqpException or InvalidOperationException or ObjectDisposedException)
                 {
-                    // The peer detached or the connection closed while acknowledging.
+                    // The link already detached while reporting the injected fault.
                 }
+            }
 
-                succeeded = error is null;
+            if (closeConnectionFault)
+            {
+                link.CloseConnection(NativeFaultErrors.ConnectionForced());
             }
 
             if (closeLockLost)
@@ -416,7 +501,8 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
         }
     }
 
-    private NativeInboundResult EnqueueInbound(NativeLinkHandle link, AmqpMessage message)
+    private NativeInboundResult EnqueueInbound(NativeLinkHandle link, AmqpMessage message,
+        NativeFaultDecision? fault)
     {
         if (link.Entity is not { } entity || entity.IsDeadLetter)
         {
@@ -440,6 +526,28 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
             deferTrace: true,
             targetKind: topic is null ? "queue" : "topic",
             targetIdentity: topic?.Name ?? queue.Name);
+        if (fault is not null)
+        {
+            NativeFaultTelemetry.Mark(operation, fault, topic is null ? "queue" : "topic", topic?.Name ?? queue.Name);
+            switch (fault.Type)
+            {
+                case FaultType.ServerBusy:
+                    return NativeInboundResult.Reject(NativeFaultErrors.ServerBusy());
+                case FaultType.DetachLink:
+                    link.Close(NativeFaultErrors.DetachForced());
+                    return NativeInboundResult.Release();
+                case FaultType.CloseConnection:
+                    link.CloseConnection(NativeFaultErrors.ConnectionForced());
+                    return NativeInboundResult.Release();
+                case FaultType.Latency:
+                case FaultType.MessageLockLost:
+                case FaultType.SessionLockLost:
+                    break;
+                default:
+                    break;
+            }
+        }
+
         byte[] encoded = ReadEncodedMessage(message);
         uint format = message.MessageFormat ?? AmqpMessageCodec.MessageFormat;
         IReadOnlyList<BrokerMessage> decoded = AmqpMessageCodec.DecodeSend(encoded, format);
@@ -594,6 +702,10 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
         long version = 0;
         bool needWait = false;
         bool sessionLockLost = false;
+        bool delayStarted = false;
+        DelayedDelivery? startedDelay = null;
+        CancellationTokenSource? delayCts = null;
+        NativeFaultDecision? closeFault = null;
         lock (state.Gate)
         {
             if (state.Closed || !state.Link.CanDeliver)
@@ -602,6 +714,25 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
             }
 
             NativeLinkHandle link = state.Link;
+            if (state.Delayed is { Ready: true } pendingDelayed)
+            {
+                if (!link.CanDeliver || link.LinkCredit == 0 || !link.HasOutboundCapacity())
+                {
+                    return;
+                }
+
+                state.Delayed = null;
+                if (!SendDelivery(state, pendingDelayed.Received, pendingDelayed.Decision))
+                {
+                    return;
+                }
+            }
+
+            if (state.Delayed is not null)
+            {
+                return;
+            }
+
             while (link.CanDeliver && link.LinkCredit > 0 && link.HasOutboundCapacity())
             {
                 ReceivedMessage? received = null;
@@ -655,7 +786,40 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
                     break;
                 }
 
-                if (!SendDelivery(state, received!))
+                NativeFaultDecision? receiveFault = Faults?.Intercept(FaultOperation.Receive, state.Queue.Name);
+                bool stopPumping = false;
+                if (receiveFault is not null)
+                {
+                    switch (receiveFault.Type)
+                    {
+                        case FaultType.Latency:
+                            var delayed = new DelayedDelivery(received!, receiveFault);
+                            var cts = CancellationTokenSource.CreateLinkedTokenSource(link.Closed);
+                            state.Delayed = delayed;
+                            state.DelayCts = cts;
+                            startedDelay = delayed;
+                            delayCts = cts;
+                            delayStarted = true;
+                            stopPumping = true;
+                            break;
+                        case FaultType.ServerBusy:
+                        case FaultType.DetachLink:
+                        case FaultType.CloseConnection:
+                            ReleaseUndelivered(state, received!, delivery: null);
+                            closeFault = receiveFault;
+                            stopPumping = true;
+                            break;
+                        default:
+                            stopPumping = !SendDelivery(state, received!, receiveFault);
+                            break;
+                    }
+                }
+                else
+                {
+                    stopPumping = !SendDelivery(state, received!, injectedFault: null);
+                }
+
+                if (stopPumping)
                 {
                     break;
                 }
@@ -668,9 +832,81 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
             return;
         }
 
+        if (delayStarted && startedDelay is not null && delayCts is not null)
+        {
+            _ = DelayThenPumpAsync(state, startedDelay, delayCts);
+            return;
+        }
+
+        if (closeFault is not null)
+        {
+            using NativeOperation? operation = NativeFaultTelemetry.StartForFault(
+                closeFault, "receive", "queue", state.Queue.Name);
+            try
+            {
+                switch (closeFault.Type)
+                {
+                    case FaultType.ServerBusy:
+                        state.Link.Close(NativeFaultErrors.ServerBusy());
+                        break;
+                    case FaultType.DetachLink:
+                        state.Link.Close(NativeFaultErrors.DetachForced());
+                        break;
+                    case FaultType.CloseConnection:
+                        state.Link.CloseConnection(NativeFaultErrors.ConnectionForced());
+                        break;
+                }
+            }
+            catch (Exception exception) when (exception is AmqpException or InvalidOperationException or ObjectDisposedException)
+            {
+                // The link already detached while reporting the injected fault.
+            }
+
+            return;
+        }
+
         if (needWait)
         {
             EnsureWait(state, version);
+        }
+    }
+
+    private async Task DelayThenPumpAsync(DeliveryLink state, DelayedDelivery delayed,
+        CancellationTokenSource cts)
+    {
+        try
+        {
+            var delay = TimeSpan.FromMilliseconds(Math.Min(delayed.Decision.DelayMilliseconds,
+                FaultRuleValidation.MaxDelayMilliseconds));
+            await Task.Delay(delay, cts.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+        finally
+        {
+            cts.Dispose();
+        }
+
+        lock (state.Gate)
+        {
+            if (!ReferenceEquals(state.Delayed, delayed))
+            {
+                return;
+            }
+
+            state.DelayCts = null;
+            delayed.Ready = true;
+        }
+
+        try
+        {
+            Pump(state, allowWait: true);
+        }
+        catch (ObjectDisposedException)
+        {
+            // The queue was disposed while the delayed delivery was completing.
         }
     }
 
@@ -693,13 +929,18 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
         }
     }
 
-    private static bool SendDelivery(DeliveryLink state, ReceivedMessage received)
+    private static bool SendDelivery(DeliveryLink state, ReceivedMessage received, NativeFaultDecision? injectedFault)
     {
         AmqpMessage delivery;
         using (NativeOperation? receive = NativeTelemetry.StartOperation(
             "receive", deferTrace: true, targetKind: "queue", targetIdentity: state.Queue.Name))
         {
             receive?.StartTrace(received.UserProperties);
+            if (injectedFault is not null)
+            {
+                NativeFaultTelemetry.Mark(receive, injectedFault, "queue", state.Queue.Name);
+            }
+
             try
             {
                 delivery = AmqpMessageCodec.CreateDelivery(received);
@@ -860,6 +1101,25 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
 
             state.Closed = true;
             CancelWait(state);
+            if (state.Delayed is { } delayed)
+            {
+                state.Delayed = null;
+                if (state.DelayCts is { } delayCts)
+                {
+                    state.DelayCts = null;
+                    try
+                    {
+                        delayCts.Cancel();
+                    }
+                    catch (ObjectDisposedException)
+                    {
+                        // The delay completed concurrently and disposed its token source.
+                    }
+                }
+
+                ReleaseUndelivered(state, delayed.Received, delivery: null);
+            }
+
             foreach (Outstanding outstanding in state.Outstanding.Values)
             {
                 try
@@ -1012,6 +1272,18 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
         };
     }
 
+    private static void ReleaseFaultedLock(Outstanding outstanding)
+    {
+        try
+        {
+            outstanding.Queue.Abandon(outstanding.LockToken);
+        }
+        catch (Exception exception) when (exception is ObjectDisposedException or InvalidOperationException or SqliteException)
+        {
+            // Releasing a simulated lost lock is best effort when the entity is gone.
+        }
+    }
+
     private static NativeOperation? StartSettlementOperation(DeliveryLink state) =>
         NativeTelemetry.StartOperation(
             "settlement", deferTrace: true, targetKind: "queue", targetIdentity: state.Queue.Name);
@@ -1044,7 +1316,16 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
         public Lock WaitGate { get; } = new();
         public Dictionary<string, Outstanding> Outstanding { get; } = [with(StringComparer.Ordinal)];
         public CancellationTokenSource? WaitCts { get; set; }
+        public DelayedDelivery? Delayed { get; set; }
+        public CancellationTokenSource? DelayCts { get; set; }
         public bool Closed { get; set; }
+    }
+
+    private sealed class DelayedDelivery(ReceivedMessage received, NativeFaultDecision decision)
+    {
+        public ReceivedMessage Received { get; } = received;
+        public NativeFaultDecision Decision { get; } = decision;
+        public bool Ready { get; set; }
     }
 
     private sealed record Outstanding(

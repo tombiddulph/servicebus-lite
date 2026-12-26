@@ -131,7 +131,8 @@ public sealed class DiagnosticHistory
     /// Entity paths over 512 characters and rule names over 128 characters are omitted.
     /// </summary>
     public void Record(DiagnosticEventKind kind, DiagnosticMessage message, string entityPath,
-        long? sequenceNumber = null, int? deliveryAttempt = null, string? ruleName = null, byte[]? body = null)
+        long? sequenceNumber = null, int? deliveryAttempt = null, string? ruleName = null, byte[]? body = null,
+        string? faultType = null, string? faultRuleId = null)
     {
         lock (_sync)
         {
@@ -158,7 +159,9 @@ public sealed class DiagnosticHistory
             var cursor = new DiagnosticCursor(BrokerInstanceId, ++_last);
             var item = new DiagnosticEvent(cursor, now, kind, message,
                 entityPath is { Length: <= 512 } ? entityPath : null, sequenceNumber, deliveryAttempt,
-                ruleName is { Length: <= 128 } ? ruleName : null, body?.Length);
+                ruleName is { Length: <= 128 } ? ruleName : null, body?.Length,
+                faultType is { Length: <= 64 } ? faultType : null,
+                faultRuleId is { Length: <= 64 } ? faultRuleId : null);
             _entries[Index(_last)] = new Entry(item, body?.ToArray());
             _bodyBytes += size;
         }

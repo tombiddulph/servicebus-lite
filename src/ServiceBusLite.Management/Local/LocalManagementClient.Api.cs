@@ -5,7 +5,7 @@ namespace ServiceBusLite.Management.Local;
 
 public sealed partial class LocalManagementClient : IMessageSender, IRedrive, IRoutingPreview,
     IActivityReader, IActivityCapture, IMetricReader, IConfigurationPreview, IEntityManager, IRuleManager,
-    IManagementReceiver, IMessageRemoval
+    IManagementReceiver, IMessageRemoval, IFaultManager
 {
     public Task<BrokerSummary> GetBrokerAsync(CancellationToken cancellationToken) =>
         InvokeAsync(LocalOperation.GetBroker, null, LocalManagementJsonContext.Default.BrokerSummary, cancellationToken);
@@ -218,5 +218,39 @@ public sealed partial class LocalManagementClient : IMessageSender, IRedrive, IR
     {
         EnsureCapability(LocalManagementCapabilities.Removal);
         return new LocalRemovalSession(this);
+    }
+
+    public FaultRuleSet GetRules()
+    {
+        EnsureCapability(LocalManagementCapabilities.FaultInjection);
+        return InvokeSync(LocalOperation.FaultRuleList, null,
+            LocalManagementJsonContext.Default.FaultRuleSet).GetAwaiter().GetResult();
+    }
+
+    public FaultRuleSet AddRule(SaveFaultRule rule)
+    {
+        ArgumentNullException.ThrowIfNull(rule);
+        FaultRuleValidation.Validate(rule);
+        EnsureCapability(LocalManagementCapabilities.FaultInjection);
+        return InvokeSync(LocalOperation.FaultRuleAdd,
+            LocalPayload.Encode(rule, LocalManagementJsonContext.Default.SaveFaultRule),
+            LocalManagementJsonContext.Default.FaultRuleSet).GetAwaiter().GetResult();
+    }
+
+    public FaultRuleSet RemoveRule(string id)
+    {
+        FaultRuleValidation.ValidateId(id);
+        EnsureCapability(LocalManagementCapabilities.FaultInjection);
+        return InvokeSync(LocalOperation.FaultRuleRemove,
+            LocalPayload.Encode(new LocalRemoveFaultRuleRequest(id),
+                LocalManagementJsonContext.Default.LocalRemoveFaultRuleRequest),
+            LocalManagementJsonContext.Default.FaultRuleSet).GetAwaiter().GetResult();
+    }
+
+    public FaultRuleSet ClearRules()
+    {
+        EnsureCapability(LocalManagementCapabilities.FaultInjection);
+        return InvokeSync(LocalOperation.FaultRuleClear, null,
+            LocalManagementJsonContext.Default.FaultRuleSet).GetAwaiter().GetResult();
     }
 }

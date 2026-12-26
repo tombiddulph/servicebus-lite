@@ -30,6 +30,9 @@ internal static class NativeTelemetry
 
     internal static NativeOperation? StartHttpOperation(string method, string path) =>
         StartOperation("admin_http", targetKind: "http", targetMethod: method, targetIdentity: path);
+
+    internal static string Target(string? targetKind, string? targetIdentity) =>
+        ServiceBusLite.Telemetry.BuildTarget(targetKind, null, targetIdentity);
 }
 
 /// <summary>Disposable operation scope wrapping the shared telemetry operation.</summary>
@@ -111,6 +114,9 @@ internal sealed class NativeOperation(ServiceBusLite.Telemetry.Operation operati
     }
 
     public void Succeed() => _operation?.Succeed();
+
+    internal void MarkFault(string faultType, string ruleId, string operation, string? entityTarget) =>
+        _operation?.MarkFault(faultType, ruleId, operation, entityTarget);
 
     public void Dispose() => Interlocked.Exchange(ref _operation, null)?.Dispose();
 }

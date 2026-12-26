@@ -1,0 +1,27 @@
+.fault-banner {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: .75rem;
+    margin-block: .75rem;
+    padding: .75rem 1rem;
+    color: light-dark(#5d1b1b, #ffd9d9);
+    background: light-dark(#fff1f1, #3d1d1d);
+    border: 1px solid light-dark(#d88a8a, #a94444);
+    border-radius: .5rem;
+}
+.fault-banner span { flex: 1 1 20rem; }
+button.danger {
+    color: light-dark(#6b1111, #fff);
+    background: light-dark(#ffe0e0, #8c2b2b);
+    border-color: light-dark(#d88a8a, #b44e4e);
+}
+.fault-form {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr));
+    gap: .75rem;
+    align-items: end;
+    margin-block: .75rem;
+}
+.fault-form label { display: flex; flex-direction: column; gap: .2rem; }
+tr.exhausted { opacity: .6; }

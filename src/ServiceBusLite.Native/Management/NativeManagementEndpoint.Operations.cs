@@ -4,8 +4,12 @@ using Microsoft.Azure.Amqp;
 using Microsoft.Azure.Amqp.Encoding;
 using Microsoft.Data.Sqlite;
 using ServiceBusLite.Broker;
+using ServiceBusLite.Management;
 using ServiceBusLite.Native.Codec;
+using ServiceBusLite.Native.Diagnostics;
+using ServiceBusLite.Native.Faults;
 using ServiceBusLite.Native.Transport;
+using SettlementResult = ServiceBusLite.Broker.SettlementResult;
 
 namespace ServiceBusLite.Native.Management;
 
@@ -74,6 +78,65 @@ internal sealed partial class NativeManagementEndpoint
         AmqpMap responseBody;
         MessageQueue queue = registration.Binding.Queue;
         bool scheduleOnly = IsScheduleOnly(registration.Binding);
+        NativeFaultDecision? fault = null;
+        NativeOperation? faultOperationScope = null;
+        if (_faults is not null)
+        {
+            FaultOperation faultOperation = MapFaultOperation(operation);
+            fault = _faults.Intercept(faultOperation, registration.Binding.Address);
+            if (fault is not null)
+            {
+                string targetKindForFault = queue.TopicName is null ? "queue" : "topic";
+                string logOperationForFault = faultOperation switch
+                {
+                    FaultOperation.Send => "publish",
+                    FaultOperation.Receive => "receive",
+                    FaultOperation.Settle => "settlement",
+                    _ => "management"
+                };
+                faultOperationScope = NativeFaultTelemetry.StartForFault(
+                    fault, logOperationForFault, targetKindForFault, registration.Binding.Address);
+                if (fault.Type == FaultType.Latency)
+                {
+                    NativeFaultManager.Wait(fault, registration.Handle.Closed);
+                }
+                else
+                {
+                    try
+                    {
+                        switch (fault.Type)
+                        {
+                            case FaultType.ServerBusy:
+                                return Reply(requestPayload,
+                                    Status(503, "Injected transient server-busy fault.", ServerBusyCondition), EmptyMap());
+                            case FaultType.MessageLockLost:
+                                ReleaseFaultedMessageLocks(queue, body, operation);
+                                return Reply(requestPayload,
+                                    Status(410, "Message lock was lost.", NativeFaultErrors.MessageLockLostCondition),
+                                    EmptyMap());
+                            case FaultType.SessionLockLost:
+                                ReleaseFaultedSessionLock(queue, body, operation, sessionOwner);
+                                return Reply(requestPayload,
+                                    Status(410, "Session lock was lost.", NativeFaultErrors.SessionLockLostCondition),
+                                    EmptyMap());
+                            case FaultType.DetachLink:
+                                registration.Handle.Close(NativeFaultErrors.DetachForced());
+                                return Reply(requestPayload,
+                                    Status(503, "Injected forced link detach fault.", ServerBusyCondition), EmptyMap());
+                            case FaultType.CloseConnection:
+                                registration.Handle.CloseConnection(NativeFaultErrors.ConnectionForced());
+                                return Reply(requestPayload,
+                                    Status(503, "Injected forced connection close fault.", ServerBusyCondition), EmptyMap());
+                        }
+                    }
+                    finally
+                    {
+                        faultOperationScope?.Dispose();
+                        faultOperationScope = null;
+                    }
+                }
+            }
+        }
 
         try
         {
@@ -135,8 +198,78 @@ internal sealed partial class NativeManagementEndpoint
             properties = Status(500, "Management operation failed.");
             responseBody = EmptyMap();
         }
+        if (fault is { Type: FaultType.Latency } && faultOperationScope is not null &&
+            properties.TryGetValue("statusCode", out object? status) && status is int code && code < 400)
+        {
+            faultOperationScope.Succeed();
+        }
 
+        faultOperationScope?.Dispose();
         return Reply(requestPayload, properties, responseBody);
+    }
+
+    private static FaultOperation MapFaultOperation(string operation) => operation switch
+    {
+        ScheduleOperation => FaultOperation.Send,
+        RenewLockOperation or RenewSessionLockOperation => FaultOperation.RenewLock,
+        UpdateDispositionOperation => FaultOperation.Settle,
+        ReceiveBySequenceOperation => FaultOperation.Receive,
+        _ => FaultOperation.Management
+    };
+
+    private static void ReleaseFaultedMessageLocks(MessageQueue queue, AmqpMap body, string operation)
+    {
+        if (operation is not (RenewLockOperation or UpdateDispositionOperation))
+        {
+            return;
+        }
+
+        try
+        {
+            lock (queue.SyncRoot)
+            {
+                foreach (Guid token in ReadGuids(body, "lock-tokens"))
+                {
+                    _ = queue.Abandon(ToHex(token));
+                }
+            }
+        }
+        catch (Exception exception) when (exception is ObjectDisposedException or InvalidOperationException or
+            ArgumentException or InvalidCastException or SqliteException)
+        {
+            // Releasing the simulated lost lock is best effort.
+        }
+    }
+
+    private static void ReleaseFaultedSessionLock(MessageQueue queue, AmqpMap body, string operation,
+        string? owner)
+    {
+        if (operation is not (RenewSessionLockOperation or UpdateDispositionOperation) || owner is null)
+        {
+            return;
+        }
+
+        try
+        {
+            string? sessionId = ReadSessionId(body);
+            if (sessionId is null)
+            {
+                return;
+            }
+
+            lock (queue.SyncRoot)
+            {
+                if (queue.ReleaseSessionLock(sessionId, owner))
+                {
+                    queue.NotifyWaiters();
+                }
+            }
+        }
+        catch (Exception exception) when (exception is ObjectDisposedException or InvalidOperationException or
+            ArgumentException or SqliteException)
+        {
+            // Releasing the simulated lost session lock is best effort.
+        }
     }
 
     private string? ResolveSessionOwner(long connectionId, string? associatedLinkName)

@@ -16,6 +16,7 @@ internal sealed record AntiforgeryResponse([property: JsonPropertyName("requestT
 [JsonSerializable(typeof(MessageCounts))]
 [JsonSerializable(typeof(MessagePage))]
 [JsonSerializable(typeof(MessageDetail))]
+[JsonSerializable(typeof(FaultRuleSet))]
 [JsonSerializable(typeof(AntiforgeryResponse))]
 [JsonSerializable(typeof(ErrorResponse))]
 internal sealed partial class ManagementApiJsonContext : JsonSerializerContext;
@@ -28,6 +29,9 @@ internal sealed partial class ManagementApiJsonContext : JsonSerializerContext;
     UseStringEnumConverter = true)]
 [JsonSerializable(typeof(ManagementCommands.CancelRequest), TypeInfoPropertyName = "CancelRequest")]
 [JsonSerializable(typeof(ManagementCommands.SearchRequest), TypeInfoPropertyName = "SearchRequest")]
+[JsonSerializable(typeof(ManagementCommands.ClearFaultsRequest), TypeInfoPropertyName = "ClearFaultsRequest")]
+[JsonSerializable(typeof(SaveFaultRule))]
+[JsonSerializable(typeof(FaultRuleSet))]
 [JsonSerializable(typeof(SendRequest))]
 [JsonSerializable(typeof(RedriveRequest))]
 [JsonSerializable(typeof(ReceiveRequest))]
