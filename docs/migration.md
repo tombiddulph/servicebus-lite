@@ -167,15 +167,19 @@ client = ServiceBusClient.from_connection_string(
 port mapping is wrong, or `localhost` resolved to IPv6 while the listener binds
 IPv4 `127.0.0.1`. From another Docker container, use the shared network alias
 (`sb://messaging:5672`). Generic AMQP libraries without Azure CBS are
-unsupported. For Python queue CRUD, use `Config.json` or raw Atom HTTP requests
-as shown in [tests/python/smoke_test.py](../tests/python/smoke_test.py).
+unsupported. Python `ServiceBusAdministrationClient` 7.15.0 hardcodes
+`https://` even when `UseDevelopmentEmulator=true`; [tests/python/smoke_test.py](../tests/python/smoke_test.py)
+exercises the official serializer with a custom transport that rewrites the
+local administration URL to plain HTTP. For raw HTTP, use Atom requests over
+the mapped administration port.
 
 ### JavaScript administration
 
 Use `@azure/service-bus` (tested at 7.10.0) with separate AMQP and HTTP
 connection strings, both containing `UseDevelopmentEmulator=true`. Administration
-calls use `ServiceBusAdministrationClient` over HTTP, not AMQP. See
-[tests/javascript/smoke.js](../tests/javascript/smoke.js).
+calls use `ServiceBusAdministrationClient` over HTTP, not AMQP, and cover
+namespaces, queues, topics, subscriptions, SQL/correlation rules, pagination and
+runtime properties. See [tests/javascript/smoke.js](../tests/javascript/smoke.js).
 
 ### HTTPS defaults and transport selection
 

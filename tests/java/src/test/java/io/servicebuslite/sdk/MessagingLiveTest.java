@@ -8,6 +8,8 @@ import static org.junit.jupiter.api.Assertions.assertTimeout;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.azure.core.amqp.AmqpTransportType;
+import com.azure.core.amqp.exception.AmqpErrorCondition;
+import com.azure.core.amqp.exception.AmqpException;
 import com.azure.core.util.IterableStream;
 import com.azure.messaging.servicebus.ServiceBusClientBuilder;
 import com.azure.messaging.servicebus.ServiceBusException;
@@ -17,6 +19,7 @@ import com.azure.messaging.servicebus.ServiceBusReceivedMessage;
 import com.azure.messaging.servicebus.ServiceBusReceiverClient;
 import com.azure.messaging.servicebus.ServiceBusSenderClient;
 import com.azure.messaging.servicebus.models.DeadLetterOptions;
+import com.azure.messaging.servicebus.models.ServiceBusMessageState;
 import com.azure.messaging.servicebus.models.ServiceBusReceiveMode;
 import com.azure.messaging.servicebus.models.SubQueue;
 import java.time.Duration;
@@ -151,6 +154,7 @@ class MessagingLiveTest {
                 assertEquals(1, first.size(), "expected first delivery");
                 ServiceBusReceivedMessage original = first.get(0);
                 long initialDeliveryCount = original.getDeliveryCount();
+                assertEquals(0, initialDeliveryCount, "first delivery count should expose the 0-based AMQP header");
                 assertTimeout(Duration.ofSeconds(10), () -> receiver.abandon(original));
 
                 List<ServiceBusReceivedMessage> redelivered = receive(receiver, 1, LiveTestSupport.RECEIVE_WAIT);
@@ -287,6 +291,58 @@ class MessagingLiveTest {
     }
 
     @Test
+    void deferredReceiveCompletesAndReportsMissingSequence() {
+        String queue = LiveTestSupport.uniqueName("java-deferred");
+        ADMIN.createQueue(queue);
+        try {
+            String body = "java-deferred-" + UUID.randomUUID();
+            String messageId = "id-" + UUID.randomUUID();
+            try (ServiceBusSenderClient sender = LiveTestSupport.builder().sender().queueName(queue).buildClient();
+                 ServiceBusReceiverClient receiver = LiveTestSupport.builder().receiver()
+                         .queueName(queue)
+                         .receiveMode(ServiceBusReceiveMode.PEEK_LOCK)
+                         .prefetchCount(0)
+                         .buildClient()) {
+                sender.sendMessage(new ServiceBusMessage(body).setMessageId(messageId));
+
+                List<ServiceBusReceivedMessage> received = receive(receiver, 1, LiveTestSupport.RECEIVE_WAIT);
+                assertEquals(1, received.size(), "expected one locked delivery to defer");
+                ServiceBusReceivedMessage original = received.get(0);
+                long sequenceNumber = original.getSequenceNumber();
+                assertTimeout(Duration.ofSeconds(10), () -> receiver.defer(original));
+                assertTrue(receive(receiver, 1, LiveTestSupport.EMPTY_WAIT).isEmpty(),
+                        "deferred message should not be delivered normally");
+
+                ServiceBusReceivedMessage deferred = assertTimeout(Duration.ofSeconds(20),
+                        () -> receiver.receiveDeferredMessage(sequenceNumber));
+                assertNotNull(deferred, "expected deferred message by sequence number");
+                assertEquals(body, deferred.getBody().toString());
+                assertEquals(messageId, deferred.getMessageId());
+                assertEquals(sequenceNumber, deferred.getSequenceNumber());
+                assertEquals(ServiceBusMessageState.DEFERRED, deferred.getState());
+                receiver.complete(deferred);
+
+                assertTrue(receive(receiver, 1, LiveTestSupport.EMPTY_WAIT).isEmpty(),
+                        "queue should be empty after completing deferred message");
+                ServiceBusException missing = assertThrows(ServiceBusException.class,
+                        () -> receiver.receiveDeferredMessage(sequenceNumber));
+                // ServiceBus 7.19.2 treats 404 message-not-found as an empty deferred flux,
+                // so the single-sequence convenience call surfaces GENERAL_ERROR wrapping
+                // NoSuchElementException rather than MESSAGE_NOT_FOUND.
+                assertTrue(
+                        missing.getReason() == ServiceBusFailureReason.MESSAGE_NOT_FOUND
+                                || (missing.getReason() == ServiceBusFailureReason.GENERAL_ERROR
+                                    && missing.getCause() instanceof java.util.NoSuchElementException),
+                        "completed deferred sequence should surface a not-found failure, got "
+                                + missing.getReason() + ": " + missing);
+            }
+            LiveTestSupport.assertNoExternalConnections();
+        } finally {
+            ADMIN.deleteEntity(queue);
+        }
+    }
+
+    @Test
     void missingEntityFailsWithinTimeout() {
         String missing = LiveTestSupport.uniqueName("java-missing");
         ServiceBusClientBuilder clientBuilder = LiveTestSupport.builder(
@@ -297,7 +353,9 @@ class MessagingLiveTest {
             try {
                 ServiceBusException exception = assertThrows(ServiceBusException.class,
                         () -> sender.sendMessage(new ServiceBusMessage("missing-entity")));
-                assertMissingEntityFailure(exception);
+                assertEquals(ServiceBusFailureReason.MESSAGING_ENTITY_NOT_FOUND, exception.getReason(),
+                        "timed send to a missing queue should map to MESSAGING_ENTITY_NOT_FOUND");
+                assertMissingEntityCause(exception);
             } finally {
                 sender.close();
             }
@@ -311,7 +369,9 @@ class MessagingLiveTest {
                     .buildClient()) {
                 RuntimeException exception = assertThrows(RuntimeException.class,
                         () -> receive(receiver, 1, Duration.ofSeconds(2)));
-                assertMissingEntityFailure(exception);
+                // ServiceBus 7.19.2 terminates the receiver and currently surfaces the
+                // CBS NOT_FOUND failure inside a RuntimeException cause chain.
+                assertMissingEntityCause(exception);
             }
         });
         LiveTestSupport.assertNoExternalConnections();
@@ -351,26 +411,24 @@ class MessagingLiveTest {
         }
     }
 
-    private static void assertMissingEntityFailure(Throwable exception) {
-        // Java SDK 7.19.2 surfaces this broker link-detach error as ServiceBusException
-        // GENERAL_ERROR for send and a terminated-receiver RuntimeException for receive,
-        // but the cause chain still carries the AMQP not-found detail.
-        if (exception instanceof ServiceBusException busException) {
-            assertTrue(busException.getReason() == ServiceBusFailureReason.GENERAL_ERROR
-                            || busException.getReason() == ServiceBusFailureReason.MESSAGING_ENTITY_NOT_FOUND,
-                    "unexpected failure reason " + busException.getReason());
-        }
+    private static void assertMissingEntityCause(Throwable exception) {
         Throwable current = exception;
-        boolean foundNotFound = false;
         while (current != null) {
-            String message = current.getMessage();
-            if (message != null && (message.contains("No processor was found") || message.contains("NOT_FOUND"))) {
-                foundNotFound = true;
-                break;
+            if (current instanceof ServiceBusException busException) {
+                assertEquals(ServiceBusFailureReason.MESSAGING_ENTITY_NOT_FOUND,
+                        busException.getReason(),
+                        "unexpected Service Bus failure reason");
+                return;
+            }
+            if (current instanceof AmqpException amqpException) {
+                assertEquals(AmqpErrorCondition.NOT_FOUND, amqpException.getErrorCondition(),
+                        "unexpected AMQP error condition");
+                return;
             }
             current = current.getCause();
         }
-        assertTrue(foundNotFound, "exception did not preserve the AMQP not-found detail: " + exception);
+        throw new AssertionError("exception did not carry a mapped not-found error: " + exception,
+                exception);
     }
 
     private static List<ServiceBusReceivedMessage> receive(

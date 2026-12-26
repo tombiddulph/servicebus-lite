@@ -55,16 +55,17 @@ Evidence lives in [`MessagingLiveTest.java`](src/test/java/io/servicebuslite/sdk
 | --- | --- |
 | Send, receive and complete | Plain AMQP TCP with `UseDevelopmentEmulator=true`, peek-lock receive and completion. |
 | Message properties | Message ID, correlation ID, subject, content type and application properties round-trip. |
-| Abandon and redelivery | Abandon redelivers with an incremented delivery count and completes cleanly. |
+| Abandon and redelivery | First delivery exposes the 0-based AMQP header delivery count; abandon redelivers with an incremented delivery count and completes cleanly. |
 | Dead-letter queue | Moves message to `DEAD_LETTER_QUEUE` preserving custom reason/description, then completes. |
+| Deferred retrieval | Defers a locked message, retrieves it by sequence number in `DEFERRED` state, completes it, and verifies the completed sequence surfaces a bounded failure. |
 | Peek | Observes message and properties without locking/consuming; returns `null` after completion. |
 | Routed subscription | Topic fans out to default and SQL-filtered subscriptions; SQL action applies only to matches. |
 | Empty queue | Returns empty after a 2-second receive timeout. |
-| Missing entity | Fails promptly with an underlying AMQP not-found cause (not mapped to `MESSAGING_ENTITY_NOT_FOUND` in 7.19.2). |
+| Missing entity | Send maps to `MESSAGING_ENTITY_NOT_FOUND`; receive terminates the receiver with a `RuntimeException` wrapping `AmqpException` condition `NOT_FOUND`. |
 | WebSocket transport | `AMQP_WEB_SOCKETS` send fails within timeout; queue remains empty. |
 | Non-loopback guard | Direct socket and SDK connection attempts to `192.0.2.1` are blocked and recorded. |
 
 ## Limitations
 
 - `ServiceBusAdministrationClient` in Java SDK `7.19.2` is unsupported against the local plain HTTP admin endpoint because it hardcodes `https://{host}` and drops custom ports (`AdministrationClientCapabilityTest` records this; tests use raw HTTP only for setup/cleanup).
-- Missing-entity errors are not mapped to `MESSAGING_ENTITY_NOT_FOUND` in `7.19.2`. See [SDK compatibility](../../docs/compatibility.md#sdks).
+- In `7.19.2`, missing-entity sends map to `MESSAGING_ENTITY_NOT_FOUND`, while receive still surfaces a terminated-receiver `RuntimeException` wrapping `NOT_FOUND`; a missing deferred sequence surfaces `GENERAL_ERROR` wrapping Reactor `NoSuchElementException`. See [SDK compatibility](../../docs/compatibility.md#sdks).

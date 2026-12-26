@@ -449,7 +449,22 @@ public sealed partial class QueueMetadataStore : IDisposable
                 return (TopicMutationResult.AlreadyExists, null);
             }
 
-            return (TopicMutationResult.Success, subscription with { Rules = [.. subscription.Rules, rule] });
+            IReadOnlyList<RuleConfiguration> existingRules = subscription.Rules;
+            if (existingRules.Count == 0 && subscription.CreateDefaultRuleWhenEmpty &&
+                !rule.Name.Equals(Broker.Routing.Rule.DefaultName, StringComparison.OrdinalIgnoreCase))
+            {
+                // The implicit match-all rule becomes an explicit $Default rule so adding a
+                // custom rule behaves like Azure until the caller removes $Default.
+                existingRules =
+                [
+                    new RuleConfiguration(
+                        Broker.Routing.Rule.DefaultName,
+                        new SqlRuleFilter("1=1"),
+                        null)
+                ];
+            }
+
+            return (TopicMutationResult.Success, subscription with { Rules = [.. existingRules, rule] });
         }), touchedSubscription: subscriptionName);
 
     internal TopicMutationResult TryUpdateRule(string topicName, string subscriptionName, RuleConfiguration rule) =>
@@ -467,6 +482,12 @@ public sealed partial class QueueMetadataStore : IDisposable
     internal TopicMutationResult TryRemoveRule(string topicName, string subscriptionName, string ruleName) =>
         MutateAdminTopic(topicName, configuration => ChangeSubscription(configuration, subscriptionName, subscription =>
         {
+            if (subscription.Rules.Count == 0 && subscription.CreateDefaultRuleWhenEmpty &&
+                ruleName.Equals(Broker.Routing.Rule.DefaultName, StringComparison.OrdinalIgnoreCase))
+            {
+                return (TopicMutationResult.Success, subscription with { CreateDefaultRuleWhenEmpty = false });
+            }
+
             var rules = subscription.Rules.Where(rule =>
                 !string.Equals(rule.Name, ruleName, StringComparison.OrdinalIgnoreCase)).ToArray();
             if (rules.Length == subscription.Rules.Count)

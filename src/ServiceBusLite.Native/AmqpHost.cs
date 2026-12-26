@@ -69,8 +69,9 @@ public sealed class AmqpHost : IDisposable
             _queues = new NativeQueues(store, _clock);
             DiagnosticsSource = new NativeDiagnostics(Registry, Snapshot, Registry.History, isReady: () => IsReady,
                 databasePath: store.DatabasePath, timeProvider: _clock, listenForOperations: false);
-            _cbs = _grants is null ? NativeCbsEndpoint.CreateUnsecuredLoopback(_clock)
-                : new NativeCbsEndpoint(_grants.Validate, _clock);
+            _cbs = _grants is null
+                ? NativeCbsEndpoint.CreateUnsecuredLoopback(_clock, ValidateCbsAudience)
+                : new NativeCbsEndpoint(_grants.Validate, _clock, ValidateCbsAudience);
             _sessions = new NativeSessions(Registry, _clock, () => IsReady);
             _transactions = new NativeTransactions(new NativeTransactionOptions
             {
@@ -108,6 +109,31 @@ public sealed class AmqpHost : IDisposable
 
     internal const string DefaultQueueXml =
         """<QueueDescription xmlns="http://schemas.microsoft.com/netservices/2010/10/servicebus/connect"/>""";
+
+    private (int StatusCode, string StatusDescription) ValidateCbsAudience(string? audience)
+    {
+        // Azure validates the entity-scoped audience on put-token and returns 404
+        // with an entity-qualified description when the entity does not exist.
+        if (string.IsNullOrWhiteSpace(audience) ||
+            !Uri.TryCreate(audience, UriKind.Absolute, out Uri? uri))
+        {
+            return (202, "Accepted");
+        }
+
+        string path = Uri.UnescapeDataString(uri.AbsolutePath).Trim('/');
+        const string managementSuffix = "/$management";
+        if (path.EndsWith(managementSuffix, StringComparison.OrdinalIgnoreCase))
+        {
+            path = path[..^managementSuffix.Length].TrimEnd('/');
+        }
+
+        if (path.Length == 0 || path.StartsWith('$') || Registry.TryGet(path, out _))
+        {
+            return (202, "Accepted");
+        }
+
+        return (404, $"The messaging entity '{path}' could not be found.");
+    }
 
     private bool AuthorizeManagement(long id, string entity, string operation)
     {

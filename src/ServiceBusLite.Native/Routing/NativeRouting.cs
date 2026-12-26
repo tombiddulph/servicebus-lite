@@ -507,8 +507,10 @@ internal sealed partial class NativeRouting : IDisposable
         Description = "The messaging entity is disabled for this operation."
     };
 
-    internal static AmqpException NotFoundException() =>
-        new(AmqpErrorCode.NotFound, "The messaging entity could not be found.");
+    internal static AmqpException NotFoundException(string? entityName = null) =>
+        new(AmqpErrorCode.NotFound, string.IsNullOrWhiteSpace(entityName)
+            ? "The messaging entity could not be found."
+            : $"The messaging entity '{entityName}' could not be found.");
 
     public void Dispose()
     {
