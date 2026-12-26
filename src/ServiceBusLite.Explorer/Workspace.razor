@@ -48,6 +48,10 @@
                     {
                         <NavLink href="configuration"><Glyph Name="code" />Configuration</NavLink>
                     }
+                    @if (Services.GetService(typeof(ISnapshotManager)) is not null)
+                    {
+                        <NavLink href="snapshots"><Glyph Name="database" />Snapshots</NavLink>
+                    }
                     <NavLink href="connection"><Glyph Name="plug" />Connection</NavLink>
                 </nav>
             </div>

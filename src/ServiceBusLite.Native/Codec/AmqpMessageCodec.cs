@@ -767,6 +767,8 @@ public static class AmqpMessageCodec
             UserProperties = CloneUserProperties(applicationProperties),
             DeadLetterReason = message.DeadLetterReason,
             DeadLetterDescription = message.DeadLetterDescription,
+            FlowId = message.FlowId,
+            FlowStarted = message.FlowStarted
         };
     }
 

@@ -24,6 +24,19 @@ public sealed class ManagementContractTests
     }
 
     [Fact]
+    public void Send_request_round_trips_optional_session_ids_in_json()
+    {
+        var request = new SendRequest(Orders, "hello"u8.ToArray(), SessionId: "order-42",
+            ReplyToSessionId: "reply-7");
+        var json = JsonSerializer.SerializeToElement(request, JsonSerializerOptions.Web);
+        Assert.Equal("order-42", json.GetProperty("sessionId").GetString());
+        Assert.Equal("reply-7", json.GetProperty("replyToSessionId").GetString());
+        var roundTripped = json.Deserialize<SendRequest>(JsonSerializerOptions.Web)!;
+        Assert.Equal("order-42", roundTripped.SessionId);
+        Assert.Equal("reply-7", roundTripped.ReplyToSessionId);
+    }
+
+    [Fact]
     public void Detail_preserves_binary_null_and_typed_property_values()
     {
         var message = Example(Orders, 1) with

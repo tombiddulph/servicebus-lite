@@ -19,6 +19,8 @@ internal sealed record AntiforgeryResponse([property: JsonPropertyName("requestT
 [JsonSerializable(typeof(FaultRuleSet))]
 [JsonSerializable(typeof(AntiforgeryResponse))]
 [JsonSerializable(typeof(ErrorResponse))]
+[JsonSerializable(typeof(SnapshotInfo))]
+[JsonSerializable(typeof(IReadOnlyList<SnapshotInfo>), TypeInfoPropertyName = "SnapshotList")]
 internal sealed partial class ManagementApiJsonContext : JsonSerializerContext;
 
 [JsonSourceGenerationOptions(JsonSerializerDefaults.Web,
@@ -56,4 +58,9 @@ internal sealed partial class ManagementApiJsonContext : JsonSerializerContext;
 [JsonSerializable(typeof(EntitySnapshot))]
 [JsonSerializable(typeof(RuleSet))]
 [JsonSerializable(typeof(ErrorResponse))]
+[JsonSerializable(typeof(SnapshotInfo))]
+[JsonSerializable(typeof(SnapshotRequest))]
+[JsonSerializable(typeof(RestoreSnapshotRequest))]
+[JsonSerializable(typeof(DeleteSnapshotRequest))]
+[JsonSerializable(typeof(IReadOnlyList<SnapshotInfo>), TypeInfoPropertyName = "SnapshotList")]
 internal sealed partial class ManagementCommandJsonContext : JsonSerializerContext;

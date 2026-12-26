@@ -10,7 +10,8 @@ namespace ServiceBusLite.Explorer;
 internal sealed record MessageTemplate(int Version, string DestinationKind, string DestinationName,
     string Format, string Body, Dictionary<string, PropertyValue> ApplicationProperties,
     string? MessageId = null, string? CorrelationId = null, string? Subject = null, string? ContentType = null,
-    string? ReplyTo = null, decimal? TtlSeconds = null, DateTimeOffset? ScheduledFor = null, bool Substitute = false)
+    string? ReplyTo = null, decimal? TtlSeconds = null, DateTimeOffset? ScheduledFor = null, bool Substitute = false,
+    string? SessionId = null, string? ReplyToSessionId = null)
 {
     public const int MaxBytes = 512 * 1024;
     private static readonly JsonSerializerOptions Options = new()
@@ -29,7 +30,8 @@ internal sealed record MessageTemplate(int Version, string DestinationKind, stri
             draft.Format, draft.Body, draft.Properties.ToDictionary(p => p.Name,
                 p => new PropertyValue(p.Type, p.Type == "null" ? null : p.Value ?? "")),
             draft.UseMessageId ? draft.MessageId : null, draft.CorrelationId, draft.Subject, draft.ContentType,
-            draft.ReplyTo, draft.TtlSeconds, first.ScheduledFor, draft.Substitute);
+            draft.ReplyTo, draft.TtlSeconds, first.ScheduledFor, draft.Substitute, draft.SessionId,
+            draft.ReplyToSessionId);
         template.Validate(first);
         var bytes = JsonSerializer.SerializeToUtf8Bytes(template, Options);
         if (bytes.Length > MaxBytes)
@@ -70,6 +72,8 @@ internal sealed record MessageTemplate(int Version, string DestinationKind, stri
             Subject = template.Subject,
             ReplyTo = template.ReplyTo,
             CorrelationId = template.CorrelationId,
+            SessionId = template.SessionId,
+            ReplyToSessionId = template.ReplyToSessionId,
             UseMessageId = template.MessageId is not null,
             MessageId = template.MessageId,
             TtlSeconds = template.TtlSeconds,
@@ -93,7 +97,9 @@ internal sealed record MessageTemplate(int Version, string DestinationKind, stri
     {
         if (ApplicationProperties.Count > 128 || ContentType is { Length: > 256 }
             || ContentType?.Any(c => c is < ' ' or > '~') == true
-            || Subject?.Length > 4096 || ReplyTo?.Length > 4096 || CorrelationId?.Length > 4096)
+            || Subject?.Length > 4096 || ReplyTo?.Length > 4096 || CorrelationId?.Length > 4096
+            || SessionId?.Length > MessageDraft.MaxSessionIdLength
+            || ReplyToSessionId?.Length > MessageDraft.MaxSessionIdLength)
         {
             throw new FormatException("Invalid or oversized template fields.");
         }

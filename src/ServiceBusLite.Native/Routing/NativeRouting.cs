@@ -25,6 +25,7 @@ internal sealed partial class NativeRouting : IDisposable
     private readonly TimeProvider _time;
     private readonly SqlOptions _sqlOptions;
     private readonly Lock _topologySync;
+    private readonly Broker.Diagnostics.MessageFlowTracker? _flowTracker;
     private volatile Dictionary<string, NativeTopicRuntime> _topics =
         [with(StringComparer.OrdinalIgnoreCase)];
     private readonly Action<TopicMetadata> _topicAddedHandler;
@@ -39,8 +40,9 @@ internal sealed partial class NativeRouting : IDisposable
         NativeEntityRegistry registry,
         SqliteQueueStore? sharedStorage,
         TimeProvider? timeProvider = null,
-        SqlOptions? sqlOptions = null)
-        : this(metadata, registry, sharedStorage, timeProvider, sqlOptions, ownsStorage: false)
+        SqlOptions? sqlOptions = null,
+        Broker.Diagnostics.MessageFlowTracker? flowTracker = null)
+        : this(metadata, registry, sharedStorage, timeProvider, sqlOptions, ownsStorage: false, flowTracker)
     {
     }
 
@@ -49,14 +51,16 @@ internal sealed partial class NativeRouting : IDisposable
         NativeEntityRegistry registry,
         string databasePath,
         TimeProvider? timeProvider = null,
-        SqlOptions? sqlOptions = null)
+        SqlOptions? sqlOptions = null,
+        Broker.Diagnostics.MessageFlowTracker? flowTracker = null)
         : this(
             metadata,
             registry,
             CreateSharedStorage(metadata, databasePath),
             timeProvider,
             sqlOptions,
-            ownsStorage: true)
+            ownsStorage: true,
+            flowTracker)
     {
     }
 
@@ -66,7 +70,8 @@ internal sealed partial class NativeRouting : IDisposable
         SqliteQueueStore? sharedStorage,
         TimeProvider? timeProvider,
         SqlOptions? sqlOptions,
-        bool ownsStorage)
+        bool ownsStorage,
+        Broker.Diagnostics.MessageFlowTracker? flowTracker = null)
     {
         ArgumentNullException.ThrowIfNull(metadata);
         ArgumentNullException.ThrowIfNull(registry);
@@ -77,6 +82,7 @@ internal sealed partial class NativeRouting : IDisposable
         _sqlOptions = sqlOptions ?? metadata.SqlOptions;
         _topologySync = metadata.QueueSync;
         _ownsStorage = ownsStorage;
+        _flowTracker = flowTracker;
         _topicAddedHandler = AddTopic;
         _topicRemovedHandler = RemoveTopicAfterEvent;
         _topicUpdatedHandler = UpdateTopic;
@@ -128,6 +134,30 @@ internal sealed partial class NativeRouting : IDisposable
         return [.. _topics.Values.OrderBy(topic => topic.Name, StringComparer.OrdinalIgnoreCase)];
     }
 
+    internal void ClearRuntimeForRestore()
+    {
+        lock (_topologySync)
+        {
+            _topics = [with(StringComparer.OrdinalIgnoreCase)];
+        }
+    }
+
+    internal void RegisterAllTopicsForRestore(IReadOnlyDictionary<string, MessageQueueSnapshot> states)
+    {
+        lock (_topologySync)
+        {
+            foreach (TopicMetadata topic in _metadata.GetTopics())
+            {
+                RegisterTopic(topic, states);
+            }
+
+            if (_started)
+            {
+                RescheduleTopicScheduler();
+            }
+        }
+    }
+
     internal NativeTopicRuntime GetTopic(string name) =>
         TryGetTopic(name, out NativeTopicRuntime runtime)
             ? runtime
@@ -152,7 +182,9 @@ internal sealed partial class NativeRouting : IDisposable
         }
     }
 
-    private void RegisterTopic(TopicMetadata metadata)
+    private void RegisterTopic(
+        TopicMetadata metadata,
+        IReadOnlyDictionary<string, MessageQueueSnapshot>? restoreStates = null)
     {
         ArgumentNullException.ThrowIfNull(metadata);
         TopicConfiguration configuration = metadata.Configuration;
@@ -176,6 +208,7 @@ internal sealed partial class NativeRouting : IDisposable
                 subscriptions.Add(subscription.Name, queue);
                 registeredQueues.Add(queueName);
                 _registry.Register(queueName, queue, allowSend: false);
+                ApplyRestoredState(queue, restoreStates);
             }
 
             scheduled = CreateQueue(
@@ -189,6 +222,7 @@ internal sealed partial class NativeRouting : IDisposable
             }
             scheduled.ScheduleChanged = RescheduleTopicScheduler;
             _registry.Register(configuration.Name, scheduled, allowSend: true);
+            ApplyRestoredState(scheduled, restoreStates);
 
             var publisher = new NativeTopicPublisher(
                 configuration.Name,
@@ -416,6 +450,36 @@ internal sealed partial class NativeRouting : IDisposable
         queue.DeleteEntity(static () => true);
     }
 
+    private void ApplyRestoredState(MessageQueue queue, IReadOnlyDictionary<string, MessageQueueSnapshot>? states)
+    {
+        if (states is null)
+        {
+            return;
+        }
+
+        ApplyOneRestoredState(queue, states);
+        ApplyOneRestoredState(queue.DeadLetterQueue, states);
+    }
+
+    private void ApplyOneRestoredState(
+        MessageQueue target,
+        IReadOnlyDictionary<string, MessageQueueSnapshot> states)
+    {
+        if (!states.TryGetValue(target.StorageKey, out var state))
+        {
+            return;
+        }
+
+        if (_sharedStorage is null)
+        {
+            target.RestoreSnapshot(state);
+        }
+        else
+        {
+            target.SeedLastActivity(state.LastActivityUtc);
+        }
+    }
+
     private MessageQueue CreateQueue(
         string name,
         QueueOptions options,
@@ -425,6 +489,7 @@ internal sealed partial class NativeRouting : IDisposable
         var queue = new MessageQueue(name, options, _sharedStorage, null, loadFromStore, _time)
         {
             History = _registry.History,
+            FlowTracker = _flowTracker,
             TopicName = topicName,
             Forwarder = ForwardQueueMessage,
             DeadLetterForwarder = TryForwardDeadLetter

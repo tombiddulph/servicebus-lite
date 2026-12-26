@@ -44,6 +44,10 @@ internal enum LocalOperation
     RemoveMessages,
     PreviewRedrive,
     RedriveBatch,
+    SnapshotList,
+    SnapshotSave,
+    SnapshotRestore,
+    SnapshotDelete,
     FaultRuleList,
     FaultRuleAdd,
     FaultRuleRemove,
@@ -162,6 +166,8 @@ internal static class LocalProtocol
             LocalOperation.Settle => LocalManagementCapabilities.Receiver,
         LocalOperation.PreviewRemoval or LocalOperation.RemoveMessages or
             LocalOperation.PreviewRedrive or LocalOperation.RedriveBatch => LocalManagementCapabilities.Removal,
+        LocalOperation.SnapshotList or LocalOperation.SnapshotSave or
+            LocalOperation.SnapshotRestore or LocalOperation.SnapshotDelete => LocalManagementCapabilities.Snapshots,
         LocalOperation.FaultRuleList or LocalOperation.FaultRuleAdd or
             LocalOperation.FaultRuleRemove or LocalOperation.FaultRuleClear =>
             LocalManagementCapabilities.FaultInjection,
@@ -177,6 +183,7 @@ internal static class LocalProtocol
             LocalOperation.RuleDelete or LocalOperation.Receive or LocalOperation.ReceiveDeferred or
             LocalOperation.Settle or LocalOperation.PreviewRemoval or LocalOperation.RemoveMessages or
             LocalOperation.PreviewRedrive or LocalOperation.RedriveBatch or
+            LocalOperation.SnapshotSave or LocalOperation.SnapshotRestore or LocalOperation.SnapshotDelete or
             LocalOperation.FaultRuleAdd or LocalOperation.FaultRuleRemove or
             LocalOperation.FaultRuleClear => true,
         _ => false

@@ -49,6 +49,11 @@ public sealed partial class LocalManagementServer
         LocalOperation.FaultRuleAdd => Task.FromResult(FaultRuleAdd(payload)),
         LocalOperation.FaultRuleRemove => Task.FromResult(FaultRuleRemove(payload)),
         LocalOperation.FaultRuleClear => Task.FromResult(FaultRuleClear()),
+
+        LocalOperation.SnapshotList => ListSnapshotsAsync(cancellationToken),
+        LocalOperation.SnapshotSave => SaveSnapshotAsync(payload, cancellationToken),
+        LocalOperation.SnapshotRestore => RestoreSnapshotAsync(payload, cancellationToken),
+        LocalOperation.SnapshotDelete => DeleteSnapshotAsync(payload, cancellationToken),
         _ => throw new ManagementException(ManagementError.InvalidRequest, "The request operation is invalid.")
     };
 
@@ -381,4 +386,33 @@ public sealed partial class LocalManagementServer
 
     private static OwnerLease RequireOwner(OwnerLease? owner) =>
         owner ?? throw new ManagementException(ManagementError.InvalidRequest, "The owner session is not available.");
+
+    private async Task<JsonElement?> ListSnapshotsAsync(CancellationToken cancellationToken) =>
+        LocalPayload.Encode(await _snapshots!.ListSnapshotsAsync(cancellationToken).ConfigureAwait(false),
+            LocalManagementJsonContext.Default.SnapshotList);
+
+    private async Task<JsonElement?> SaveSnapshotAsync(JsonElement? payload, CancellationToken cancellationToken)
+    {
+        var request = LocalPayload.DecodeRequired(payload, LocalManagementJsonContext.Default.SnapshotRequest);
+        LocalValidation.Validate(request);
+        return LocalPayload.Encode(
+            await _snapshots!.SaveSnapshotAsync(request, cancellationToken).ConfigureAwait(false),
+            LocalManagementJsonContext.Default.SnapshotInfo);
+    }
+
+    private async Task<JsonElement?> RestoreSnapshotAsync(JsonElement? payload, CancellationToken cancellationToken)
+    {
+        var request = LocalPayload.DecodeRequired(payload, LocalManagementJsonContext.Default.RestoreSnapshotRequest);
+        LocalValidation.Validate(request);
+        await _snapshots!.RestoreSnapshotAsync(request, cancellationToken).ConfigureAwait(false);
+        return null;
+    }
+
+    private async Task<JsonElement?> DeleteSnapshotAsync(JsonElement? payload, CancellationToken cancellationToken)
+    {
+        var request = LocalPayload.DecodeRequired(payload, LocalManagementJsonContext.Default.DeleteSnapshotRequest);
+        LocalValidation.Validate(request);
+        await _snapshots!.DeleteSnapshotAsync(request, cancellationToken).ConfigureAwait(false);
+        return null;
+    }
 }

@@ -276,6 +276,7 @@ public static class Program
             MetricReader = reader,
             ActivityReader = reader,
             ActivityCapture = reader,
+            SnapshotManager = reader,
             FaultManager = host.Faults
         });
     }

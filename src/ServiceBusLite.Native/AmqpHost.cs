@@ -14,7 +14,7 @@ using ServiceBusLite.Security;
 
 namespace ServiceBusLite;
 
-public sealed class AmqpHost : IDisposable
+public sealed partial class AmqpHost : IDisposable
 {
     private readonly QueueMetadataStore? _ownedStore;
     private readonly NativeQueues _queues;
@@ -27,6 +27,7 @@ public sealed class AmqpHost : IDisposable
     private readonly NativeTransactions _transactions;
     internal NativeDiagnostics DiagnosticsSource { get; }
     internal NativeRouting Routing => _queues.Routing;
+    internal Broker.Diagnostics.MessageFlowTracker? FlowTracker => _queues.FlowTracker;
     internal QueueMetadataStore Store { get; }
     internal DateTimeOffset StartedAt { get; }
     internal int? LocalAmqpPort { get; }
@@ -47,7 +48,8 @@ public sealed class AmqpHost : IDisposable
 
     public AmqpHost(int port, QueueMetadataStore? store = null, bool listenOnAllInterfaces = false,
         SqlOptions? sqlOptions = null, LocalSecurityOptions? security = null, TimeProvider? timeProvider = null,
-        FaultInjectionOptions? faultInjection = null)
+        FaultInjectionOptions? faultInjection = null,
+        bool enableFlowTracing = false)
     {
         if (security?.Identity is not null && listenOnAllInterfaces)
         {
@@ -69,7 +71,7 @@ public sealed class AmqpHost : IDisposable
                 store.TryAdd(new QueueMetadata("orders", DefaultQueueXml));
             }
             Store = store;
-            _queues = new NativeQueues(store, _clock);
+            _queues = new NativeQueues(store, _clock, enableFlowTracing);
             DiagnosticsSource = new NativeDiagnostics(Registry, Snapshot, Registry.History, isReady: () => IsReady,
                 databasePath: store.DatabasePath, timeProvider: _clock, listenForOperations: false);
             if (faultInjection is { Enabled: true })
