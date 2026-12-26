@@ -157,7 +157,9 @@ public class ServiceBusLiteResourceTests
         var builder = DistributedApplication.CreateBuilder(new DistributedApplicationOptions { DisableDashboard = true });
         var bus = builder.AddServiceBusLite("messaging").WithManagementUi()
             .WithImage(Environment.GetEnvironmentVariable("SERVICEBUSLITE_TEST_EXPLORER_IMAGE")!, "latest")
-            .WithImageRegistry(null).WithImagePullPolicy(ImagePullPolicy.Never);
+            .WithImageRegistry(null).WithImagePullPolicy(ImagePullPolicy.Never)
+            // The broker can be healthy while the separate Explorer process is starting.
+            .WithHttpHealthCheck("/health", endpointName: "explorer");
         await using var app = builder.Build();
         await app.StartAsync(deadline.Token);
         await app.ResourceNotifications.WaitForResourceHealthyAsync("messaging", WaitBehavior.StopOnResourceUnavailable, deadline.Token);
