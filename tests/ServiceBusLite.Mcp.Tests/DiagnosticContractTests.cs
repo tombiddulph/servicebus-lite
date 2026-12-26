@@ -15,7 +15,7 @@ public sealed class DiagnosticContractTests
         await using var host = await McpHost.StartAsync(broker.Instance);
         var tools = await host.Client.ListToolsAsync();
         Assert.Equal(
-            ["get_activity", "get_entity", "get_message_counts", "get_metrics", "get_namespace",
+            ["get_activity", "get_entity", "get_message_counts", "get_metrics", "get_missing_entities", "get_namespace",
              "inspect_dead_letters", "list_entities", "peek_messages", "preview_routing", "search_messages"],
             tools.Select(t => t.Name).Order(StringComparer.Ordinal));
         Assert.All(tools, t =>
@@ -40,6 +40,7 @@ public sealed class DiagnosticContractTests
         Assert.Equal("45", second.GetProperty("items")[0].GetProperty("sequenceNumber").GetString());
         Assert.True((await host.Client.CallToolAsync("get_metrics")).IsError);
         Assert.True((await host.Client.CallToolAsync("get_activity")).IsError);
+        Assert.True((await host.Client.CallToolAsync("get_missing_entities")).IsError);
 
         await broker.StopAsync();
         Assert.True((await host.CallGetNamespaceAsync()).IsError);

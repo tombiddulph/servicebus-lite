@@ -126,6 +126,8 @@ internal sealed class ScopedManagementClient : IManagementReader, IMessageSender
 
     public ConnectionActivity GetConnections() => RunSync(client => client.GetConnections());
 
+    public MissingEntitiesSnapshot GetMissingEntities() => RunSync(client => client.GetMissingEntities());
+
     public byte[]? ReadCapturedBody(Guid brokerInstanceId, long position) =>
         RunSync(client => client.ReadCapturedBody(brokerInstanceId, position));
 

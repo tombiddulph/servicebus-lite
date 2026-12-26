@@ -1,0 +1,103 @@
+@using ServiceBusLite.Management
+
+<section class="activity" aria-label="Missing messaging entities">
+    <h2>Missing entities</h2>
+    @{
+        int unresolvedCount = Snapshot.Items.Count(item => !item.Resolved);
+        int resolvedCount = Snapshot.Items.Count - unresolvedCount;
+        var visible = hideResolved
+            ? Snapshot.Items.Where(item => !item.Resolved).ToArray()
+            : Snapshot.Items;
+    }
+    <p>@unresolvedCount missing · @resolvedCount resolved · bounded to @Snapshot.Capacity entries.
+        Authorization failures are excluded and missing entities are never created automatically.</p>
+    @if (Snapshot.IsTruncated)
+    {
+        <p role="status">Bounded history reached @Snapshot.Capacity entries; older items were evicted.</p>
+    }
+    @if (resolvedCount > 0)
+    {
+        <div class="activity-actions">
+            <label><input type="checkbox" @bind="hideResolved" /> Hide resolved</label>
+        </div>
+    }
+    @if (visible.Count == 0)
+    {
+        <p>@(Snapshot.Items.Count == 0
+            ? "No missing messaging entity requests have been recorded during this broker run."
+            : "All recorded missing entity targets have been resolved.")</p>
+    }
+    else
+    {
+        <div class="message-rows" tabindex="0" role="region" aria-label="Missing entity requests">
+            <table aria-label="Missing entities">
+                <thead>
+                    <tr>
+                        <th>Target</th>
+                        <th>Entity type</th>
+                        <th>Operation</th>
+                        <th>Count</th>
+                        <th>First seen (UTC)</th>
+                        <th>Last seen (UTC)</th>
+                        <th>Status</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var item in visible)
+                    {
+                        <tr @key="(item.Operation, item.EntityType, item.Target)">
+                            <td>@item.Target</td>
+                            <td>@FormatEntityType(item.EntityType)</td>
+                            <td>@FormatOperation(item.Operation)</td>
+                            <td>@item.Count</td>
+                            <td>@item.FirstSeenUtc.ToString("yyyy-MM-dd HH:mm:ss.fff")</td>
+                            <td>@item.LastSeenUtc.ToString("yyyy-MM-dd HH:mm:ss.fff")</td>
+                            <td>
+                                @if (item.Resolved)
+                                {
+                                    <span>Resolved</span>
+                                    @if (item.ResolvedAtUtc is { } resolvedAt)
+                                    {
+                                        <small>@resolvedAt.ToString("yyyy-MM-dd HH:mm:ss.fff")</small>
+                                    }
+                                }
+                                else
+                                {
+                                    <span>Missing</span>
+                                }
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+</section>
+
+@code {
+    private bool hideResolved;
+
+    [Parameter, EditorRequired] public required MissingEntitiesSnapshot Snapshot { get; set; }
+
+    private static string FormatEntityType(MissingEntityType type) => type switch
+    {
+        MissingEntityType.Queue => "Queue",
+        MissingEntityType.Topic => "Topic",
+        MissingEntityType.Subscription => "Subscription",
+        _ => "Unknown"
+    };
+
+    private static string FormatOperation(MissingEntityOperation operation) => operation switch
+    {
+        MissingEntityOperation.AdminLookup => "Admin lookup",
+        MissingEntityOperation.AdminCreate => "Admin create",
+        MissingEntityOperation.AdminUpdate => "Admin update",
+        MissingEntityOperation.AdminDelete => "Admin delete",
+        MissingEntityOperation.AmqpAttach => "AMQP attach",
+        MissingEntityOperation.AmqpSenderAttach => "AMQP sender attach",
+        MissingEntityOperation.AmqpReceiverAttach => "AMQP receiver attach",
+        MissingEntityOperation.AmqpManagementAttach => "AMQP management attach",
+        MissingEntityOperation.AmqpManagementRequest => "AMQP management request",
+        _ => operation.ToString()
+    };
+}

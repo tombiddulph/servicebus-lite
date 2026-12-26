@@ -8,6 +8,7 @@ public interface IActivityReader
     ActivityStatus GetActivityStatus();
     ActivityPage ReadActivity(ActivityQuery query);
     ConnectionActivity GetConnections();
+    MissingEntitiesSnapshot GetMissingEntities();
 
     /// <summary>The captured body of one event, or null when consent was never granted, the body
     /// was oversized, or it expired, was cleared or belonged to a previous broker run.</summary>

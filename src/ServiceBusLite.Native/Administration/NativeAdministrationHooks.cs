@@ -22,6 +22,7 @@ public sealed record NativeAdministrationHooks
 
     internal Transport.NativeListener? WebSocketListener { get; init; }
     internal Faults.NativeFaultManager? Faults { get; init; }
+    internal Action<ServiceBusLite.Management.MissingEntityOperation, ServiceBusLite.Management.MissingEntityType, string>? RecordMissingEntity { get; init; }
 }
 
 /// <summary>

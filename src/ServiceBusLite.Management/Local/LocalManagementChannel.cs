@@ -269,6 +269,8 @@ public sealed record LocalManagementExport(byte[] Json, IReadOnlyList<long> Stal
 [JsonSerializable(typeof(IReadOnlyList<SnapshotInfo>), TypeInfoPropertyName = "SnapshotList")]
 [JsonSerializable(typeof(BrokerClockStatus))]
 [JsonSerializable(typeof(AdvanceBrokerClockRequest))]
+[JsonSerializable(typeof(MissingEntitiesSnapshot))]
+[JsonSerializable(typeof(MissingEntityReport))]
 internal sealed partial class LocalManagementJsonContext : JsonSerializerContext;
 
 internal enum LocalFrameKind

@@ -62,6 +62,10 @@ internal sealed partial class NativeManagementEndpoint
 
         if (!_registry.IsCurrent(registration.Binding))
         {
+            _onMissingEntity?.Invoke(
+                MissingEntityOperation.AmqpManagementRequest,
+                NativeMissingEntityTracker.InferEntityType(registration.Binding.EntityName, preferQueueForSingleSegment: false),
+                registration.Binding.EntityName);
             string description = $"The messaging entity '{registration.Binding.EntityName}' could not be found.";
             return TryEncodeReply(requestPayload, Status(404, description, "amqp:not-found"), EmptyMap()) ??
                 EncodeReplyWithoutRequest(Status(404, description, "amqp:not-found"));

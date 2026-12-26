@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Xml;
 using System.Xml.Linq;
 using ServiceBusLite.Broker.Configuration;
+using ServiceBusLite.Management;
 
 namespace ServiceBusLite.Administration;
 
@@ -12,7 +13,8 @@ internal static class TopicAdministration
 
     public static async Task<bool> TryHandleAsync(
         HttpContext context,
-        QueueMetadataStore topics)
+        QueueMetadataStore topics,
+        Action<MissingEntityOperation, MissingEntityType, string>? recordMissing = null)
     {
         var path = context.Request.Path.Value?.Trim('/');
         if (string.Equals(path, "$Resources/topics", StringComparison.OrdinalIgnoreCase))
@@ -36,7 +38,7 @@ internal static class TopicAdministration
         if (context.Request.Method == HttpMethods.Put &&
             await IsTopicDescriptionAsync(context.Request))
         {
-            await PutTopicAsync(context, topics, path);
+            await PutTopicAsync(context, topics, path, recordMissing);
             return true;
         }
 
@@ -98,7 +100,8 @@ internal static class TopicAdministration
     private static async Task PutTopicAsync(
         HttpContext context,
         QueueMetadataStore topics,
-        string name)
+        string name,
+        Action<MissingEntityOperation, MissingEntityType, string>? recordMissing)
     {
         try
         {
@@ -137,6 +140,10 @@ internal static class TopicAdministration
                     TopicMutationResult.ConfigurationOwned or TopicMutationResult.AlreadyExists => StatusCodes.Status409Conflict,
                     _ => StatusCodes.Status404NotFound
                 };
+                if (updating && result == TopicMutationResult.NotFound)
+                {
+                    recordMissing?.Invoke(MissingEntityOperation.AdminUpdate, MissingEntityType.Topic, name);
+                }
                 return;
             }
 

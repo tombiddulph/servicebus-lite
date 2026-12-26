@@ -46,6 +46,7 @@ internal sealed class LocalTestServices : IManagementReader, IMessageSender, IRe
     public List<SnapshotInfo> Snapshots { get; } = [];
     public List<string> SnapshotCalls { get; } = [];
     public SnapshotInfo? LastSnapshot { get; set; }
+    public MissingEntitiesSnapshot MissingEntities { get; set; } = new([], IsTruncated: false, Capacity: 128);
 
     public IReadOnlyList<LocalTestReceiveSession> Sessions
     {
@@ -196,6 +197,8 @@ internal sealed class LocalTestServices : IManagementReader, IMessageSender, IRe
     public ConnectionActivity GetConnections() =>
         new([new ActivityConnection(1, "hash", ManagementExamples.Now, ManagementExamples.Now)],
             1, [new ActivityLink(1, 1, 1, "sender", "orders", ManagementExamples.Now, 2)], false);
+
+    public MissingEntitiesSnapshot GetMissingEntities() => MissingEntities;
 
     public byte[]? ReadCapturedBody(Guid brokerInstanceId, long position) => CapturedBody;
 

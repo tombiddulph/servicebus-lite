@@ -103,13 +103,23 @@ else if (backlog is not null)
 {
     var rows = backlog.Rows;
     var partial = start is not null || backlog.Next.Length > 0;
-    @if (rows.Any(row => row.Counts.DeadLetter > 0))
+    @if (rows.Any(row => row.Counts.DeadLetter > 0) || unresolvedMissing.Count > 0)
     {
         <section class="attention" aria-label="Needs attention">
             <h2>Needs attention</h2>
             @foreach (var row in rows.Where(row => row.Counts.DeadLetter > 0))
             {
                 <a @key="row.Entity.Id" href="@row.DeadLetterLink">@row.Name · @row.Counts.DeadLetter dead-lettered</a>
+            }
+            @foreach (var missing in unresolvedMissing.Take(5))
+            {
+                <a @key="(missing.Operation, missing.EntityType, missing.Target)" href="activity?view=missing">
+                    Missing @missing.Target · @missing.Count @(missing.Count == 1 ? "lookup" : "lookups")
+                </a>
+            }
+            @if (unresolvedMissing.Count > 5)
+            {
+                <a href="activity?view=missing">+@(unresolvedMissing.Count - 5) more missing entities</a>
             }
         </section>
     }
@@ -215,6 +225,7 @@ else if (backlog is not null)
     private CancellationTokenSource? refresh;
     private BrokerSummary? broker;
     private BacklogPage? backlog;
+    private IReadOnlyList<MissingEntityReport> unresolvedMissing = [];
     private EntityQuery[]? start;
     private DateTime? checkedAt, countsAt;
     private bool automatic;
@@ -296,6 +307,10 @@ else if (backlog is not null)
             request.Token.ThrowIfCancellationRequested();
             backlog = result;
             start = result is null ? null : page;
+            unresolvedMissing = summary.Ready && RendererInfo.IsInteractive &&
+                ExplorerServices.Resolve<IActivityReader>(Services, Reader) is { } activity
+                ? [.. activity.GetMissingEntities().Items.Where(item => !item.Resolved)]
+                : [];
             countsAt = checkedAt;
             failure = null;
         }

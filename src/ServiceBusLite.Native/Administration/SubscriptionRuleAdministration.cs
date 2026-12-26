@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Xml;
 using System.Xml.Linq;
 using ServiceBusLite.Broker.Configuration;
+using ServiceBusLite.Management;
 
 namespace ServiceBusLite.Administration;
 
@@ -17,7 +18,10 @@ internal static class SubscriptionRuleAdministration
     private static readonly XNamespace Xsi = "http://www.w3.org/2001/XMLSchema-instance";
     private static readonly XNamespace Xsd = XmlSchemaNamespace;
 
-    public static async Task<bool> TryHandleAsync(HttpContext context, QueueMetadataStore store)
+    public static async Task<bool> TryHandleAsync(
+        HttpContext context,
+        QueueMetadataStore store,
+        Action<MissingEntityOperation, MissingEntityType, string>? recordMissing = null)
     {
         var path = context.Request.Path.Value?.Trim('/');
         if (string.IsNullOrWhiteSpace(path))
@@ -43,6 +47,7 @@ internal static class SubscriptionRuleAdministration
             if (topic is null)
             {
                 context.Response.StatusCode = StatusCodes.Status404NotFound;
+                recordMissing?.Invoke(MissingEntityOperation.AdminLookup, MissingEntityType.Topic, parts[0]);
             }
             else
             {
@@ -57,13 +62,14 @@ internal static class SubscriptionRuleAdministration
         if (topic is null)
         {
             context.Response.StatusCode = StatusCodes.Status404NotFound;
+            RecordMissingParentTopic(context.Request, parts, recordMissing);
             return true;
         }
 
         var subscriptionName = parts[2];
         if (parts.Length == 3)
         {
-            await HandleSubscriptionAsync(context, store, topic, subscriptionName);
+            await HandleSubscriptionAsync(context, store, topic, subscriptionName, recordMissing);
             return true;
         }
 
@@ -79,6 +85,8 @@ internal static class SubscriptionRuleAdministration
             if (subscription is null)
             {
                 context.Response.StatusCode = StatusCodes.Status404NotFound;
+                recordMissing?.Invoke(MissingEntityOperation.AdminLookup, MissingEntityType.Subscription,
+                    $"{topic.Name}/Subscriptions/{subscriptionName}");
             }
             else
             {
@@ -94,7 +102,7 @@ internal static class SubscriptionRuleAdministration
 
         if (parts.Length == 5 && parts[3].Equals("Rules", StringComparison.OrdinalIgnoreCase))
         {
-            await HandleRuleAsync(context, store, topic, subscriptionName, parts[4]);
+            await HandleRuleAsync(context, store, topic, subscriptionName, parts[4], recordMissing);
             return true;
         }
 
@@ -105,7 +113,8 @@ internal static class SubscriptionRuleAdministration
         HttpContext context,
         QueueMetadataStore store,
         TopicMetadata topic,
-        string name)
+        string name,
+        Action<MissingEntityOperation, MissingEntityType, string>? recordMissing)
     {
         var subscription = Find(topic.Configuration.Subscriptions, name);
         switch (context.Request.Method)
@@ -128,6 +137,11 @@ internal static class SubscriptionRuleAdministration
                     if (result != TopicMutationResult.Success)
                     {
                         context.Response.StatusCode = MutationStatus(result);
+                        if (updating && result == TopicMutationResult.NotFound)
+                        {
+                            recordMissing?.Invoke(MissingEntityOperation.AdminUpdate, MissingEntityType.Subscription,
+                                $"{topic.Name}/Subscriptions/{name}");
+                        }
                         return;
                     }
 
@@ -142,6 +156,11 @@ internal static class SubscriptionRuleAdministration
                 return;
             default:
                 context.Response.StatusCode = StatusCodes.Status404NotFound;
+                if (AdminOperationForMissing(context.Request) is { } missingOperation)
+                {
+                    recordMissing?.Invoke(missingOperation, MissingEntityType.Subscription,
+                        $"{topic.Name}/Subscriptions/{name}");
+                }
                 return;
         }
     }
@@ -151,12 +170,18 @@ internal static class SubscriptionRuleAdministration
         QueueMetadataStore store,
         TopicMetadata topic,
         string subscriptionName,
-        string ruleName)
+        string ruleName,
+        Action<MissingEntityOperation, MissingEntityType, string>? recordMissing)
     {
         var subscription = Find(topic.Configuration.Subscriptions, subscriptionName);
         if (subscription is null)
         {
             context.Response.StatusCode = StatusCodes.Status404NotFound;
+            if (AdminOperationForMissing(context.Request) is { } missingOperation)
+            {
+                recordMissing?.Invoke(missingOperation, MissingEntityType.Subscription,
+                    $"{topic.Name}/Subscriptions/{subscriptionName}");
+            }
             return;
         }
 
@@ -206,6 +231,58 @@ internal static class SubscriptionRuleAdministration
                 return;
         }
     }
+
+    private static void RecordMissingParentTopic(
+        HttpRequest request,
+        string[] parts,
+        Action<MissingEntityOperation, MissingEntityType, string>? recordMissing)
+    {
+        if (recordMissing is null || parts.Length < 3)
+        {
+            return;
+        }
+
+        if (parts.Length == 3)
+        {
+            if (HttpMethods.IsPut(request.Method) && !request.Headers.ContainsKey("If-Match"))
+            {
+                recordMissing(MissingEntityOperation.AdminCreate, MissingEntityType.Topic, parts[0]);
+            }
+            else if (AdminOperationForMissing(request) is { } operation)
+            {
+                recordMissing(operation, MissingEntityType.Subscription, $"{parts[0]}/Subscriptions/{parts[2]}");
+            }
+
+            return;
+        }
+
+        if (parts.Length == 4 && parts[3].Equals("Rules", StringComparison.OrdinalIgnoreCase))
+        {
+            if (HttpMethods.IsGet(request.Method))
+            {
+                recordMissing(MissingEntityOperation.AdminLookup, MissingEntityType.Subscription,
+                    $"{parts[0]}/Subscriptions/{parts[2]}");
+            }
+
+            return;
+        }
+
+        if (parts.Length == 5 && parts[3].Equals("Rules", StringComparison.OrdinalIgnoreCase) &&
+            AdminOperationForMissing(request) is { } ruleOperation)
+        {
+            recordMissing(ruleOperation, MissingEntityType.Subscription, $"{parts[0]}/Subscriptions/{parts[2]}");
+        }
+    }
+
+    private static MissingEntityOperation? AdminOperationForMissing(HttpRequest request) => request.Method switch
+    {
+        "GET" => MissingEntityOperation.AdminLookup,
+        "DELETE" => MissingEntityOperation.AdminDelete,
+        "PUT" => request.Headers.ContainsKey("If-Match")
+            ? MissingEntityOperation.AdminUpdate
+            : MissingEntityOperation.AdminCreate,
+        _ => null
+    };
 
     private static bool IsBadRequest(Exception exception) =>
         exception is XmlException or FormatException or OverflowException or ArgumentException or InvalidOperationException or NotSupportedException;

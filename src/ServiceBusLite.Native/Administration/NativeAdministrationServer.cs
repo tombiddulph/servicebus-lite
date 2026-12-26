@@ -144,7 +144,8 @@ public sealed class NativeAdministrationServer : IAsyncDisposable
             }
 
             app.MapMethods("/{**path}", ["GET", "PUT", "DELETE"], (HttpContext context) =>
-                HandleRequestAsync(context, effectiveStore, effectiveHooks.StartOperation, effectiveHooks.Faults));
+                HandleRequestAsync(context, effectiveStore, effectiveHooks.StartOperation, effectiveHooks.Faults,
+                    effectiveHooks.RecordMissingEntity));
             await app.StartAsync(cancellationToken).ConfigureAwait(false);
 
             var addresses = app.Services.GetRequiredService<IServer>()
@@ -215,8 +216,11 @@ public sealed class NativeAdministrationServer : IAsyncDisposable
         HttpContext context,
         QueueMetadataStore store,
         Func<string, string, INativeAdministrationOperation?>? startOperation,
-        NativeFaultManager? faults)
+        NativeFaultManager? faults,
+        Action<MissingEntityOperation, MissingEntityType, string>? recordMissingHook)
     {
+        Action<MissingEntityOperation, MissingEntityType, string>? recordMissing =
+            recordMissingHook ?? store.MissingEntityObserved;
         string path = context.Request.Path.Value ?? string.Empty;
         using INativeAdministrationOperation? operation = startOperation?.Invoke(
             context.Request.Method, path);
@@ -284,19 +288,19 @@ public sealed class NativeAdministrationServer : IAsyncDisposable
             MarkSucceeded(context, operation);
             return;
         }
-        if (await SubscriptionRuleAdministration.TryHandleAsync(context, store).ConfigureAwait(false))
+        if (await SubscriptionRuleAdministration.TryHandleAsync(context, store, recordMissing).ConfigureAwait(false))
         {
             MarkSucceeded(context, operation);
             return;
         }
 
-        if (await TopicAdministration.TryHandleAsync(context, store).ConfigureAwait(false))
+        if (await TopicAdministration.TryHandleAsync(context, store, recordMissing).ConfigureAwait(false))
         {
             MarkSucceeded(context, operation);
             return;
         }
 
-        if (await NativeQueueAtomAdministration.TryHandleAsync(context, store).ConfigureAwait(false))
+        if (await NativeQueueAtomAdministration.TryHandleAsync(context, store, recordMissing).ConfigureAwait(false))
         {
             MarkSucceeded(context, operation);
             return;

@@ -103,6 +103,11 @@ internal static class ManagementApi
             Detail(request.Query, reader, download: false, ct));
         reads.MapGet("/body", (HttpRequest request, IManagementReader reader, CancellationToken ct) =>
             Detail(request.Query, reader, download: true, ct));
+        if ((capabilities & LocalManagementCapabilities.Activity) != 0)
+        {
+            reads.MapGet("/missing-entities", (IActivityReader activity) =>
+                Results.Json(activity.GetMissingEntities(), ManagementApiJsonContext.Default.MissingEntitiesSnapshot));
+        }
     }
 
     private static async Task<IResult> Detail(IQueryCollection q, IManagementReader reader, bool download, CancellationToken ct)
