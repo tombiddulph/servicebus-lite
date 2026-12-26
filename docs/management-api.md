@@ -29,7 +29,7 @@ Send no body; URL-encode query values and supply each field once (case-insensiti
 | Path | Query | Result |
 | --- | --- | --- |
 | `/namespace` | None | `ready`, `version`, `storageMode`, `startedAt` (check `ready` even on `200`). |
-| `/entities` | `kind` (`Queue`, `Topic`, `Subscription`), optional `search`, `exactName` (`true` for exact case-insensitive name lookup), `continuation`, `limit` | `items` (`id`, settings, ownership, allowed actions) and `continuation`. Subscriptions also require `topic` and `topicInstanceId`. |
+| `/entities` | `kind` (`Queue`, `Topic`, `Subscription`), optional `search`, `exactName` (`true` for exact case-insensitive name lookup), `continuation`, `limit` | `items` (`id`, settings, ownership, allowed actions, `requiresSession`) and `continuation`. Subscriptions also require `topic` and `topicInstanceId`. |
 | `/entity` | `kind`, `name` (plus `topic` for subscriptions) | Metadata `target`, `settings`, `configurationOwned`, `version`, subscription rules. |
 | `/rules` | `topic`, `subscription` | Editable target, `version`, rules, implicit default, SQL limits. |
 | `/counts` | Target | `active`, `locked`, `deferred`, `scheduled`, `deadLetter`, `observedAt` (topics report pending publishes). |
@@ -108,7 +108,7 @@ Prerequisites for every write/command call:
 - Supply full `id` from `/entities` (`entity`/`destination`), full `key` from `/messages` (`key`/`source`), and explicit `subqueue` for DLQ calls.
 - Keep bodies, credentials, and antiforgery proof out of URLs and logs.
 
-A **draft** takes `destination` (queue/topic), base64 `body`, and optional `messageId`, `subject`, `correlationId`, `replyTo`, `contentType`, `timeToLive` (`"00:05:00"`), `scheduledFor` (UTC), and `applicationProperties` (`{"region":{"type":"string","value":"west"}}`).
+A **draft** takes `destination` (queue/topic), base64 `body`, and optional `messageId`, `subject`, `correlationId`, `replyTo`, `sessionId`, `replyToSessionId`, `contentType`, `timeToLive` (`"00:05:00"`), `scheduledFor` (UTC), and `applicationProperties` (`{"region":{"type":"string","value":"west"}}`). `sessionId` and `replyToSessionId` contain 1–128 characters; sending to a session-enabled queue requires `sessionId`.
 
 | POST path | Body and effect |
 | --- | --- |
