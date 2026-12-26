@@ -132,7 +132,7 @@ internal sealed class NativeTopicPublisher
         {
             if (_state.Deleted)
             {
-                throw NativeRouting.NotFoundException();
+                throw NativeRouting.NotFoundException(_name);
             }
 
             if (!_scheduled.CanSend)
@@ -165,7 +165,7 @@ internal sealed class NativeTopicPublisher
         {
             if (_state.Deleted)
             {
-                throw new AmqpException(AmqpErrorCode.NotFound, "The messaging entity could not be found.");
+                throw new AmqpException(AmqpErrorCode.NotFound, $"The messaging entity '{_name}' could not be found.");
             }
 
             if (!_scheduled.CanSend)
@@ -199,7 +199,7 @@ internal sealed class NativeTopicPublisher
                 return new Error
                 {
                     Condition = AmqpErrorCode.NotFound,
-                    Description = "The messaging entity could not be found."
+                    Description = $"The messaging entity '{_name}' could not be found."
                 };
             }
 

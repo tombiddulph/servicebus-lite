@@ -307,7 +307,15 @@ internal sealed class NativeQueues : IDisposable
                 return;
             }
 
-            var remaining = (lastActivity + window) - now;
+            TimeSpan remaining;
+            if (window >= DateTimeOffset.MaxValue - lastActivity)
+            {
+                remaining = MaxAutoDeleteTimerDelay;
+            }
+            else
+            {
+                remaining = (lastActivity + window) - now;
+            }
             if (remaining <= TimeSpan.Zero)
             {
                 remaining = blocked ? BlockedAutoDeleteRetryDelay : TimeSpan.Zero;

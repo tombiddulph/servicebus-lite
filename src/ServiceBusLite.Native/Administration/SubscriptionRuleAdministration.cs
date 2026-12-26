@@ -46,8 +46,9 @@ internal static class SubscriptionRuleAdministration
             }
             else
             {
-                await WriteFeedAsync(context, topic.Configuration.Subscriptions,
-                    sub => SubscriptionEntry(store, topic.Name, sub), GetSkip(context), GetTop(context));
+                await WriteFeedAsync(context, "subscriptions", topic.Configuration.Subscriptions,
+                    sub => SubscriptionEntry(context, store, topic.Name, sub), GetSkip(context), GetTop(context),
+                    $"{AtomFeed.Segment(topic.Name)}/Subscriptions");
             }
 
             return true;
@@ -81,7 +82,11 @@ internal static class SubscriptionRuleAdministration
             }
             else
             {
-                await WriteFeedAsync(context, subscription.Rules, RuleEntry, GetSkip(context), GetTop(context));
+                var effectiveRules = EffectiveRules(subscription);
+                await WriteFeedAsync(context, "rules", effectiveRules,
+                    rule => RuleEntry(context, store, topic.Name, subscription.Name, rule),
+                    GetSkip(context), GetTop(context),
+                    $"{AtomFeed.Segment(topic.Name)}/Subscriptions/{AtomFeed.Segment(subscription.Name)}/Rules");
             }
 
             return true;
@@ -107,7 +112,7 @@ internal static class SubscriptionRuleAdministration
         {
             case "GET" when subscription is not null:
                 store.TouchSubscription(topic.Name, subscription.Name);
-                await WriteEntryAsync(context, SubscriptionEntry(store, topic.Name, subscription));
+                await WriteEntryAsync(context, SubscriptionEntry(context, store, topic.Name, subscription));
                 return;
             case "DELETE" when subscription is not null:
                 context.Response.StatusCode = MutationStatus(store.TryRemoveSubscription(topic.Name, name));
@@ -128,7 +133,7 @@ internal static class SubscriptionRuleAdministration
 
                     var current = store.GetTopic(topic.Name);
                     var updated = current is null ? parsed : Find(current.Configuration.Subscriptions, name) ?? parsed;
-                    await WriteEntryAsync(context, SubscriptionEntry(store, topic.Name, updated));
+                    await WriteEntryAsync(context, SubscriptionEntry(context, store, topic.Name, updated));
                 }
                 catch (Exception ex) when (IsBadRequest(ex))
                 {
@@ -155,12 +160,12 @@ internal static class SubscriptionRuleAdministration
             return;
         }
 
-        var existing = Find(subscription.Rules, ruleName);
+        var existing = Find(EffectiveRules(subscription), ruleName);
         switch (context.Request.Method)
         {
             case "GET" when existing is not null:
                 store.TouchSubscription(topic.Name, subscription.Name);
-                await WriteEntryAsync(context, RuleEntry(existing));
+                await WriteEntryAsync(context, RuleEntry(context, store, topic.Name, subscription.Name, existing));
                 return;
             case "DELETE" when existing is not null:
                 context.Response.StatusCode = MutationStatus(
@@ -177,7 +182,10 @@ internal static class SubscriptionRuleAdministration
                     }
 
                     var updating = context.Request.Headers.ContainsKey("If-Match");
-                    var result = updating
+                    var materializingSyntheticDefault = updating &&
+                        subscription.Rules.Count == 0 && subscription.CreateDefaultRuleWhenEmpty &&
+                        parsed.Name.Equals("$Default", StringComparison.OrdinalIgnoreCase);
+                    var result = updating && !materializingSyntheticDefault
                         ? store.TryUpdateRule(topic.Name, subscriptionName, parsed)
                         : store.TryAddRule(topic.Name, subscriptionName, parsed);
                     if (result != TopicMutationResult.Success)
@@ -186,7 +194,7 @@ internal static class SubscriptionRuleAdministration
                         return;
                     }
 
-                    await WriteEntryAsync(context, RuleEntry(parsed));
+                    await WriteEntryAsync(context, RuleEntry(context, store, topic.Name, subscriptionName, parsed));
                 }
                 catch (Exception ex) when (IsBadRequest(ex))
                 {
@@ -204,7 +212,7 @@ internal static class SubscriptionRuleAdministration
 
     private static int MutationStatus(TopicMutationResult result) => result switch
     {
-        TopicMutationResult.Success => StatusCodes.Status204NoContent,
+        TopicMutationResult.Success => StatusCodes.Status200OK,
         TopicMutationResult.AlreadyExists or TopicMutationResult.ConfigurationOwned => StatusCodes.Status409Conflict,
         _ => StatusCodes.Status404NotFound
     };
@@ -227,16 +235,14 @@ internal static class SubscriptionRuleAdministration
 
     private static async Task WriteFeedAsync<T>(
         HttpContext context,
+        string collection,
         IEnumerable<T> items,
         Func<T, XElement> entry,
         int skip,
-        int top)
+        int top,
+        string endpointPath)
     {
-        var feed = new XElement(Atom + "feed",
-            new XElement(Atom + "title", "Service Bus entities"),
-            new XElement(Atom + "id", "urn:servicebuslite:" + Uri.EscapeDataString(context.Request.Path.Value ?? "")),
-            new XElement(Atom + "updated", XmlConvert.ToString(DateTime.UtcNow, XmlDateTimeSerializationMode.Utc)),
-            items.Skip(skip).Take(top).Select(entry));
+        var feed = AtomFeed.Create(context, collection, [.. items], skip, top, entry, endpointPath);
         context.Response.ContentType = "application/atom+xml;type=feed;charset=utf-8";
         await context.Response.WriteAsync(new XDocument(feed).ToString(SaveOptions.DisableFormatting), context.RequestAborted);
     }
@@ -247,16 +253,29 @@ internal static class SubscriptionRuleAdministration
         return context.Response.WriteAsync(entry.ToString(SaveOptions.DisableFormatting), context.RequestAborted);
     }
 
-    private static XElement SubscriptionEntry(QueueMetadataStore store, string topic, SubscriptionConfiguration subscription)
+    private static IReadOnlyList<RuleConfiguration> EffectiveRules(SubscriptionConfiguration subscription)
     {
-        var counts = store.ReadCounts?.Invoke($"{topic}/Subscriptions/{subscription.Name}") ?? default;
-        var description = counts.Apply(SubscriptionDescription(subscription));
-        if (description.Element(ServiceBus + "AutoDeleteOnIdle") is null)
+        if (subscription.Rules.Count == 0 && subscription.CreateDefaultRuleWhenEmpty)
         {
-            description.Add(new XElement(ServiceBus + "AutoDeleteOnIdle", TimeSpan.MaxValue));
+            return [new RuleConfiguration("$Default", new SqlRuleFilter("1=1"), null)];
         }
 
-        return Entry(subscription.Name, description);
+        return subscription.Rules;
+    }
+
+    private static XElement SubscriptionEntry(
+        HttpContext context,
+        QueueMetadataStore store,
+        string topic,
+        SubscriptionConfiguration subscription)
+    {
+        var now = store.Clock.GetUtcNow();
+        var accessedAt = store.GetSubscriptionLastActivity(topic, subscription.Name) ?? now;
+        var counts = store.ReadCounts?.Invoke($"{topic}/Subscriptions/{subscription.Name}") ?? default;
+        var description = counts.Apply(SubscriptionResponseDescription(subscription), now, accessedAt);
+        string relativePath =
+            $"{AtomFeed.Segment(topic)}/Subscriptions/{AtomFeed.Segment(subscription.Name)}";
+        return AtomFeed.CreateEntry(context, subscription.Name, relativePath, description, now, store.NamespaceName);
     }
 
     private static XElement SubscriptionEntry(SubscriptionConfiguration subscription) =>
@@ -264,6 +283,19 @@ internal static class SubscriptionRuleAdministration
 
     private static XElement RuleEntry(RuleConfiguration rule) =>
         Entry(rule.Name, RuleDescription(rule));
+
+    private static XElement RuleEntry(
+        HttpContext context,
+        QueueMetadataStore store,
+        string topic,
+        string subscription,
+        RuleConfiguration rule)
+    {
+        var now = store.Clock.GetUtcNow();
+        string relativePath =
+            $"{AtomFeed.Segment(topic)}/Subscriptions/{AtomFeed.Segment(subscription)}/Rules/{AtomFeed.Segment(rule.Name)}";
+        return AtomFeed.CreateEntry(context, rule.Name, relativePath, RuleDescription(rule), now, store.NamespaceName);
+    }
 
     internal static string SerializeSubscription(SubscriptionConfiguration subscription) =>
         SubscriptionEntry(subscription).ToString(SaveOptions.DisableFormatting);
@@ -275,6 +307,40 @@ internal static class SubscriptionRuleAdministration
         new(Atom + "entry",
             new XElement(Atom + "title", title),
             new XElement(Atom + "content", new XAttribute("type", "application/xml"), description));
+
+    private static XElement SubscriptionResponseDescription(SubscriptionConfiguration subscription)
+    {
+        var description = SubscriptionDescription(subscription);
+        void Default(string name, object value)
+        {
+            var field = ServiceBus + name;
+            if (description.Element(field) is null)
+            {
+                description.Add(new XElement(field, value));
+            }
+        }
+
+        Default("LockDuration", TimeSpan.FromMinutes(1));
+        Default("DefaultMessageTimeToLive", TimeSpan.MaxValue);
+        Default("AutoDeleteOnIdle", TimeSpan.MaxValue);
+        Default("DeadLetteringOnMessageExpiration", false);
+        Default("DeadLetteringOnFilterEvaluationExceptions", true);
+        Default("MaxDeliveryCount", 10);
+        Default("RequiresSession", false);
+        Default("EnableBatchedOperations", true);
+        Default("Status", "Active");
+        Default("EntityAvailabilityStatus", "Available");
+        if (description.Element(ServiceBus + "DefaultRuleDescription") is null &&
+            EffectiveRules(subscription).FirstOrDefault(rule =>
+                rule.Name.Equals("$Default", StringComparison.OrdinalIgnoreCase)) is { } defaultRule)
+        {
+            var defaultDescription = RuleDescription(defaultRule);
+            defaultDescription.Name = ServiceBus + "DefaultRuleDescription";
+            description.Add(defaultDescription);
+        }
+
+        return description;
+    }
 
     private static XElement SubscriptionDescription(SubscriptionConfiguration subscription)
     {
@@ -316,7 +382,7 @@ internal static class SubscriptionRuleAdministration
     private static XElement RuleDescription(RuleConfiguration rule)
     {
         XElement filter;
-        XElement? action = null;
+        XElement action;
         switch (rule.Filter)
         {
             case SqlRuleFilter sql:
@@ -329,30 +395,27 @@ internal static class SubscriptionRuleAdministration
                 filter = new XElement(ServiceBus + "Filter",
                     new XAttribute(Xsi + "type", filterType),
                     new XElement(ServiceBus + "SqlExpression", sql.Expression));
-                if (rule.ActionExpression is { } expression)
-                {
-                    action = new XElement(ServiceBus + "Action",
+                action = rule.ActionExpression is { } expression
+                    ? new XElement(ServiceBus + "Action",
                         new XAttribute(Xsi + "type", "SqlRuleAction"),
-                        new XElement(ServiceBus + "SqlExpression", expression));
-                }
-
+                        new XElement(ServiceBus + "SqlExpression", expression))
+                    : new XElement(ServiceBus + "Action",
+                        new XAttribute(Xsi + "type", "EmptyRuleAction"));
                 break;
             case CorrelationRuleFilter correlation:
                 filter = CorrelationFilter(correlation);
+                action = new XElement(ServiceBus + "Action",
+                    new XAttribute(Xsi + "type", "EmptyRuleAction"));
                 break;
             default:
                 throw new NotSupportedException($"Rule filter '{rule.Filter.GetType().Name}' cannot be represented as Service Bus XML.");
         }
 
-        var description = new XElement(ServiceBus + "RuleDescription",
+        return new XElement(ServiceBus + "RuleDescription",
+            new XAttribute(XNamespace.Xmlns + "i", Xsi.NamespaceName),
             new XElement(ServiceBus + "Name", rule.Name),
-            filter);
-        if (action is not null)
-        {
-            description.Add(action);
-        }
-
-        return description;
+            filter,
+            action);
     }
 
     private static XElement CorrelationFilter(CorrelationRuleFilter filter)
@@ -385,13 +448,18 @@ internal static class SubscriptionRuleAdministration
             JsonValueKind.String => ("string", value.GetString()!),
             JsonValueKind.True => ("boolean", XmlConvert.ToString(true)),
             JsonValueKind.False => ("boolean", XmlConvert.ToString(false)),
+            JsonValueKind.Number when value.TryGetInt32(out var number) => ("int", XmlConvert.ToString(number)),
             JsonValueKind.Number when value.TryGetInt64(out var number) => ("long", XmlConvert.ToString(number)),
             JsonValueKind.Number when value.TryGetDecimal(out var number) => ("decimal", XmlConvert.ToString(number)),
             JsonValueKind.Number => ("double", XmlConvert.ToString(value.GetDouble())),
             _ => throw new NotSupportedException($"Correlation property kind '{value.ValueKind}' cannot be represented as Service Bus XML.")
         };
-        return new XElement(ServiceBus + "Value", new XAttribute(Xsi + "type", "xsd:" + type),
-            new XAttribute(XNamespace.Xmlns + "xsd", Xsd), text);
+        // JS expects the xsi:type attribute prefix to be "i" and the value type prefix
+        // to be four characters before the colon; Python reads the namespace URI.
+        return new XElement(ServiceBus + "Value",
+            new XAttribute(XNamespace.Xmlns + "d6p1", Xsd.NamespaceName),
+            new XAttribute(Xsi + "type", "d6p1:" + type),
+            text);
     }
 
     private static void Add(XElement parent, string name, string? value)

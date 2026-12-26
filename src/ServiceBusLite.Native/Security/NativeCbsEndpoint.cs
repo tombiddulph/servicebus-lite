@@ -29,6 +29,12 @@ internal delegate NativeCbsTokenValidation NativeCbsTokenValidator(
     DateTimeOffset now);
 
 /// <summary>
+/// Optional audience lookup run after token validation. It lets the broker return
+/// Azure's entity-not-found put-token response for a missing entity audience.
+/// </summary>
+internal delegate (int StatusCode, string StatusDescription) NativeCbsAudienceValidator(string? audience);
+
+/// <summary>
 /// CBS endpoint for <see cref="NativeListenerHooks.Cbs"/>. Request and response
 /// links are paired per connection, never across connections. Pending responses
 /// are bounded and replies preserve the typed request message-id as the
@@ -41,6 +47,7 @@ internal sealed class NativeCbsEndpoint : NativeEndpointHook, IDisposable
     private readonly Lock _gate = new();
     private readonly Dictionary<long, ConnectionState> _connections = [];
     private readonly NativeCbsTokenValidator? _validator;
+    private readonly NativeCbsAudienceValidator? _audienceValidator;
     private readonly TimeProvider _timeProvider;
     private readonly bool _unsecuredLoopback;
     private int _disposed;
@@ -49,16 +56,21 @@ internal sealed class NativeCbsEndpoint : NativeEndpointHook, IDisposable
     /// Creates a secured CBS endpoint. <paramref name="validator"/> is required;
     /// token requests fail closed when it rejects, throws or returns default.
     /// </summary>
-    internal NativeCbsEndpoint(NativeCbsTokenValidator validator, TimeProvider? timeProvider = null)
+    internal NativeCbsEndpoint(
+        NativeCbsTokenValidator validator,
+        TimeProvider? timeProvider = null,
+        NativeCbsAudienceValidator? audienceValidator = null)
     {
         ArgumentNullException.ThrowIfNull(validator);
         _validator = validator;
+        _audienceValidator = audienceValidator;
         _timeProvider = timeProvider ?? TimeProvider.System;
     }
 
-    private NativeCbsEndpoint(TimeProvider? timeProvider)
+    private NativeCbsEndpoint(TimeProvider? timeProvider, NativeCbsAudienceValidator? audienceValidator = null)
     {
         _timeProvider = timeProvider ?? TimeProvider.System;
+        _audienceValidator = audienceValidator;
         _unsecuredLoopback = true;
     }
 
@@ -69,8 +81,10 @@ internal sealed class NativeCbsEndpoint : NativeEndpointHook, IDisposable
     /// this factory when TLS, SAS, identity or any secured configuration is
     /// selected.
     /// </summary>
-    internal static NativeCbsEndpoint CreateUnsecuredLoopback(TimeProvider? timeProvider = null) =>
-        new(timeProvider);
+    internal static NativeCbsEndpoint CreateUnsecuredLoopback(
+        TimeProvider? timeProvider = null,
+        NativeCbsAudienceValidator? audienceValidator = null) =>
+        new(timeProvider, audienceValidator);
 
     public override void OnAttach(NativeEndpointAttachContext context)
     {
@@ -294,7 +308,10 @@ internal sealed class NativeCbsEndpoint : NativeEndpointHook, IDisposable
     {
         if (_unsecuredLoopback)
         {
-            return (202, "Accepted");
+            string? audienceName = request.ApplicationProperties is { } props
+                ? GetString(props, "name")
+                : null;
+            return _audienceValidator?.Invoke(audienceName) ?? (202, "Accepted");
         }
 
         if (request.ApplicationProperties is not { } properties ||
@@ -318,7 +335,12 @@ internal sealed class NativeCbsEndpoint : NativeEndpointHook, IDisposable
             return (401, "Unauthorized");
         }
 
-        return validation.IsValid ? (202, "Accepted") : (401, "Unauthorized");
+        if (!validation.IsValid)
+        {
+            return (401, "Unauthorized");
+        }
+
+        return _audienceValidator?.Invoke(audience) ?? (202, "Accepted");
     }
 
     private QueueOutcome QueueResponse(long connectionId, byte[] responsePayload)

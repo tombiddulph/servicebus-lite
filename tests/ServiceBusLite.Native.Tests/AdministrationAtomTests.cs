@@ -83,7 +83,7 @@ public sealed class AdministrationAtomTests
 
         using (var deleted = await http.DeleteAsync("/orderqueue"))
         {
-            Assert.Equal(HttpStatusCode.NoContent, deleted.StatusCode);
+            Assert.Equal(HttpStatusCode.OK, deleted.StatusCode);
         }
 
         Assert.Equal(HttpStatusCode.NotFound, (await http.GetAsync("/orderqueue")).StatusCode);
@@ -202,16 +202,16 @@ public sealed class AdministrationAtomTests
 
         using (var response = await http.DeleteAsync("/events/Subscriptions/west/Rules/only-west"))
         {
-            Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         }
 
         Assert.Equal(HttpStatusCode.NotFound,
             (await http.DeleteAsync("/events/Subscriptions/west/Rules/only-west")).StatusCode);
-        Assert.Equal(HttpStatusCode.NoContent,
+        Assert.Equal(HttpStatusCode.OK,
             (await http.DeleteAsync("/events/Subscriptions/west")).StatusCode);
         Assert.Equal(HttpStatusCode.NotFound,
             (await http.GetAsync("/events/Subscriptions/west")).StatusCode);
-        Assert.Equal(HttpStatusCode.NoContent, (await http.DeleteAsync("/events")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await http.DeleteAsync("/events")).StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, (await http.GetAsync("/events")).StatusCode);
     }
 

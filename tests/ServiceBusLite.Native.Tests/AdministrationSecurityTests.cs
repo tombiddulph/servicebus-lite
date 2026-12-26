@@ -195,7 +195,7 @@ public sealed class AdministrationSecurityTests
         {
             delete.Headers.Host = aliasHost;
             using var response = await http.SendAsync(delete);
-            Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         }
 
         foreach (HttpRequestMessage request in new[]

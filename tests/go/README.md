@@ -64,14 +64,15 @@ Evidence lives in [`suite_test.go`](suite_test.go).
 | Scenario | Test | Verified behaviour |
 | --- | --- | --- |
 | Send, peek, receive, abandon, complete | `TestQueueSendPeekReceiveRedeliverCompleteAndDeadLetter` | Peek without consuming, peek-lock receive, abandon redelivery (delivery count 2) and completion. |
+| Isolated settlement scenarios | `TestIsolatedQueueAbandonDeadLetterAndDeferred` | Unique queue created through raw loopback HTTP admin: abandon/redelivery (delivery counts 1 then 2), custom DLQ reason/description round-trip, deferred retrieval in `MessageStateDeferred` state, completion and bounded missing-sequence `CodeNotFound`. |
 | Dead-letter queue | `TestQueueSendPeekReceiveRedeliverCompleteAndDeadLetter` | Moves message to `orders/$DeadLetterQueue`, receives and completes it. |
 | Routed subscription | `TestRoutedSubscriptionFilterAndAction` | Fan-out to `all` and SQL-filtered `west` subscription with `routed=yes` action. |
 | Empty entity timeout | `TestQueueSendPeekReceiveRedeliverCompleteAndDeadLetter` | Returns zero messages with `context.DeadlineExceeded` on queue and DLQ. |
-| Missing entity | `TestMissingEntitiesFailWithBoundedNotFoundErrors` | Fails promptly with AMQP `amqp:not-found`. |
+| Missing entity | `TestMissingEntitiesFailWithBoundedNotFoundErrors` | Receive and send fail promptly with `*azservicebus.Error` (`CodeNotFound`). |
 | Official admin client | `TestOfficialAdministrationClientDoesNotSupportEmulatorConfig` | Fails immediately against the local HTTP admin endpoint. |
 | Connection-string guard | `TestConnectionStringGuardRejectsExternalOrNonEmulatorEndpoints` | Rejects external hosts, non-loopback IPs and non-emulator strings before dialling. |
 
 ## Limitations
 
 - `azservicebus/admin` `v1.11.0` is unsupported against the local plain HTTP admin endpoint because it always dials `https://` and ignores `UseDevelopmentEmulator=true`; test entities are declared in [`config.json`](config.json). See [SDK compatibility](../../docs/compatibility.md#sdks).
-- Missing-entity errors surface as raw `go-amqp` `amqp:not-found` errors rather than `azservicebus.Error` (`CodeNotFound`); only plain AMQP TCP with `UseDevelopmentEmulator=true` is supported.
+- Only plain AMQP TCP with `UseDevelopmentEmulator=true` is supported for messaging; lifecycle, DLQ and deferred metadata are covered. Missing-entity send/receive failures and completed deferred sequence lookups map to `azservicebus.Error` with `CodeNotFound`.
