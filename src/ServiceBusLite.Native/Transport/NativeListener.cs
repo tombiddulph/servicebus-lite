@@ -41,8 +41,7 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
     internal NativeListener(
         NativeListenerOptions options,
         NativeEntityRegistry registry,
-        NativeListenerHooks hooks
-    )
+        NativeListenerHooks hooks)
     {
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(registry);
@@ -50,10 +49,7 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
         options.Validate();
         if (hooks.Grants is not null && (options.TlsCertificate is null || hooks.Cbs is null))
         {
-            throw new ArgumentException(
-                "Grant validation requires TLS and a CBS endpoint.",
-                nameof(hooks)
-            );
+            throw new ArgumentException("Grant validation requires TLS and a CBS endpoint.", nameof(hooks));
         }
 
         _options = options;
@@ -75,14 +71,17 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
             AllowAnonymousConnection = true,
             RequireSecureTransport = tlsEnabled,
             DefaultLinkCredit = (uint)options.MaxReceiveCredit,
-            MaxConcurrentConnections =
-                options.MaxConcurrentConnections == 0
-                    ? int.MaxValue
-                    : options.MaxConcurrentConnections,
-            MaxLinksPerSession =
-                options.MaxLinksPerSession == 0 ? int.MaxValue : options.MaxLinksPerSession,
+            MaxConcurrentConnections = options.MaxConcurrentConnections == 0
+                ? int.MaxValue
+                : options.MaxConcurrentConnections,
+            MaxLinksPerSession = options.MaxLinksPerSession == 0
+                ? int.MaxValue
+                : options.MaxLinksPerSession,
         };
-        var sasl = new SaslTransportProvider { MaxFrameSize = _maxMessageSize };
+        var sasl = new SaslTransportProvider
+        {
+            MaxFrameSize = _maxMessageSize,
+        };
         sasl.Versions.Add(new AmqpVersion(1, 0, 0));
         sasl.AddHandler(new SaslAnonymousHandler("ANONYMOUS"));
         if (hooks.Cbs is not null)
@@ -133,26 +132,19 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
         }
 
         _webSocketListener = new NativeWebSocketListener();
-        _listener = new AmqpTransportListener(
-            [transportListener, _webSocketListener],
-            _amqpSettings
-        );
+        _listener = new AmqpTransportListener([transportListener, _webSocketListener], _amqpSettings);
         _registry.Changed += OnEntityChanged;
     }
 
     internal NativeListenerOptions Options => _options;
     internal NativeEntityRegistry Registry => _registry;
-    internal bool IsStarted =>
-        Volatile.Read(ref _started) != 0 && Volatile.Read(ref _disposed) == 0;
+    internal bool IsStarted => Volatile.Read(ref _started) != 0 && Volatile.Read(ref _disposed) == 0;
     internal bool IsDisposed => Volatile.Read(ref _disposed) != 0;
 
     internal Task AcceptWebSocketAsync(
-        System.Net.WebSockets.WebSocket socket,
-        System.Net.EndPoint local,
-        System.Net.EndPoint remote,
-        bool secure,
-        CancellationToken cancellationToken
-    ) => _webSocketListener.AcceptAsync(socket, local, remote, secure, cancellationToken);
+        System.Net.WebSockets.WebSocket socket, System.Net.EndPoint local, System.Net.EndPoint remote,
+        bool secure, CancellationToken cancellationToken) =>
+        _webSocketListener.AcceptAsync(socket, local, remote, secure, cancellationToken);
 
     internal void Start()
     {
@@ -168,17 +160,11 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
             {
                 // Azure AMQP treats a host matching the machine name as a
                 // wildcard bind, even when the supplied host is an IP literal.
-                if (
-                    !_options.ListenOnAllInterfaces
-                    && (
-                        Environment.GetEnvironmentVariable("COMPUTERNAME") == "127.0.0.1"
-                        || System.Net.Dns.GetHostEntry(string.Empty).HostName == "127.0.0.1"
-                    )
-                )
+                if (!_options.ListenOnAllInterfaces &&
+                    (Environment.GetEnvironmentVariable("COMPUTERNAME") == "127.0.0.1" ||
+                     System.Net.Dns.GetHostEntry(string.Empty).HostName == "127.0.0.1"))
                 {
-                    throw new InvalidOperationException(
-                        "Cannot safely bind AMQP to loopback with this machine name."
-                    );
+                    throw new InvalidOperationException("Cannot safely bind AMQP to loopback with this machine name.");
                 }
                 _listener.Open();
                 _listener.Listen(OnAcceptTransport);
@@ -235,12 +221,8 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
         {
             try
             {
-                state.Connection.SafeClose(
-                    new AmqpException(
-                        AmqpErrorCode.ConnectionForced,
-                        "The AMQP listener is shutting down."
-                    )
-                );
+                state.Connection.SafeClose(new AmqpException(
+                    AmqpErrorCode.ConnectionForced, "The AMQP listener is shutting down."));
             }
             catch (Exception)
             {
@@ -253,9 +235,8 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
         {
             while (_connections.Count > 0)
             {
-                double remaining =
-                    _options.ShutdownTimeout.TotalMilliseconds
-                    - Stopwatch.GetElapsedTime(shutdownStarted).TotalMilliseconds;
+                double remaining = _options.ShutdownTimeout.TotalMilliseconds -
+                    Stopwatch.GetElapsedTime(shutdownStarted).TotalMilliseconds;
                 if (remaining <= 0)
                 {
                     break;
@@ -293,45 +274,27 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
         lock (_gate)
         {
             return new NativeListenerSnapshot(
-                [
-                    .. _connections
-                        .Values.OrderBy(state => state.Id)
-                        .Select(state => new NativeConnectionInfo(
-                            state.Id,
-                            state.RemoteEndpoint,
-                            state.ContainerIdHash,
-                            state.StartedUtc,
-                            state.DisplayLabel
-                        )),
-                ],
-                [
-                    .. _sessions
-                        .Values.OrderBy(state => state.Id)
-                        .Select(state => new NativeSessionInfo(
-                            state.Id,
-                            state.ConnectionId,
-                            state.StartedUtc
-                        )),
-                ],
-                [
-                    .. _links
-                        .Values.OrderBy(state => state.Id)
-                        .Select(state => new NativeLinkInfo(
-                            state.Id,
-                            state.SessionId,
-                            state.ConnectionId,
-                            state.Kind,
-                            state.ClientRole,
-                            state.EntityPath,
-                            state.StartedUtc,
-                            state.Handle.LinkCredit,
-                            state.Handle.UnsettledCount,
-                            Volatile.Read(ref state.Opened) != 0 && !state.Handle.IsClosed,
-                            state.Handle.LastDelivery,
-                            state.Handle.DeliveryCount
-                        )),
-                ]
-            );
+                [.. _connections.Values
+                    .OrderBy(state => state.Id)
+                    .Select(state => new NativeConnectionInfo(
+                        state.Id, state.RemoteEndpoint, state.ContainerIdHash, state.StartedUtc, state.DisplayLabel))],
+                [.. _sessions.Values
+                    .OrderBy(state => state.Id)
+                    .Select(state => new NativeSessionInfo(state.Id, state.ConnectionId, state.StartedUtc))],
+                [.. _links.Values
+                    .OrderBy(state => state.Id)
+                    .Select(state => new NativeLinkInfo(
+                        state.Id,
+                        state.SessionId,
+                        state.ConnectionId,
+                        state.Kind,
+                        state.ClientRole,
+                        state.EntityPath,
+                        state.StartedUtc,
+                        state.Handle.LinkCredit,
+                        state.Handle.UnsettledCount,
+                        Volatile.Read(ref state.Opened) != 0 && !state.Handle.IsClosed,
+                        state.Handle.LastDelivery, state.Handle.DeliveryCount))]);
         }
     }
 
@@ -349,12 +312,10 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
                     continue;
                 }
 
-                if (
-                    state.ClientRole != NativeClientRole.Receiver
-                    || state.Kind is not (NativeLinkKind.Entity or NativeLinkKind.Session)
-                    || state.Entity is not { IsDeadLetter: false } entity
-                    || entity.RootQueue.InstanceId != entityInstanceId
-                )
+                if (state.ClientRole != NativeClientRole.Receiver ||
+                    state.Kind is not (NativeLinkKind.Entity or NativeLinkKind.Session) ||
+                    state.Entity is not { IsDeadLetter: false } entity ||
+                    entity.RootQueue.InstanceId != entityInstanceId)
                 {
                     continue;
                 }
@@ -377,60 +338,21 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
         const int limit = 1024;
         lock (_gate)
         {
-            var connections = _connections
-                .Values.Where(c => c.Opened != 0)
-                .Take(limit + 1)
-                .ToArray();
+            var connections = _connections.Values.Where(c => c.Opened != 0).Take(limit + 1).ToArray();
             var sessions = _sessions.Values.Take(limit + 1).ToArray();
-            var links = _links
-                .Values.Where(l =>
-                    l.Opened != 0 && l.Kind is NativeLinkKind.Entity or NativeLinkKind.Session
-                )
-                .Take(limit + 1)
-                .ToArray();
-            var active = links
-                .Take(limit)
-                .Select(l => new ServiceBusLite.Diagnostics.AmqpLinkSnapshot(
-                    l.Id,
-                    l.SessionId,
-                    l.ClientRole.ToString(),
-                    l.EntityPath?.ToUpperInvariant(),
-                    l.StartedUtc,
-                    l.Handle.LastDelivery > l.StartedUtc ? l.Handle.LastDelivery : l.StartedUtc,
-                    l.Handle.DeliveryCount
-                ))
-                .ToArray();
-            var sessionTimes = active
-                .GroupBy(l => l.AmqpSessionId)
-                .ToDictionary(g => g.Key, g => g.Max(l => l.LastActivityUtc));
-            var sessionRows = sessions
-                .Take(limit)
-                .Select(s => new ServiceBusLite.Diagnostics.AmqpSessionSnapshot(
-                    s.Id,
-                    s.ConnectionId,
-                    s.StartedUtc,
-                    sessionTimes.GetValueOrDefault(s.Id, s.StartedUtc)
-                ))
-                .ToArray();
-            var connectionTimes = sessionRows
-                .GroupBy(s => s.ConnectionId)
-                .ToDictionary(g => g.Key, g => g.Max(s => s.LastActivityUtc));
+            var links = _links.Values.Where(l => l.Opened != 0 && l.Kind is NativeLinkKind.Entity or NativeLinkKind.Session)
+                .Take(limit + 1).ToArray();
+            var active = links.Take(limit).Select(l => new ServiceBusLite.Diagnostics.AmqpLinkSnapshot(
+                l.Id, l.SessionId, l.ClientRole.ToString(), l.EntityPath?.ToUpperInvariant(), l.StartedUtc,
+                l.Handle.LastDelivery > l.StartedUtc ? l.Handle.LastDelivery : l.StartedUtc, l.Handle.DeliveryCount)).ToArray();
+            var sessionTimes = active.GroupBy(l => l.AmqpSessionId).ToDictionary(g => g.Key, g => g.Max(l => l.LastActivityUtc));
+            var sessionRows = sessions.Take(limit).Select(s => new ServiceBusLite.Diagnostics.AmqpSessionSnapshot(
+                s.Id, s.ConnectionId, s.StartedUtc, sessionTimes.GetValueOrDefault(s.Id, s.StartedUtc))).ToArray();
+            var connectionTimes = sessionRows.GroupBy(s => s.ConnectionId).ToDictionary(g => g.Key, g => g.Max(s => s.LastActivityUtc));
             return new ServiceBusLite.Diagnostics.AmqpSnapshot(
-                [
-                    .. connections
-                        .Take(limit)
-                        .Select(c => new ServiceBusLite.Diagnostics.AmqpConnectionSnapshot(
-                            c.Id,
-                            c.ContainerIdHash,
-                            c.RemoteEndpoint,
-                            c.StartedUtc,
-                            connectionTimes.GetValueOrDefault(c.Id, c.StartedUtc)
-                        )),
-                ],
-                sessionRows,
-                active,
-                links.Length > limit || sessions.Length > limit || connections.Length > limit
-            );
+                [.. connections.Take(limit).Select(c => new ServiceBusLite.Diagnostics.AmqpConnectionSnapshot(c.Id, c.ContainerIdHash,
+                    c.RemoteEndpoint, c.StartedUtc, connectionTimes.GetValueOrDefault(c.Id, c.StartedUtc)))],
+                sessionRows, active, links.Length > limit || sessions.Length > limit || connections.Length > limit);
         }
     }
 
@@ -444,10 +366,7 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
         var operation = localReceiver
             ? global::ServiceBusLite.Management.MissingEntityOperation.AmqpSenderAttach
             : global::ServiceBusLite.Management.MissingEntityOperation.AmqpReceiverAttach;
-        var entityType = NativeMissingEntityTracker.InferEntityType(
-            address,
-            preferQueueForSingleSegment: !localReceiver
-        );
+        var entityType = NativeMissingEntityTracker.InferEntityType(address, preferQueueForSingleSegment: !localReceiver);
         record(operation, entityType, address);
     }
 
@@ -460,9 +379,7 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
         {
             if (args.UserToken is not ProtocolHeader protocolHeader)
             {
-                transport.SafeClose(
-                    new AmqpException(AmqpErrorCode.InvalidField, "The protocol header is missing.")
-                );
+                transport.SafeClose(new AmqpException(AmqpErrorCode.InvalidField, "The protocol header is missing."));
                 return;
             }
 
@@ -472,12 +389,10 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
                 protocolHeader,
                 isInitiator: false,
                 _amqpSettings,
-                connectionSettings
-            );
+                connectionSettings);
             connection.BeginOpen(_options.OperationTimeout, OnConnectionOpenComplete, connection);
         }
-        catch (Exception exception)
-            when (exception is not (OutOfMemoryException or StackOverflowException))
+        catch (Exception exception) when (exception is not (OutOfMemoryException or StackOverflowException))
         {
             if (connection is not null)
             {
@@ -522,8 +437,7 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
         {
             connection.EndOpen(result);
         }
-        catch (Exception exception)
-            when (exception is not (OutOfMemoryException or StackOverflowException))
+        catch (Exception exception) when (exception is not (OutOfMemoryException or StackOverflowException))
         {
             try
             {
@@ -541,28 +455,21 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
         ProtocolHeader protocolHeader,
         bool isInitiator,
         AmqpSettings amqpSettings,
-        AmqpConnectionSettings connectionSettings
-    )
+        AmqpConnectionSettings connectionSettings)
     {
         lock (_gate)
         {
             if (_disposed != 0)
             {
-                throw new AmqpException(
-                    AmqpErrorCode.ConnectionForced,
-                    "The AMQP listener is shutting down."
-                );
+                throw new AmqpException(AmqpErrorCode.ConnectionForced, "The AMQP listener is shutting down.");
             }
 
-            if (
-                _options.MaxConcurrentConnections > 0
-                && _connections.Count + _pendingConnections >= _options.MaxConcurrentConnections
-            )
+            if (_options.MaxConcurrentConnections > 0 &&
+                _connections.Count + _pendingConnections >= _options.MaxConcurrentConnections)
             {
                 throw new AmqpException(
                     AmqpErrorCode.ResourceLimitExceeded,
-                    "The maximum number of concurrent connections was reached."
-                );
+                    "The maximum number of concurrent connections was reached.");
             }
 
             _pendingConnections++;
@@ -572,12 +479,7 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
         try
         {
             var connection = new AmqpConnection(
-                transport,
-                protocolHeader,
-                isInitiator,
-                amqpSettings,
-                connectionSettings
-            )
+                transport, protocolHeader, isInitiator, amqpSettings, connectionSettings)
             {
                 SessionFactory = this,
             };
@@ -586,8 +488,7 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
                 id,
                 connection,
                 _time.GetUtcNow(),
-                SafeEndpoint(() => connection.RemoteEndpoint)
-            );
+                SafeEndpoint(() => connection.RemoteEndpoint));
             connection.Opened += OnConnectionOpened;
             connection.Closed += OnConnectionClosed;
 
@@ -607,10 +508,7 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
             if (rejected)
             {
                 connection.Abort();
-                throw new AmqpException(
-                    AmqpErrorCode.ConnectionForced,
-                    "The AMQP listener is shutting down."
-                );
+                throw new AmqpException(AmqpErrorCode.ConnectionForced, "The AMQP listener is shutting down.");
             }
 
             return connection;
@@ -627,28 +525,19 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
         }
     }
 
-    AmqpSession ISessionFactory.CreateSession(
-        AmqpConnection connection,
-        AmqpSessionSettings settings
-    )
+    AmqpSession ISessionFactory.CreateSession(AmqpConnection connection, AmqpSessionSettings settings)
     {
         ConnectionState? connectionState;
         lock (_gate)
         {
             if (_disposed != 0)
             {
-                throw new AmqpException(
-                    AmqpErrorCode.ConnectionForced,
-                    "The AMQP listener is shutting down."
-                );
+                throw new AmqpException(AmqpErrorCode.ConnectionForced, "The AMQP listener is shutting down.");
             }
 
             if (!_connections.TryGetValue(connection, out connectionState))
             {
-                throw new AmqpException(
-                    AmqpErrorCode.IllegalState,
-                    "The connection is not attached to this listener."
-                );
+                throw new AmqpException(AmqpErrorCode.IllegalState, "The connection is not attached to this listener.");
             }
         }
 
@@ -670,10 +559,7 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
         if (rejected)
         {
             session.Abort();
-            throw new AmqpException(
-                AmqpErrorCode.ConnectionForced,
-                "The AMQP listener is shutting down."
-            );
+            throw new AmqpException(AmqpErrorCode.ConnectionForced, "The AMQP listener is shutting down.");
         }
 
         return session;
@@ -694,25 +580,17 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
         {
             if (_disposed != 0)
             {
-                throw new AmqpException(
-                    AmqpErrorCode.ConnectionForced,
-                    "The AMQP listener is shutting down."
-                );
+                throw new AmqpException(AmqpErrorCode.ConnectionForced, "The AMQP listener is shutting down.");
             }
 
             if (!_sessions.TryGetValue(session, out sessionState))
             {
-                throw new AmqpException(
-                    AmqpErrorCode.IllegalState,
-                    "The session is not attached to this listener."
-                );
+                throw new AmqpException(AmqpErrorCode.IllegalState, "The session is not attached to this listener.");
             }
         }
 
         bool localReceiver = settings.Role == true;
-        NativeClientRole clientRole = localReceiver
-            ? NativeClientRole.Sender
-            : NativeClientRole.Receiver;
+        NativeClientRole clientRole = localReceiver ? NativeClientRole.Sender : NativeClientRole.Receiver;
         NativeLinkKind kind = NativeLinkKind.Entity;
         string? normalizedAddress = null;
         NativeEntityBinding? entity = null;
@@ -726,11 +604,7 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
             kind = NativeLinkKind.Coordinator;
             if (_hooks.Coordinator is null)
             {
-                rejectError = new Error
-                {
-                    Condition = AmqpErrorCode.NotAllowed,
-                    Description = "Transactions are not enabled.",
-                };
+                rejectError = new Error { Condition = AmqpErrorCode.NotAllowed, Description = "Transactions are not enabled." };
             }
             else
             {
@@ -742,22 +616,14 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
             string? rawAddress = NativeAddress.GetClientAddress(settings, localReceiver);
             if (!NativeAddress.TryNormalize(rawAddress, out normalizedAddress))
             {
-                rejectError = new Error
-                {
-                    Condition = AmqpErrorCode.InvalidField,
-                    Description = "The address field cannot be empty.",
-                };
+                rejectError = new Error { Condition = AmqpErrorCode.InvalidField, Description = "The address field cannot be empty." };
             }
             else if (NativeAddress.IsCbs(normalizedAddress))
             {
                 kind = NativeLinkKind.Cbs;
                 if (_hooks.Cbs is null)
                 {
-                    rejectError = new Error
-                    {
-                        Condition = AmqpErrorCode.NotAllowed,
-                        Description = "CBS is not enabled.",
-                    };
+                    rejectError = new Error { Condition = AmqpErrorCode.NotAllowed, Description = "CBS is not enabled." };
                 }
                 else
                 {
@@ -769,26 +635,15 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
                 kind = NativeLinkKind.Management;
                 if (_hooks.Management is null)
                 {
-                    rejectError = new Error
-                    {
-                        Condition = AmqpErrorCode.NotImplemented,
-                        Description = "AMQP management is not enabled.",
-                    };
+                    rejectError = new Error { Condition = AmqpErrorCode.NotImplemented, Description = "AMQP management is not enabled." };
                 }
                 else
                 {
                     endpointHook = _hooks.Management;
                 }
             }
-            else if (
-                _hooks.Grants is { } grants
-                && !grants.IsAuthorized(
-                    sessionState.ConnectionId,
-                    normalizedAddress,
-                    localReceiver ? SasRights.Send : SasRights.Listen,
-                    _time.GetUtcNow()
-                )
-            )
+            else if (_hooks.Grants is { } grants && !grants.IsAuthorized(sessionState.ConnectionId,
+                normalizedAddress, localReceiver ? SasRights.Send : SasRights.Listen, _time.GetUtcNow()))
             {
                 rejectError = Unauthorized();
             }
@@ -805,11 +660,7 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
                 }
                 else if (_hooks.Delivery is null)
                 {
-                    rejectError = new Error
-                    {
-                        Condition = AmqpErrorCode.NotImplemented,
-                        Description = "AMQP delivery is not enabled.",
-                    };
+                    rejectError = new Error { Condition = AmqpErrorCode.NotImplemented, Description = "AMQP delivery is not enabled." };
                 }
                 else
                 {
@@ -826,49 +677,27 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
                 }
                 else if (entity.RequiresSession && !hasSessionFilter)
                 {
-                    rejectError = new Error
-                    {
-                        Condition = AmqpErrorCode.NotAllowed,
-                        Description = "The messaging entity requires a session receiver.",
-                    };
+                    rejectError = new Error { Condition = AmqpErrorCode.NotAllowed, Description = "The messaging entity requires a session receiver." };
                 }
                 else if (!entity.RequiresSession && hasSessionFilter)
                 {
-                    rejectError = new Error
-                    {
-                        Condition = AmqpErrorCode.NotAllowed,
-                        Description = "The messaging entity is not session-enabled.",
-                    };
+                    rejectError = new Error { Condition = AmqpErrorCode.NotAllowed, Description = "The messaging entity is not session-enabled." };
                 }
                 else if (hasSessionFilter)
                 {
                     kind = NativeLinkKind.Session;
                     if (_hooks.SessionAttach is null)
                     {
-                        rejectError = new Error
-                        {
-                            Condition = AmqpErrorCode.NotImplemented,
-                            Description = "Session receivers are not enabled.",
-                        };
+                        rejectError = new Error { Condition = AmqpErrorCode.NotImplemented, Description = "Session receivers are not enabled." };
                     }
-                    else if (
-                        !NativeSessionFilter.TryRead(
-                            source,
-                            out _,
-                            out bool nonExclusive,
-                            out Error? filterError
-                        ) || nonExclusive
-                    )
+                    else if (!NativeSessionFilter.TryRead(source, out _, out bool nonExclusive, out Error? filterError) ||
+                             nonExclusive)
                     {
                         rejectError = filterError ?? NativeSessionFilter.InvalidFilter();
                     }
                     else if (_hooks.Delivery is null)
                     {
-                        rejectError = new Error
-                        {
-                            Condition = AmqpErrorCode.NotImplemented,
-                            Description = "AMQP delivery is not enabled.",
-                        };
+                        rejectError = new Error { Condition = AmqpErrorCode.NotImplemented, Description = "AMQP delivery is not enabled." };
                     }
                     else
                     {
@@ -878,11 +707,7 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
                 }
                 else if (_hooks.Delivery is null)
                 {
-                    rejectError = new Error
-                    {
-                        Condition = AmqpErrorCode.NotImplemented,
-                        Description = "AMQP delivery is not enabled.",
-                    };
+                    rejectError = new Error { Condition = AmqpErrorCode.NotImplemented, Description = "AMQP delivery is not enabled." };
                 }
                 else
                 {
@@ -904,16 +729,13 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
         {
             lock (_gate)
             {
-                if (
-                    _options.MaxLinksPerSession > 0
-                    && _links.Values.Count(existing => existing.SessionId == sessionState.Id)
-                        >= _options.MaxLinksPerSession
-                )
+                if (_options.MaxLinksPerSession > 0 &&
+                    _links.Values.Count(existing => existing.SessionId == sessionState.Id) >= _options.MaxLinksPerSession)
                 {
                     limitError = new Error
                     {
                         Condition = AmqpErrorCode.ResourceLimitExceeded,
-                        Description = "The maximum number of links per session was reached.",
+                        Description = "The maximum number of links per session was reached."
                     };
                 }
             }
@@ -940,8 +762,7 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
             entity,
             _registry,
             _options.MaxOutboundInFlight,
-            closedCts.Token
-        )
+            closedCts.Token)
         {
             Grants = _hooks.Grants,
             Clock = _time,
@@ -962,8 +783,7 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
             sessionHook,
             closedCts,
             limitError,
-            _time.GetUtcNow()
-        );
+            _time.GetUtcNow());
         link.Opened += OnLinkOpened;
         link.Closed += OnLinkClosed;
 
@@ -972,32 +792,26 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
             var receiving = (ReceivingAmqpLink)link;
             if (deliveryHook is not null)
             {
-                var channel = Channel.CreateBounded<AmqpMessage>(
-                    new BoundedChannelOptions(_options.MaxReceiveCredit)
-                    {
-                        SingleReader = true,
-                        SingleWriter = false,
-                        FullMode = BoundedChannelFullMode.Wait,
-                    }
-                );
+                var channel = Channel.CreateBounded<AmqpMessage>(new BoundedChannelOptions(_options.MaxReceiveCredit)
+                {
+                    SingleReader = true,
+                    SingleWriter = false,
+                    FullMode = BoundedChannelFullMode.Wait,
+                });
                 state.InboundChannel = channel;
                 receiving.RegisterMessageListener(message => EnqueueInbound(state, message));
                 _ = Task.Run(() => RunInboundWorkerAsync(state, channel));
             }
             else
             {
-                receiving.RegisterMessageListener(message =>
-                    DispatchEndpointMessage(state, message)
-                );
+                receiving.RegisterMessageListener(message => DispatchEndpointMessage(state, message));
             }
         }
         else
         {
             var sending = (SendingAmqpLink)link;
             sending.RegisterCreditListener((_, drain, _) => InvokeOutboundCredit(state, drain));
-            sending.RegisterDispositionListener(delivery =>
-                HandleOutboundDisposition(state, delivery)
-            );
+            sending.RegisterDispositionListener(delivery => HandleOutboundDisposition(state, delivery));
         }
 
         bool added;
@@ -1016,10 +830,7 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
 
         if (!added)
         {
-            var closing = new AmqpException(
-                AmqpErrorCode.ConnectionForced,
-                "The AMQP listener is shutting down."
-            );
+            var closing = new AmqpException(AmqpErrorCode.ConnectionForced, "The AMQP listener is shutting down.");
             try
             {
                 link.Abort();
@@ -1038,12 +849,7 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
         return link;
     }
 
-    IAsyncResult ILinkFactory.BeginOpenLink(
-        AmqpLink link,
-        TimeSpan timeout,
-        AsyncCallback callback,
-        object state
-    )
+    IAsyncResult ILinkFactory.BeginOpenLink(AmqpLink link, TimeSpan timeout, AsyncCallback callback, object state)
     {
         LinkState? linkState;
         lock (_gate)
@@ -1053,10 +859,7 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
 
         if (linkState is null)
         {
-            throw new AmqpException(
-                AmqpErrorCode.IllegalState,
-                "The link is not attached to this listener."
-            );
+            throw new AmqpException(AmqpErrorCode.IllegalState, "The link is not attached to this listener.");
         }
 
         if (linkState.RejectError is { } rejectError)
@@ -1092,8 +895,7 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
                 link.Settings,
                 link.Session,
                 link.Session.Connection,
-                linkState.Address
-            );
+                linkState.Address);
             try
             {
                 endpointHook.OnAttach(context);
@@ -1115,33 +917,22 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
             return BeginSessionAttach(linkState, sessionHook, timeout, callback, state);
         }
 
-        if (
-            !linkState.LocalReceiver
-            && linkState.Kind == NativeLinkKind.Entity
-            && _hooks.Faults is { } faults
-            && linkState.Entity is { } receiverEntity
-        )
+        if (!linkState.LocalReceiver && linkState.Kind == NativeLinkKind.Entity &&
+            _hooks.Faults is { } faults && linkState.Entity is { } receiverEntity)
         {
             NativeFaultDecision? fault = faults.Intercept(
-                global::ServiceBusLite.Management.FaultOperation.Receive,
-                receiverEntity.Address
-            );
+                global::ServiceBusLite.Management.FaultOperation.Receive, receiverEntity.Address);
             if (fault is not null)
             {
-                using NativeOperation? operation = NativeFaultTelemetry.StartForFault(
-                    fault,
-                    "receive",
-                    receiverEntity.RootQueue.TopicName is null ? "queue" : "topic",
-                    receiverEntity.Address
-                );
+                using NativeOperation? operation = NativeFaultTelemetry.StartForFault(fault, "receive",
+                    receiverEntity.RootQueue.TopicName is null ? "queue" : "topic", receiverEntity.Address);
                 switch (fault.Type)
                 {
                     case global::ServiceBusLite.Management.FaultType.Latency:
                         try
                         {
                             using var cts = CancellationTokenSource.CreateLinkedTokenSource(
-                                linkState.ClosedCts.Token
-                            );
+                                linkState.ClosedCts.Token);
                             if (timeout > TimeSpan.Zero && timeout != TimeSpan.MaxValue)
                             {
                                 cts.CancelAfter(timeout);
@@ -1151,10 +942,8 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
                         }
                         catch (OperationCanceledException)
                         {
-                            throw new AmqpException(
-                                AmqpErrorCode.DetachForced,
-                                "The link open timed out while injecting latency."
-                            );
+                            throw new AmqpException(AmqpErrorCode.DetachForced,
+                                "The link open timed out while injecting latency.");
                         }
 
                         operation?.Succeed();
@@ -1200,25 +989,15 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
         NativeSessionAttachHook hook,
         TimeSpan timeout,
         AsyncCallback callback,
-        object state
-    )
+        object state)
     {
-        if (
-            linkState.Entity is not { } entity
-            || linkState.Link.Settings.Source is not Source source
-        )
+        if (linkState.Entity is not { } entity || linkState.Link.Settings.Source is not Source source)
         {
             throw new AmqpException(NativeSessionFilter.InvalidFilter());
         }
 
-        if (
-            !NativeSessionFilter.TryRead(
-                source,
-                out string? sessionId,
-                out bool nonExclusive,
-                out Error? filterError
-            ) || nonExclusive
-        )
+        if (!NativeSessionFilter.TryRead(source, out string? sessionId, out bool nonExclusive, out Error? filterError) ||
+            nonExclusive)
         {
             throw new AmqpException(filterError ?? NativeSessionFilter.InvalidFilter());
         }
@@ -1230,13 +1009,9 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
             source,
             sessionId,
             linkState.Link.Session,
-            linkState.Link.Session.Connection
-        );
+            linkState.Link.Session.Connection);
         var attach = new NativeAttachResult(callback, state);
-        var cts = CancellationTokenSource.CreateLinkedTokenSource(
-            _shutdownCts.Token,
-            linkState.ClosedCts.Token
-        );
+        var cts = CancellationTokenSource.CreateLinkedTokenSource(_shutdownCts.Token, linkState.ClosedCts.Token);
         if (timeout > TimeSpan.Zero && timeout != TimeSpan.MaxValue)
         {
             cts.CancelAfter(timeout);
@@ -1245,24 +1020,11 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
         var process = new AttachProcess(attach, cts, _shutdownCts, linkState.ClosedCts);
         process.Registration = cts.Token.Register(() =>
         {
-            Error error =
-                linkState.ClosedCts.IsCancellationRequested
-                    ? new Error
-                    {
-                        Condition = AmqpErrorCode.DetachForced,
-                        Description = "The link closed while attaching.",
-                    }
+            Error error = linkState.ClosedCts.IsCancellationRequested
+                ? new Error { Condition = AmqpErrorCode.DetachForced, Description = "The link closed while attaching." }
                 : _shutdownCts.IsCancellationRequested
-                    ? new Error
-                    {
-                        Condition = AmqpErrorCode.DetachForced,
-                        Description = "The listener is shutting down.",
-                    }
-                : new Error
-                {
-                    Condition = AmqpErrorCode.DetachForced,
-                    Description = "The link attach timed out.",
-                };
+                    ? new Error { Condition = AmqpErrorCode.DetachForced, Description = "The listener is shutting down." }
+                    : new Error { Condition = AmqpErrorCode.DetachForced, Description = "The link attach timed out." };
             process.Complete(new AmqpException(error));
         });
         _ = CompleteSessionAttachAsync(process, linkState, hook, context);
@@ -1273,14 +1035,12 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
         AttachProcess process,
         LinkState linkState,
         NativeSessionAttachHook hook,
-        NativeSessionAttachContext context
-    )
+        NativeSessionAttachContext context)
     {
         Exception? failure = null;
         try
         {
-            NativeSessionAttachResult result = await hook.AttachAsync(context, process.Token)
-                .ConfigureAwait(false);
+            NativeSessionAttachResult result = await hook.AttachAsync(context, process.Token).ConfigureAwait(false);
             if (result.Error is { } error)
             {
                 failure = new AmqpException(error);
@@ -1312,11 +1072,7 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
 
     private static void EnqueueInbound(LinkState state, AmqpMessage message)
     {
-        if (
-            Volatile.Read(ref state.Opened) == 0
-            || state.Handle.IsClosed
-            || state.InboundChannel is not { } channel
-        )
+        if (Volatile.Read(ref state.Opened) == 0 || state.Handle.IsClosed || state.InboundChannel is not { } channel)
         {
             message.Dispose();
             return;
@@ -1330,11 +1086,7 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
             {
                 state.Handle.RejectMessage(
                     message,
-                    new AmqpException(
-                        AmqpErrorCode.ResourceLimitExceeded,
-                        "The inbound delivery queue is full."
-                    )
-                );
+                    new AmqpException(AmqpErrorCode.ResourceLimitExceeded, "The inbound delivery queue is full."));
             }
             catch (Exception)
             {
@@ -1393,9 +1145,7 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
                 }
                 else if (!_registry.IsCurrent(entity))
                 {
-                    result = NativeInboundResult.Reject(
-                        new AmqpException(NotFoundError(entity.EntityName))
-                    );
+                    result = NativeInboundResult.Reject(new AmqpException(NotFoundError(entity.EntityName)));
                 }
                 else if (!entity.CanSend)
                 {
@@ -1403,12 +1153,7 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
                 }
                 else if (state.DeliveryHook is { } hook)
                 {
-                    result = await hook.OnInboundMessageAsync(
-                            handle,
-                            message,
-                            state.ClosedCts.Token
-                        )
-                        .ConfigureAwait(false);
+                    result = await hook.OnInboundMessageAsync(handle, message, state.ClosedCts.Token).ConfigureAwait(false);
                 }
                 else
                 {
@@ -1417,8 +1162,7 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
             }
             else if (state.DeliveryHook is { } hook)
             {
-                result = await hook.OnInboundMessageAsync(handle, message, state.ClosedCts.Token)
-                    .ConfigureAwait(false);
+                result = await hook.OnInboundMessageAsync(handle, message, state.ClosedCts.Token).ConfigureAwait(false);
             }
             else
             {
@@ -1438,13 +1182,7 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
         {
             handle.SettleInbound(message, result);
         }
-        catch (Exception exception)
-            when (exception
-                    is AmqpException
-                        or InvalidOperationException
-                        or ObjectDisposedException
-                        or ArgumentException
-            )
+        catch (Exception exception) when (exception is AmqpException or InvalidOperationException or ObjectDisposedException or ArgumentException)
         {
             // The peer detached or the connection closed while the delivery was being processed.
         }
@@ -1537,9 +1275,11 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
             return;
         }
 
-        bool entityAllowed =
-            state.Entity is null || (_registry.IsCurrent(state.Entity) && state.Entity.CanReceive);
-        if (!state.Handle.IsClosed && state.Handle.HasOutboundCapacity() && entityAllowed)
+        bool entityAllowed = state.Entity is null ||
+            (_registry.IsCurrent(state.Entity) && state.Entity.CanReceive);
+        if (!state.Handle.IsClosed &&
+            state.Handle.HasOutboundCapacity() &&
+            entityAllowed)
         {
             InvokeOutboundCredit(state, drain: false);
         }
@@ -1574,18 +1314,10 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
         LinkState[] affected;
         lock (_gate)
         {
-            affected =
-            [
-                .. _links.Values.Where(link =>
-                    link.Entity is { } entity
-                    && entity.Generation == change.Generation
-                    && string.Equals(
-                        entity.EntityName,
-                        change.EntityName,
-                        StringComparison.OrdinalIgnoreCase
-                    )
-                ),
-            ];
+            affected = [.. _links.Values.Where(link =>
+                link.Entity is { } entity &&
+                entity.Generation == change.Generation &&
+                string.Equals(entity.EntityName, change.EntityName, StringComparison.OrdinalIgnoreCase))];
         }
 
         foreach (LinkState link in affected)
@@ -1596,10 +1328,7 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
                 continue;
             }
 
-            if (
-                change.Kind != NativeEntityChangeKind.Updated
-                || change.CurrentStatus is not { } status
-            )
+            if (change.Kind != NativeEntityChangeKind.Updated || change.CurrentStatus is not { } status)
             {
                 continue;
             }
@@ -1654,8 +1383,7 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
             linkKind: null,
             clientRole: null,
             errorCondition: null,
-            timestamp: _time.GetUtcNow()
-        );
+            timestamp: _time.GetUtcNow());
     }
 
     private void OnConnectionClosed(object? sender, EventArgs e)
@@ -1719,8 +1447,7 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
             linkKind: null,
             clientRole: null,
             ErrorCondition(error ?? connection.TerminalException),
-            timestamp: _time.GetUtcNow()
-        );
+            timestamp: _time.GetUtcNow());
     }
 
     private void OnSessionOpened(object? sender, EventArgs e)
@@ -1752,8 +1479,7 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
             linkKind: null,
             clientRole: null,
             errorCondition: null,
-            timestamp: _time.GetUtcNow()
-        );
+            timestamp: _time.GetUtcNow());
     }
 
     private void OnSessionClosed(object? sender, EventArgs e)
@@ -1816,11 +1542,9 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
             return;
         }
 
-        if (
-            state.Kind is NativeLinkKind.Entity or NativeLinkKind.Session
-            && state.Entity is { } entity
-            && Interlocked.Exchange(ref state.ActiveLinkCounted, 1) == 0
-        )
+        if (state.Kind is NativeLinkKind.Entity or NativeLinkKind.Session &&
+            state.Entity is { } entity &&
+            Interlocked.Exchange(ref state.ActiveLinkCounted, 1) == 0)
         {
             entity.RootQueue.LinkOpened();
         }
@@ -1874,7 +1598,8 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
 
     private void FinalizeLinkClose(LinkState state, Exception? error)
     {
-        if (Interlocked.Exchange(ref state.ActiveLinkCounted, 0) == 1 && state.Entity is { } entity)
+        if (Interlocked.Exchange(ref state.ActiveLinkCounted, 0) == 1 &&
+            state.Entity is { } entity)
         {
             entity.RootQueue.LinkClosed();
         }
@@ -1929,8 +1654,7 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
             linkKind: null,
             clientRole: null,
             ErrorCondition(error),
-            timestamp: _time.GetUtcNow()
-        );
+            timestamp: _time.GetUtcNow());
         lock (_gate)
         {
             Monitor.PulseAll(_gate);
@@ -1952,8 +1676,7 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
             ErrorCondition(error),
             timestamp: _time.GetUtcNow(),
             state.Handle.LinkCredit,
-            state.Handle.UnsettledCount
-        );
+            state.Handle.UnsettledCount);
     }
 
     private void Emit(
@@ -1969,8 +1692,7 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
         string? errorCondition,
         DateTimeOffset timestamp,
         uint? linkCredit = null,
-        int? unsettledCount = null
-    )
+        int? unsettledCount = null)
     {
         Action<NativeConnectionEvent>? observer = _hooks.ConnectionEvent;
         if (observer is null)
@@ -1980,23 +1702,20 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
 
         try
         {
-            observer(
-                new NativeConnectionEvent(
-                    kind,
-                    connectionId,
-                    sessionId,
-                    linkId,
-                    containerHash,
-                    remoteEndpoint,
-                    entityPath,
-                    linkKind,
-                    clientRole,
-                    errorCondition,
-                    timestamp,
-                    linkCredit,
-                    unsettledCount
-                )
-            );
+            observer(new NativeConnectionEvent(
+                kind,
+                connectionId,
+                sessionId,
+                linkId,
+                containerHash,
+                remoteEndpoint,
+                entityPath,
+                linkKind,
+                clientRole,
+                errorCondition,
+                timestamp,
+                linkCredit,
+                unsettledCount));
         }
         catch (Exception)
         {
@@ -2033,21 +1752,14 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
                 null,
                 null,
                 AmqpErrorCode.ConnectionForced.ToString(),
-                _time.GetUtcNow()
-            );
+                _time.GetUtcNow());
         }
 
         foreach (LinkState link in links)
         {
             if (Interlocked.Exchange(ref link.Closed, 1) == 0)
             {
-                FinalizeLinkClose(
-                    link,
-                    new AmqpException(
-                        AmqpErrorCode.ConnectionForced,
-                        "The listener is shutting down."
-                    )
-                );
+                FinalizeLinkClose(link, new AmqpException(AmqpErrorCode.ConnectionForced, "The listener is shutting down."));
             }
         }
 
@@ -2055,13 +1767,7 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
         {
             if (Interlocked.Exchange(ref session.Closed, 1) == 0)
             {
-                EmitSessionClosed(
-                    session,
-                    new AmqpException(
-                        AmqpErrorCode.ConnectionForced,
-                        "The listener is shutting down."
-                    )
-                );
+                EmitSessionClosed(session, new AmqpException(AmqpErrorCode.ConnectionForced, "The listener is shutting down."));
             }
         }
     }
@@ -2072,27 +1778,22 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
             Condition = AmqpErrorCode.NotFound,
             Description = string.IsNullOrWhiteSpace(entityName)
                 ? "The messaging entity could not be found."
-                : $"The messaging entity '{entityName}' could not be found.",
+                : $"The messaging entity '{entityName}' could not be found."
         };
 
     private static Error Unauthorized() =>
         new() { Condition = AmqpErrorCode.UnauthorizedAccess, Description = "Unauthorized." };
 
     private static Error DisabledError() =>
-        new()
-        {
-            Condition = "com.microsoft:entity-disabled",
-            Description = "The messaging entity is disabled for this operation.",
-        };
+        new() { Condition = "com.microsoft:entity-disabled", Description = "The messaging entity is disabled for this operation." };
 
-    private static AmqpException NotFound(string? entityName = null) =>
-        new(NotFoundError(entityName));
+    private static AmqpException NotFound(string? entityName = null) => new(NotFoundError(entityName));
 
     private static AmqpException Disabled() => new(DisabledError());
 
     private static AmqpException MapHookException(Exception exception) =>
-        exception as AmqpException
-        ?? new AmqpException(AmqpErrorCode.InternalError, "The link handler failed.");
+        exception as AmqpException ??
+        new AmqpException(AmqpErrorCode.InternalError, "The link handler failed.");
 
     private static string? ErrorCondition(Exception? exception) =>
         exception is AmqpException amqp ? amqp.Error.Condition.ToString() : null;
@@ -2139,22 +1840,15 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
         {
             return null;
         }
+
         string label = containerId[prefix.Length..];
-        return
-            label.Length is > 0 and <= 32
-            && label.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_')
-            ? label
-            : null;
+        return label.Length is > 0 and <= 32 &&
+            label.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_') ? label : null;
     }
 
     private sealed class ConnectionState
     {
-        public ConnectionState(
-            long id,
-            AmqpConnection connection,
-            DateTimeOffset startedUtc,
-            string? remoteEndpoint
-        )
+        public ConnectionState(long id, AmqpConnection connection, DateTimeOffset startedUtc, string? remoteEndpoint)
         {
             Id = id;
             Connection = connection;
@@ -2173,12 +1867,7 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
 
     private sealed class SessionState
     {
-        public SessionState(
-            long id,
-            ConnectionState connection,
-            AmqpSession session,
-            DateTimeOffset startedUtc
-        )
+        public SessionState(long id, ConnectionState connection, AmqpSession session, DateTimeOffset startedUtc)
         {
             Id = id;
             Connection = connection;
@@ -2213,8 +1902,7 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
             NativeSessionAttachHook? sessionHook,
             CancellationTokenSource closedCts,
             Error? rejectError,
-            DateTimeOffset startedUtc
-        )
+            DateTimeOffset startedUtc)
         {
             Id = id;
             Connection = connection;
@@ -2272,8 +1960,7 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
             NativeAttachResult attach,
             CancellationTokenSource cts,
             CancellationTokenSource shutdown,
-            CancellationTokenSource linkClosed
-        )
+            CancellationTokenSource linkClosed)
         {
             _attach = attach;
             _cts = cts;
@@ -2288,18 +1975,12 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
         {
             if (_linkClosed.IsCancellationRequested)
             {
-                return new AmqpException(
-                    AmqpErrorCode.DetachForced,
-                    "The link closed while attaching."
-                );
+                return new AmqpException(AmqpErrorCode.DetachForced, "The link closed while attaching.");
             }
 
             if (_shutdown.IsCancellationRequested)
             {
-                return new AmqpException(
-                    AmqpErrorCode.DetachForced,
-                    "The listener is shutting down."
-                );
+                return new AmqpException(AmqpErrorCode.DetachForced, "The listener is shutting down.");
             }
 
             return new AmqpException(AmqpErrorCode.DetachForced, "The link attach timed out.");
@@ -2337,9 +2018,7 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
 
     private sealed class NativeAttachResult : IAsyncResult
     {
-        private readonly TaskCompletionSource _completion = new(
-            TaskCreationOptions.RunContinuationsAsynchronously
-        );
+        private readonly TaskCompletionSource _completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly AsyncCallback? _callback;
         private int _completed;
 
@@ -2395,10 +2074,7 @@ internal sealed class NativeSaslOnlyTransportProvider : TransportProvider
         Versions.Add(new AmqpVersion(1, 0, 0));
     }
 
-    protected override TransportBase OnCreateTransport(
-        TransportBase innerTransport,
-        bool isInitiator
-    )
+    protected override TransportBase OnCreateTransport(TransportBase innerTransport, bool isInitiator)
     {
         if (innerTransport is not SaslTransport)
         {

@@ -32,76 +32,30 @@ public interface IActivityCapture
     void SetBodyCapture(bool enabled);
 }
 
-public sealed record ActivityStatus(
-    Guid BrokerInstanceId,
-    long Latest,
-    long MissingThrough,
-    bool Enabled,
-    bool CaptureBodies = false,
-    int BodyByteBudget = 0
-);
+public sealed record ActivityStatus(Guid BrokerInstanceId, long Latest, long MissingThrough, bool Enabled,
+    bool CaptureBodies = false, int BodyByteBudget = 0);
 
 /// <summary>Newest first, up to 100 events. Through is inclusive. A publication includes its routed copies.</summary>
-public sealed record ActivityQuery(
-    Guid BrokerInstanceId,
-    long Through,
-    string Entity = "",
-    string Result = "",
-    string Id = "",
-    Guid? Publication = null
-);
+public sealed record ActivityQuery(Guid BrokerInstanceId, long Through, string Entity = "", string Result = "",
+    string Id = "", Guid? Publication = null);
 
 public sealed record ActivityPage(IReadOnlyList<ActivityEvent> Events, long? NextThrough);
 
 public sealed record ActivityEvent(
-    [property: JsonNumberHandling(
-        JsonNumberHandling.WriteAsString | JsonNumberHandling.AllowReadingFromString
-    )]
-        long Position,
-    DateTimeOffset TimestampUtc,
-    string Result,
-    string? EntityPath,
-    [property: JsonNumberHandling(
-        JsonNumberHandling.WriteAsString | JsonNumberHandling.AllowReadingFromString
-    )]
-        long? SequenceNumber,
-    int? DeliveryAttempt,
-    string? RuleName,
-    Guid InstanceId,
-    Guid? ParentInstanceId,
-    string? MessageId,
-    string? CorrelationId,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-        int? CapturedBodyBytes = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-        string? FaultType = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-        string? FaultRuleId = null
-);
+    [property: JsonNumberHandling(JsonNumberHandling.WriteAsString | JsonNumberHandling.AllowReadingFromString)]
+    long Position, DateTimeOffset TimestampUtc, string Result, string? EntityPath,
+    [property: JsonNumberHandling(JsonNumberHandling.WriteAsString | JsonNumberHandling.AllowReadingFromString)]
+    long? SequenceNumber, int? DeliveryAttempt, string? RuleName,
+    Guid InstanceId, Guid? ParentInstanceId, string? MessageId, string? CorrelationId,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? CapturedBodyBytes = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? FaultType = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? FaultRuleId = null);
 
-public sealed record ConnectionActivity(
-    IReadOnlyList<ActivityConnection> Connections,
-    int SessionCount,
-    IReadOnlyList<ActivityLink> Links,
-    bool IsTruncated
-);
+public sealed record ConnectionActivity(IReadOnlyList<ActivityConnection> Connections, int SessionCount,
+    IReadOnlyList<ActivityLink> Links, bool IsTruncated);
 
-public sealed record ActivityConnection(
-    long Id,
-    string? ContainerIdHash,
-    DateTimeOffset StartedUtc,
-    DateTimeOffset LastActivityUtc,
-    string? DisplayLabel = null
-);
+public sealed record ActivityConnection(long Id, string? ContainerIdHash, DateTimeOffset StartedUtc, DateTimeOffset LastActivityUtc,
+    string? DisplayLabel = null);
 
-public sealed record ActivityLink(
-    long Id,
-    long? ConnectionId,
-    long SessionId,
-    string Role,
-    string? EntityPath,
-    DateTimeOffset LastActivityUtc,
-    long DeliveryCount,
-    bool? IsSession = null,
-    long? Credit = null
-);
+public sealed record ActivityLink(long Id, long? ConnectionId, long SessionId, string Role, string? EntityPath,
+    DateTimeOffset LastActivityUtc, long DeliveryCount, bool? IsSession = null, long? Credit = null);

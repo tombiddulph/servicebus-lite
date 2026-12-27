@@ -76,6 +76,9 @@ public sealed class AmqpClientTrackingTests
             );
             var channel = client.GetConnections();
             Assert.Equal(2, channel.Connections.Count(c => c.DisplayLabel == "sorting"));
+            var channelJson = JsonSerializer.Serialize(channel);
+            Assert.DoesNotContain("sbl-display:sorting", channelJson, StringComparison.Ordinal);
+            Assert.DoesNotContain("ordinary-private-container", channelJson, StringComparison.Ordinal);
             Assert.DoesNotContain(
                 "127.0.0.1",
                 JsonSerializer.Serialize(channel),
@@ -99,12 +102,9 @@ public sealed class AmqpClientTrackingTests
         var port = FreePort();
         using var host = new AmqpHost(port);
         host.Start();
-        await using (
-            var client = new ServiceBusClient(
-                $"Endpoint=sb://127.0.0.1:{port};SharedAccessKeyName=private-key-name;SharedAccessKey=secret-key;UseDevelopmentEmulator=true;",
-                new ServiceBusClientOptions { RetryOptions = { MaxRetries = 0, TryTimeout = Wait } }
-            )
-        )
+        await using (var client = new ServiceBusClient(
+            $"Endpoint=sb://127.0.0.1:{port};SharedAccessKeyName=private-key-name;SharedAccessKey=secret-key;UseDevelopmentEmulator=true;",
+            new ServiceBusClientOptions { RetryOptions = { MaxRetries = 0, TryTimeout = Wait } }))
         {
             await using var sender = client.CreateSender("orders");
             await using var first = client.CreateReceiver("orders");
@@ -118,9 +118,7 @@ public sealed class AmqpClientTrackingTests
             Assert.NotNull(two);
 
             await using var missing = client.CreateReceiver("missing");
-            var failure = await Assert.ThrowsAsync<ServiceBusException>(() =>
-                missing.ReceiveMessageAsync(Wait, ct)
-            );
+            var failure = await Assert.ThrowsAsync<ServiceBusException>(() => missing.ReceiveMessageAsync(Wait, ct));
             Assert.Equal(ServiceBusFailureReason.MessagingEntityNotFound, failure.Reason);
             await second.PeekMessageAsync(cancellationToken: ct);
 
@@ -131,10 +129,8 @@ public sealed class AmqpClientTrackingTests
             Assert.All(snapshot.Sessions, s => Assert.Equal(connection.Id, s.ConnectionId));
             static (string Role, string? Path, long Count) Activity(AmqpLinkSnapshot l) =>
                 (l.Role, l.EntityPath, l.DeliveryCount);
-            Assert.Equal(
-                AmqpSnapshotExamples.Orders.Links.Select(Activity).Order(),
-                snapshot.Links.Select(Activity).Order()
-            );
+            Assert.Equal(AmqpSnapshotExamples.Orders.Links.Select(Activity).Order(),
+                snapshot.Links.Select(Activity).Order());
             Assert.All(snapshot.Links, link =>
             {
                 Assert.Contains(snapshot.Sessions, s => s.Id == link.AmqpSessionId);
@@ -143,22 +139,12 @@ public sealed class AmqpClientTrackingTests
                 Assert.Null(link.UnsettledCount);
             });
             var json = JsonSerializer.Serialize(snapshot);
-            foreach (
-                var secret in new[]
-                {
-                    "private-body",
-                    "private-key-name",
-                    "secret-key",
-                    "$cbs",
-                    "SharedAccessSignature",
-                    one.LockToken,
-                    two.LockToken,
-                    Convert.ToHexString(Guid.Parse(one.LockToken).ToByteArray()),
-                }
-            )
+            foreach (var secret in new[] { "private-body", "private-key-name", "secret-key", "$cbs",
+                "SharedAccessSignature", one.LockToken, two.LockToken, Convert.ToHexString(Guid.Parse(one.LockToken).ToByteArray()) })
             {
                 Assert.DoesNotContain(secret, json, StringComparison.OrdinalIgnoreCase);
             }
+
             var instance = $"graph-{Guid.NewGuid():N}"[..16];
             await using (
                 var local = await LocalManagementServer.StartAsync(
@@ -270,24 +256,16 @@ public sealed class AmqpClientTrackingTests
         var factory = new ConnectionFactory
         {
             SASL = { Profile = SaslProfile.Anonymous },
-            AMQP = { ContainerId = "private-client" },
+            AMQP = { ContainerId = "private-client" }
         };
         long? previous = null;
         for (int attempt = 0; attempt < 2; attempt++)
         {
             var transport = new ClientTransport();
-            var connection = await factory.CreateAsync(
-                new Address($"amqp://127.0.0.1:{port}"),
-                ct,
-                transport
-            );
+            var connection = await factory.CreateAsync(new Address($"amqp://127.0.0.1:{port}"), ct, transport);
             using var socket = Assert.IsType<Socket>(transport.Socket);
             var session = new Session(connection);
-            var receiver = new ReceiverLink(
-                session,
-                "private-link",
-                "amqp://user:private-password@localhost/orders?sig=private-token"
-            );
+            var receiver = new ReceiverLink(session, "private-link", "amqp://user:private-password@localhost/orders?sig=private-token");
             receiver.SetCredit(1, autoRestore: false);
             var snapshot = await Until(host, s => s.Links.Count == 1, ct);
             var activity = (
@@ -306,11 +284,7 @@ public sealed class AmqpClientTrackingTests
             previous = client.Id;
             Assert.NotNull(client.ContainerIdHash);
             Assert.Equal("ORDERS", Assert.Single(snapshot.Links).EntityPath);
-            Assert.DoesNotContain(
-                "private",
-                JsonSerializer.Serialize(snapshot),
-                StringComparison.OrdinalIgnoreCase
-            );
+            Assert.DoesNotContain("private", JsonSerializer.Serialize(snapshot), StringComparison.OrdinalIgnoreCase);
             socket.Dispose();
             await Until(host, Empty, ct);
         }
@@ -351,11 +325,7 @@ public sealed class AmqpClientTrackingTests
             clock.Now = later;
             using var message = new Message("clock");
             await sender.SendAsync(message, Wait).WaitAsync(ct);
-            var delivered = await Until(
-                host,
-                s => s.Links.Count == 1 && s.Links[0].DeliveryCount == 1,
-                ct
-            );
+            var delivered = await Until(host, s => s.Links.Count == 1 && s.Links[0].DeliveryCount == 1, ct);
             Assert.Equal(later, Assert.Single(delivered.Links).LastActivityUtc);
             Assert.All(delivered.Connections, c => Assert.Equal(later, c.LastActivityUtc));
             Assert.All(delivered.Sessions, s => Assert.Equal(later, s.LastActivityUtc));
@@ -372,20 +342,14 @@ public sealed class AmqpClientTrackingTests
     private sealed class ClientTransport : IHandler
     {
         public Socket? Socket { get; private set; }
-
         public bool CanHandle(EventId id) => id == EventId.SocketConnect;
-
         public void Handle(Event e) => Socket = (Socket)e.Context;
     }
 
     private static bool Empty(AmqpSnapshot s) =>
         !s.IsTruncated && s.Connections.Count == 0 && s.Sessions.Count == 0 && s.Links.Count == 0;
 
-    private static async Task<AmqpSnapshot> Until(
-        AmqpHost host,
-        Func<AmqpSnapshot, bool> ready,
-        CancellationToken ct
-    )
+    private static async Task<AmqpSnapshot> Until(AmqpHost host, Func<AmqpSnapshot, bool> ready, CancellationToken ct)
     {
         var snapshot = host.GetAmqpSnapshot();
         while (!ready(snapshot))
