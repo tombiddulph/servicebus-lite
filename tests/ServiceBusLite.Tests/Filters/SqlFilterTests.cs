@@ -91,7 +91,42 @@ public class SqlFilterTests
         Assert.Equal(filter.Matches(System, User), result.Result == true);
     }
 
+    [Fact]
+    public void Explain_records_noncomparison_predicates_and_three_valued_logical_nodes()
+    {
+        var filter = SqlFilter.Parse("(missing IS NULL AND Name LIKE 'J%') OR EXISTS(missing)");
+        var result = filter.Explain(System, User);
+
+        Assert.Equal(filter.Matches(System, User), result.Result == true);
+        Assert.True(result.Result);
+        Assert.Contains(result.Predicates, p => p.Kind == "AND" && p.Result == true);
+        Assert.Contains(result.Predicates, p => p.Kind == "OR" && p.Result == true);
+        Assert.Contains(result.Predicates, p =>
+            result.Expression[p.Start..p.End].Contains("EXISTS") && p.Result == false
+        );
+        Assert.Contains(result.Predicates, p =>
+            p.Properties.Any(v => v.Name == "user.missing" && v.State == "missing")
+        );
+    }
+
     // --- comparisons ---
+
+    [Theory]
+    [InlineData("Name LIKE 'J%'", true)]
+    [InlineData("Age IN (10, 30)", true)]
+    [InlineData("Empty IS NULL", true)]
+    [InlineData("NOT EXISTS(missing)", true)]
+    [InlineData("missing LIKE 'x%'", null)]
+    [InlineData("Empty IN (1, 2)", null)]
+    public void Explain_preserves_noncomparison_predicate_results(string expression, bool? expected)
+    {
+        var filter = SqlFilter.Parse(expression);
+        var evaluation = filter.Explain(System, User);
+        Assert.Equal(expected, evaluation.Result);
+        Assert.Equal(filter.Matches(System, User), evaluation.Result == true);
+        Assert.NotEmpty(evaluation.Predicates);
+        Assert.NotEmpty(evaluation.Predicates.SelectMany(p => p.Properties));
+    }
 
     [Fact]
     public void Equality_string() => Assert.True(Match("user.Name = 'John'"));

@@ -43,7 +43,13 @@ public sealed class SqlFilter
 
     private readonly Pred _eval;
 
-    private SqlFilter(Pred eval) => _eval = eval;
+    private readonly string _expression;
+
+    private SqlFilter(Pred eval, string expression)
+    {
+        _eval = eval;
+        _expression = expression;
+    }
 
     public static SqlFilter Parse(string expression) => Parse(expression, new SqlOptions());
 
@@ -61,7 +67,7 @@ public sealed class SqlFilter
         var parser = new Parser(Lexer.Lex(expression), options);
         Pred pred = parser.ParseRoot();
         parser.ExpectEnd();
-        return new SqlFilter(pred);
+        return new SqlFilter(pred, expression);
     }
 
     /// <summary>
@@ -73,8 +79,7 @@ public sealed class SqlFilter
         => _eval(system, user) == true;
 
     /// <summary>
-    /// Evaluates the filter once and records bounded comparison diagnostics without recording values.
-    /// This currently traces comparison operators only.
+    /// Evaluates the filter once and records bounded predicate diagnostics without recording values.
     /// </summary>
     public SqlFilterEvaluation Explain(
         IReadOnlyDictionary<string, object?> system,
@@ -84,8 +89,11 @@ public sealed class SqlFilter
         ArgumentNullException.ThrowIfNull(system);
         ArgumentNullException.ThrowIfNull(user);
         var trace = new SqlEvaluationTrace(system);
-        bool? result = _eval(trace, user);
-        return new SqlFilterEvaluation(result, trace.Comparisons, trace.Truncated);
+        bool? result = _eval(trace, new SqlTraceProperties(user, trace));
+        return new SqlFilterEvaluation(result, trace.Comparisons, trace.Truncated,
+            trace.Predicates,
+            _expression
+        );
     }
 
     private sealed class Parser
@@ -184,6 +192,16 @@ public sealed class SqlFilter
         private static Operand RequireValue(Expr expr) =>
             expr.Value ?? throw new SqlParseException("Expected a value expression.", expr.Pos);
 
+        private static Pred Observe(Pred predicate, string kind, int start, int end) =>
+            (sys, usr) =>
+            {
+                var trace = sys as SqlEvaluationTrace;
+                int readStart = trace?.ReadCount ?? 0;
+                bool? result = predicate(sys, usr);
+                trace?.AddPredicate(kind, start, end, result, readStart);
+                return result;
+            };
+
         private Expr ParseOr()
         {
             Expr left = ParseAnd();
@@ -193,7 +211,10 @@ public sealed class SqlFilter
                 Advance();
                 Count();
                 Pred r = RequirePredicate(ParseAnd());
-                left = Expr.FromPred((sys, usr) => l(sys, usr) | r(sys, usr), left.Pos); // nullable | is SQL OR
+                left = Expr.FromPred(
+                    Observe((sys, usr) => l(sys, usr) | r(sys, usr), "OR", left.Pos, Cur.Pos),
+                    left.Pos
+                );
             }
             return left;
         }
@@ -207,7 +228,10 @@ public sealed class SqlFilter
                 Advance();
                 Count();
                 Pred r = RequirePredicate(ParseNot());
-                left = Expr.FromPred((sys, usr) => l(sys, usr) & r(sys, usr), left.Pos); // nullable & is SQL AND
+                left = Expr.FromPred(
+                    Observe((sys, usr) => l(sys, usr) & r(sys, usr), "AND", left.Pos, Cur.Pos),
+                    left.Pos
+                );
             }
             return left;
         }
@@ -224,6 +248,13 @@ public sealed class SqlFilter
             }
 
             Expr innerExpr = ParseComparison();
+            if (innerExpr.IsPredicate)
+            {
+                innerExpr = Expr.FromPred(
+                    Observe(RequirePredicate(innerExpr), "predicate", innerExpr.Pos, Cur.Pos),
+                    innerExpr.Pos
+                );
+            }
             if (count == 0)
             {
                 return innerExpr;
@@ -233,7 +264,7 @@ public sealed class SqlFilter
             while (count-- > 0)
             {
                 Pred inner = result;
-                result = (sys, usr) => !inner(sys, usr); // nullable ! is SQL NOT
+                result = Observe((sys, usr) => !inner(sys, usr), "NOT", startPos, Cur.Pos);
             }
             return Expr.FromPred(result, startPos);
         }

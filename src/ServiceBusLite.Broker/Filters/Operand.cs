@@ -78,18 +78,35 @@ internal static class SqlExpressions
     {
         if (target.TryGetValue(name, out object? value))
         {
-            return new Resolved(true, value);
+            return Observe(target, name, new Resolved(true, value));
         }
 
         foreach (KeyValuePair<string, object?> pair in target)
         {
             if (string.Equals(pair.Key, name, StringComparison.OrdinalIgnoreCase))
             {
-                return new Resolved(true, pair.Value);
+                return Observe(target, name, new Resolved(true, pair.Value));
             }
         }
 
-        return Unknown;
+        return Observe(target, name, Unknown);
+    }
+
+    private static Resolved Observe(
+        IReadOnlyDictionary<string, object?> target,
+        string name,
+        Resolved value
+    )
+    {
+        if (target is SqlEvaluationTrace system)
+        {
+            system.AddRead("sys", name, value);
+        }
+        else if (target is SqlTraceProperties user)
+        {
+            user.Trace.AddRead("user", name, value);
+        }
+        return value;
     }
 
     public static Resolved ResolveDynamicProperty(
@@ -137,7 +154,7 @@ internal static class SqlExpressions
                 double d => new Resolved(true, d),
                 decimal m => new Resolved(true, m),
                 ulong u when u > long.MaxValue => new Resolved(true, (double)u),
-                _ => new Resolved(true, Convert.ToInt64(value, CultureInfo.InvariantCulture))
+                _ => new Resolved(true, Convert.ToInt64(value, CultureInfo.InvariantCulture)),
             };
         }
 
@@ -237,7 +254,7 @@ internal static class SqlExpressions
                     : a == long.MinValue && b == -1
                         ? new Resolved(true, 0L)
                         : new Resolved(true, a % b),
-                _ => Unknown
+                _ => Unknown,
             };
         }
         catch (OverflowException)
@@ -257,7 +274,7 @@ internal static class SqlExpressions
                 "*" => new Resolved(true, a * b),
                 "/" => b == 0m ? Unknown : new Resolved(true, a / b),
                 "%" => b == 0m ? Unknown : new Resolved(true, a % b),
-                _ => Unknown
+                _ => Unknown,
             };
         }
         catch (OverflowException)
@@ -275,7 +292,7 @@ internal static class SqlExpressions
             "*" => a * b,
             "/" => b == 0.0 ? double.NaN : a / b,
             "%" => b == 0.0 ? double.NaN : a % b,
-            _ => double.NaN
+            _ => double.NaN,
         };
         return double.IsFinite(result) ? new Resolved(true, result) : Unknown;
     }

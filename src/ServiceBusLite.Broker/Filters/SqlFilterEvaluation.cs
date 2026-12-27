@@ -15,17 +15,73 @@ public sealed record SqlComparisonEvaluation(
 public sealed record SqlFilterEvaluation(
     bool? Result,
     IReadOnlyList<SqlComparisonEvaluation> Comparisons,
-    bool Truncated
+    bool Truncated,
+    IReadOnlyList<SqlPredicateEvaluation> Predicates,
+    string Expression
 );
+
+/// <summary>A postorder predicate or logical operation, with offsets in the filter expression.</summary>
+public sealed record SqlPredicateEvaluation(
+    string Kind,
+    int Start,
+    int End,
+    bool? Result,
+    IReadOnlyList<SqlPropertyObservation> Properties
+);
+
+public sealed record SqlPropertyObservation(string Name, string State);
 
 internal sealed class SqlEvaluationTrace(IReadOnlyDictionary<string, object?> system)
     : IReadOnlyDictionary<string, object?>
 {
     private const int MaxComparisons = 64;
     private readonly List<SqlComparisonEvaluation> _comparisons = [];
+    private readonly List<SqlPredicateEvaluation> _predicates = [];
+    private readonly List<SqlPropertyObservation> _reads = [];
 
     public IReadOnlyList<SqlComparisonEvaluation> Comparisons => _comparisons;
+    public IReadOnlyList<SqlPredicateEvaluation> Predicates => _predicates;
     public bool Truncated { get; private set; }
+    public int ReadCount => _reads.Count;
+
+    public void AddRead(string scope, string name, Resolved value)
+    {
+        if (_reads.Count >= 128)
+        {
+            Truncated = true;
+            return;
+        }
+        _reads.Add(
+            new SqlPropertyObservation(
+                LimitName($"{scope}.{name}"),
+                !value.Exists ? "missing"
+                    : value.Value is null ? "null"
+                    : "present"
+            )
+        );
+    }
+
+    public void AddPredicate(string kind, int start, int end, bool? result, int readStart)
+    {
+        if (_predicates.Count == MaxComparisons)
+        {
+            Truncated = true;
+            return;
+        }
+        int count = _reads.Count - readStart;
+        if (count > 16)
+        {
+            Truncated = true;
+        }
+        _predicates.Add(
+            new SqlPredicateEvaluation(
+                kind,
+                start,
+                end,
+                result,
+                [.. _reads.Skip(readStart).Take(16)]
+            )
+        ); }
 
     public void Add(Operand left, string op, Operand right, Resolved l, Resolved r, bool? result)
     {
@@ -47,8 +103,18 @@ internal sealed class SqlEvaluationTrace(IReadOnlyDictionary<string, object?> sy
         );
     }
 
-    private static string? PropertyName(Operand operand) =>
-        operand.IsProperty ? $"{operand.Source}.{operand.Name}" : null;
+    private string? PropertyName(Operand operand) =>
+        operand.IsProperty ? LimitName($"{operand.Source}.{operand.Name}") : null;
+
+    private string LimitName(string name)
+    {
+        if (name.Length <= 256)
+        {
+            return name;
+        }
+        Truncated = true;
+        return name[..256];
+    }
 
     private static bool Compatible(object left, object right) =>
         SqlExpressions.IsNumeric(left) && SqlExpressions.IsNumeric(right)
@@ -69,6 +135,27 @@ internal sealed class SqlEvaluationTrace(IReadOnlyDictionary<string, object?> sy
     public bool TryGetValue(string key, out object? value) => system.TryGetValue(key, out value);
 
     public IEnumerator<KeyValuePair<string, object?>> GetEnumerator() => system.GetEnumerator();
+
+    IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+}
+
+internal sealed class SqlTraceProperties(
+    IReadOnlyDictionary<string, object?> properties,
+    SqlEvaluationTrace trace
+) : IReadOnlyDictionary<string, object?>
+{
+    public SqlEvaluationTrace Trace => trace;
+    public object? this[string key] => properties[key];
+    public IEnumerable<string> Keys => properties.Keys;
+    public IEnumerable<object?> Values => properties.Values;
+    public int Count => properties.Count;
+
+    public bool ContainsKey(string key) => properties.ContainsKey(key);
+
+    public bool TryGetValue(string key, out object? value) =>
+        properties.TryGetValue(key, out value);
+
+    public IEnumerator<KeyValuePair<string, object?>> GetEnumerator() => properties.GetEnumerator();
 
     IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
 }
