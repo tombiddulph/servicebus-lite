@@ -5,9 +5,22 @@ Unreleased entries describe work merged on `main`; published releases follow
 
 ## [Unreleased]
 
-## [0.2.0-preview.4](https://github.com/tombiddulph/servicebus-lite/releases/tag/v0.2.0-preview.4) - DRAFT
+## [0.2.0-preview.4](https://github.com/tombiddulph/servicebus-lite/releases/tag/v0.2.0-preview.4)
 
-Human review required: summarize changes since 0.2.0-preview.3 in the [release notes](docs/release-notes/0.2.0-preview.4.md).
+### Added
+
+- Offline `servicebus-lite validate Config.json`, with `--json` for CI.
+- MCP trace summaries and pagination, lifecycle evidence, SQL predicate explanations
+  and forwarding analysis in routing previews.
+- Explorer application dependency graph and confirmed advances to manual clock deadlines.
+- Aspire management discovery for MCP, scoped message journey assertions and routing
+  contract comparisons in `ServiceBusLite.Testing`.
+- Broker recovery tests and an opt-in SDK compatibility matrix.
+
+### Changed
+
+- Aspire now assigns a fresh management instance per run. Explorer waits for the
+  selected broker during startup. See the [upgrade notes](docs/release-notes/0.2.0-preview.4.md#upgrade-notes).
 
 ## [0.2.0-preview.3](https://github.com/tombiddulph/servicebus-lite/releases/tag/v0.2.0-preview.3)
 
