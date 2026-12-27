@@ -52,15 +52,20 @@ tool runs under your user account), and guard local registrations with
   `WithConfigFile`, `WithDataPath`, `WithDiagnostics`, `WithOperationLogs`, and
   `WithManagementUi(enabled: true, explorerHostProjectOrExecutable: ...)`.
 - **Instance-scoped management and companion Explorer**: `WithManagementUi`
-  assigns a deterministic per-broker `SERVICEBUSLITE_LOCAL_MANAGEMENT_INSTANCE`
-  (`sbl-<hash>`) so multiple tool brokers and AppHosts can run concurrently
+  assigns a fresh per-registration `SERVICEBUSLITE_LOCAL_MANAGEMENT_INSTANCE`
+  (`sbl-<random-id>`) so multiple tool brokers and AppHosts can run concurrently
   under one OS user without colliding on the default pipe. Passing a
   `ServiceBusLite.Explorer.Host` `.csproj`, `.dll`, or executable path registers
   a `<name>-explorer` child resource on a dynamic loopback port with matching
   `SERVICEBUSLITE_LOCAL_MANAGEMENT_INSTANCE`, pinned
   `SERVICEBUSLITE_EXPLORER_ORIGIN`, `/health` readiness, and **Explorer**
-  dashboard links; omitting the path enables the instance-scoped pipe on the
-  tool broker for an external Explorer started with that same instance ID.
+  dashboard links. The companion waits up to 30 seconds for its own authenticated
+  management channel; broker messaging health does not wait for Explorer. If the
+  wait fails, verify management is enabled and versions are compatible, then
+  restart the companion. Omitting the path enables the instance-scoped pipe on
+  the tool broker for an external Explorer started with that same instance ID.
+  The ID is stable across broker restarts within an AppHost run, but changes
+  when the AppHost is recreated.
   On macOS and Linux, start an external Explorer with the same `TMPDIR` as
   the AppHost. .NET uses this directory for the management socket. If the
   socket path is too long, set `TMPDIR` to a shorter private directory
