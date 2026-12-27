@@ -10,11 +10,10 @@ public static class ConfigJsonParser
     {
         CommentHandling = JsonCommentHandling.Skip,
         AllowTrailingCommas = true,
-        AllowDuplicateProperties = false
+        AllowDuplicateProperties = false,
     };
 
-    public static BrokerConfiguration Parse(string json)
-        => Parse(json, new SqlOptions());
+    public static BrokerConfiguration Parse(string json) => Parse(json, new SqlOptions());
 
     public static BrokerConfiguration Parse(string json, SqlOptions sqlOptions)
     {
@@ -29,7 +28,11 @@ public static class ConfigJsonParser
         catch (JsonException exception)
         {
             var path = string.IsNullOrEmpty(exception.Path) ? "$" : exception.Path;
-            throw new ConfigurationParseException($"Invalid JSON: {exception.Message}", path, exception);
+            throw new ConfigurationParseException(
+                $"Invalid JSON: {exception.Message}",
+                path,
+                exception
+            );
         }
 
         using (document)
@@ -41,7 +44,10 @@ public static class ConfigJsonParser
             var user = Object(userConfig, userPath);
             Only(user, userPath, "Namespaces", "Logging");
 
-            var namespaceArray = Array(Required(user, "Namespaces", userPath), "$.UserConfig.Namespaces");
+            var namespaceArray = Array(
+                Required(user, "Namespaces", userPath),
+                "$.UserConfig.Namespaces"
+            );
             if (namespaceArray.GetArrayLength() != 1)
             {
                 throw Error("$.UserConfig.Namespaces", "exactly one namespace is supported");
@@ -50,17 +56,29 @@ public static class ConfigJsonParser
             var logging = user.TryGetProperty("Logging", out var loggingElement)
                 ? ParseLogging(loggingElement, "$.UserConfig.Logging")
                 : null;
-            return ParseNamespace(namespaceArray[0], "$.UserConfig.Namespaces[0]", logging, sqlOptions);
+            return ParseNamespace(
+                namespaceArray[0],
+                "$.UserConfig.Namespaces[0]",
+                logging,
+                sqlOptions
+            );
         }
     }
 
-    private static BrokerConfiguration ParseNamespace(JsonElement element, string path, LoggingConfiguration? logging, SqlOptions sqlOptions)
+    private static BrokerConfiguration ParseNamespace(
+        JsonElement element,
+        string path,
+        LoggingConfiguration? logging,
+        SqlOptions sqlOptions
+    )
     {
         var obj = Object(element, path);
         Only(obj, path, "Name", "Queues", "Topics");
         var name = RequiredString(obj, "Name", path);
         var queues = ReadArray(obj, "Queues", path, ParseQueue);
-        var topics = ReadArray(obj, "Topics", path, (topic, topicPath) => ParseTopic(topic, topicPath, sqlOptions));
+        var topics = ReadArray(obj, "Topics", path, (topic, topicPath) =>
+            ParseTopic(topic, topicPath, sqlOptions)
+        );
 
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var queue in queues)
@@ -84,78 +102,181 @@ public static class ConfigJsonParser
         Only(obj, path, "Name", "Properties");
         var name = RequiredString(obj, "Name", path);
         var properties = OptionalObject(obj, "Properties", path);
-        Only(properties, $"{path}.Properties",
-            "AutoDeleteOnIdle", "DeadLetteringOnMessageExpiration", "DefaultMessageTimeToLive",
-            "DuplicateDetectionHistoryTimeWindow", "EnablePartitioning", "ForwardDeadLetteredMessagesTo", "ForwardTo",
-            "LockDuration", "MaxDeliveryCount", "RequiresDuplicateDetection", "RequiresSession", "Status");
+        Only(
+            properties,
+            $"{path}.Properties",
+            "AutoDeleteOnIdle",
+            "DeadLetteringOnMessageExpiration",
+            "DefaultMessageTimeToLive",
+            "DuplicateDetectionHistoryTimeWindow",
+            "EnablePartitioning",
+            "ForwardDeadLetteredMessagesTo",
+            "ForwardTo",
+            "LockDuration",
+            "MaxDeliveryCount",
+            "RequiresDuplicateDetection",
+            "RequiresSession",
+            "Status"
+        );
 
         var result = new QueueProperties(
             OptionalBoolean(properties, "DeadLetteringOnMessageExpiration", $"{path}.Properties"),
-            OptionalDuration(properties, "DefaultMessageTimeToLive", $"{path}.Properties", mustBePositive: true),
-            OptionalDuration(properties, "DuplicateDetectionHistoryTimeWindow", $"{path}.Properties", mustBePositive: true),
-            OptionalDuration(properties, "LockDuration", $"{path}.Properties", mustBePositive: true),
+            OptionalDuration(
+                properties,
+                "DefaultMessageTimeToLive",
+                $"{path}.Properties",
+                mustBePositive: true
+            ),
+            OptionalDuration(
+                properties,
+                "DuplicateDetectionHistoryTimeWindow",
+                $"{path}.Properties",
+                mustBePositive: true
+            ),
+            OptionalDuration(
+                properties,
+                "LockDuration",
+                $"{path}.Properties",
+                mustBePositive: true
+            ),
             OptionalInteger(properties, "MaxDeliveryCount", $"{path}.Properties"),
             OptionalBoolean(properties, "RequiresDuplicateDetection", $"{path}.Properties"),
             OptionalBoolean(properties, "RequiresSession", $"{path}.Properties"),
             OptionalForwarding(properties, "ForwardDeadLetteredMessagesTo", $"{path}.Properties"),
             OptionalForwarding(properties, "ForwardTo", $"{path}.Properties"),
-            OptionalStatus(properties, "Status", $"{path}.Properties", MessagingStatusParser.ParseQueue),
+            OptionalStatus(
+                properties,
+                "Status",
+                $"{path}.Properties",
+                MessagingStatusParser.ParseQueue
+            ),
             OptionalAutoDeleteOnIdle(properties, $"{path}.Properties"),
-            OptionalBoolean(properties, "EnablePartitioning", $"{path}.Properties"));
+            OptionalBoolean(properties, "EnablePartitioning", $"{path}.Properties")
+        );
 
         return new QueueConfiguration(name, result);
     }
 
-    private static TopicConfiguration ParseTopic(JsonElement element, string path, SqlOptions sqlOptions)
+    private static TopicConfiguration ParseTopic(
+        JsonElement element,
+        string path,
+        SqlOptions sqlOptions
+    )
     {
         var obj = Object(element, path);
         Only(obj, path, "Name", "Properties", "Subscriptions");
         var name = RequiredString(obj, "Name", path);
         var properties = OptionalObject(obj, "Properties", path);
-        Only(properties, $"{path}.Properties",
-            "AutoDeleteOnIdle", "DefaultMessageTimeToLive", "DuplicateDetectionHistoryTimeWindow",
-            "EnablePartitioning", "RequiresDuplicateDetection", "Status");
+        Only(
+            properties,
+            $"{path}.Properties",
+            "AutoDeleteOnIdle",
+            "DefaultMessageTimeToLive",
+            "DuplicateDetectionHistoryTimeWindow",
+            "EnablePartitioning",
+            "RequiresDuplicateDetection",
+            "Status"
+        );
         var topicProperties = new TopicProperties(
-            OptionalDuration(properties, "DefaultMessageTimeToLive", $"{path}.Properties", mustBePositive: true),
-            OptionalDuration(properties, "DuplicateDetectionHistoryTimeWindow", $"{path}.Properties", mustBePositive: true),
+            OptionalDuration(
+                properties,
+                "DefaultMessageTimeToLive",
+                $"{path}.Properties",
+                mustBePositive: true
+            ),
+            OptionalDuration(
+                properties,
+                "DuplicateDetectionHistoryTimeWindow",
+                $"{path}.Properties",
+                mustBePositive: true
+            ),
             OptionalBoolean(properties, "RequiresDuplicateDetection", $"{path}.Properties"),
-            OptionalStatus(properties, "Status", $"{path}.Properties", MessagingStatusParser.ParseTopic),
+            OptionalStatus(
+                properties,
+                "Status",
+                $"{path}.Properties",
+                MessagingStatusParser.ParseTopic
+            ),
             OptionalAutoDeleteOnIdle(properties, $"{path}.Properties"),
-            OptionalBoolean(properties, "EnablePartitioning", $"{path}.Properties"));
+            OptionalBoolean(properties, "EnablePartitioning", $"{path}.Properties")
+        );
 
-        var subscriptions = ReadArray(obj, "Subscriptions", path, (subscription, subscriptionPath) =>
-            ParseSubscription(subscription, subscriptionPath, sqlOptions));
-        EnsureUnique(subscriptions.Select(subscription => subscription.Name), $"{path}.Subscriptions");
+        var subscriptions = ReadArray(
+            obj,
+            "Subscriptions",
+            path,
+            (subscription, subscriptionPath) =>
+                ParseSubscription(subscription, subscriptionPath, sqlOptions)
+        );
+        EnsureUnique(
+            subscriptions.Select(subscription => subscription.Name),
+            $"{path}.Subscriptions"
+        );
         return new TopicConfiguration(name, topicProperties, subscriptions);
     }
 
-    private static SubscriptionConfiguration ParseSubscription(JsonElement element, string path, SqlOptions sqlOptions)
+    private static SubscriptionConfiguration ParseSubscription(
+        JsonElement element,
+        string path,
+        SqlOptions sqlOptions
+    )
     {
         var obj = Object(element, path);
         Only(obj, path, "Name", "Properties", "Rules");
         var name = RequiredString(obj, "Name", path);
         var properties = OptionalObject(obj, "Properties", path);
-        Only(properties, $"{path}.Properties",
-            "AutoDeleteOnIdle", "DeadLetteringOnMessageExpiration", "DefaultMessageTimeToLive",
-            "ForwardDeadLetteredMessagesTo", "ForwardTo", "LockDuration", "MaxDeliveryCount", "RequiresSession",
-            "Status");
+        Only(
+            properties,
+            $"{path}.Properties",
+            "AutoDeleteOnIdle",
+            "DeadLetteringOnMessageExpiration",
+            "DefaultMessageTimeToLive",
+            "ForwardDeadLetteredMessagesTo",
+            "ForwardTo",
+            "LockDuration",
+            "MaxDeliveryCount",
+            "RequiresSession",
+            "Status"
+        );
         var subscriptionProperties = new SubscriptionProperties(
             OptionalBoolean(properties, "DeadLetteringOnMessageExpiration", $"{path}.Properties"),
-            OptionalDuration(properties, "DefaultMessageTimeToLive", $"{path}.Properties", mustBePositive: true),
-            OptionalDuration(properties, "LockDuration", $"{path}.Properties", mustBePositive: true),
+            OptionalDuration(
+                properties,
+                "DefaultMessageTimeToLive",
+                $"{path}.Properties",
+                mustBePositive: true
+            ),
+            OptionalDuration(
+                properties,
+                "LockDuration",
+                $"{path}.Properties",
+                mustBePositive: true
+            ),
             OptionalInteger(properties, "MaxDeliveryCount", $"{path}.Properties"),
             OptionalBoolean(properties, "RequiresSession", $"{path}.Properties"),
             OptionalForwarding(properties, "ForwardDeadLetteredMessagesTo", $"{path}.Properties"),
             OptionalForwarding(properties, "ForwardTo", $"{path}.Properties"),
-            OptionalStatus(properties, "Status", $"{path}.Properties", MessagingStatusParser.ParseSubscription),
-            AutoDeleteOnIdle: OptionalAutoDeleteOnIdle(properties, $"{path}.Properties"));
+            OptionalStatus(
+                properties,
+                "Status",
+                $"{path}.Properties",
+                MessagingStatusParser.ParseSubscription
+            ),
+            AutoDeleteOnIdle: OptionalAutoDeleteOnIdle(properties, $"{path}.Properties")
+        );
 
-        var rules = ReadArray(obj, "Rules", path, (rule, rulePath) => ParseRule(rule, rulePath, sqlOptions));
+        var rules = ReadArray(obj, "Rules", path, (rule, rulePath) =>
+            ParseRule(rule, rulePath, sqlOptions)
+        );
         EnsureUnique(rules.Select(rule => rule.Name), $"{path}.Rules");
         return new SubscriptionConfiguration(name, subscriptionProperties, rules);
     }
 
-    private static RuleConfiguration ParseRule(JsonElement element, string path, SqlOptions sqlOptions)
+    private static RuleConfiguration ParseRule(
+        JsonElement element,
+        string path,
+        SqlOptions sqlOptions
+    )
     {
         var obj = Object(element, path);
         Only(obj, path, "Name", "Properties");
@@ -173,26 +294,56 @@ public static class ConfigJsonParser
             }
 
             var filterPath = $"{propertiesPath}.CorrelationFilter";
-            var filter = Object(Required(properties, "CorrelationFilter", propertiesPath), filterPath);
-            Only(filter, filterPath,
-                "CorrelationId", "ContentType", "Label", "MessageId", "Properties", "ReplyTo",
-                "ReplyToSessionId", "SessionId", "To");
+            var filter = Object(
+                Required(properties, "CorrelationFilter", propertiesPath),
+                filterPath
+            );
+            Only(
+                filter,
+                filterPath,
+                "CorrelationId",
+                "ContentType",
+                "Label",
+                "MessageId",
+                "Properties",
+                "ReplyTo",
+                "ReplyToSessionId",
+                "SessionId",
+                "To"
+            );
             var appProperties = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
             if (filter.TryGetProperty("Properties", out var appPropertiesElement))
             {
                 var appPropertiesObject = Object(appPropertiesElement, $"{filterPath}.Properties");
                 foreach (var property in appPropertiesObject.EnumerateObject())
                 {
-                    if (property.Value.ValueKind is JsonValueKind.Null or JsonValueKind.Object or JsonValueKind.Array)
+                    if (
+                        property.Value.ValueKind
+                        is JsonValueKind.Null
+                            or JsonValueKind.Object
+                            or JsonValueKind.Array
+                    )
                     {
-                        throw Error($"{filterPath}.Properties.{property.Name}", "must be a non-null JSON scalar");
+                        throw new ConfigurationParseException(
+                            "must be a non-null JSON scalar",
+                            $"{filterPath}.Properties.{property.Name}",
+                            safePath: $"{filterPath}.Properties"
+                        );
                     }
 
-                    if (property.Value.ValueKind == JsonValueKind.Number
+                    if (
+                        property.Value.ValueKind == JsonValueKind.Number
                         && !property.Value.TryGetDecimal(out _)
-                        && (!property.Value.TryGetDouble(out var number) || !double.IsFinite(number)))
+                        && (
+                            !property.Value.TryGetDouble(out var number) || !double.IsFinite(number)
+                        )
+                    )
                     {
-                        throw Error($"{filterPath}.Properties.{property.Name}", "number is outside the supported finite range");
+                        throw new ConfigurationParseException(
+                            "number is outside the supported finite range",
+                            $"{filterPath}.Properties.{property.Name}",
+                            safePath: $"{filterPath}.Properties"
+                        );
                     }
 
                     appProperties.Add(property.Name, property.Value.Clone());
@@ -202,19 +353,27 @@ public static class ConfigJsonParser
             var action = OptionalObject(properties, "Action", propertiesPath);
             if (action.ValueKind != JsonValueKind.Undefined)
             {
-                throw Error($"{propertiesPath}.Action", "SQL actions are only supported with SQL rules");
+                throw Error(
+                    $"{propertiesPath}.Action",
+                    "SQL actions are only supported with SQL rules"
+                );
             }
 
-            return new RuleConfiguration(name, new CorrelationRuleFilter(
-                OptionalString(filter, "CorrelationId", filterPath),
-                OptionalString(filter, "ContentType", filterPath),
-                OptionalString(filter, "Label", filterPath),
-                OptionalString(filter, "MessageId", filterPath),
-                OptionalString(filter, "ReplyTo", filterPath),
-                OptionalString(filter, "ReplyToSessionId", filterPath),
-                OptionalString(filter, "SessionId", filterPath),
-                OptionalString(filter, "To", filterPath),
-                appProperties), null);
+            return new RuleConfiguration(
+                name,
+                new CorrelationRuleFilter(
+                    OptionalString(filter, "CorrelationId", filterPath),
+                    OptionalString(filter, "ContentType", filterPath),
+                    OptionalString(filter, "Label", filterPath),
+                    OptionalString(filter, "MessageId", filterPath),
+                    OptionalString(filter, "ReplyTo", filterPath),
+                    OptionalString(filter, "ReplyToSessionId", filterPath),
+                    OptionalString(filter, "SessionId", filterPath),
+                    OptionalString(filter, "To", filterPath),
+                    appProperties
+                ),
+                null
+            );
         }
 
         if (filterType.Equals("Sql", StringComparison.OrdinalIgnoreCase))
@@ -228,7 +387,11 @@ public static class ConfigJsonParser
             var filter = Object(Required(properties, "SqlFilter", propertiesPath), filterPath);
             Only(filter, filterPath, "SqlExpression");
             var expression = RequiredString(filter, "SqlExpression", filterPath);
-            ValidateSql(() => SqlFilter.Parse(expression, sqlOptions), $"{filterPath}.SqlExpression", "filter");
+            ValidateSql(
+                () => SqlFilter.Parse(expression, sqlOptions),
+                $"{filterPath}.SqlExpression",
+                "filter"
+            );
             string? actionExpression = null;
             if (properties.TryGetProperty("Action", out var actionElement))
             {
@@ -236,13 +399,20 @@ public static class ConfigJsonParser
                 var action = Object(actionElement, actionPath);
                 Only(action, actionPath, "SqlExpression");
                 actionExpression = RequiredString(action, "SqlExpression", actionPath);
-                ValidateSql(() => SqlAction.Parse(actionExpression, sqlOptions), $"{actionPath}.SqlExpression", "action");
+                ValidateSql(
+                    () => SqlAction.Parse(actionExpression, sqlOptions),
+                    $"{actionPath}.SqlExpression",
+                    "action"
+                );
             }
 
             return new RuleConfiguration(name, new SqlRuleFilter(expression), actionExpression);
         }
 
-        throw Error($"{propertiesPath}.FilterType", $"unsupported filter type '{filterType}'; supported values are Correlation and Sql");
+        throw Error(
+            $"{propertiesPath}.FilterType",
+            $"unsupported filter type '{filterType}'; supported values are Correlation and Sql"
+        );
     }
 
     private static LoggingConfiguration ParseLogging(JsonElement element, string path)
@@ -252,7 +422,12 @@ public static class ConfigJsonParser
         return new LoggingConfiguration(RequiredString(obj, "Type", path));
     }
 
-    private static List<T> ReadArray<T>(JsonElement obj, string propertyName, string path, Func<JsonElement, string, T> parse)
+    private static List<T> ReadArray<T>(
+        JsonElement obj,
+        string propertyName,
+        string path,
+        Func<JsonElement, string, T> parse
+    )
     {
         if (!obj.TryGetProperty(propertyName, out var element))
         {
@@ -306,7 +481,11 @@ public static class ConfigJsonParser
         {
             if (!allowed.Contains(property.Name, StringComparer.Ordinal))
             {
-                throw Error($"{path}.{property.Name}", $"unsupported property '{property.Name}'; remove it or add support before loading");
+                throw new ConfigurationParseException(
+                    $"unsupported property '{property.Name}'; remove it or add support before loading",
+                    $"{path}.{property.Name}",
+                    safePath: path
+                );
             }
         }
     }
@@ -326,7 +505,10 @@ public static class ConfigJsonParser
 
     private static string String(JsonElement element, string path)
     {
-        if (element.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(element.GetString()))
+        if (
+            element.ValueKind != JsonValueKind.String
+            || string.IsNullOrWhiteSpace(element.GetString())
+        )
         {
             throw Error(path, "must be a non-empty string");
         }
@@ -388,7 +570,11 @@ public static class ConfigJsonParser
             return null;
         }
 
-        if (element.ValueKind != JsonValueKind.Number || !element.TryGetInt32(out var value) || value <= 0)
+        if (
+            element.ValueKind != JsonValueKind.Number
+            || !element.TryGetInt32(out var value)
+            || value <= 0
+        )
         {
             throw Error($"{path}.{name}", "must be a positive 32-bit integer");
         }
@@ -401,13 +587,21 @@ public static class ConfigJsonParser
         var duration = OptionalDuration(obj, "AutoDeleteOnIdle", path, mustBePositive: true);
         if (duration is { } value && !AutoDeleteOnIdlePolicy.IsValid(value))
         {
-            throw Error($"{path}.AutoDeleteOnIdle", "must be at least 5 minutes (PT5M) or P10675199DT2H48M5.4775807S");
+            throw Error(
+                $"{path}.AutoDeleteOnIdle",
+                "must be at least 5 minutes (PT5M) or P10675199DT2H48M5.4775807S"
+            );
         }
 
         return duration;
     }
 
-    private static TimeSpan? OptionalDuration(JsonElement obj, string name, string path, bool mustBePositive = false)
+    private static TimeSpan? OptionalDuration(
+        JsonElement obj,
+        string name,
+        string path,
+        bool mustBePositive = false
+    )
     {
         if (!TryGet(obj, name, out var element))
         {
@@ -420,18 +614,34 @@ public static class ConfigJsonParser
             var duration = XmlConvert.ToTimeSpan(value);
             if (duration < TimeSpan.Zero || mustBePositive && duration == TimeSpan.Zero)
             {
-                throw Error($"{path}.{name}", mustBePositive ? "must be greater than zero" : "must not be negative");
+                throw Error(
+                    $"{path}.{name}",
+                    mustBePositive ? "must be greater than zero" : "must not be negative"
+                );
             }
 
             return duration;
         }
-        catch (Exception exception) when (exception is (FormatException or OverflowException) and not ConfigurationParseException)
+        catch (Exception exception)
+            when (exception
+                    is (FormatException or OverflowException)
+                        and not ConfigurationParseException
+            )
         {
-            throw new ConfigurationParseException($"must be an ISO-8601 duration, got '{value}'", $"{path}.{name}", exception);
+            throw new ConfigurationParseException(
+                $"must be an ISO-8601 duration, got '{value}'",
+                $"{path}.{name}",
+                exception
+            );
         }
     }
 
-    private static MessagingStatus OptionalStatus(JsonElement obj, string name, string path, Func<string?, MessagingStatus> parse)
+    private static MessagingStatus OptionalStatus(
+        JsonElement obj,
+        string name,
+        string path,
+        Func<string?, MessagingStatus> parse
+    )
     {
         if (!TryGet(obj, name, out var element))
         {
@@ -449,8 +659,14 @@ public static class ConfigJsonParser
         }
     }
 
-    private static (List<QueueConfiguration> Queues, List<TopicConfiguration> Topics) ValidateForwarding(
-        List<QueueConfiguration> queues, List<TopicConfiguration> topics, string path)
+    private static (
+        List<QueueConfiguration> Queues,
+        List<TopicConfiguration> Topics
+    ) ValidateForwarding(
+        List<QueueConfiguration> queues,
+        List<TopicConfiguration> topics,
+        string path
+    )
     {
         var canonical = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var queue in queues)
@@ -472,9 +688,14 @@ public static class ConfigJsonParser
             var basePath = $"{path}.Queues[{index}]";
             sourcePaths[queue.Name] = basePath;
             var properties = queue.Properties;
-            var forwardTo = CanonicalTarget(properties.ForwardTo, $"{basePath}.Properties.ForwardTo");
-            var deadLetterTo = CanonicalTarget(properties.ForwardDeadLetteredMessagesTo,
-                $"{basePath}.Properties.ForwardDeadLetteredMessagesTo");
+            var forwardTo = CanonicalTarget(
+                properties.ForwardTo,
+                $"{basePath}.Properties.ForwardTo"
+            );
+            var deadLetterTo = CanonicalTarget(
+                properties.ForwardDeadLetteredMessagesTo,
+                $"{basePath}.Properties.ForwardDeadLetteredMessagesTo"
+            );
             var links = new List<ForwardingLink>();
             if (forwardTo is not null)
             {
@@ -487,14 +708,16 @@ public static class ConfigJsonParser
             }
 
             nodes.Add(new(queue.Name, links));
-            updatedQueues.Add(queue with
-            {
-                Properties = properties with
+            updatedQueues.Add(
+                queue with
                 {
-                    ForwardTo = forwardTo,
-                    ForwardDeadLetteredMessagesTo = deadLetterTo
+                    Properties = properties with
+                    {
+                        ForwardTo = forwardTo,
+                        ForwardDeadLetteredMessagesTo = deadLetterTo,
+                    },
                 }
-            });
+            );
         }
 
         var updatedTopics = new List<TopicConfiguration>(topics.Count);
@@ -504,33 +727,53 @@ public static class ConfigJsonParser
             var basePath = $"{path}.Topics[{topicIndex}]";
             sourcePaths[topic.Name] = basePath;
             var links = new List<ForwardingLink>();
-            var updatedSubscriptions = new List<SubscriptionConfiguration>(topic.Subscriptions.Count);
-            for (var subscriptionIndex = 0; subscriptionIndex < topic.Subscriptions.Count; subscriptionIndex++)
+            var updatedSubscriptions = new List<SubscriptionConfiguration>(
+                topic.Subscriptions.Count
+            );
+            for (
+                var subscriptionIndex = 0;
+                subscriptionIndex < topic.Subscriptions.Count;
+                subscriptionIndex++
+            )
             {
                 var subscription = topic.Subscriptions[subscriptionIndex];
                 var subscriptionPath = $"{basePath}.Subscriptions[{subscriptionIndex}].Properties";
                 var properties = subscription.Properties;
-                var forwardTo = CanonicalTarget(properties.ForwardTo, $"{subscriptionPath}.ForwardTo");
-                var deadLetterTo = CanonicalTarget(properties.ForwardDeadLetteredMessagesTo,
-                    $"{subscriptionPath}.ForwardDeadLetteredMessagesTo");
+                var forwardTo = CanonicalTarget(
+                    properties.ForwardTo,
+                    $"{subscriptionPath}.ForwardTo"
+                );
+                var deadLetterTo = CanonicalTarget(
+                    properties.ForwardDeadLetteredMessagesTo,
+                    $"{subscriptionPath}.ForwardDeadLetteredMessagesTo"
+                );
                 if (forwardTo is not null)
                 {
-                    links.Add(new(forwardTo, $"Subscriptions[{subscriptionIndex}].Properties.ForwardTo"));
+                    links.Add(
+                        new(forwardTo, $"Subscriptions[{subscriptionIndex}].Properties.ForwardTo")
+                    );
                 }
 
                 if (deadLetterTo is not null)
                 {
-                    links.Add(new(deadLetterTo, $"Subscriptions[{subscriptionIndex}].Properties.ForwardDeadLetteredMessagesTo"));
+                    links.Add(
+                        new(
+                            deadLetterTo,
+                            $"Subscriptions[{subscriptionIndex}].Properties.ForwardDeadLetteredMessagesTo"
+                        )
+                    );
                 }
 
-                updatedSubscriptions.Add(subscription with
-                {
-                    Properties = properties with
+                updatedSubscriptions.Add(
+                    subscription with
                     {
-                        ForwardTo = forwardTo,
-                        ForwardDeadLetteredMessagesTo = deadLetterTo
+                        Properties = properties with
+                        {
+                            ForwardTo = forwardTo,
+                            ForwardDeadLetteredMessagesTo = deadLetterTo,
+                        },
                     }
-                });
+                );
             }
             nodes.Add(new(topic.Name, links));
             updatedTopics.Add(topic with { Subscriptions = updatedSubscriptions });
@@ -542,10 +785,18 @@ public static class ConfigJsonParser
             var propertyPath = $"{sourcePath}.{problem.Property}";
             if (problem.IsCycle)
             {
-                throw Error(propertyPath, $"forwarding cycle detected: {string.Join(" -> ", problem.Cycle)}");
+                throw Error(
+                    propertyPath,
+                    $"forwarding cycle detected: {string.Join(" -> ", problem.Cycle)}",
+                    "SBLV005"
+                );
             }
 
-            throw Error(propertyPath, $"forwarding target '{problem.Target}' was not found in this namespace");
+            throw Error(
+                propertyPath,
+                $"forwarding target '{problem.Target}' was not found in this namespace",
+                "SBLV004"
+            );
         }
 
         return (updatedQueues, updatedTopics);
@@ -559,7 +810,11 @@ public static class ConfigJsonParser
 
             if (!canonical.TryGetValue(target, out var resolved))
             {
-                throw Error(targetPath, $"forwarding target '{target}' was not found in this namespace");
+                throw Error(
+                    targetPath,
+                    $"forwarding target '{target}' was not found in this namespace",
+                    "SBLV004"
+                );
             }
 
             return resolved;
@@ -579,7 +834,7 @@ public static class ConfigJsonParser
     {
         if (!names.Add(name))
         {
-            throw Error(path, $"contains duplicate name '{name}'");
+            throw Error(path, $"contains duplicate name '{name}'", "SBLV003");
         }
     }
 
@@ -594,7 +849,11 @@ public static class ConfigJsonParser
         return false;
     }
 
-    private static ConfigurationParseException Error(string path, string message) => new(message, path);
+    private static ConfigurationParseException Error(
+        string path,
+        string message,
+        string code = "SBLV001"
+    ) => new(message, path, code: code);
 
     private static void ValidateSql(Action parse, string path, string kind)
     {
@@ -604,7 +863,12 @@ public static class ConfigJsonParser
         }
         catch (SqlParseException exception)
         {
-            throw new ConfigurationParseException($"invalid SQL {kind}: {exception.Message}", path, exception);
+            throw new ConfigurationParseException(
+                $"invalid SQL {kind}: {exception.Message}",
+                path,
+                exception,
+                "SBLV006"
+            );
         }
     }
 }
