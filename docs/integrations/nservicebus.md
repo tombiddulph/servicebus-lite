@@ -14,18 +14,24 @@ Both candidate packages require license acceptance:
 | NServiceBus.Transport.AzureServiceBus 6.5.2 | [Catalog entry](https://api.nuget.org/v3/catalog0/data/2026.11.12.08.18.58/nservicebus.transport.azureservicebus.6.5.2.json) | `requireLicenseAcceptance: true`; targets .NET 10 and requires NServiceBus `>=10.2.8` and `<11`. |
 
 * **Public examples and distribution:** The publisher's [license notice](https://github.com/Particular/NServiceBus/blob/master/LICENSE.md)
-  describes an RPL 1.5 option and a separate agreement. Assess the applicable
-  obligations and compatibility with this Apache-2.0 repository before adding
-  an example or distributing artifacts.
+  describes an [RPL 1.5](https://opensource.org/license/RPL-1.5) option and
+  a separate agreement. Under RPL, review whether any sample, scripts or other
+  components qualify as deployed extensions and how to meet the source and
+  notice requirements in section 6. Keep the test client separate from the
+  Apache-2.0 broker and exclude vendor binaries from distribution.
 * **Local development and tests:** Particular's [pricing FAQ](https://particular.net/pricing/faq)
   says non-production environments are free of charge; this does not resolve
   the applicable license terms. The [non-production agreement](https://particular.net/eula/non-production)
-  describes a 14-day initial evaluation period followed by a 90-day development
-  period, with further periods subject to written request and approval.
-  Confirm which terms apply before restoring packages or starting an evaluation.
+  treats installation or use as acceptance. It sets aside 14 days to evaluate
+  a commercial arrangement, followed by a 90-day development period. Extensions
+  require a written request and approval. On termination, use must stop and the
+  software must be removed. Confirm which terms apply before restoring packages.
 * **Unattended CI:** independently confirm that the intended automated use,
   operator, duration and any artifacts are covered by an appropriate license
-  and project approval.
+  and project approval. The non-production agreement limits use to internal,
+  non-commercial purposes and restricts distribution and disclosure. Ask
+  Particular to confirm coverage of public samples, recurring CI and published
+  results in writing before relying on that agreement for these activities.
   Do not commit or expose license material, credentials, or sensitive logs.
 
 ## Connectivity
