@@ -53,7 +53,7 @@ internal sealed class SqlEvaluationTrace(IReadOnlyDictionary<string, object?> sy
         }
         _reads.Add(
             new SqlPropertyObservation(
-                LimitName($"{scope}.{name}"),
+                LimitName(scope, name),
                 !value.Exists ? "missing"
                     : value.Value is null ? "null"
                     : "present"
@@ -81,7 +81,8 @@ internal sealed class SqlEvaluationTrace(IReadOnlyDictionary<string, object?> sy
                 result,
                 [.. _reads.Skip(readStart).Take(16)]
             )
-        ); }
+        );
+    }
 
     public void Add(Operand left, string op, Operand right, Resolved l, Resolved r, bool? result)
     {
@@ -104,16 +105,17 @@ internal sealed class SqlEvaluationTrace(IReadOnlyDictionary<string, object?> sy
     }
 
     private string? PropertyName(Operand operand) =>
-        operand.IsProperty ? LimitName($"{operand.Source}.{operand.Name}") : null;
+        operand.IsProperty ? LimitName(operand.Source!, operand.Name!) : null;
 
-    private string LimitName(string name)
+    private string LimitName(string scope, string name)
     {
-        if (name.Length <= 256)
+        int available = 256 - scope.Length - 1;
+        if (name.Length <= available)
         {
-            return name;
+            return $"{scope}.{name}";
         }
         Truncated = true;
-        return name[..256];
+        return $"{scope}.{name[..available]}";
     }
 
     private static bool Compatible(object left, object right) =>

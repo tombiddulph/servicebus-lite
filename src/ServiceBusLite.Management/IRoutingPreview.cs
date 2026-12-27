@@ -41,12 +41,21 @@ public sealed record RoutingPreview(
     IReadOnlyList<RoutingDelivery>? FinalDeliveries = null,
     IReadOnlyList<RoutingPreviewIssue>? Issues = null,
     bool Truncated = false,
-    string? Note = null)
+    string? Note = null,
+    IReadOnlyList<ForwardingAnalysisFinding>? Analysis = null,
+    bool AnalysisTruncated = false)
 {
     public const string DefaultNote =
         "Prediction uses current rules and forwarding settings without publishing messages. " +
         "Rules may change before delivery, and messages published by consumers cannot be predicted.";
 }
+
+/// <summary>A static conclusion for one forwarding rule path, independent of the example message.</summary>
+public sealed record ForwardingAnalysisFinding(
+    string Classification,
+    IReadOnlyList<string> Path,
+    IReadOnlyList<string> Rules,
+    string Detail);
 
 public sealed record SubscriptionResult(
     string Name,

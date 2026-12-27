@@ -175,6 +175,12 @@ public sealed class McpRecursiveRoutingPreviewTests
         Assert.Equal("depot-bristol", deliveries[0].GetProperty("name").GetString());
         Assert.Equal(1, deliveries[0].GetProperty("copies").GetInt32());
         Assert.Equal(0, recursive.GetProperty("issues").GetArrayLength());
+        Assert.False(recursive.GetProperty("analysisTruncated").GetBoolean());
+        JsonElement contradiction = Assert.Single(recursive.GetProperty("analysis").EnumerateArray(),
+            finding => finding.GetProperty("classification").GetString() == "Contradiction");
+        Assert.Contains("cardiff", contradiction.GetProperty("path").ToString(), StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("route-west", contradiction.GetProperty("rules").ToString(), StringComparison.Ordinal);
+        Assert.Contains("to-cardiff", contradiction.GetProperty("rules").ToString(), StringComparison.Ordinal);
 
         // 3. Explicit maxDepth limit triggers LimitExceeded and truncated=true.
         var limitedCall = await host.CallToolAsync("preview_routing", new Dictionary<string, object?>
@@ -211,6 +217,13 @@ public sealed class McpRecursiveRoutingPreviewTests
         Assert.Equal(0, (await reader.GetCountsAsync(bristolQueue, default)).Active);
         Assert.Equal(0, (await reader.GetCountsAsync(cardiffQueue, default)).Active);
         Assert.Equal(activityBefore.Latest, activityReader.GetActivityStatus().Latest);
+
+        // Publish the identical synthetic input and compare actual destinations with the combined preview.
+        var topic = (await reader.ListEntitiesAsync(new(EntityKind.Topic, Search: "parcels", ExactName: true), default)).Items.Single().Id;
+        await ((IMessageSender)reader).SendAsync(new SendRequest(topic, ReadOnlyMemory<byte>.Empty,
+            new Dictionary<string, PropertyValue> { ["region"] = new("string", "west") }), default);
+        Assert.Equal(deliveries[0].GetProperty("copies").GetInt32(), (await reader.GetCountsAsync(bristolQueue, default)).Active);
+        Assert.Equal(0, (await reader.GetCountsAsync(cardiffQueue, default)).Active);
     }
 
     [Fact]
@@ -316,23 +329,30 @@ public sealed class McpRecursiveRoutingPreviewTests
             .ToArray();
         stub.Response = new RoutingPreview(
             DateTimeOffset.UtcNow,
-            [new SubscriptionResult("westbound", 1, [new RuleResult("r", false, 0, [])])],
+            [new SubscriptionResult("westbound", 1, [new RuleResult("r", false, 0, [],
+                Explanation: new FilterExplanation(true, [], false, new string('e', 4096), []))])],
             Recursive: true,
             Hops: manyHops,
             FinalDeliveries: [new RoutingDelivery(EntityKind.Queue, "depot-bristol", null, 64)],
             Issues: [],
             Truncated: false,
-            Note: RoutingPreview.DefaultNote);
+            Note: RoutingPreview.DefaultNote,
+            Analysis: [.. Enumerable.Range(0, 64).Select(i => new ForwardingAnalysisFinding(
+                "Unknown", [$"path-{i}"], ["rule"], new string('a', 1000)))]);
 
         var boundedCall = await host.CallToolAsync("preview_routing", new Dictionary<string, object?>
         {
             ["topic"] = "parcels",
-            ["recursive"] = true
+            ["recursive"] = true,
+            ["explain"] = true
         }).WaitAsync(Timeout);
         Assert.InRange(McpDiagnostics.SerializedLength(boundedCall), 1, 32 * 1024);
         JsonElement bounded = McpDiagnostics.AssertSuccess(boundedCall);
         Assert.True(bounded.GetProperty("truncated").GetBoolean());
         Assert.True(bounded.GetProperty("hopsTruncated").GetBoolean());
+        Assert.True(bounded.GetProperty("analysisTruncated").GetBoolean());
+        Assert.True(bounded.GetProperty("subscriptionsTruncated").GetBoolean() ||
+            bounded.GetProperty("subscriptions").EnumerateArray().Any(s => s.GetProperty("rulesTruncated").GetBoolean()));
     }
 
     private static int FreePort()

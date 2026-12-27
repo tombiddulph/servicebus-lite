@@ -185,14 +185,16 @@ public static class ConfigJsonParser
                 {
                     if (property.Value.ValueKind is JsonValueKind.Null or JsonValueKind.Object or JsonValueKind.Array)
                     {
-                        throw Error($"{filterPath}.Properties.{property.Name}", "must be a non-null JSON scalar");
+                        throw new ConfigurationParseException("must be a non-null JSON scalar",
+                            $"{filterPath}.Properties.{property.Name}", null, "SBLV001", $"{filterPath}.Properties");
                     }
 
                     if (property.Value.ValueKind == JsonValueKind.Number
                         && !property.Value.TryGetDecimal(out _)
                         && (!property.Value.TryGetDouble(out var number) || !double.IsFinite(number)))
                     {
-                        throw Error($"{filterPath}.Properties.{property.Name}", "number is outside the supported finite range");
+                        throw new ConfigurationParseException("number is outside the supported finite range",
+                            $"{filterPath}.Properties.{property.Name}", null, "SBLV001", $"{filterPath}.Properties");
                     }
 
                     appProperties.Add(property.Name, property.Value.Clone());
@@ -306,7 +308,8 @@ public static class ConfigJsonParser
         {
             if (!allowed.Contains(property.Name, StringComparer.Ordinal))
             {
-                throw Error($"{path}.{property.Name}", $"unsupported property '{property.Name}'; remove it or add support before loading");
+                throw new ConfigurationParseException($"unsupported property '{property.Name}'; remove it or add support before loading",
+                    $"{path}.{property.Name}", null, "SBLV001", path);
             }
         }
     }
@@ -542,10 +545,10 @@ public static class ConfigJsonParser
             var propertyPath = $"{sourcePath}.{problem.Property}";
             if (problem.IsCycle)
             {
-                throw Error(propertyPath, $"forwarding cycle detected: {string.Join(" -> ", problem.Cycle)}");
+                throw Error(propertyPath, $"forwarding cycle detected: {string.Join(" -> ", problem.Cycle)}", "SBLV005");
             }
 
-            throw Error(propertyPath, $"forwarding target '{problem.Target}' was not found in this namespace");
+            throw Error(propertyPath, $"forwarding target '{problem.Target}' was not found in this namespace", "SBLV004");
         }
 
         return (updatedQueues, updatedTopics);
@@ -559,7 +562,7 @@ public static class ConfigJsonParser
 
             if (!canonical.TryGetValue(target, out var resolved))
             {
-                throw Error(targetPath, $"forwarding target '{target}' was not found in this namespace");
+                throw Error(targetPath, $"forwarding target '{target}' was not found in this namespace", "SBLV004");
             }
 
             return resolved;
@@ -579,7 +582,7 @@ public static class ConfigJsonParser
     {
         if (!names.Add(name))
         {
-            throw Error(path, $"contains duplicate name '{name}'");
+            throw Error(path, $"contains duplicate name '{name}'", "SBLV003");
         }
     }
 
@@ -594,7 +597,8 @@ public static class ConfigJsonParser
         return false;
     }
 
-    private static ConfigurationParseException Error(string path, string message) => new(message, path);
+    private static ConfigurationParseException Error(string path, string message, string code = "SBLV001")
+        => new(message, path, null, code, null);
 
     private static void ValidateSql(Action parse, string path, string kind)
     {
@@ -604,7 +608,7 @@ public static class ConfigJsonParser
         }
         catch (SqlParseException exception)
         {
-            throw new ConfigurationParseException($"invalid SQL {kind}: {exception.Message}", path, exception);
+            throw new ConfigurationParseException($"invalid SQL {kind}: {exception.Message}", path, exception, "SBLV006", null);
         }
     }
 }

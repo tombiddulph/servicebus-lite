@@ -259,6 +259,36 @@
                             }
                             @if (preview.Recursive)
                             {
+                                <section aria-label="Forwarding analysis">
+                                    <h3>Forwarding analysis</h3>
+                                    <p>Static findings describe individual rule paths, not all routes. Final destinations below use this example message.</p>
+                                    @if (preview.AnalysisTruncated)
+                                    {
+                                        <p role="alert">Static analysis reached a limit; findings are incomplete.</p>
+                                    }
+                                    @if (preview.Analysis is null)
+                                    {
+                                        <p>Static analysis is unavailable from this broker.</p>
+                                    }
+                                    else if (preview.Analysis.Count > 0)
+                                    {
+                                        @foreach (var finding in preview.Analysis)
+                                        {
+                                            <details>
+                                                <summary>@finding.Classification · @string.Join(" → ", finding.Path)</summary>
+                                                <p>@finding.Detail</p>
+                                                @foreach (var rule in finding.Rules)
+                                                {
+                                                    <p><code>@rule</code></p>
+                                                }
+                                            </details>
+                                        }
+                                    }
+                                    else
+                                    {
+                                        <p>No static findings in the analysed paths.</p>
+                                    }
+                                </section>
                                 @if (preview.Issues is { Count: > 0 } || preview.Truncated)
                                 {
                                     <section class="routing-issues" aria-label="Routing preview issues">

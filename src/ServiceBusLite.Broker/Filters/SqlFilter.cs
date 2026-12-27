@@ -178,6 +178,8 @@ public sealed class SqlFilter
 
             public static Expr FromPred(Pred pred, int pos) => new(pred, null, pos);
             public static Expr FromValue(Operand value, int pos) => new(null, value, pos);
+
+            public Expr WithPos(int pos) => new(Pred, Value, pos);
         }
 
         public Pred ParseRoot()
@@ -239,12 +241,12 @@ public sealed class SqlFilter
         private Expr ParseNot()
         {
             int startPos = Cur.Pos;
-            int count = 0;
+            var notPositions = new List<int>();
             while (AtKeyword("NOT"))
             {
+                notPositions.Add(Cur.Pos);
                 Advance();
                 Count();
-                count++;
             }
 
             Expr innerExpr = ParseComparison();
@@ -255,16 +257,16 @@ public sealed class SqlFilter
                     innerExpr.Pos
                 );
             }
-            if (count == 0)
+            if (notPositions.Count == 0)
             {
                 return innerExpr;
             }
 
             Pred result = RequirePredicate(innerExpr);
-            while (count-- > 0)
+            for (int i = notPositions.Count - 1; i >= 0; i--)
             {
                 Pred inner = result;
-                result = Observe((sys, usr) => !inner(sys, usr), "NOT", startPos, Cur.Pos);
+                result = Observe((sys, usr) => !inner(sys, usr), "NOT", notPositions[i], Cur.Pos);
             }
             return Expr.FromPred(result, startPos);
         }
@@ -531,7 +533,7 @@ public sealed class SqlFilter
                 {
                     Expr inner = ParseOr();
                     Expect(TokKind.RParen, "')'");
-                    return inner;
+                    return inner.WithPos(parenPos);
                 }
                 finally
                 {
