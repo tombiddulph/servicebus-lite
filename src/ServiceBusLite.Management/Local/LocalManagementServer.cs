@@ -141,6 +141,7 @@ public sealed partial class LocalManagementServer : IAsyncDisposable
             cancellationToken.ThrowIfCancellationRequested();
             LocalEndpointStore.Write(new LocalEndpointDescriptor(
                 LocalManagementChannel.ProtocolVersion, _serverId, _capability), _options.Instance);
+            AspireRegistration.Write(_options.Instance, _serverId, _options.DiscoveryIdentity);
         }
         catch
         {
@@ -300,6 +301,7 @@ public sealed partial class LocalManagementServer : IAsyncDisposable
             lease.Dispose();
         }
 
+        AspireRegistration.DeleteIfOwned(_options.Instance, _serverId);
         LocalEndpointStore.DeleteIfOwned(_serverId, _options.Instance);
         _lockFile?.Dispose();
         _lockFile = null;

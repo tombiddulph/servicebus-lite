@@ -10,8 +10,10 @@
     <PackageProjectUrl>$(RepositoryUrl)/blob/main/docs/aspire-exports.md</PackageProjectUrl>
     <Description>Run a local ServiceBus Lite container from an Aspire AppHost.</Description>
     <PackageReadmeFile>README.md</PackageReadmeFile>
+    <DefineConstants>$(DefineConstants);ASPIRE_HOSTING</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../ServiceBusLite.Management/Local/AspireManagementIdentity.cs" Link="AspireManagementIdentity.cs" />
     <PackageReference Include="Aspire.Hosting" />
     <None Include="README.md" Pack="true" PackagePath="/" />
   </ItemGroup>
