@@ -8,21 +8,71 @@ namespace ServiceBusLite.Tests.Routing;
 
 public sealed class SubscriptionPreviewTests
 {
-    private static readonly IReadOnlyList<SubscriptionConfiguration> Subscriptions = ConfigJsonParser.Parse("""
-        {"UserConfig":{"Namespaces":[{"Name":"ns","Topics":[{"Name":"events","Subscriptions":[
-          {"Name":"all"},
-          {"Name":"west","Rules":[
-            {"Name":"western","Properties":{"FilterType":"Sql","SqlFilter":{"SqlExpression":"region = 'west'"},
-              "Action":{"SqlExpression":"SET routed = 'yes'"}}}
-          ]},
-          {"Name":"alerts","Rules":[
-            {"Name":"notice","Properties":{"FilterType":"Correlation",
-              "CorrelationFilter":{"Label":"notice","Properties":{"region":"west"}}}}
-          ]}
-        ]}]}]}}
-        """).Topics[0].Subscriptions;
+    private static readonly IReadOnlyList<SubscriptionConfiguration> Subscriptions =
+        ConfigJsonParser
+            .Parse(
+                """
+                {"UserConfig":{"Namespaces":[{"Name":"ns","Topics":[{"Name":"events","Subscriptions":[
+                  {"Name":"all"},
+                  {"Name":"west","Rules":[
+                    {"Name":"western","Properties":{"FilterType":"Sql","SqlFilter":{"SqlExpression":"region = 'west'"},
+                      "Action":{"SqlExpression":"SET routed = 'yes'"}}}
+                  ]},
+                  {"Name":"alerts","Rules":[
+                    {"Name":"notice","Properties":{"FilterType":"Correlation",
+                      "CorrelationFilter":{"Label":"notice","Properties":{"region":"west"}}}}
+                  ]}
+                ]}]}]}}
+                """
+            )
+            .Topics[0]
+            .Subscriptions;
 
-    private static readonly Dictionary<string, object?> SystemProperties = new() { ["Subject"] = "notice" };
+    private static readonly Dictionary<string, object?> SystemProperties = new()
+    {
+        ["Subject"] = "notice",
+    };
+
+    [Fact]
+    public void Optional_explanation_is_the_evaluation_used_for_routing()
+    {
+        var subscription = Subscriptions[1] with
+        {
+            Rules = [new("test", new SqlRuleFilter("region = 'west' AND priority = 'High'"), null)],
+        };
+        var properties = new Dictionary<string, object?>
+        {
+            ["region"] = "west",
+            ["priority"] = "high",
+        };
+        SubscriptionPreview preview = SubscriptionRouter.Preview(
+            subscription,
+            SystemProperties,
+            properties,
+            explain: true
+        );
+        IReadOnlyList<RoutedMessage> delivered = SubscriptionRouter
+            .FromConfiguration(subscription)
+            .Route(SystemProperties, properties);
+
+        Assert.Equal(delivered.Count, preview.CopyCount);
+        var rule = Assert.Single(preview.Rules);
+        Assert.False(rule.Matched);
+        Assert.False(rule.Explanation!.Result);
+        Assert.Collection(
+            rule.Explanation.Comparisons,
+            comparison => Assert.True(comparison.Result),
+            comparison => Assert.False(comparison.Result)
+        );
+        Assert.Null(
+            Assert
+                .Single(
+                    SubscriptionRouter.Preview(subscription, SystemProperties, properties).Rules
+                )
+                .Explanation
+        );
+        Assert.Equal("high", properties["priority"]);
+    }
 
     [Fact]
     public void West_sample_changes_only_west_and_leaves_the_source_message_and_sequence_untouched()
@@ -45,7 +95,10 @@ public sealed class SubscriptionPreviewTests
         Assert.Equal("western", western.Name);
         Assert.False(western.IsImplicitDefault);
         Assert.True(western.HasAction);
-        Assert.Equal(new ApplicationPropertyChange("routed", false, null, "yes"), Assert.Single(western.Changes));
+        Assert.Equal(
+            new ApplicationPropertyChange("routed", false, null, "yes"),
+            Assert.Single(western.Changes)
+        );
         Assert.Equal("yes", Assert.Single(west.Copies).ApplicationProperties["routed"]);
         Assert.Single(properties);
         Assert.Equal("west", Assert.Single(Assert.Single(queue.Peek()).UserProperties).Value);
@@ -57,30 +110,47 @@ public sealed class SubscriptionPreviewTests
     {
         var candidate = Subscriptions[2] with
         {
-            Rules = [
+            Rules =
+            [
                 new("first", new SqlRuleFilter("1=1"), "SET tag = TRUE; SET added = missing"),
                 Subscriptions[2].Rules[0],
-                new("second", new SqlRuleFilter("tag IS NULL"), "SET tag = sys.Subject; SET old = NULL"),
-                new("also", new SqlRuleFilter("region LIKE 'we%'"), null)
-            ]
+                new(
+                    "second",
+                    new SqlRuleFilter("tag IS NULL"),
+                    "SET tag = sys.Subject; SET old = NULL"
+                ),
+                new("also", new SqlRuleFilter("region LIKE 'we%'"), null),
+            ],
         };
         var properties = new Dictionary<string, object?>
         {
             ["region"] = "west",
             ["tag"] = null,
             ["old"] = 42,
-            ["binary"] = new byte[] { 1, 2 }
+            ["binary"] = new byte[] { 1, 2 },
         };
 
         var preview = PreviewAndCompare(candidate, properties);
 
         Assert.Equal(3, preview.CopyCount);
         Assert.Equal([0, 1, 2, 1], preview.Rules.Select(r => r.CopyIndex));
-        Assert.Equal(new ApplicationPropertyChange("tag", true, null, true), preview.Rules[0].Changes[0]);
-        Assert.Equal(new ApplicationPropertyChange("added", false, null, null), preview.Rules[0].Changes[1]);
+        Assert.Equal(
+            new ApplicationPropertyChange("tag", true, null, true),
+            preview.Rules[0].Changes[0]
+        );
+        Assert.Equal(
+            new ApplicationPropertyChange("added", false, null, null),
+            preview.Rules[0].Changes[1]
+        );
         Assert.Equal(2, preview.Rules[0].Changes.Count);
-        Assert.Equal(new ApplicationPropertyChange("tag", true, null, "notice"), preview.Rules[2].Changes[0]);
-        Assert.Equal(new ApplicationPropertyChange("old", true, 42, null), preview.Rules[2].Changes[1]);
+        Assert.Equal(
+            new ApplicationPropertyChange("tag", true, null, "notice"),
+            preview.Rules[2].Changes[0]
+        );
+        Assert.Equal(
+            new ApplicationPropertyChange("old", true, 42, null),
+            preview.Rules[2].Changes[1]
+        );
         Assert.Empty(preview.Rules[1].Changes);
         Assert.Empty(preview.Rules[3].Changes);
         Assert.False(preview.Copies[2].ApplicationProperties.ContainsKey("added"));
@@ -119,19 +189,26 @@ public sealed class SubscriptionPreviewTests
     {
         var candidate = Subscriptions[0] with
         {
-            Rules = [
+            Rules =
+            [
                 new("unknown", new SqlRuleFilter("NOT (missing = 1)"), null),
                 new("or", new SqlRuleFilter("missing = 1 OR EXISTS(data)"), "SET saved = data"),
-                new("null", new SqlRuleFilter("sys.Missing IS NULL"), null)
-            ]
+                new("null", new SqlRuleFilter("sys.Missing IS NULL"), null),
+            ],
         };
         byte[] bytes = [1, 2];
-        var preview = PreviewAndCompare(candidate, new Dictionary<string, object?> { ["data"] = bytes });
+        var preview = PreviewAndCompare(
+            candidate,
+            new Dictionary<string, object?> { ["data"] = bytes }
+        );
 
         Assert.False(preview.Rules[0].Matched);
         Assert.True(preview.Rules[1].Matched);
         Assert.True(preview.Rules[2].Matched);
-        Assert.Equal(new FilterPropertyRead("sys.Missing", false, null), Assert.Single(preview.Rules[2].FilterReads));
+        Assert.Equal(
+            new FilterPropertyRead("sys.Missing", false, null),
+            Assert.Single(preview.Rules[2].FilterReads)
+        );
         Assert.NotSame(bytes, preview.Rules[1].FilterReads[1].Value);
         var change = Assert.Single(preview.Rules[1].Changes);
         Assert.Equal("saved", change.Name);
@@ -147,17 +224,20 @@ public sealed class SubscriptionPreviewTests
         {
             Rules =
             [
-                new("quoted",
+                new(
+                    "quoted",
                     new SqlRuleFilter(
-                        """sys.subject = 'notice' AND user.REGION = 'west' AND "Order Type" = 'priority' AND [HR-EmployeeID] = 'E-123'"""),
-                    "SET region = 'north'; SET copy = region")
-            ]
+                        """sys.subject = 'notice' AND user.REGION = 'west' AND "Order Type" = 'priority' AND [HR-EmployeeID] = 'E-123'"""
+                    ),
+                    "SET region = 'north'; SET copy = region"
+                ),
+            ],
         };
         var properties = new Dictionary<string, object?>
         {
             ["Region"] = "west",
             ["Order Type"] = "priority",
-            ["HR-EmployeeID"] = "E-123"
+            ["HR-EmployeeID"] = "E-123",
         };
 
         var preview = PreviewAndCompare(candidate, properties);
@@ -170,15 +250,17 @@ public sealed class SubscriptionPreviewTests
                 new FilterPropertyRead("sys.subject", true, "notice"),
                 new FilterPropertyRead("user.REGION", true, "west"),
                 new FilterPropertyRead("user.Order Type", true, "priority"),
-                new FilterPropertyRead("user.HR-EmployeeID", true, "E-123")
+                new FilterPropertyRead("user.HR-EmployeeID", true, "E-123"),
             ],
-            rule.FilterReads);
+            rule.FilterReads
+        );
         Assert.Equal(
             [
                 new ApplicationPropertyChange("Region", true, "west", "north"),
-                new ApplicationPropertyChange("copy", false, null, "north")
+                new ApplicationPropertyChange("copy", false, null, "north"),
             ],
-            rule.Changes);
+            rule.Changes
+        );
         var copy = Assert.Single(preview.Copies).ApplicationProperties;
         Assert.Equal("north", copy["Region"]);
         Assert.Equal("north", copy["copy"]);
@@ -191,7 +273,7 @@ public sealed class SubscriptionPreviewTests
     {
         var candidate = Subscriptions[0] with
         {
-            Rules = [new("clean", new SqlRuleFilter("1=1"), "SET added = 1; REMOVE region")]
+            Rules = [new("clean", new SqlRuleFilter("1=1"), "SET added = 1; REMOVE region")],
         };
         var properties = new Dictionary<string, object?> { ["region"] = "west", ["keep"] = "yes" };
 
@@ -225,17 +307,32 @@ public sealed class SubscriptionPreviewTests
     public void Invalid_candidate_uses_runtime_parser_and_limits(string expression, string? action)
     {
         var options = new SqlOptions { MaxExpressions = 1 };
-        var candidate = Subscriptions[0] with { Rules = [new("test", new SqlRuleFilter(expression), action)] };
-        var expected = Assert.Throws<SqlParseException>(() => SubscriptionRouter.FromConfiguration(candidate, options));
+        var candidate = Subscriptions[0] with
+        {
+            Rules = [new("test", new SqlRuleFilter(expression), action)],
+        };
+        var expected = Assert.Throws<SqlParseException>(() =>
+            SubscriptionRouter.FromConfiguration(candidate, options)
+        );
         var error = Assert.Throws<SqlParseException>(() =>
-            SubscriptionRouter.Preview(candidate, SystemProperties, new Dictionary<string, object?>(), options));
+            SubscriptionRouter.Preview(
+                candidate,
+                SystemProperties,
+                new Dictionary<string, object?>(),
+                options
+            )
+        );
         Assert.Equal(expected.Message, error.Message);
     }
 
     private static SubscriptionPreview PreviewAndCompare(
-        SubscriptionConfiguration subscription, IReadOnlyDictionary<string, object?> properties)
+        SubscriptionConfiguration subscription,
+        IReadOnlyDictionary<string, object?> properties
+    )
     {
-        var actual = SubscriptionRouter.FromConfiguration(subscription).Route(SystemProperties, properties);
+        var actual = SubscriptionRouter
+            .FromConfiguration(subscription)
+            .Route(SystemProperties, properties);
         var preview = SubscriptionRouter.Preview(subscription, SystemProperties, properties);
         Assert.Equal(actual.Count, preview.CopyCount);
         for (int i = 0; i < actual.Count; i++)

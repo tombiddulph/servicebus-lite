@@ -7,7 +7,8 @@ namespace ServiceBusLite.Broker.Routing;
 public sealed record SubscriptionPreview(
     string SubscriptionName,
     IReadOnlyList<RulePreview> Rules,
-    IReadOnlyList<RoutedMessage> Copies)
+    IReadOnlyList<RoutedMessage> Copies
+)
 {
     public int CopyCount => Copies.Count;
 }
@@ -23,14 +24,21 @@ public sealed record RulePreview(
     int? CopyIndex,
     IReadOnlyList<FilterPropertyRead> FilterReads,
     IReadOnlyList<ApplicationPropertyChange> Changes,
-    string? ActionExpression = null)
+    string? ActionExpression = null,
+    SqlFilterEvaluation? Explanation = null
+)
 {
     public bool Matched => CopyIndex.HasValue;
 }
 
 public sealed record FilterPropertyRead(string Name, bool Exists, object? Value);
 
-public sealed record ApplicationPropertyChange(string Name, bool ExistedBefore, object? Before, object? After);
+public sealed record ApplicationPropertyChange(
+    string Name,
+    bool ExistedBefore,
+    object? Before,
+    object? After
+);
 
 public sealed partial class SubscriptionRouter
 {
@@ -42,7 +50,9 @@ public sealed partial class SubscriptionRouter
         SubscriptionConfiguration subscription,
         IReadOnlyDictionary<string, object?> systemProperties,
         IReadOnlyDictionary<string, object?> applicationProperties,
-        SqlOptions? sqlOptions = null)
+        SqlOptions? sqlOptions = null,
+        bool explain = false
+    )
     {
         ArgumentNullException.ThrowIfNull(systemProperties);
         ArgumentNullException.ThrowIfNull(applicationProperties);
@@ -53,21 +63,34 @@ public sealed partial class SubscriptionRouter
         var copies = router.RouteCore(
             new FilterProperties(systemProperties, "sys", reads),
             new FilterProperties(applicationProperties, "user", reads),
-            (rule, index, copy) =>
+            (rule, index, copy, explanation) =>
             {
-                rules.Add(new RulePreview(rule.Name, rule == Rule.Default, rule.Action is not null, index,
-                    [.. reads], copy is not null && rule.Action is not null
-                        ? Changes(before, copy.ApplicationProperties)
-                        : [],
-                    rule.ActionExpression));
+                rules.Add(
+                    new RulePreview(
+                        rule.Name,
+                        rule == Rule.Default,
+                        rule.Action is not null,
+                        index,
+                        [.. reads],
+                        copy is not null && rule.Action is not null
+                            ? Changes(before, copy.ApplicationProperties)
+                            : [],
+                        rule.ActionExpression,
+                        explanation
+                    )
+                );
                 reads.Clear();
-            });
+            },
+            explain
+        );
         return new SubscriptionPreview(subscription.Name, rules, copies);
     }
 
     // Reports added, updated (including SET to null), and removed application properties.
     private static List<ApplicationPropertyChange> Changes(
-        Dictionary<string, object?> before, Dictionary<string, object?> after)
+        Dictionary<string, object?> before,
+        Dictionary<string, object?> after
+    )
     {
         var changes = new List<ApplicationPropertyChange>();
         foreach (var (name, value) in after)
@@ -78,14 +101,18 @@ public sealed partial class SubscriptionRouter
                 continue;
             }
 
-            changes.Add(new(name, existed, original is byte[] bytes ? bytes.ToArray() : original, value));
+            changes.Add(
+                new(name, existed, original is byte[] bytes ? bytes.ToArray() : original, value)
+            );
         }
 
         foreach (var (name, original) in before)
         {
             if (!after.ContainsKey(name))
             {
-                changes.Add(new(name, true, original is byte[] bytes ? bytes.ToArray() : original, null));
+                changes.Add(
+                    new(name, true, original is byte[] bytes ? bytes.ToArray() : original, null)
+                );
             }
         }
 
@@ -93,8 +120,10 @@ public sealed partial class SubscriptionRouter
     }
 
     private sealed class FilterProperties(
-        IReadOnlyDictionary<string, object?> properties, string scope, List<FilterPropertyRead> reads)
-        : IReadOnlyDictionary<string, object?>
+        IReadOnlyDictionary<string, object?> properties,
+        string scope,
+        List<FilterPropertyRead> reads
+    ) : IReadOnlyDictionary<string, object?>
     {
         public bool TryGetValue(string key, out object? value)
         {
@@ -112,7 +141,9 @@ public sealed partial class SubscriptionRouter
                 }
             }
 
-            reads.Add(new($"{scope}.{key}", exists, value is byte[] bytes ? bytes.ToArray() : value));
+            reads.Add(
+                new($"{scope}.{key}", exists, value is byte[] bytes ? bytes.ToArray() : value)
+            );
             return exists;
         }
 
@@ -120,8 +151,12 @@ public sealed partial class SubscriptionRouter
         public int Count => properties.Count;
         public IEnumerable<string> Keys => properties.Keys;
         public IEnumerable<object?> Values => properties.Values;
+
         public bool ContainsKey(string key) => properties.ContainsKey(key);
-        public IEnumerator<KeyValuePair<string, object?>> GetEnumerator() => properties.GetEnumerator();
+
+        public IEnumerator<KeyValuePair<string, object?>> GetEnumerator() =>
+            properties.GetEnumerator();
+
         IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
     }
 }
