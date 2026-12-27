@@ -103,3 +103,17 @@ Bodies are captured once per publication or routed copy and cannot be replayed i
 | Template file size | 512 KiB JSON (Version 1 requires matching entity) |
 | Application properties | 128 per message |
 | Encoded AMQP message | 256 KiB including headers and properties |
+# Lifecycle observations in message traces
+
+Explorer's message trace and MCP's `trace_message` include a lifecycle observation
+derived from retained activity metadata. The observation identifies its supporting
+event and refers to one broker-observed copy, not the state of every routed copy.
+It is not a live queue inspection, and settlement does not prove delivery to an
+external system. Missing matches are unknown, reused IDs can be ambiguous, and
+truncated event lists are incomplete; an empty queue never implies completion.
+History can be evicted, disabled or lost on restart. Delivered means a delivery was
+observed, not that its lock is still valid.
+
+Duplicate suppression and unmatched topic publications are not currently recorded
+as distinct lifecycle events, so this observation cannot identify those outcomes.
+
