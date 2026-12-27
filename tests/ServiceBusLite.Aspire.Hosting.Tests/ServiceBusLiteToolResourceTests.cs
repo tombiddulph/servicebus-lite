@@ -17,7 +17,8 @@ namespace ServiceBusLite.Aspire.Hosting.Tests;
 
 public partial class ServiceBusLiteToolResourceTests
 {
-    private static string? Feed => Environment.GetEnvironmentVariable("SERVICEBUSLITE_TEST_TOOL_FEED");
+    private static string? Feed =>
+        Environment.GetEnvironmentVariable("SERVICEBUSLITE_TEST_TOOL_FEED");
 
     [Fact]
     public void Publish_and_missing_package_fail_before_registration()
@@ -27,7 +28,9 @@ public partial class ServiceBusLiteToolResourceTests
         var builder = DistributedApplication.CreateBuilder();
         Assert.Throws<ArgumentException>(() => builder.AddServiceBusLiteTool("bus", " "));
         using var empty = builder.FileSystemService.TempDirectory.CreateTempSubdirectory();
-        var error = Assert.Throws<FileNotFoundException>(() => builder.AddServiceBusLiteTool("bus", empty.Path));
+        var error = Assert.Throws<FileNotFoundException>(() =>
+            builder.AddServiceBusLiteTool("bus", empty.Path)
+        );
         Assert.Contains("ServiceBusLite.0.2.0-preview.3.nupkg", error.FileName);
         Assert.DoesNotContain(builder.Resources, r => r is ServiceBusLiteToolResource);
     }
@@ -67,18 +70,32 @@ public partial class ServiceBusLiteToolResourceTests
     public async Task Tool_uses_only_the_pinned_local_package_and_dynamic_direct_ports()
     {
         var builder = CreateBuilder();
-        using var feed = builder.FileSystemService.TempDirectory.CreateTempSubdirectory("local feed ");
+        using var feed = builder.FileSystemService.TempDirectory.CreateTempSubdirectory(
+            "local feed "
+        );
         File.WriteAllText(Path.Combine(feed.Path, "ServiceBusLite.0.2.0-preview.3.nupkg"), "");
         var bus = builder.AddServiceBusLiteTool("messaging", feed.Path).Resource;
         Assert.Equal("dotnet", bus.Command);
-        var config = await ExecutionConfigurationBuilder.Create(bus).WithArgumentsConfig()
-            .BuildAsync(new(DistributedApplicationOperation.Run), NullLogger.Instance, CancellationToken.None);
+        var config = await ExecutionConfigurationBuilder
+            .Create(bus)
+            .WithArgumentsConfig()
+            .BuildAsync(
+                new(DistributedApplicationOperation.Run),
+                NullLogger.Instance,
+                CancellationToken.None
+            );
         Assert.Null(config.Exception);
-        Assert.Equal(["tool", "exec", "--yes", "--source", feed.Path, "ServiceBusLite@0.2.0-preview.3"],
-            config.Arguments.Select(a => a.Value));
+        Assert.Equal(
+            ["tool", "exec", "--yes", "--source", feed.Path, "ServiceBusLite@0.2.0-preview.3"],
+            config.Arguments.Select(a => a.Value)
+        );
         Assert.Single(bus.Annotations.OfType<HealthCheckAnnotation>());
-        Assert.Single(bus.Annotations.OfType<ResourceIconAnnotation>(), icon => icon.IconName == "MailMultiple");
-        Assert.Single(bus.Annotations, a => a.GetType().Name == "ResourceTypeDisplayNameAnnotation");
+        Assert.Single(bus.Annotations.OfType<ResourceIconAnnotation>(), icon =>
+            icon.IconName == "MailMultiple"
+        );
+        Assert.Single(bus.Annotations, a =>
+            a.GetType().Name == "ResourceTypeDisplayNameAnnotation"
+        );
         foreach (var endpoint in new[] { bus.AmqpEndpoint, bus.HttpEndpoint })
         {
             Assert.Null(endpoint.EndpointAnnotation.Port);
@@ -92,37 +109,58 @@ public partial class ServiceBusLiteToolResourceTests
     {
         var builder = CreateBuilder();
         var bus = builder.AddServiceBusLiteTool("messaging");
-        var config = await ExecutionConfigurationBuilder.Create(bus.Resource).WithArgumentsConfig()
-            .BuildAsync(new(DistributedApplicationOperation.Run), NullLogger.Instance, CancellationToken.None);
+        var config = await ExecutionConfigurationBuilder
+            .Create(bus.Resource)
+            .WithArgumentsConfig()
+            .BuildAsync(
+                new(DistributedApplicationOperation.Run),
+                NullLogger.Instance,
+                CancellationToken.None
+            );
         Assert.Null(config.Exception);
-        Assert.Equal(["tool", "exec", "--yes", "ServiceBusLite@0.2.0-preview.3"],
-            config.Arguments.Select(a => a.Value));
+        Assert.Equal(
+            ["tool", "exec", "--yes", "ServiceBusLite@0.2.0-preview.3"],
+            config.Arguments.Select(a => a.Value)
+        );
 
         var http = bus.Resource.HttpEndpoint.EndpointAnnotation;
         http.AllocatedEndpoint = new(http, "localhost", 32170);
-        List<ResourceUrlAnnotation> urls = [new() { Endpoint = bus.Resource.HttpEndpoint, Url = bus.Resource.HttpEndpoint.Url }];
-        var urlContext = new ResourceUrlsCallbackContext(builder.ExecutionContext, bus.Resource, urls, CancellationToken.None);
+        List<ResourceUrlAnnotation> urls =
+        [
+            new() { Endpoint = bus.Resource.HttpEndpoint, Url = bus.Resource.HttpEndpoint.Url },
+        ];
+        var urlContext = new ResourceUrlsCallbackContext(
+            builder.ExecutionContext,
+            bus.Resource,
+            urls,
+            CancellationToken.None
+        );
         foreach (var callback in bus.Resource.Annotations.OfType<ResourceUrlsCallbackAnnotation>())
         {
             await callback.Callback(urlContext);
         }
 
-        Assert.Equal("http://localhost:32170/health",
-            Assert.Single(urls, url => url.DisplayText == "Health").Url);
+        Assert.Equal(
+            "http://localhost:32170/health",
+            Assert.Single(urls, url => url.DisplayText == "Health").Url
+        );
     }
 
     [Fact]
     public async Task Tool_parity_extensions_configure_diagnostics_logs_data_path_and_config_file()
     {
-        var builder = DistributedApplication.CreateBuilder(new DistributedApplicationOptions
-        {
-            DisableDashboard = true,
-            Args = ["--ASPIRE_DASHBOARD_OTLP_ENDPOINT_URL=http://collector.test:4317"]
-        });
+        var builder = DistributedApplication.CreateBuilder(
+            new DistributedApplicationOptions
+            {
+                DisableDashboard = true,
+                Args = ["--ASPIRE_DASHBOARD_OTLP_ENDPOINT_URL=http://collector.test:4317"],
+            }
+        );
         var configPath = typeof(ServiceBusLiteToolResourceTests).Assembly.Location;
         var relativeConfig = Path.GetRelativePath(builder.AppHostDirectory, configPath);
 
-        var bus = builder.AddServiceBusLiteTool("messaging")
+        var bus = builder
+            .AddServiceBusLiteTool("messaging")
             .WithDiagnostics()
             .WithOperationLogs()
             .WithDataPath("data/tool-broker.db")
@@ -133,18 +171,28 @@ public partial class ServiceBusLiteToolResourceTests
         var env = await EnvironmentFor(bus.Resource);
         Assert.Equal("true", env["SERVICEBUSLITE_OTEL_ENABLED"]);
         Assert.Equal("true", env["SERVICEBUSLITE_OPERATION_LOGS"]);
-        Assert.Equal(Path.GetFullPath("data/tool-broker.db", builder.AppHostDirectory), env["SERVICEBUSLITE_METADATA_PATH"]);
+        Assert.Equal(
+            Path.GetFullPath("data/tool-broker.db", builder.AppHostDirectory),
+            env["SERVICEBUSLITE_METADATA_PATH"]
+        );
         Assert.Equal(configPath, env["SERVICEBUSLITE_CONFIG_PATH"]);
         Assert.Single(bus.Resource.Annotations.OfType<OtlpExporterAnnotation>());
 
         bus.WithOperationLogs(false);
-        Assert.Equal("false", (await EnvironmentFor(bus.Resource))["SERVICEBUSLITE_OPERATION_LOGS"]);
+        Assert.Equal(
+            "false",
+            (await EnvironmentFor(bus.Resource))["SERVICEBUSLITE_OPERATION_LOGS"]
+        );
 
         Assert.Throws<InvalidOperationException>(() => bus.AddQueue("orders"));
         Assert.Throws<InvalidOperationException>(() => bus.AddTopic("events"));
         Assert.Throws<InvalidOperationException>(() => bus.WithConfigFile(relativeConfig));
-        Assert.Throws<FileNotFoundException>(() => builder.AddServiceBusLiteTool("other").WithConfigFile("missing.json"));
-        Assert.Throws<ArgumentException>(() => builder.AddServiceBusLiteTool("badpath").WithDataPath(" "));
+        Assert.Throws<FileNotFoundException>(() =>
+            builder.AddServiceBusLiteTool("other").WithConfigFile("missing.json")
+        );
+        Assert.Throws<ArgumentException>(() =>
+            builder.AddServiceBusLiteTool("badpath").WithDataPath(" ")
+        );
 
         var fluent = builder.AddServiceBusLiteTool("fluent");
         fluent.AddQueue("orders");
@@ -152,14 +200,22 @@ public partial class ServiceBusLiteToolResourceTests
     }
 
     [Theory]
-    [InlineData("Explorer/ServiceBusLite.Explorer.Host.csproj", "dotnet", new[] { "run", "--no-launch-profile", "--project" })]
+    [InlineData(
+        "Explorer/ServiceBusLite.Explorer.Host.csproj",
+        "dotnet",
+        new[] { "run", "--no-launch-profile", "--project" }
+    )]
     [InlineData("Explorer/ServiceBusLite.Explorer.Host.dll", "dotnet", new string[0])]
     [InlineData("Explorer/servicebus-lite-explorer", null, new string[0])]
     public async Task Tool_WithManagementUi_configures_instance_id_and_companion_explorer(
-        string explorerInput, string? expectedCommand, string[] expectedPrefixArgs)
+        string explorerInput,
+        string? expectedCommand,
+        string[] expectedPrefixArgs
+    )
     {
         var builder = CreateBuilder();
-        var bus = builder.AddServiceBusLiteTool("messaging")
+        var bus = builder
+            .AddServiceBusLiteTool("messaging")
             .WithManagementUi(enabled: true, explorerHostProjectOrExecutable: explorerInput);
         var explorer = Assert.Single(builder.Resources.OfType<ServiceBusLiteExplorerResource>());
         Allocate(bus.Resource.AmqpEndpoint, 32179);
@@ -170,20 +226,31 @@ public partial class ServiceBusLiteToolResourceTests
         Assert.Equal("true", busEnv["SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED"]);
         var instanceId = busEnv["SERVICEBUSLITE_LOCAL_MANAGEMENT_INSTANCE"];
         Assert.Matches(ValidInstanceIdRegex(), instanceId);
-        Assert.Equal(12, instanceId.Length);
+        Assert.Equal(24, instanceId.Length);
 
         Assert.Equal("messaging-explorer", explorer.Name);
         var fullInput = Path.GetFullPath(explorerInput, builder.AppHostDirectory);
         Assert.Equal(expectedCommand ?? fullInput, explorer.Command);
-        var argsResult = await ExecutionConfigurationBuilder.Create(explorer).WithArgumentsConfig()
-            .BuildAsync(new(DistributedApplicationOperation.Run), NullLogger.Instance, CancellationToken.None);
+        var argsResult = await ExecutionConfigurationBuilder
+            .Create(explorer)
+            .WithArgumentsConfig()
+            .BuildAsync(
+                new(DistributedApplicationOperation.Run),
+                NullLogger.Instance,
+                CancellationToken.None
+            );
         Assert.Null(argsResult.Exception);
-        string[] expectedArgs = explorerInput.EndsWith(".csproj", StringComparison.Ordinal) || explorerInput.EndsWith(".dll", StringComparison.Ordinal)
-            ? [.. expectedPrefixArgs, fullInput]
-            : [];
+        string[] expectedArgs =
+            explorerInput.EndsWith(".csproj", StringComparison.Ordinal)
+            || explorerInput.EndsWith(".dll", StringComparison.Ordinal)
+                ? [.. expectedPrefixArgs, fullInput]
+                : [];
         Assert.Equal(expectedArgs, argsResult.Arguments.Select(a => a.Value));
 
-        var parent = Assert.Single(explorer.Annotations.OfType<ResourceRelationshipAnnotation>(), r => r.Type == "Parent");
+        var parent = Assert.Single(
+            explorer.Annotations.OfType<ResourceRelationshipAnnotation>(),
+            r => r.Type == "Parent"
+        );
         Assert.Same(bus.Resource, parent.Resource);
         var wait = Assert.Single(explorer.Annotations.OfType<WaitAnnotation>());
         Assert.Same(bus.Resource, wait.Resource);
@@ -192,23 +259,53 @@ public partial class ServiceBusLiteToolResourceTests
 
         var explorerEnv = await EnvironmentFor(explorer);
         Assert.Equal(instanceId, explorerEnv["SERVICEBUSLITE_LOCAL_MANAGEMENT_INSTANCE"]);
+        Assert.Equal("true", explorerEnv["SERVICEBUSLITE_EXPLORER_WAIT_FOR_MANAGEMENT"]);
         Assert.Equal("http://localhost:32180", explorerEnv["SERVICEBUSLITE_EXPLORER_ORIGIN"]);
 
         var explorerUrls = await ResolveUrls(builder, explorer, explorer.HttpEndpoint);
-        Assert.Equal("http://localhost:32180/$explorer/", Assert.Single(explorerUrls, u => u.DisplayText == "Explorer").Url);
+        Assert.Equal(
+            "http://localhost:32180/$explorer/",
+            Assert.Single(explorerUrls, u => u.DisplayText == "Explorer").Url
+        );
 
         var busUrls = await ResolveUrls(builder, bus.Resource, bus.Resource.HttpEndpoint);
-        Assert.Equal("http://localhost:32181/health", Assert.Single(busUrls, u => u.DisplayText == "Health").Url);
-        Assert.Equal("http://localhost:32180/$explorer/", Assert.Single(busUrls, u => u.DisplayText == "Explorer").Url);
+        Assert.Equal(
+            "http://localhost:32181/health",
+            Assert.Single(busUrls, u => u.DisplayText == "Health").Url
+        );
+        Assert.Equal(
+            "http://localhost:32180/$explorer/",
+            Assert.Single(busUrls, u => u.DisplayText == "Explorer").Url
+        );
         Assert.Single(bus.Resource.Annotations.OfType<ResourceIconAnnotation>());
 
         var disabledBuilder = CreateBuilder();
-        var disabled = disabledBuilder.AddServiceBusLiteTool("messaging").WithManagementUi(true).WithManagementUi(false);
+        var disabled = disabledBuilder
+            .AddServiceBusLiteTool("messaging")
+            .WithManagementUi(true)
+            .WithManagementUi(false);
         Allocate(disabled.Resource.AmqpEndpoint, 32182);
         Allocate(disabled.Resource.HttpEndpoint, 32183);
         var disabledEnv = await EnvironmentFor(disabled.Resource);
         Assert.Equal("false", disabledEnv["SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED"]);
         Assert.False(disabledEnv.ContainsKey("SERVICEBUSLITE_LOCAL_MANAGEMENT_INSTANCE"));
+    }
+
+    [Fact]
+    public async Task Independent_apphosts_use_distinct_management_instances()
+    {
+        var first = CreateBuilder().AddServiceBusLiteTool("messaging").WithManagementUi();
+        var second = CreateBuilder().AddServiceBusLiteTool("messaging").WithManagementUi();
+        Allocate(first.Resource.AmqpEndpoint, 32201);
+        Allocate(first.Resource.HttpEndpoint, 32202);
+        Allocate(second.Resource.AmqpEndpoint, 32203);
+        Allocate(second.Resource.HttpEndpoint, 32204);
+        var firstEnv = await EnvironmentFor(first.Resource);
+        var secondEnv = await EnvironmentFor(second.Resource);
+        Assert.NotEqual(
+            firstEnv["SERVICEBUSLITE_LOCAL_MANAGEMENT_INSTANCE"],
+            secondEnv["SERVICEBUSLITE_LOCAL_MANAGEMENT_INSTANCE"]
+        );
     }
 
     [LocalToolFact]
@@ -229,8 +326,10 @@ public partial class ServiceBusLiteToolResourceTests
         var ct = deadline.Token;
         var builder = CreateBuilder();
         var bus = builder.AddServiceBusLiteTool("messaging", Feed!);
-        var consumer = builder.AddExecutable("consumer", "dotnet", ".", "--version")
-            .WithReference(bus).WaitFor(bus, WaitBehavior.StopOnResourceUnavailable);
+        var consumer = builder
+            .AddExecutable("consumer", "dotnet", ".", "--version")
+            .WithReference(bus)
+            .WaitFor(bus, WaitBehavior.StopOnResourceUnavailable);
         var secondBuilder = CreateBuilder();
         var second = secondBuilder.AddServiceBusLiteTool("messaging", Feed!);
         int[] ports;
@@ -239,29 +338,45 @@ public partial class ServiceBusLiteToolResourceTests
         {
             await Task.WhenAll(app.StartAsync(ct), other.StartAsync(ct));
             await Task.WhenAll(Healthy(app), Healthy(other));
-            await app.ResourceNotifications.WaitForResourceAsync("consumer", KnownResourceStates.Finished, ct);
+            await app.ResourceNotifications.WaitForResourceAsync(
+                "consumer",
+                KnownResourceStates.Finished,
+                ct
+            );
             Assert.NotEqual(bus.Resource.WorkingDirectory, second.Resource.WorkingDirectory);
-            ports = [bus.Resource.AmqpEndpoint.Port, bus.Resource.HttpEndpoint.Port,
-                second.Resource.AmqpEndpoint.Port, second.Resource.HttpEndpoint.Port];
+            ports =
+            [
+                bus.Resource.AmqpEndpoint.Port,
+                bus.Resource.HttpEndpoint.Port,
+                second.Resource.AmqpEndpoint.Port,
+                second.Resource.HttpEndpoint.Port,
+            ];
             Assert.Equal(4, ports.Distinct().Count());
             var listeners = IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners();
             foreach (var port in ports)
             {
-                Assert.Equal(IPAddress.Loopback, Assert.Single(listeners, ep => ep.Port == port).Address);
+                Assert.Equal(
+                    IPAddress.Loopback,
+                    Assert.Single(listeners, ep => ep.Port == port).Address
+                );
             }
 
-            var config = await ExecutionConfigurationBuilder.Create(consumer.Resource)
+            var config = await ExecutionConfigurationBuilder
+                .Create(consumer.Resource)
                 .WithEnvironmentVariablesConfig()
                 .BuildAsync(new(DistributedApplicationOperation.Run), NullLogger.Instance, ct);
             Assert.Null(config.Exception);
             var env = config.EnvironmentVariables.ToDictionary();
             var connection = env["ConnectionStrings__messaging"];
             Assert.Equal(env["MESSAGING_CONNECTION_STRING"], connection);
-            var admin = new ServiceBusAdministrationClient(env["MESSAGING_ADMIN_CONNECTION_STRING"]);
+            var admin = new ServiceBusAdministrationClient(
+                env["MESSAGING_ADMIN_CONNECTION_STRING"]
+            );
             const string queue = "smoke";
             await admin.CreateQueueAsync(queue, ct);
             var otherAdmin = new ServiceBusAdministrationClient(
-                await second.Resource.AdministrationConnectionStringExpression.GetValueAsync(ct));
+                await second.Resource.AdministrationConnectionStringExpression.GetValueAsync(ct)
+            );
             Assert.False((await otherAdmin.QueueExistsAsync(queue, ct)).Value);
             await using (var client = new ServiceBusClient(connection))
             {
@@ -269,10 +384,22 @@ public partial class ServiceBusLiteToolResourceTests
                 await sender.SendMessageAsync(new ServiceBusMessage("order"), ct);
             }
 
-            var stop = await app.ResourceCommands.ExecuteCommandAsync("messaging", KnownResourceCommands.StopCommand, ct);
+            var stop = await app.ResourceCommands.ExecuteCommandAsync(
+                "messaging",
+                KnownResourceCommands.StopCommand,
+                ct
+            );
             Assert.True(stop.Success, stop.Message);
-            await app.ResourceNotifications.WaitForResourceAsync("messaging", KnownResourceStates.TerminalStates, ct);
-            var start = await app.ResourceCommands.ExecuteCommandAsync("messaging", KnownResourceCommands.StartCommand, ct);
+            await app.ResourceNotifications.WaitForResourceAsync(
+                "messaging",
+                KnownResourceStates.TerminalStates,
+                ct
+            );
+            var start = await app.ResourceCommands.ExecuteCommandAsync(
+                "messaging",
+                KnownResourceCommands.StartCommand,
+                ct
+            );
             Assert.True(start.Success, start.Message);
             await Healthy(app);
             await using var restarted = new ServiceBusClient(connection);
@@ -285,10 +412,17 @@ public partial class ServiceBusLiteToolResourceTests
         }
         Assert.False(Directory.Exists(bus.Resource.WorkingDirectory));
         Assert.False(Directory.Exists(second.Resource.WorkingDirectory));
-        Assert.DoesNotContain(IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners(), ep => ports.Contains(ep.Port));
+        Assert.DoesNotContain(
+            IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners(),
+            ep => ports.Contains(ep.Port)
+        );
 
-        Task Healthy(DistributedApplication app) => app.ResourceNotifications
-            .WaitForResourceHealthyAsync("messaging", WaitBehavior.StopOnResourceUnavailable, ct);
+        Task Healthy(DistributedApplication app) =>
+            app.ResourceNotifications.WaitForResourceHealthyAsync(
+                "messaging",
+                WaitBehavior.StopOnResourceUnavailable,
+                ct
+            );
     }
 
     [UnixLocalToolFact]
@@ -300,8 +434,11 @@ public partial class ServiceBusLiteToolResourceTests
         var bus = builder.AddServiceBusLiteTool("messaging", Feed!).WithManagementUi(enabled: true);
         await using var app = builder.Build();
         await app.StartAsync(ct);
-        await app.ResourceNotifications.WaitForResourceHealthyAsync("messaging",
-            WaitBehavior.StopOnResourceUnavailable, ct);
+        await app.ResourceNotifications.WaitForResourceHealthyAsync(
+            "messaging",
+            WaitBehavior.StopOnResourceUnavailable,
+            ct
+        );
 
         var env = await EnvironmentFor(bus.Resource);
         Assert.Equal("true", env["SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED"]);
@@ -319,12 +456,17 @@ public partial class ServiceBusLiteToolResourceTests
         }
 
         await using var client = await LocalManagementClient.ConnectAsync(
-            new LocalManagementClientOptions { Instance = instanceId }, ct);
+            new LocalManagementClientOptions { Instance = instanceId },
+            ct
+        );
         Assert.True(client.IsConnected);
         var broker = await client.GetBrokerAsync(ct);
         Assert.True(broker.Ready);
         Assert.Equal("SQLite", broker.StorageMode);
-        var entities = await client.ListEntitiesAsync(new EntityQuery(EntityKind.Queue, Limit: 100), ct);
+        var entities = await client.ListEntitiesAsync(
+            new EntityQuery(EntityKind.Queue, Limit: 100),
+            ct
+        );
         Assert.Contains(entities.Items, entity => entity.Id.Name == "orders");
     }
 
@@ -335,13 +477,19 @@ public partial class ServiceBusLiteToolResourceTests
         var ct = deadline.Token;
         var builder = CreateBuilder();
         var bus = builder.AddServiceBusLiteTool("messaging", Feed!).WithExplicitStart();
-        builder.AddExecutable("consumer", "dotnet", ".", "--version")
-            .WithReference(bus).WaitFor(bus, WaitBehavior.StopOnResourceUnavailable);
+        builder
+            .AddExecutable("consumer", "dotnet", ".", "--version")
+            .WithReference(bus)
+            .WaitFor(bus, WaitBehavior.StopOnResourceUnavailable);
         await using var app = builder.Build();
         var startup = app.StartAsync(ct);
         try
         {
-            await app.ResourceNotifications.WaitForResourceAsync("consumer", KnownResourceStates.Waiting, ct);
+            await app.ResourceNotifications.WaitForResourceAsync(
+                "consumer",
+                KnownResourceStates.Waiting,
+                ct
+            );
             // Search only this launcher's working directory, which contains no SDK.
             var path = Path.Combine(bus.Resource.WorkingDirectory, "global.json");
             var config = JsonNode.Parse(File.ReadAllText(path))!;
@@ -349,13 +497,25 @@ public partial class ServiceBusLiteToolResourceTests
             config["sdk"]!["paths"] = new JsonArray(".");
             File.WriteAllText(path, config.ToJsonString());
 
-            var start = await app.ResourceCommands.ExecuteCommandAsync("messaging", KnownResourceCommands.StartCommand, ct);
+            var start = await app.ResourceCommands.ExecuteCommandAsync(
+                "messaging",
+                KnownResourceCommands.StartCommand,
+                ct
+            );
             Assert.True(start.Success, start.Message);
-            await Assert.ThrowsAsync<DistributedApplicationException>(() => app.ResourceNotifications
-                .WaitForResourceHealthyAsync("messaging", WaitBehavior.StopOnResourceUnavailable, ct));
+            await Assert.ThrowsAsync<DistributedApplicationException>(() =>
+                app.ResourceNotifications.WaitForResourceHealthyAsync(
+                    "messaging",
+                    WaitBehavior.StopOnResourceUnavailable,
+                    ct
+                )
+            );
             var logs = app.Services.GetRequiredService<ResourceLoggerService>();
             var lines = await logs.GetAllAsync(bus.Resource).ToListAsync(ct);
-            var output = string.Join('\n', lines.SelectMany(batch => batch).Select(line => line.Content));
+            var output = string.Join(
+                '\n',
+                lines.SelectMany(batch => batch).Select(line => line.Content)
+            );
             Assert.Contains("11.0.100", output);
             Assert.Contains("aka.ms/dotnet/sdk-not-found", output);
             Assert.True(app.ResourceNotifications.TryGetCurrentState("consumer", out var consumer));
@@ -372,7 +532,10 @@ public partial class ServiceBusLiteToolResourceTests
         finally
         {
             await deadline.CancelAsync();
-            try { await startup; }
+            try
+            {
+                await startup;
+            }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
             await app.StopAsync();
         }
@@ -385,12 +548,18 @@ public partial class ServiceBusLiteToolResourceTests
         using var occupied = new TcpListener(IPAddress.Loopback, 0);
         occupied.Start();
         var builder = CreateBuilder();
-        builder.AddServiceBusLiteTool("messaging", Feed!)
+        builder
+            .AddServiceBusLiteTool("messaging", Feed!)
             .WithEndpoint("amqp", e => e.Port = ((IPEndPoint)occupied.LocalEndpoint).Port);
         await using var app = builder.Build();
         await app.StartAsync(deadline.Token);
-        await Assert.ThrowsAsync<DistributedApplicationException>(() => app.ResourceNotifications
-            .WaitForResourceHealthyAsync("messaging", WaitBehavior.StopOnResourceUnavailable, deadline.Token));
+        await Assert.ThrowsAsync<DistributedApplicationException>(() =>
+            app.ResourceNotifications.WaitForResourceHealthyAsync(
+                "messaging",
+                WaitBehavior.StopOnResourceUnavailable,
+                deadline.Token
+            )
+        );
         await app.StopAsync(deadline.Token);
     }
 
@@ -401,15 +570,30 @@ public partial class ServiceBusLiteToolResourceTests
         endpoint.AllocatedEndpoint = new(endpoint, "localhost", port, portText);
         endpoint.AllAllocatedEndpoints.AddOrUpdateAllocatedEndpoint(
             KnownNetworkIdentifiers.LocalhostNetwork,
-            new(endpoint, "localhost", port, EndpointBindingMode.SingleAddress, portText, KnownNetworkIdentifiers.LocalhostNetwork));
+            new(
+                endpoint,
+                "localhost",
+                port,
+                EndpointBindingMode.SingleAddress,
+                portText,
+                KnownNetworkIdentifiers.LocalhostNetwork
+            )
+        );
     }
 
-    private static async Task<IReadOnlyDictionary<string, string>> EnvironmentFor(IResource resource)
+    private static async Task<IReadOnlyDictionary<string, string>> EnvironmentFor(
+        IResource resource
+    )
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-        var result = await ExecutionConfigurationBuilder.Create(resource)
+        var result = await ExecutionConfigurationBuilder
+            .Create(resource)
             .WithEnvironmentVariablesConfig()
-            .BuildAsync(new(DistributedApplicationOperation.Run), NullLogger.Instance, deadline.Token);
+            .BuildAsync(
+                new(DistributedApplicationOperation.Run),
+                NullLogger.Instance,
+                deadline.Token
+            );
         Assert.Null(result.Exception);
         return result.EnvironmentVariables.ToDictionary();
     }
@@ -417,10 +601,16 @@ public partial class ServiceBusLiteToolResourceTests
     private static async Task<List<ResourceUrlAnnotation>> ResolveUrls(
         IDistributedApplicationBuilder builder,
         IResource resource,
-        EndpointReference endpoint)
+        EndpointReference endpoint
+    )
     {
         List<ResourceUrlAnnotation> urls = [new() { Endpoint = endpoint, Url = endpoint.Url }];
-        var context = new ResourceUrlsCallbackContext(builder.ExecutionContext, resource, urls, CancellationToken.None);
+        var context = new ResourceUrlsCallbackContext(
+            builder.ExecutionContext,
+            resource,
+            urls,
+            CancellationToken.None
+        );
         foreach (var callback in resource.Annotations.OfType<ResourceUrlsCallbackAnnotation>())
         {
             await callback.Callback(context);
@@ -430,9 +620,11 @@ public partial class ServiceBusLiteToolResourceTests
     }
 
     private static IDistributedApplicationBuilder CreateBuilder() =>
-        DistributedApplication.CreateBuilder(new DistributedApplicationOptions { DisableDashboard = true });
+        DistributedApplication.CreateBuilder(
+            new DistributedApplicationOptions { DisableDashboard = true }
+        );
 
-    [GeneratedRegex("^sbl-[a-z0-9]{8}$")]
+    [GeneratedRegex("^sbl-[a-z0-9]{20}$")]
     private static partial Regex ValidInstanceIdRegex();
 
     private sealed class LocalToolFactAttribute : FactAttribute
@@ -441,7 +633,8 @@ public partial class ServiceBusLiteToolResourceTests
         {
             if (string.IsNullOrWhiteSpace(Feed))
             {
-                Skip = "Set SERVICEBUSLITE_TEST_TOOL_FEED to a local folder containing the packed ServiceBusLite tool.";
+                Skip =
+                    "Set SERVICEBUSLITE_TEST_TOOL_FEED to a local folder containing the packed ServiceBusLite tool.";
             }
         }
     }
@@ -456,7 +649,8 @@ public partial class ServiceBusLiteToolResourceTests
             }
             else if (string.IsNullOrWhiteSpace(Feed))
             {
-                Skip = "Set SERVICEBUSLITE_TEST_TOOL_FEED to a local folder containing the packed ServiceBusLite tool.";
+                Skip =
+                    "Set SERVICEBUSLITE_TEST_TOOL_FEED to a local folder containing the packed ServiceBusLite tool.";
             }
         }
     }
