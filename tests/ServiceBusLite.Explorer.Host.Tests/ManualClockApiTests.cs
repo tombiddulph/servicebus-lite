@@ -18,6 +18,33 @@ public sealed class ManualClockApiTests
     private static readonly ConditionalWeakTable<LocalManagementServer, string> ServerInstances = [];
 
     [Fact]
+    public async Task Reconnected_explorer_reads_the_brokers_existing_manual_time()
+    {
+        var services = new LocalTestServices();
+        await using var server = await StartServerAsync(services);
+        await using (var first = await StartHostAsync(server))
+        {
+            using var client = await SessionAsync(first);
+            using var response = await client.PostAsJsonAsync(
+                Api + "clock/advance",
+                new { elapsed = "00:05:00" }
+            );
+            response.EnsureSuccessStatusCode();
+        }
+
+        await using var reconnected = await StartHostAsync(server);
+        using var http = new HttpClient { BaseAddress = reconnected.Endpoint };
+        using var clock = await http.GetAsync(Api + "clock");
+        clock.EnsureSuccessStatusCode();
+        using var json = JsonDocument.Parse(await clock.Content.ReadAsStringAsync());
+        Assert.Equal(
+            ManagementExamples.Now.AddMinutes(5),
+            json.RootElement.GetProperty("utcNow").GetDateTimeOffset()
+        );
+        Assert.Contains("Manual (test mode)", await http.GetStringAsync(Root));
+    }
+
+    [Fact]
     public async Task Manual_clock_round_trips_through_explorer_api_with_browser_safety()
     {
         var services = new LocalTestServices();

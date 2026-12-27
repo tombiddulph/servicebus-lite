@@ -57,26 +57,72 @@ internal sealed class NativeBrokerClockManager : IBrokerClockManager
 {
     private readonly ManualBrokerClock _clock;
     private readonly Action _advanceBroker;
+    private readonly Func<BrokerClockStatus> _snapshot;
     private readonly Lock _advanceGate = new();
 
-    internal NativeBrokerClockManager(ManualBrokerClock clock, Action advanceBroker)
+    internal NativeBrokerClockManager(
+        ManualBrokerClock clock,
+        Action advanceBroker,
+        Func<BrokerClockStatus>? snapshot = null
+    )
     {
         ArgumentNullException.ThrowIfNull(clock);
         ArgumentNullException.ThrowIfNull(advanceBroker);
         _clock = clock;
         _advanceBroker = advanceBroker;
+        _snapshot = snapshot ?? (() => new(BrokerClockMode.Manual, _clock.GetUtcNow()));
     }
 
-    public BrokerClockStatus GetClock() => new(BrokerClockMode.Manual, _clock.GetUtcNow());
+    public BrokerClockStatus GetClock()
+    {
+        lock (_advanceGate)
+        {
+            return _snapshot();
+        }
+    }
+
+    public BrokerClockStatus AdvanceToDeadline(DateTimeOffset target)
+    {
+        lock (_advanceGate)
+        {
+            var current = _snapshot();
+            if (
+                target != current.NextLock
+                && target != current.NextScheduledActivation
+                && target != current.NextExpiry
+            )
+            {
+                throw new ManagementException(
+                    ManagementError.StaleTarget,
+                    "The selected deadline changed. Refresh and select it again."
+                );
+            }
+            var elapsed = target - current.UtcNow;
+            try
+            {
+                BrokerClockValidation.ValidateAdvance(elapsed);
+            }
+            catch (ArgumentOutOfRangeException)
+            {
+                throw new ManagementException(
+                    ManagementError.InvalidRequest,
+                    "The deadline must be in the future and within 365 days."
+                );
+            }
+            _clock.Advance(elapsed);
+            _advanceBroker();
+            return _snapshot();
+        }
+    }
 
     public BrokerClockStatus Advance(TimeSpan elapsed)
     {
         BrokerClockValidation.ValidateAdvance(elapsed);
         lock (_advanceGate)
         {
-            DateTimeOffset now = _clock.Advance(elapsed);
+            _clock.Advance(elapsed);
             _advanceBroker();
-            return new BrokerClockStatus(BrokerClockMode.Manual, now);
+            return _snapshot();
         }
     }
 }

@@ -70,14 +70,20 @@ forward:
 - **Explorer (`Overview`):** always displays the broker's **Clock mode** (`System` or
   `Manual (test mode)`) and current **Broker time** (UTC). When manual clock mode is
   enabled, Overview exposes deliberate forward-only controls (`+1m`, `+15m`, `+1h`,
-  `+1d`, and a custom duration input) and refreshes counts after each jump. In normal
+  `+1d`, and a custom duration input) and refreshes counts after each jump. The next
+  lock, scheduled activation and expiry deadlines are shown relative to broker UTC.
+  Select a deadline and confirm to advance to it; all simultaneous and earlier
+  deadlines are processed together. A stale selection is rejected. The resulting
+  next deadlines are displayed; inspect entity views for individual message changes.
+  Deadlines are point-in-time observations and may change as clients work. In normal
   system-clock mode, the advance control is hidden and the clock endpoints fail closed
   (`404`/`405`).
 - **Local management HTTP API (on Explorer host):**
   - `GET /$explorer/api/v1/namespace` includes `clockMode` (`System` or `Manual`) and
     `brokerUtcNow`.
   - `GET /$explorer/api/v1/clock` (only when `ManualClock` capability is advertised)
-    returns `{ "mode": "Manual", "utcNow": "..." }`.
+    returns the current time and optional `nextLock`, `nextScheduledActivation`, and
+    `nextExpiry` timestamps.
   - `POST /$explorer/api/v1/clock/advance` (only when `ManualClock` capability is
     advertised; requires same-origin `Origin`, cookie, and antiforgery token) accepts
     `{ "elapsed": "1.00:00:00" }` and returns the updated `BrokerClockStatus`.
