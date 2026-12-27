@@ -8,6 +8,33 @@ namespace ServiceBusLite.Native.Tests;
 
 public sealed class LifecycleObservationTests
 {
+    [Fact]
+    public void Eviction_and_restart_do_not_turn_missing_history_into_completion()
+    {
+        var history = new DiagnosticHistory(capacity: 1);
+        using var diagnostics = new NativeDiagnostics(new NativeEntityRegistry(), history: history);
+        history.Record(DiagnosticEventKind.Completed, new DiagnosticMessage("old"), "orders");
+        history.Record(DiagnosticEventKind.Published, new DiagnosticMessage("new"), "orders");
+
+        var evicted = diagnostics.TraceMessage(new(MessageId: "old"));
+        Assert.True(evicted.MissingThrough > 0);
+        Assert.Equal("Unknown", LifecycleDiagnostics.Observe(evicted).State);
+
+        using var restarted = new NativeDiagnostics(
+            new NativeEntityRegistry(),
+            history: new DiagnosticHistory()
+        );
+        Assert.Equal(
+            "Unknown",
+            LifecycleDiagnostics.Observe(restarted.TraceMessage(new(MessageId: "old"))).State
+        );
+        Assert.Throws<ManagementException>(() =>
+            restarted.TraceMessage(
+                new(BrokerInstanceId: history.BrokerInstanceId, MessageId: "old")
+            )
+        );
+    }
+
     [Theory]
     [InlineData(DiagnosticEventKind.Completed, "Completed")]
     [InlineData(DiagnosticEventKind.Expired, "Expired")]
