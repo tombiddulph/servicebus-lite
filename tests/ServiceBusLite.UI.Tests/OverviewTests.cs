@@ -29,7 +29,7 @@ public sealed class OverviewTests(ITestOutputHelper output)
             await Expect(Link("1 active in events / all")).ToBeVisibleAsync();
             await Expect(Link("1 active in events / west")).ToBeVisibleAsync();
             await Expect(Link("1 scheduled in events")).ToBeVisibleAsync();
-            await Expect(page.Locator("tfoot td")).ToHaveTextAsync(["2", "0", "0", "1", "1", "0", "—", "—", "—", ""]);
+            await Expect(page.Locator("tfoot td")).ToHaveTextAsync(["2", "0", "0", "1", "1", "1", "0", "—", "—", ""]);
             await Expect(Link("Send to orders")).ToBeVisibleAsync();
             await Expect(Link("Send to events / west")).ToHaveCountAsync(0);
             await Link("Send to events").ClickAsync();
@@ -47,7 +47,7 @@ public sealed class OverviewTests(ITestOutputHelper output)
             var locked = await west.ReceiveMessageAsync(TimeSpan.FromSeconds(5));
             await all.DeferMessageAsync(await all.ReceiveMessageAsync(TimeSpan.FromSeconds(5)));
             await page.GetByRole(AriaRole.Button, new() { Name = "Refresh", Exact = true }).ClickAsync();
-            await Expect(page.Locator("tfoot td")).ToHaveTextAsync(["0", "1", "1", "1", "1", "2", "0", "—", "—", ""]);
+            await Expect(page.Locator("tfoot td")).ToHaveTextAsync(["0", "1", "1", "1", "1", "3", "0", "—", "—", ""]);
             await west.CompleteMessageAsync(locked);
             await Link("orders · 1 dead-lettered").ClickAsync();
             await Expect(page.GetByLabel("Subqueue")).ToHaveValueAsync("DeadLetter");

@@ -38,14 +38,23 @@ public sealed class InspectorTests(ITestOutputHelper output)
             await Expect(inspector.GetByText("sample")).ToBeVisibleAsync();
             await view.SelectOptionAsync("Lifecycle");
             await Expect(inspector.GetByText("Expires")).ToBeVisibleAsync();
-            await Expect(inspector.GetByText("Published · orders")).ToBeVisibleAsync();
+            var events = inspector.GetByRole(
+                AriaRole.Table,
+                new() { Name = "Broker-observed events" }
+            );
+            ILocator OrderEvent(string result) =>
+                events
+                    .GetByRole(AriaRole.Row)
+                    .Filter(new() { Has = page.GetByText(result, new() { Exact = true }) })
+                    .Filter(new() { Has = page.GetByText("orders", new() { Exact = true }) });
+            await Expect(OrderEvent("Published")).ToBeVisibleAsync();
 
             await using var receiver = broker.Client.CreateReceiver("orders");
             var first = await receiver.ReceiveMessageAsync(TimeSpan.FromSeconds(5));
             Assert.Equal(1, first.SequenceNumber);
             Assert.Equal(1, first.DeliveryCount);
             await page.Locator("#refresh-messages").ClickAsync();
-            await Expect(inspector.GetByText("Delivered · orders")).ToBeVisibleAsync();
+            await Expect(OrderEvent("Delivered")).ToBeVisibleAsync();
             await Expect(inspector.GetByText("Locked", new() { Exact = true })).ToBeVisibleAsync();
             await receiver.CompleteMessageAsync(first);
             await view.SelectOptionAsync("Text");

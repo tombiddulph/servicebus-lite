@@ -39,7 +39,7 @@ public sealed class ActivityTests(ITestOutputHelper output)
             await page.GetByLabel("Message or correlation ID").FillAsync("checkout");
             await page.GetByLabel("Result", new() { Exact = true }).FillAsync("Completed");
             await Expect(rows).ToHaveCountAsync(1);
-            await rows.GetByRole(AriaRole.Button).ClickAsync();
+            await rows.GetByRole(AriaRole.Button, new() { Name = "Lifecycle" }).ClickAsync();
             await Expect(rows.Filter(new() { HasText = "Delivered" })).ToHaveCountAsync(2);
             await Expect(rows.Filter(new() { HasText = "Abandoned" })).ToHaveCountAsync(1);
             await Expect(rows.Filter(new() { HasText = "DeadLettered" })).ToHaveCountAsync(0);
@@ -85,7 +85,7 @@ public sealed class ActivityTests(ITestOutputHelper output)
             var rows = page.GetByRole(AriaRole.Table, new() { Name = "Events" }).Locator("tbody tr");
             await Expect(rows).ToHaveCountAsync(1, new() { Timeout = 15000 });
             await Expect(rows).ToContainTextAsync("western");
-            await rows.GetByRole(AriaRole.Button).ClickAsync();
+            await rows.GetByRole(AriaRole.Button, new() { Name = "Lifecycle" }).ClickAsync();
             await Expect(rows).ToHaveCountAsync(3);
             await Expect(rows.Filter(new() { HasText = "Copied" })).ToHaveCountAsync(2);
             await Expect(rows.Filter(new() { HasText = "Published" })).ToHaveCountAsync(1);
@@ -119,7 +119,7 @@ public sealed class ActivityTests(ITestOutputHelper output)
 
             var rows = page.GetByRole(AriaRole.Table, new() { Name = "Events" }).Locator("tbody tr");
             await Expect(rows.Filter(new() { HasText = "Published" })).ToHaveCountAsync(1);
-            await rows.Filter(new() { HasText = "Published" }).GetByRole(AriaRole.Button).ClickAsync();
+            await rows.Filter(new() { HasText = "Published" }).GetByRole(AriaRole.Button, new() { Name = "Lifecycle" }).ClickAsync();
             var bodyLink = page.GetByRole(AriaRole.Link, new() { Name = "Export selected with body" });
             await Expect(bodyLink).ToHaveCountAsync(0);
             await Button("Show captured body").ClickAsync();
@@ -150,7 +150,7 @@ public sealed class ActivityTests(ITestOutputHelper output)
 
             await Button("Back to results").ClickAsync();
             await sender.SendMessageAsync(new ServiceBusMessage("""{"test":9007199254740993}""") { MessageId = "json-capture" });
-            await rows.Filter(new() { HasText = "json-capture" }).GetByRole(AriaRole.Button).ClickAsync();
+            await rows.Filter(new() { HasText = "json-capture" }).GetByRole(AriaRole.Button, new() { Name = "Lifecycle" }).ClickAsync();
             await Button("Show captured body").ClickAsync();
             var viewer = page.Locator(".captured-body + sbl-json .cm-content");
             await Expect(viewer).ToHaveAttributeAsync("contenteditable", "false");

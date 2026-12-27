@@ -54,7 +54,7 @@ public sealed class AccessibilityTests(ITestOutputHelper output)
             await using var sender = broker.Client.CreateSender("orders");
             await sender.SendMessageAsync(new("next"));
             await page.Clock.FastForwardAsync(15000);
-            await Expect(page.Locator(".counts div").Filter(new() { HasText = "Active" }).Locator("dd")).ToHaveTextAsync("2");
+            await Expect(page.Locator(".counts div").Filter(new() { Has = page.GetByText("Active", new() { Exact = true }) }).Locator("dd")).ToHaveTextAsync("2");
             await Expect(row).ToBeFocusedAsync();
             await Expect(row).ToHaveAttributeAsync("aria-pressed", "true");
             await EnterAsync(Button(page, "Skip to inspector"), backwards: true);

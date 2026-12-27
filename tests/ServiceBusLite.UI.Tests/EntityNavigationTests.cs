@@ -43,7 +43,7 @@ public sealed class EntityNavigationTests(ITestOutputHelper output)
             }
 
             static ILocator Count(IPage page, string name) =>
-                page.Locator(".counts div").Filter(new() { HasText = name }).Locator("dd");
+                page.Locator(".counts div").Filter(new() { Has = page.GetByText(name, new() { Exact = true }) }).Locator("dd");
         });
 
     [Theory]
@@ -62,7 +62,7 @@ public sealed class EntityNavigationTests(ITestOutputHelper output)
             await refresh.ClickAsync();
             var link = page.GetByRole(AriaRole.Link, new() { Name = "changes", Exact = true });
             await link.ClickAsync();
-            var active = page.Locator(".counts div").Filter(new() { HasText = "Active" }).Locator("dd");
+            var active = page.Locator(".counts div").Filter(new() { Has = page.GetByText("Active", new() { Exact = true }) }).Locator("dd");
             await Expect(active).ToHaveTextAsync("0");
             var original = page.Url;
             await using (var sender = broker.Client.CreateSender("changes"))
