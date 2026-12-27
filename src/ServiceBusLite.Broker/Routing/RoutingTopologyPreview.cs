@@ -396,6 +396,12 @@ public static class RoutingTopologyPreview
                     {
                         bool anyMatch = subNodes.Any(static item => item.Preview.CopyCount > 0);
                         status = anyMatch ? RoutingHopStatus.Routed : RoutingHopStatus.NoMatch;
+                        if (!anyMatch)
+                        {
+                            detail = topic.Subscriptions.Count == 0
+                                ? $"Topic '{topic.Name}' has no subscriptions."
+                                : "No subscription matched this synthetic message; other messages may match.";
+                        }
                     }
 
                     _hops.Add(new RoutingHopPreview(depth, from, sourceCopyIndex, topic.Name, RoutingNodeKind.Topic,
