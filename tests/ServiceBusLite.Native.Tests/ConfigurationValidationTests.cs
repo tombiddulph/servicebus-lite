@@ -96,9 +96,32 @@ public sealed class ConfigurationValidationTests
     }
 
     [Fact]
+    public void Hop_advisory_follows_topic_subscription_and_dead_letter_links()
+    {
+        const string entities = """
+            "Queues":[
+              {"Name":"q0","Properties":{"ForwardDeadLetteredMessagesTo":"t"}},
+              {"Name":"q1","Properties":{"ForwardTo":"q2"}},
+              {"Name":"q2","Properties":{"ForwardTo":"q3"}},
+              {"Name":"q3","Properties":{"ForwardTo":"q4"}},
+              {"Name":"q4"}
+            ],
+            "Topics":[{"Name":"t","Subscriptions":[{"Name":"s","Properties":{"ForwardTo":"q1"}}]}]
+            """;
+        var warning = Assert.Single(
+            ConfigurationValidationCommand.Validate(Config(entities), new SqlOptions())
+        );
+        Assert.Equal("SBLV102", warning.Code);
+        Assert.Equal(
+            "$.UserConfig.Namespaces[0].Queues[0].Properties.ForwardDeadLetteredMessagesTo",
+            warning.Path
+        );
+    }
+
+    [Fact]
     public async Task Command_is_offline_and_json_has_stable_contract()
     {
-        string directory = Path.Combine("/tmp/opencode", $"validation-{Guid.NewGuid():N}");
+        string directory = Path.Combine(AppContext.BaseDirectory, $"validation-{Guid.NewGuid():N}");
         Directory.CreateDirectory(directory);
         try
         {
@@ -148,5 +171,85 @@ public sealed class ConfigurationValidationTests
         {
             Directory.Delete(directory, recursive: true);
         }
+    }
+
+    [Fact]
+    public async Task Command_exit_codes_and_output_cover_valid_invalid_and_usage()
+    {
+        string directory = Path.Combine(AppContext.BaseDirectory, $"validation-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(directory);
+        try
+        {
+            string file = Path.Combine(directory, "Config.json");
+            await File.WriteAllTextAsync(file, Config("\"Queues\":[{\"Name\":\"q\"}]"));
+            var valid = await RunCommand("validate", file);
+            Assert.Equal(0, valid.Code);
+            Assert.Contains("valid", valid.Output, StringComparison.OrdinalIgnoreCase);
+            var validJson = await RunCommand("validate", file, "--json");
+            Assert.Equal(0, validJson.Code);
+            using (var document = JsonDocument.Parse(validJson.Output))
+            {
+                Assert.Empty(document.RootElement.GetProperty("diagnostics").EnumerateArray());
+            }
+
+            await File.WriteAllTextAsync(
+                file,
+                Config(
+                    "\"Queues\":[{\"Name\":\"private\",\"Properties\":{\"ForwardTo\":\"secret\"}}]"
+                )
+            );
+            var invalid = await RunCommand("validate", file, "--json");
+            Assert.Equal(1, invalid.Code);
+            using (var document = JsonDocument.Parse(invalid.Output))
+            {
+                var item = Assert.Single(
+                    document.RootElement.GetProperty("diagnostics").EnumerateArray()
+                );
+                Assert.Equal("SBLV004", item.GetProperty("code").GetString());
+                Assert.Equal(
+                    "$.UserConfig.Namespaces[0].Queues[0].Properties.ForwardTo",
+                    item.GetProperty("path").GetString()
+                );
+            }
+            Assert.DoesNotContain("secret", invalid.Output);
+            Assert.DoesNotContain("private", invalid.Output);
+
+            var missing = await RunCommand(
+                "validate",
+                Path.Combine(directory, "does-not-exist"),
+                "--json"
+            );
+            Assert.Equal(1, missing.Code);
+            Assert.Contains("SBLV002", missing.Output);
+            var usage = await RunCommand("validate");
+            Assert.Equal(2, usage.Code);
+            Assert.Contains("Usage:", usage.Error);
+            Assert.Single(Directory.GetFiles(directory));
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    private static async Task<(int Code, string Output, string Error)> RunCommand(
+        params string[] args
+    )
+    {
+        var start = new ProcessStartInfo("dotnet")
+        {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        };
+        start.ArgumentList.Add(typeof(Program).Assembly.Location);
+        foreach (string arg in args)
+        {
+            start.ArgumentList.Add(arg);
+        }
+        using var process = Process.Start(start)!;
+        Task<string> stdout = process.StandardOutput.ReadToEndAsync();
+        Task<string> stderr = process.StandardError.ReadToEndAsync();
+        await process.WaitForExitAsync();
+        return (process.ExitCode, await stdout, await stderr);
     }
 }
