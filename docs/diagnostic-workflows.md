@@ -114,6 +114,9 @@ truncated event lists are incomplete; an empty queue never implies completion.
 History can be evicted, disabled or lost on restart. Delivered means a delivery was
 observed, not that its lock is still valid.
 
-Duplicate suppression and unmatched topic publications are not currently recorded
-as distinct lifecycle events, so this observation cannot identify those outcomes.
+Duplicate-suppressed sends and unmatched topic publications have distinct retained
+events. Reused message IDs can match both the accepted publication and a suppressed
+send; select a publication ID to distinguish them. Unmatched means no subscription
+route matched at publication or scheduled activation, not an external delivery result.
+Capture gaps, including periods before capture was enabled, can hide later events.
 

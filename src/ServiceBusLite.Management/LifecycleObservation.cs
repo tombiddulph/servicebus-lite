@@ -4,7 +4,8 @@ namespace ServiceBusLite.Management;
 public sealed record LifecycleObservation(
     string State,
     string Explanation,
-    MessageTraceEvent? Evidence
+    MessageTraceEvent? Evidence,
+    bool Incomplete = false
 );
 
 /// <summary>Interprets only events returned by a trace; never receives or settles a message.</summary>
@@ -13,6 +14,14 @@ public static class LifecycleDiagnostics
     public static LifecycleObservation Observe(MessageTraceResult trace)
     {
         ArgumentNullException.ThrowIfNull(trace);
+        return ObserveCore(trace) with
+        {
+            Incomplete = trace.MissingThrough > 0 || !trace.CaptureEnabled || trace.EventsTruncated || trace.CandidatesTruncated
+        };
+    }
+
+    private static LifecycleObservation ObserveCore(MessageTraceResult trace)
+    {
         if (trace.Resolution == MessageTraceResolution.Ambiguous)
         {
             return new(
@@ -53,6 +62,8 @@ public static class LifecycleDiagnostics
             "Forwarded" or "DeadLetterForwarded" => "Forwarded",
             "Deferred" => "Deferred",
             "Scheduled" => "Scheduled",
+            "DuplicateSuppressed" => "DuplicateSuppressed",
+            "Unmatched" => "Unmatched",
             "Delivered" or "DeferredRetrieved" or "LockRenewed" => "Delivered",
             "Cancelled" => "Cancelled",
             "Removed" => "Removed",
@@ -66,6 +77,11 @@ public static class LifecycleDiagnostics
                 "The latest retained event does not establish a more specific lifecycle state.",
                 last
             );
+        }
+
+        if (state == "Delivered")
+        {
+            return new(state, "A delivery or lock renewal was observed; the lock may have expired or been released since. This is not a live lock check.", last);
         }
 
         string caveat =

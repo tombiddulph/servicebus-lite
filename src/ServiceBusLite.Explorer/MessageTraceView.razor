@@ -11,6 +11,10 @@ else
         <section class="trace-section" aria-label="Lifecycle observation">
             <h3>Last retained lifecycle observation: @lifecycle.State</h3>
             <p>@lifecycle.Explanation</p>
+            @if (lifecycle.Incomplete)
+            {
+                <p role="status">Lifecycle history is incomplete.</p>
+            }
             @if (lifecycle.Evidence is { } evidence)
             {
                 <p>Evidence: @evidence.Result at @evidence.EntityPath, position @evidence.Position.</p>
