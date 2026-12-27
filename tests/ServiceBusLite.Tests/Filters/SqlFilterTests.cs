@@ -129,6 +129,16 @@ public class SqlFilterTests
     }
 
     [Fact]
+    public void Explain_distinguishes_null_and_missing_property_reads()
+    {
+        var evaluation = SqlFilter.Parse("Empty IS NULL AND missing IS NULL").Explain(System, User);
+        var properties = evaluation.Predicates.SelectMany(p => p.Properties).ToArray();
+        Assert.Contains(properties, p => p.Name == "user.Empty" && p.State == "null");
+        Assert.Contains(properties, p => p.Name == "user.missing" && p.State == "missing");
+        Assert.True(evaluation.Result);
+    }
+
+    [Fact]
     public void Equality_string() => Assert.True(Match("user.Name = 'John'"));
 
     [Fact]
