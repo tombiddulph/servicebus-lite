@@ -29,7 +29,7 @@ for (var index = 0; index < args.Length; index++)
             httpsAdmin = true;
             break;
         default:
-            Console.Error.WriteLine("Usage: MassTransitProbe [--mode scenario|blockers] [--amqp-port 15671] [--admin-port 15301] [--https-admin]");
+            Console.Error.WriteLine("Usage: MassTransitProbe [--mode scenario|blockers|persistence-send|persistence-receive] [--amqp-port 15671] [--admin-port 15301] [--https-admin]");
             return 2;
     }
 }
@@ -51,6 +51,12 @@ try
     if (mode == "blockers")
     {
         await RunBlockersAsync(amqpPort, adminPort, httpsAdmin);
+        return 0;
+    }
+
+    if (mode is "persistence-send" or "persistence-receive")
+    {
+        await PersistenceProbe.RunAsync(mode, amqpPort, adminPort);
         return 0;
     }
 
