@@ -84,71 +84,30 @@ public sealed class MessageTraceTests
         var history = new DiagnosticHistory();
         using var diagnostics = new NativeDiagnostics(new NativeEntityRegistry(), history: history);
 
-        var parcelRoot = new DiagnosticMessage(
-            "parcel-1",
-            "corr-42",
-            "ParcelAccepted",
-            TraceParentA,
-            "traceparent"
-        );
+        var parcelRoot = new DiagnosticMessage("parcel-1", "corr-42", "ParcelAccepted", TraceParentA, "traceparent");
         var sortingSub = parcelRoot.CreateCopy();
         var sortingQueue = sortingSub.CreateCopy();
         var trackingSub = parcelRoot.CreateCopy();
 
         history.Record(Published, parcelRoot, "parcels");
         history.Record(Copied, sortingSub, "parcels/Subscriptions/sorting", ruleName: "to-sorting");
-        history.Record(
-            Forwarded,
-            sortingQueue,
-            "sorting-work",
-            sequenceNumber: 1,
-            sourceEntityPath: "parcels/Subscriptions/sorting"
-        );
-        history.Record(
-            Copied,
-            trackingSub,
-            "parcels/Subscriptions/tracking",
-            sequenceNumber: 1,
-            ruleName: "$Default"
-        );
-        history.Record(
-            Delivered,
-            sortingQueue,
-            "sorting-work",
-            sequenceNumber: 1,
-            deliveryAttempt: 1
-        );
-        history.Record(
-            Completed,
-            sortingQueue,
-            "sorting-work",
-            sequenceNumber: 1,
-            deliveryAttempt: 1
-        );
+        history.Record(Forwarded, sortingQueue, "sorting-work", sequenceNumber: 1,
+            sourceEntityPath: "parcels/Subscriptions/sorting");
+        history.Record(Copied, trackingSub, "parcels/Subscriptions/tracking", sequenceNumber: 1, ruleName: "$Default");
+        history.Record(Delivered, sortingQueue, "sorting-work", sequenceNumber: 1, deliveryAttempt: 1);
+        history.Record(Completed, sortingQueue, "sorting-work", sequenceNumber: 1, deliveryAttempt: 1);
 
-        var routeRoot = new DiagnosticMessage(
-            "route-1",
-            "corr-42",
-            "RouteAssigned",
-            TraceParentB,
-            "Diagnostic-Id"
-        );
+        var routeRoot = new DiagnosticMessage("route-1", "corr-42", "RouteAssigned", TraceParentB, "Diagnostic-Id");
         var routeSub = routeRoot.CreateCopy();
         history.Record(Published, routeRoot, "routes");
-        history.Record(
-            Copied,
-            routeSub,
-            "routes/Subscriptions/dispatch",
-            sequenceNumber: 1,
-            ruleName: "$Default"
-        );
+        history.Record(Copied, routeSub, "routes/Subscriptions/dispatch", sequenceNumber: 1, ruleName: "$Default");
 
         var unrelated = new DiagnosticMessage("other-1", "corr-999", "OtherEvent");
         history.Record(Published, unrelated, "other", sequenceNumber: 1);
 
-        MessageTraceResult trace = diagnostics.TraceMessage(
-            new MessageTraceQuery(EntityPath: "sorting-work", SequenceNumber: 1)
-        );
+        MessageTraceResult trace = diagnostics.TraceMessage(new MessageTraceQuery(
+            EntityPath: "sorting-work",
+            SequenceNumber: 1));
 
         Assert.Equal(MessageTraceResolution.Resolved, trace.Resolution);
         Assert.NotNull(trace.Target);
@@ -159,32 +118,24 @@ public sealed class MessageTraceTests
         Assert.Equal(6, trace.BrokerObservedEvents.Count);
         Assert.Equal(
             ["Published", "Copied", "Forwarded", "Copied", "Delivered", "Completed"],
-            trace.BrokerObservedEvents.Select(e => e.Result)
-        );
-        Assert.Equal(
-            "parcels/Subscriptions/sorting",
-            trace.BrokerObservedEvents[2].SourceEntityPath
-        );
+            trace.BrokerObservedEvents.Select(e => e.Result));
+        Assert.Equal("parcels/Subscriptions/sorting", trace.BrokerObservedEvents[2].SourceEntityPath);
         Assert.Equal("sorting-work", trace.BrokerObservedEvents[2].EntityPath);
-        Assert.All(trace.BrokerObservedEvents, e =>
-            Assert.Equal(parcelRoot.InstanceId, e.RootInstanceId)
-        );
+        Assert.All(trace.BrokerObservedEvents, e => Assert.Equal(parcelRoot.InstanceId, e.RootInstanceId));
 
         RelatedMessageTrace related = Assert.Single(trace.RelatedSends);
         Assert.Equal(routeRoot.InstanceId, related.Summary.PublicationId);
         Assert.Equal("RouteAssigned", related.Summary.Subject);
         Assert.Equal(2, related.Evidence.Count);
         Assert.Contains(related.Evidence, e =>
-            e.Kind == TraceEvidenceKind.CorrelationId
-            && e.Value == "corr-42"
-            && e.Explanation.Contains("do not prove causality", StringComparison.OrdinalIgnoreCase)
-        );
+            e.Kind == TraceEvidenceKind.CorrelationId &&
+            e.Value == "corr-42" &&
+            e.Explanation.Contains("do not prove causality", StringComparison.OrdinalIgnoreCase));
         Assert.Contains(related.Evidence, e =>
-            e.Kind == TraceEvidenceKind.TraceId
-            && e.Value == TraceIdHex
-            && e.Source == "Diagnostic-Id"
-            && e.Explanation.Contains("do not prove causality", StringComparison.OrdinalIgnoreCase)
-        );
+            e.Kind == TraceEvidenceKind.TraceId &&
+            e.Value == TraceIdHex &&
+            e.Source == "Diagnostic-Id" &&
+            e.Explanation.Contains("do not prove causality", StringComparison.OrdinalIgnoreCase));
         Assert.Contains(trace.Notes, n => n.Kind == TraceNoteKind.SharedIdDoesNotProveCausality);
         Assert.Empty(trace.Gaps);
     }
@@ -201,18 +152,16 @@ public sealed class MessageTraceTests
         history.Record(Completed, first, "orders", sequenceNumber: 1, deliveryAttempt: 1);
         history.Record(Published, second, "orders", sequenceNumber: 2);
 
-        MessageTraceResult ambiguous = diagnostics.TraceMessage(
-            new MessageTraceQuery(MessageId: "dup-id")
-        );
+        MessageTraceResult ambiguous = diagnostics.TraceMessage(new MessageTraceQuery(MessageId: "dup-id"));
         Assert.Equal(MessageTraceResolution.Ambiguous, ambiguous.Resolution);
         Assert.Null(ambiguous.Target);
         Assert.Empty(ambiguous.BrokerObservedEvents);
         Assert.Equal(2, ambiguous.AmbiguousMatches.Count);
         Assert.Contains(ambiguous.Notes, n => n.Kind == TraceNoteKind.AmbiguousMatch);
 
-        MessageTraceResult resolved = diagnostics.TraceMessage(
-            new MessageTraceQuery(EntityPath: "orders", SequenceNumber: 1)
-        );
+        MessageTraceResult resolved = diagnostics.TraceMessage(new MessageTraceQuery(
+            EntityPath: "orders",
+            SequenceNumber: 1));
         Assert.Equal(MessageTraceResolution.Resolved, resolved.Resolution);
         Assert.Equal(first.InstanceId, resolved.Target!.PublicationId);
         Assert.Equal(2, resolved.BrokerObservedEvents.Count);
@@ -230,9 +179,9 @@ public sealed class MessageTraceTests
         history.Record(Published, first, "orders", sequenceNumber: 1);
         history.Record(Published, second, "orders", sequenceNumber: 2);
 
-        MessageTraceResult trace = diagnostics.TraceMessage(
-            new MessageTraceQuery(EntityPath: "orders", SequenceNumber: 1)
-        );
+        MessageTraceResult trace = diagnostics.TraceMessage(new MessageTraceQuery(
+            EntityPath: "orders",
+            SequenceNumber: 1));
 
         Assert.Equal(MessageTraceResolution.Resolved, trace.Resolution);
         Assert.Empty(trace.RelatedSends);
@@ -252,39 +201,21 @@ public sealed class MessageTraceTests
         history.Record(Published, root, "parcels");
         history.Record(Published, new DiagnosticMessage("noise-1"), "noise", sequenceNumber: 1);
         history.Record(Published, new DiagnosticMessage("noise-2"), "noise", sequenceNumber: 2);
-        history.Record(
-            Copied,
-            copy,
-            "parcels/Subscriptions/sorting",
-            sequenceNumber: 1,
-            ruleName: "$Default"
-        );
-        history.Record(
-            Completed,
-            copy,
-            "parcels/Subscriptions/sorting",
-            sequenceNumber: 1,
-            deliveryAttempt: 1
-        );
+        history.Record(Copied, copy, "parcels/Subscriptions/sorting", sequenceNumber: 1, ruleName: "$Default");
+        history.Record(Completed, copy, "parcels/Subscriptions/sorting", sequenceNumber: 1, deliveryAttempt: 1);
 
-        MessageTraceResult evicted = diagnostics.TraceMessage(
-            new MessageTraceQuery(EntityPath: "parcels/Subscriptions/sorting", SequenceNumber: 1)
-        );
+        MessageTraceResult evicted = diagnostics.TraceMessage(new MessageTraceQuery(
+            EntityPath: "parcels/Subscriptions/sorting",
+            SequenceNumber: 1));
 
         Assert.Equal(MessageTraceResolution.Resolved, evicted.Resolution);
         Assert.Equal(1, evicted.MissingThrough);
-        Assert.Contains(evicted.Gaps, g =>
-            g.Kind == TraceGapKind.HistoryEvicted && g.MissingThrough == 1
-        );
-        Assert.Contains(evicted.Gaps, g =>
-            g.Kind == TraceGapKind.OriginMissing && g.MissingThrough == 1
-        );
+        Assert.Contains(evicted.Gaps, g => g.Kind == TraceGapKind.HistoryEvicted && g.MissingThrough == 1);
+        Assert.Contains(evicted.Gaps, g => g.Kind == TraceGapKind.OriginMissing && g.MissingThrough == 1);
         Assert.Contains(evicted.Notes, n => n.Kind == TraceNoteKind.HistoryIncomplete);
 
         diagnostics.SetCapture(false);
-        MessageTraceResult disabled = diagnostics.TraceMessage(
-            new MessageTraceQuery(MessageId: "parcel-evicted")
-        );
+        MessageTraceResult disabled = diagnostics.TraceMessage(new MessageTraceQuery(MessageId: "parcel-evicted"));
         Assert.Equal(MessageTraceResolution.NotFound, disabled.Resolution);
         Assert.False(disabled.CaptureEnabled);
         Assert.Contains(disabled.Gaps, g => g.Kind == TraceGapKind.CaptureDisabled);
@@ -297,49 +228,17 @@ public sealed class MessageTraceTests
         var history = new DiagnosticHistory();
         using var diagnostics = new NativeDiagnostics(new NativeEntityRegistry(), history: history);
 
-        Assert.Equal(
-            ManagementError.InvalidRequest,
-            Assert
-                .Throws<ManagementException>(() =>
-                    diagnostics.TraceMessage(new MessageTraceQuery())
-                )
-                .Error
-        );
-        Assert.Equal(
-            ManagementError.InvalidRequest,
-            Assert
-                .Throws<ManagementException>(() =>
-                    diagnostics.TraceMessage(new MessageTraceQuery(SequenceNumber: 1))
-                )
-                .Error
-        );
-        Assert.Equal(
-            ManagementError.InvalidRequest,
-            Assert
-                .Throws<ManagementException>(() =>
-                    diagnostics.TraceMessage(
-                        new MessageTraceQuery(EntityPath: "orders", SequenceNumber: 0)
-                    )
-                )
-                .Error
-        );
-        Assert.Equal(
-            ManagementError.InvalidRequest,
-            Assert
-                .Throws<ManagementException>(() =>
-                    diagnostics.TraceMessage(new MessageTraceQuery(TraceId: "not-hex"))
-                )
-                .Error
-        );
-        Assert.Equal(
-            ManagementError.StaleTarget,
-            Assert
-                .Throws<ManagementException>(() =>
-                    diagnostics.TraceMessage(
-                        new MessageTraceQuery(BrokerInstanceId: Guid.NewGuid(), MessageId: "m1")
-                    )
-                )
-                .Error
-        );
+        Assert.Equal(ManagementError.InvalidRequest,
+            Assert.Throws<ManagementException>(() => diagnostics.TraceMessage(new MessageTraceQuery())).Error);
+        Assert.Equal(ManagementError.InvalidRequest,
+            Assert.Throws<ManagementException>(() => diagnostics.TraceMessage(new MessageTraceQuery(SequenceNumber: 1))).Error);
+        Assert.Equal(ManagementError.InvalidRequest,
+            Assert.Throws<ManagementException>(() => diagnostics.TraceMessage(new MessageTraceQuery(EntityPath: "orders", SequenceNumber: 0))).Error);
+        Assert.Equal(ManagementError.InvalidRequest,
+            Assert.Throws<ManagementException>(() => diagnostics.TraceMessage(new MessageTraceQuery(TraceId: "not-hex"))).Error);
+        Assert.Equal(ManagementError.StaleTarget,
+            Assert.Throws<ManagementException>(() => diagnostics.TraceMessage(new MessageTraceQuery(
+                BrokerInstanceId: Guid.NewGuid(),
+                MessageId: "m1"))).Error);
     }
 }

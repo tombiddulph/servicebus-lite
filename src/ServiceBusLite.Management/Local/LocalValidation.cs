@@ -7,17 +7,11 @@ internal static class LocalValidation
 
     public static void Validate(EntityId? entity)
     {
-        if (
-            entity is null
-            || string.IsNullOrWhiteSpace(entity.Name)
-            || entity.InstanceId == Guid.Empty
-            || !Enum.IsDefined(entity.Kind)
-            || (
-                entity.Kind == EntityKind.Subscription
-                    ? string.IsNullOrWhiteSpace(entity.Topic)
-                    : entity.Topic is not null
-            )
-        )
+        if (entity is null || string.IsNullOrWhiteSpace(entity.Name) || entity.InstanceId == Guid.Empty ||
+            !Enum.IsDefined(entity.Kind) ||
+            (entity.Kind == EntityKind.Subscription
+                ? string.IsNullOrWhiteSpace(entity.Topic)
+                : entity.Topic is not null))
         {
             throw Invalid();
         }
@@ -25,16 +19,10 @@ internal static class LocalValidation
 
     public static void Validate(EntityTarget? target)
     {
-        if (
-            target is null
-            || string.IsNullOrWhiteSpace(target.Name)
-            || !Enum.IsDefined(target.Kind)
-            || (
-                target.Kind == EntityKind.Subscription
-                    ? string.IsNullOrWhiteSpace(target.Topic)
-                    : target.Topic is not null
-            )
-        )
+        if (target is null || string.IsNullOrWhiteSpace(target.Name) || !Enum.IsDefined(target.Kind) ||
+            (target.Kind == EntityKind.Subscription
+                ? string.IsNullOrWhiteSpace(target.Topic)
+                : target.Topic is not null))
         {
             throw Invalid();
         }
@@ -42,18 +30,9 @@ internal static class LocalValidation
 
     public static void Validate(EntityQuery? query)
     {
-        if (
-            query is null
-            || query.Limit is < 1 or > 100
-            || !Enum.IsDefined(query.Kind)
-            || (
-                query.Kind == EntityKind.Subscription
-                    ? query.Parent?.Kind != EntityKind.Topic
-                    : query.Parent is not null
-            )
-            || query.Search is { Length: > 512 }
-            || query.Continuation is { Length: > 1024 }
-        )
+        if (query is null || query.Limit is < 1 or > 100 || !Enum.IsDefined(query.Kind) ||
+            (query.Kind == EntityKind.Subscription ? query.Parent?.Kind != EntityKind.Topic : query.Parent is not null) ||
+            query.Search is { Length: > 512 } || query.Continuation is { Length: > 1024 })
         {
             throw Invalid();
         }
@@ -76,13 +55,8 @@ internal static class LocalValidation
 
     public static void Validate(MessageQuery? query)
     {
-        if (
-            query is null
-            || query.Limit is < 1 or > 100
-            || query.FromSequence < 0
-            || !Enum.IsDefined(query.Subqueue)
-            || (query.State is { } state && !Enum.IsDefined(state))
-        )
+        if (query is null || query.Limit is < 1 or > 100 || query.FromSequence < 0 ||
+            !Enum.IsDefined(query.Subqueue) || (query.State is { } state && !Enum.IsDefined(state)))
         {
             throw Invalid();
         }
@@ -92,17 +66,10 @@ internal static class LocalValidation
 
     public static void Validate(MessageSearchQuery? query, long fromSequence)
     {
-        if (
-            query is null
-            || fromSequence < 0
-            || query.Sequence is <= 0
-            || query.DeliveryCount < 0
-            || query.EnqueuedFrom >= query.EnqueuedBefore
-            || (query.PropertyName is null) != (query.Property is null)
-            || query.PropertyName is ""
-            || query.BodyContains is { Length: 0 or > 256 }
-            || !Enum.IsDefined(query.Subqueue)
-        )
+        if (query is null || fromSequence < 0 || query.Sequence is <= 0 || query.DeliveryCount < 0 ||
+            query.EnqueuedFrom >= query.EnqueuedBefore ||
+            (query.PropertyName is null) != (query.Property is null) || query.PropertyName is "" ||
+            query.BodyContains is { Length: 0 or > 256 } || !Enum.IsDefined(query.Subqueue))
         {
             throw Invalid();
         }
@@ -138,13 +105,8 @@ internal static class LocalValidation
 
     public static void Validate(ActivityQuery? query)
     {
-        if (
-            query is null
-            || query.Through < 0
-            || query.Entity is not { Length: <= 512 }
-            || query.Result is not { Length: <= 32 }
-            || query.Id is not { Length: <= 128 }
-        )
+        if (query is null || query.Through < 0 || query.Entity is not { Length: <= 512 } ||
+            query.Result is not { Length: <= 32 } || query.Id is not { Length: <= 128 })
         {
             throw Invalid();
         }
@@ -193,12 +155,10 @@ internal static class LocalValidation
 
     public static void Validate(RoutingPreviewOptions options)
     {
-        if (
-            options.MaxDepth is < 1 or > RoutingPreviewOptions.MaxAllowedDepth
-            || options.MaxHops is < 1 or > RoutingPreviewOptions.MaxAllowedHops
-            || options.MaxEvaluatedRules is < 1 or > RoutingPreviewOptions.MaxAllowedEvaluatedRules
-            || options.MaxCopies is < 1 or > RoutingPreviewOptions.MaxAllowedCopies
-        )
+        if (options.MaxDepth is < 1 or > RoutingPreviewOptions.MaxAllowedDepth ||
+            options.MaxHops is < 1 or > RoutingPreviewOptions.MaxAllowedHops ||
+            options.MaxEvaluatedRules is < 1 or > RoutingPreviewOptions.MaxAllowedEvaluatedRules ||
+            options.MaxCopies is < 1 or > RoutingPreviewOptions.MaxAllowedCopies)
         {
             throw Invalid();
         }
@@ -217,14 +177,10 @@ internal static class LocalValidation
 
     public static void Validate(ReceiveRequest? request)
     {
-        if (
-            request is null
-            || request.MaxMessages is < 1 or > 100
-            || request.WaitSeconds is < 0 or > 30
-            || !Enum.IsDefined(request.Subqueue)
-            || !Enum.IsDefined(request.Mode)
-            || request.Entity.Kind is not (EntityKind.Queue or EntityKind.Subscription)
-        )
+        if (request is null || request.MaxMessages is < 1 or > 100 ||
+            request.WaitSeconds is < 0 or > 30 || !Enum.IsDefined(request.Subqueue) ||
+            !Enum.IsDefined(request.Mode) ||
+            request.Entity.Kind is not (EntityKind.Queue or EntityKind.Subscription))
         {
             throw Invalid();
         }
@@ -234,13 +190,9 @@ internal static class LocalValidation
 
     public static void Validate(DeferredRequest? request)
     {
-        if (
-            request is null
-            || request.SequenceNumbers is not { Count: >= 1 and <= 100 }
-            || !Enum.IsDefined(request.Subqueue)
-            || !Enum.IsDefined(request.Mode)
-            || request.Entity.Kind is not (EntityKind.Queue or EntityKind.Subscription)
-        )
+        if (request is null || request.SequenceNumbers is not { Count: >= 1 and <= 100 } ||
+            !Enum.IsDefined(request.Subqueue) || !Enum.IsDefined(request.Mode) ||
+            request.Entity.Kind is not (EntityKind.Queue or EntityKind.Subscription))
         {
             throw Invalid();
         }
@@ -258,26 +210,18 @@ internal static class LocalValidation
 
     public static void Validate(SettlementRequest? request)
     {
-        if (
-            request is null
-            || request.Handles is not { Count: >= 1 and <= 100 }
-            || !Enum.IsDefined(request.Action)
-            || !Enum.IsDefined(request.Subqueue)
-            || request.Entity.Kind is not (EntityKind.Queue or EntityKind.Subscription)
-        )
+        if (request is null || request.Handles is not { Count: >= 1 and <= 100 } ||
+            !Enum.IsDefined(request.Action) || !Enum.IsDefined(request.Subqueue) ||
+            request.Entity.Kind is not (EntityKind.Queue or EntityKind.Subscription))
         {
             throw Invalid();
         }
 
         Validate(request.Entity);
-        if (
-            request.Action == SettlementAction.DeadLetter
-                ? request.Subqueue != Subqueue.Main
-                    || string.IsNullOrWhiteSpace(request.Reason)
-                    || request.Reason.Length > 128
-                    || request.Description?.Length > 4096
-                : request.Reason is not null || request.Description is not null
-        )
+        if (request.Action == SettlementAction.DeadLetter
+            ? request.Subqueue != Subqueue.Main || string.IsNullOrWhiteSpace(request.Reason) ||
+                request.Reason.Length > 128 || request.Description?.Length > 4096
+            : request.Reason is not null || request.Description is not null)
         {
             throw Invalid();
         }
@@ -285,12 +229,9 @@ internal static class LocalValidation
 
     public static void Validate(RemovalSelection? selection)
     {
-        if (
-            selection is null
-            || selection.SequenceNumbers is not { Count: >= 1 and <= 100 }
-            || !Enum.IsDefined(selection.Subqueue)
-            || selection.Entity.Kind is not (EntityKind.Queue or EntityKind.Subscription)
-        )
+        if (selection is null || selection.SequenceNumbers is not { Count: >= 1 and <= 100 } ||
+            !Enum.IsDefined(selection.Subqueue) ||
+            selection.Entity.Kind is not (EntityKind.Queue or EntityKind.Subscription))
         {
             throw Invalid();
         }
@@ -304,13 +245,9 @@ internal static class LocalValidation
 
     public static void Validate(ConfirmRemoval? confirmation)
     {
-        if (
-            confirmation is null
-            || confirmation.ReviewId == Guid.Empty
-            || string.IsNullOrEmpty(confirmation.Confirmation)
-            || !Enum.IsDefined(confirmation.Subqueue)
-            || confirmation.Entity.Kind is not (EntityKind.Queue or EntityKind.Subscription)
-        )
+        if (confirmation is null || confirmation.ReviewId == Guid.Empty ||
+            string.IsNullOrEmpty(confirmation.Confirmation) || !Enum.IsDefined(confirmation.Subqueue) ||
+            confirmation.Entity.Kind is not (EntityKind.Queue or EntityKind.Subscription))
         {
             throw Invalid();
         }
@@ -342,11 +279,8 @@ internal static class LocalValidation
 
     public static void Validate(DeleteEntity? request)
     {
-        if (
-            request is null
-            || string.IsNullOrEmpty(request.Version)
-            || string.IsNullOrEmpty(request.Confirmation)
-        )
+        if (request is null || string.IsNullOrEmpty(request.Version) ||
+            string.IsNullOrEmpty(request.Confirmation))
         {
             throw Invalid();
         }
@@ -356,12 +290,8 @@ internal static class LocalValidation
 
     public static void Validate(SaveRule? request)
     {
-        if (
-            request is null
-            || string.IsNullOrEmpty(request.Version)
-            || request.Rule is null
-            || string.IsNullOrWhiteSpace(request.Rule.Name)
-        )
+        if (request is null || string.IsNullOrEmpty(request.Version) || request.Rule is null ||
+            string.IsNullOrWhiteSpace(request.Rule.Name))
         {
             throw Invalid();
         }
@@ -371,12 +301,8 @@ internal static class LocalValidation
 
     public static void Validate(DeleteRule? request)
     {
-        if (
-            request is null
-            || string.IsNullOrEmpty(request.Version)
-            || string.IsNullOrWhiteSpace(request.Name)
-            || string.IsNullOrEmpty(request.Confirmation)
-        )
+        if (request is null || string.IsNullOrEmpty(request.Version) || string.IsNullOrWhiteSpace(request.Name) ||
+            string.IsNullOrEmpty(request.Confirmation))
         {
             throw Invalid();
         }
@@ -386,13 +312,8 @@ internal static class LocalValidation
 
     public static void Validate(LocalSimulateRequest? request)
     {
-        if (
-            request is null
-            || request.Rule is null
-            || string.IsNullOrWhiteSpace(request.Rule.Name)
-            || request.Sample is null
-            || request.Sample.Count > 1024
-        )
+        if (request is null || request.Rule is null || string.IsNullOrWhiteSpace(request.Rule.Name) ||
+            request.Sample is null || request.Sample.Count > 1024)
         {
             throw Invalid();
         }
@@ -418,11 +339,7 @@ internal static class LocalValidation
 
     public static void Validate(RestoreSnapshotRequest? request)
     {
-        if (
-            request is null
-            || !SnapshotRules.IsValidName(request.Name)
-            || request.Confirmation != request.Name
-        )
+        if (request is null || !SnapshotRules.IsValidName(request.Name) || request.Confirmation != request.Name)
         {
             throw Invalid();
         }
@@ -438,25 +355,21 @@ internal static class LocalValidation
 
     public static void Validate(MessageTraceQuery? query)
     {
-        if (
-            query is null
-            || query.MaxEvents is < 0 or > 256
-            || query.MaxRelated is < 0 or > 50
-            || query.MaxCandidates is < 1 or > 50
-            || query.EventsAfter < 0
-            || query.RelatedAfter < 0
-            || (query.SnapshotPosition is null) != (query.SnapshotMissingThrough is null)
-            || (query.SnapshotPosition is not null && query.BrokerInstanceId is null)
-            || query.SnapshotPosition < 0
-            || query.SnapshotMissingThrough < 0
-            || query.SnapshotMissingThrough > query.SnapshotPosition
-            || query.EventsAfter > (query.SnapshotPosition ?? long.MaxValue)
-            || query.RelatedAfter > (query.SnapshotPosition ?? long.MaxValue)
-            || query.EntityPath is { Length: > 512 }
-            || query.MessageId is { Length: > 128 }
-            || query.CorrelationId is { Length: > 128 }
-            || query.TraceId is { Length: > 64 }
-        )
+        if (query is null ||
+            query.MaxEvents is < 0 or > 256 ||
+            query.MaxRelated is < 0 or > 50 ||
+            query.MaxCandidates is < 1 or > 50 ||
+            query.EventsAfter < 0 || query.RelatedAfter < 0 ||
+            (query.SnapshotPosition is null) != (query.SnapshotMissingThrough is null) ||
+            (query.SnapshotPosition is not null && query.BrokerInstanceId is null) ||
+            query.SnapshotPosition < 0 || query.SnapshotMissingThrough < 0 ||
+            query.SnapshotMissingThrough > query.SnapshotPosition ||
+            query.EventsAfter > (query.SnapshotPosition ?? long.MaxValue) ||
+            query.RelatedAfter > (query.SnapshotPosition ?? long.MaxValue) ||
+            query.EntityPath is { Length: > 512 } ||
+            query.MessageId is { Length: > 128 } ||
+            query.CorrelationId is { Length: > 128 } ||
+            query.TraceId is { Length: > 64 })
         {
             throw Invalid();
         }
@@ -481,10 +394,8 @@ internal static class LocalValidation
             throw Invalid();
         }
 
-        if (
-            query.SequenceNumber is { } sequence
-            && (sequence <= 0 || string.IsNullOrWhiteSpace(query.EntityPath))
-        )
+        if (query.SequenceNumber is { } sequence &&
+            (sequence <= 0 || string.IsNullOrWhiteSpace(query.EntityPath)))
         {
             throw Invalid();
         }
@@ -494,12 +405,11 @@ internal static class LocalValidation
             throw Invalid();
         }
 
-        bool hasSelector =
-            query.SequenceNumber.HasValue
-            || query.PublicationId.HasValue
-            || !string.IsNullOrWhiteSpace(query.MessageId)
-            || !string.IsNullOrWhiteSpace(query.CorrelationId)
-            || !string.IsNullOrWhiteSpace(query.TraceId);
+        bool hasSelector = query.SequenceNumber.HasValue ||
+            query.PublicationId.HasValue ||
+            !string.IsNullOrWhiteSpace(query.MessageId) ||
+            !string.IsNullOrWhiteSpace(query.CorrelationId) ||
+            !string.IsNullOrWhiteSpace(query.TraceId);
         if (!hasSelector)
         {
             throw Invalid();
@@ -508,15 +418,13 @@ internal static class LocalValidation
 
     public static void Validate(DeadLetterDeliveryQuery? query)
     {
-        if (
-            query is null
-            || string.IsNullOrWhiteSpace(query.EntityPath)
-            || query.EntityPath.Length > 512
-            || query.SequenceNumber <= 0
-            || query.MaxAttempts is < 1 or > 100
-            || query.MaxEvents is < 1 or > 256
-            || query.MaxRelated is < 1 or > 25
-        )
+        if (query is null ||
+            string.IsNullOrWhiteSpace(query.EntityPath) ||
+            query.EntityPath.Length > 512 ||
+            query.SequenceNumber <= 0 ||
+            query.MaxAttempts is < 1 or > 100 ||
+            query.MaxEvents is < 1 or > 256 ||
+            query.MaxRelated is < 1 or > 25)
         {
             throw Invalid();
         }
@@ -532,12 +440,10 @@ internal static class LocalValidation
             return;
         }
 
-        if (
-            settings.DefaultTimeToLive is { } ttl && ttl <= TimeSpan.Zero
-            || settings.MaxDeliveryCount is <= 0
-            || settings.LockDuration is { } lockDuration && lockDuration <= TimeSpan.Zero
-            || settings.Status is { Length: 0 or > 64 }
-        )
+        if (settings.DefaultTimeToLive is { } ttl && ttl <= TimeSpan.Zero ||
+            settings.MaxDeliveryCount is <= 0 ||
+            settings.LockDuration is { } lockDuration && lockDuration <= TimeSpan.Zero ||
+            settings.Status is { Length: 0 or > 64 })
         {
             throw Invalid();
         }
