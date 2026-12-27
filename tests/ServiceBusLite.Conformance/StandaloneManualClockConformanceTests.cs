@@ -16,42 +16,161 @@ public sealed class StandaloneManualClockConformanceTests
 {
     private static readonly TimeSpan Wait = TimeSpan.FromSeconds(5);
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Killed_broker_restarts_on_same_ports_with_expected_storage_state(bool durable)
+    {
+        var directory = Directory.CreateTempSubdirectory("sbl-kill-recovery-");
+        var amqpPort = FreePort();
+        var adminPort = FreePort();
+        while (adminPort == amqpPort)
+        {
+            adminPort = FreePort();
+        }
+        var connection =
+            $"Endpoint=sb://127.0.0.1:{amqpPort};SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;";
+        Process StartBroker()
+        {
+            var start = new ProcessStartInfo("dotnet")
+            {
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            };
+            start.ArgumentList.Add(typeof(ServiceBusLite.Native.Program).Assembly.Location);
+            start.Environment["SERVICEBUSLITE_AMQP_PORT"] = amqpPort.ToString(
+                System.Globalization.CultureInfo.InvariantCulture
+            );
+            start.Environment["SERVICEBUSLITE_ADMIN_PORT"] = adminPort.ToString(
+                System.Globalization.CultureInfo.InvariantCulture
+            );
+            start.Environment.Remove("SERVICEBUSLITE_METADATA_PATH");
+            if (durable)
+            {
+                start.Environment["SERVICEBUSLITE_METADATA_PATH"] = Path.Combine(
+                    directory.FullName,
+                    "broker.db"
+                );
+            }
+            return Process.Start(start)!;
+        }
+
+        async Task StopAsync(Process process)
+        {
+            if (!process.HasExited)
+            {
+                process.Kill(entireProcessTree: true);
+                await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            }
+        }
+
+        try
+        {
+            using (var first = StartBroker())
+            {
+                try
+                {
+                    await WaitForReadyLineAsync(first.StandardOutput, TimeSpan.FromSeconds(20));
+                    await using var client = new ServiceBusClient(connection);
+                    await using var sender = client.CreateSender("orders");
+                    await sender
+                        .SendMessageAsync(new ServiceBusMessage("survivor"))
+                        .WaitAsync(TimeSpan.FromSeconds(10));
+                }
+                finally
+                {
+                    await StopAsync(first);
+                }
+            }
+
+            using (var second = StartBroker())
+            {
+                try
+                {
+                    await WaitForReadyLineAsync(second.StandardOutput, TimeSpan.FromSeconds(20));
+                    await using var client = new ServiceBusClient(connection);
+                    await using var receiver = client.CreateReceiver("orders");
+                    var message = await receiver
+                        .ReceiveMessageAsync(TimeSpan.FromSeconds(2))
+                        .WaitAsync(TimeSpan.FromSeconds(10));
+                    if (durable)
+                    {
+                        Assert.NotNull(message);
+                        Assert.Equal("survivor", message.Body.ToString());
+                        await receiver
+                            .CompleteMessageAsync(message)
+                            .WaitAsync(TimeSpan.FromSeconds(10));
+                    }
+                    else
+                    {
+                        Assert.Null(message);
+                    }
+                }
+                finally
+                {
+                    await StopAsync(second);
+                }
+            }
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
     [Fact]
     public async Task Default_standalone_mode_uses_system_clock_and_rejects_advance()
     {
         await using var broker = await StandaloneBrokerFixture.StartAsync(manualClock: false);
 
-        Assert.False(broker.Management.Capabilities.HasFlag(LocalManagementCapabilities.ManualClock));
+        Assert.False(
+            broker.Management.Capabilities.HasFlag(LocalManagementCapabilities.ManualClock)
+        );
         BrokerSummary summary = await broker.Management.GetBrokerAsync(default);
         Assert.Equal(BrokerClockMode.System, summary.ClockMode);
         Assert.NotNull(summary.BrokerUtcNow);
         Assert.Throws<NotSupportedException>(() => broker.Management.GetClock());
-        Assert.Throws<NotSupportedException>(() => broker.Management.Advance(TimeSpan.FromMinutes(1)));
+        Assert.Throws<NotSupportedException>(() =>
+            broker.Management.Advance(TimeSpan.FromMinutes(1))
+        );
     }
 
     [Fact]
     public async Task Standalone_manual_clock_matches_embedded_schedules_locks_expiry_and_duplicates()
     {
         var initialUtc = new DateTimeOffset(2026, 12, 26, 8, 0, 0, TimeSpan.Zero);
-        await using var broker = await StandaloneBrokerFixture.StartAsync(manualClock: true, initialUtc: initialUtc);
+        await using var broker = await StandaloneBrokerFixture.StartAsync(
+            manualClock: true,
+            initialUtc: initialUtc
+        );
 
-        Assert.True(broker.Management.Capabilities.HasFlag(LocalManagementCapabilities.ManualClock));
+        Assert.True(
+            broker.Management.Capabilities.HasFlag(LocalManagementCapabilities.ManualClock)
+        );
         BrokerSummary summary = await broker.Management.GetBrokerAsync(default);
         Assert.Equal(BrokerClockMode.Manual, summary.ClockMode);
         Assert.Equal(initialUtc, summary.BrokerUtcNow);
 
         // Reject negative, zero, and excessive jumps.
         Assert.Throws<ArgumentOutOfRangeException>(() => broker.Management.Advance(TimeSpan.Zero));
-        Assert.Throws<ArgumentOutOfRangeException>(() => broker.Management.Advance(TimeSpan.FromSeconds(-1)));
-        Assert.Throws<ArgumentOutOfRangeException>(() => broker.Management.Advance(TimeSpan.FromDays(366)));
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            broker.Management.Advance(TimeSpan.FromSeconds(-1))
+        );
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            broker.Management.Advance(TimeSpan.FromDays(366))
+        );
 
-        await broker.Administration.CreateQueueAsync(new CreateQueueOptions("reminders")
-        {
-            RequiresDuplicateDetection = true,
-            DuplicateDetectionHistoryTimeWindow = TimeSpan.FromMinutes(5),
-            LockDuration = TimeSpan.FromMinutes(1),
-            DeadLetteringOnMessageExpiration = true
-        });
+        await broker.Administration.CreateQueueAsync(
+            new CreateQueueOptions("reminders")
+            {
+                RequiresDuplicateDetection = true,
+                DuplicateDetectionHistoryTimeWindow = TimeSpan.FromMinutes(5),
+                LockDuration = TimeSpan.FromMinutes(1),
+                DeadLetteringOnMessageExpiration = true,
+            }
+        );
         await broker.Administration.CreateTopicAsync("parcels");
         await broker.Administration.CreateSubscriptionAsync("parcels", "notify");
 
@@ -62,8 +181,14 @@ public sealed class StandaloneManualClockConformanceTests
         await using var subReceiver = client.CreateReceiver("parcels", "notify");
 
         // 1. Parcel reminder scheduled for tomorrow on both queue and topic stays scheduled until advanced.
-        await queueSender.ScheduleMessageAsync(new ServiceBusMessage("parcel-reminder"), initialUtc.AddDays(1));
-        await topicSender.ScheduleMessageAsync(new ServiceBusMessage("topic-reminder"), initialUtc.AddDays(1));
+        await queueSender.ScheduleMessageAsync(
+            new ServiceBusMessage("parcel-reminder"),
+            initialUtc.AddDays(1)
+        );
+        await topicSender.ScheduleMessageAsync(
+            new ServiceBusMessage("topic-reminder"),
+            initialUtc.AddDays(1)
+        );
         var peeked = await queueReceiver.PeekMessageAsync();
         Assert.NotNull(peeked);
         Assert.Equal(ServiceBusMessageState.Scheduled, peeked.State);
@@ -92,15 +217,14 @@ public sealed class StandaloneManualClockConformanceTests
         await queueReceiver.CompleteMessageAsync(redelivered);
 
         // 3. TTL expiry to dead-letter queue on manual advance.
-        ServiceBusMessage ShortLived() => new("expires")
-        {
-            MessageId = "dup-1",
-            TimeToLive = TimeSpan.FromSeconds(30)
-        };
+        ServiceBusMessage ShortLived() =>
+            new("expires") { MessageId = "dup-1", TimeToLive = TimeSpan.FromSeconds(30) };
         await queueSender.SendMessageAsync(ShortLived());
         broker.Management.Advance(TimeSpan.FromMinutes(1));
-        await using var deadReceiver = client.CreateReceiver("reminders",
-            new ServiceBusReceiverOptions { SubQueue = SubQueue.DeadLetter });
+        await using var deadReceiver = client.CreateReceiver(
+            "reminders",
+            new ServiceBusReceiverOptions { SubQueue = SubQueue.DeadLetter }
+        );
         var expired = await deadReceiver.PeekMessageAsync();
         Assert.NotNull(expired);
         Assert.Equal("dup-1", expired.MessageId);
@@ -119,7 +243,10 @@ public sealed class StandaloneManualClockConformanceTests
     public async Task Transport_and_receive_timeouts_still_use_elapsed_real_time_while_broker_clock_is_frozen()
     {
         var initialUtc = new DateTimeOffset(2026, 12, 26, 8, 0, 0, TimeSpan.Zero);
-        await using var broker = await StandaloneBrokerFixture.StartAsync(manualClock: true, initialUtc: initialUtc);
+        await using var broker = await StandaloneBrokerFixture.StartAsync(
+            manualClock: true,
+            initialUtc: initialUtc
+        );
         await broker.Administration.CreateQueueAsync("parcel-wait");
 
         await using var client = new ServiceBusClient(broker.ConnectionString);
@@ -131,7 +258,9 @@ public sealed class StandaloneManualClockConformanceTests
 
         // AMQP receive timeout must complete in real elapsed time while broker clock stays frozen.
         var sw = Stopwatch.StartNew();
-        ServiceBusReceivedMessage? received = await receiver.ReceiveMessageAsync(TimeSpan.FromMilliseconds(350));
+        ServiceBusReceivedMessage? received = await receiver.ReceiveMessageAsync(
+            TimeSpan.FromMilliseconds(350)
+        );
         sw.Stop();
         Assert.Null(received);
         Assert.InRange(sw.ElapsedMilliseconds, 200, 4000);
@@ -139,13 +268,22 @@ public sealed class StandaloneManualClockConformanceTests
 
         // Local management receive wait timeout must also complete in real elapsed time while broker clock stays frozen.
         EntityPage queues = await broker.Management.ListEntitiesAsync(
-            new EntityQuery(EntityKind.Queue, Search: "parcel-wait", ExactName: true), default);
+            new EntityQuery(EntityKind.Queue, Search: "parcel-wait", ExactName: true),
+            default
+        );
         EntityId queueId = Assert.Single(queues.Items).Id;
         using var receiveSession = broker.Management.CreateSession();
         var mgmtSw = Stopwatch.StartNew();
         ReceiveResult mgmtResult = await receiveSession.ReceiveAsync(
-            new ReceiveRequest(queueId, Subqueue.Main, MaxMessages: 1, WaitSeconds: 1, Mode: DeliveryMode.PeekLock),
-            default);
+            new ReceiveRequest(
+                queueId,
+                Subqueue.Main,
+                MaxMessages: 1,
+                WaitSeconds: 1,
+                Mode: DeliveryMode.PeekLock
+            ),
+            default
+        );
         mgmtSw.Stop();
         Assert.True(mgmtResult.TimedOut);
         Assert.Empty(mgmtResult.Items);
@@ -167,7 +305,7 @@ public sealed class StandaloneManualClockConformanceTests
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
                 UseShellExecute = false,
-                CreateNoWindow = true
+                CreateNoWindow = true,
             };
             rejectStart.ArgumentList.Add(nativeDll);
             rejectStart.ArgumentList.Add("--manual-clock");
@@ -191,40 +329,53 @@ public sealed class StandaloneManualClockConformanceTests
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
                 UseShellExecute = false,
-                CreateNoWindow = true
+                CreateNoWindow = true,
             };
             start.ArgumentList.Add(nativeDll);
             start.ArgumentList.Add("--manual-clock");
             start.ArgumentList.Add("--manual-clock-initial-time");
             start.ArgumentList.Add(initialUtc.ToString("O"));
-            start.Environment["SERVICEBUSLITE_AMQP_PORT"] = amqpPort.ToString(System.Globalization.CultureInfo.InvariantCulture);
-            start.Environment["SERVICEBUSLITE_ADMIN_PORT"] = adminPort.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            start.Environment["SERVICEBUSLITE_AMQP_PORT"] = amqpPort.ToString(
+                System.Globalization.CultureInfo.InvariantCulture
+            );
+            start.Environment["SERVICEBUSLITE_ADMIN_PORT"] = adminPort.ToString(
+                System.Globalization.CultureInfo.InvariantCulture
+            );
             start.Environment["SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED"] = "true";
             start.Environment[LocalManagementChannel.InstanceEnvironmentVariable] = instance;
 
             using var process = Process.Start(start)!;
             try
             {
-                var readyTask = WaitForReadyLineAsync(process.StandardOutput, TimeSpan.FromSeconds(20));
+                var readyTask = WaitForReadyLineAsync(
+                    process.StandardOutput,
+                    TimeSpan.FromSeconds(20)
+                );
                 await readyTask;
 
-                await using var mgmt = await LocalManagementClient.ConnectAsync(new LocalManagementClientOptions
-                {
-                    Instance = instance,
-                    ConnectTimeout = TimeSpan.FromSeconds(5),
-                    RequestTimeout = TimeSpan.FromSeconds(10)
-                });
+                await using var mgmt = await LocalManagementClient.ConnectAsync(
+                    new LocalManagementClientOptions
+                    {
+                        Instance = instance,
+                        ConnectTimeout = TimeSpan.FromSeconds(5),
+                        RequestTimeout = TimeSpan.FromSeconds(10),
+                    }
+                );
                 Assert.True(mgmt.Capabilities.HasFlag(LocalManagementCapabilities.ManualClock));
                 BrokerSummary brokerSummary = await mgmt.GetBrokerAsync(default);
                 Assert.Equal(BrokerClockMode.Manual, brokerSummary.ClockMode);
                 Assert.Equal(initialUtc, brokerSummary.BrokerUtcNow);
 
-                string connStr = $"Endpoint=sb://127.0.0.1:{amqpPort};SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;";
+                string connStr =
+                    $"Endpoint=sb://127.0.0.1:{amqpPort};SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;";
                 await using var client = new ServiceBusClient(connStr);
                 await using var sender = client.CreateSender("orders");
                 await using var receiver = client.CreateReceiver("orders");
 
-                await sender.ScheduleMessageAsync(new ServiceBusMessage("standalone-tomorrow"), initialUtc.AddDays(1));
+                await sender.ScheduleMessageAsync(
+                    new ServiceBusMessage("standalone-tomorrow"),
+                    initialUtc.AddDays(1)
+                );
                 Assert.Null(await receiver.ReceiveMessageAsync(TimeSpan.FromMilliseconds(250)));
 
                 BrokerClockStatus advanced = mgmt.Advance(TimeSpan.FromDays(1));
@@ -256,7 +407,9 @@ public sealed class StandaloneManualClockConformanceTests
         while (true)
         {
             string line = await stdout.ReadLineAsync(cts.Token).ConfigureAwait(false)
-                ?? throw new InvalidOperationException("Standalone broker exited before signaling readiness.");
+                ?? throw new InvalidOperationException(
+                    "Standalone broker exited before signaling readiness."
+                );
 
             if (line.Contains("AMQP ready on", StringComparison.Ordinal))
             {
@@ -285,23 +438,29 @@ public sealed class StandaloneManualClockConformanceTests
             int amqpPort,
             NativeAdministrationServer admin,
             LocalManagementServer localServer,
-            LocalManagementClient management)
+            LocalManagementClient management
+        )
         {
             _store = store;
             _host = host;
             _admin = admin;
             _localServer = localServer;
             Management = management;
-            ConnectionString = $"Endpoint=sb://127.0.0.1:{amqpPort};SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;";
+            ConnectionString =
+                $"Endpoint=sb://127.0.0.1:{amqpPort};SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;";
             Administration = new ServiceBusAdministrationClient(
-                $"Endpoint=sb://127.0.0.1:{admin.Port};SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;");
+                $"Endpoint=sb://127.0.0.1:{admin.Port};SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;"
+            );
         }
 
         public string ConnectionString { get; }
         public ServiceBusAdministrationClient Administration { get; }
         public LocalManagementClient Management { get; }
 
-        public static async Task<StandaloneBrokerFixture> StartAsync(bool manualClock, DateTimeOffset? initialUtc = null)
+        public static async Task<StandaloneBrokerFixture> StartAsync(
+            bool manualClock,
+            DateTimeOffset? initialUtc = null
+        )
         {
             TimeProvider clock = manualClock
                 ? new ManualBrokerClock(initialUtc ?? DateTimeOffset.UtcNow)
@@ -310,25 +469,38 @@ public sealed class StandaloneManualClockConformanceTests
             int amqpPort = FreePort();
             var host = new AmqpHost(amqpPort, store, timeProvider: clock);
             host.Start();
-            var admin = await NativeAdministrationServer.StartAsync(store, isReady: () => host.IsReady);
+            var admin = await NativeAdministrationServer.StartAsync(store, isReady: () =>
+                host.IsReady
+            );
             string instance = "sm" + Guid.NewGuid().ToString("N")[..12];
             var reader = (NativeReader)host.CreateManagementReader(configFile: false);
-            var localServer = await LocalManagementServer.StartAsync(new LocalManagementServerOptions
-            {
-                Enabled = true,
-                Instance = instance,
-                Reader = reader,
-                Sender = reader,
-                Receiver = reader,
-                Removal = reader,
-                ClockManager = host.ClockManager
-            });
-            var management = await LocalManagementClient.ConnectAsync(new LocalManagementClientOptions
-            {
-                Instance = instance,
-                Capability = localServer.Capability
-            });
-            return new StandaloneBrokerFixture(store, host, amqpPort, admin, localServer, management);
+            var localServer = await LocalManagementServer.StartAsync(
+                new LocalManagementServerOptions
+                {
+                    Enabled = true,
+                    Instance = instance,
+                    Reader = reader,
+                    Sender = reader,
+                    Receiver = reader,
+                    Removal = reader,
+                    ClockManager = host.ClockManager,
+                }
+            );
+            var management = await LocalManagementClient.ConnectAsync(
+                new LocalManagementClientOptions
+                {
+                    Instance = instance,
+                    Capability = localServer.Capability,
+                }
+            );
+            return new StandaloneBrokerFixture(
+                store,
+                host,
+                amqpPort,
+                admin,
+                localServer,
+                management
+            );
         }
 
         public async ValueTask DisposeAsync()
