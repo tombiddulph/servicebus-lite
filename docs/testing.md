@@ -85,6 +85,7 @@ Fault injection is strictly opt-in and off by default. Set
 through `ServiceBusLiteHost`. This standalone example starts its own host:
 
 ```csharp
+using Azure.Messaging.ServiceBus;
 using ServiceBusLite.Management;
 using ServiceBusLite.Testing;
 
@@ -140,11 +141,13 @@ target entities. Each scenario still requires explicit opt-in
 (`EnableFaultInjection = true`), executes steps sequentially on the target
 entity without affecting other queues, cleans up installed rules on disposal or
 cancellation, and produces a `FaultScenarioReport` showing triggered steps,
-remaining expectations, and unexpected operations:
+remaining expectations, and unexpected operations. Continue with the
+fault-enabled `host` from the example above:
 
 ```csharp
-using ServiceBusLite.Management;
-using ServiceBusLite.Testing;
+await host.Administration.CreateQueueAsync("labels");
+await using var client = host.CreateClient();
+await using var sender = client.CreateSender("labels");
 
 FaultScenario rejectTwoSendsThenRetry = FaultScenario
     .Create("reject-two-sends-then-retry")
