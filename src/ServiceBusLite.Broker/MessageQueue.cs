@@ -2362,6 +2362,52 @@ public sealed partial class MessageQueue : IDisposable
     }
 
     /// <summary>Advances time-dependent state: activates schedules and processes expiry.</summary>
+    internal (
+        DateTimeOffset? Lock,
+        DateTimeOffset? Scheduled,
+        DateTimeOffset? Expiry
+    ) GetDebugDeadlines()
+    {
+        lock (_sync)
+        {
+            ThrowIfDisposed();
+            DateTimeOffset? nextLock = null,
+                scheduled = null,
+                expiry = null;
+            static DateTimeOffset? Earlier(DateTimeOffset? a, DateTimeOffset? b) =>
+                b is not null && (a is null || b < a) ? b : a;
+            foreach (var entry in _messages.Values)
+            {
+                if (entry.State == MessageState.Locked)
+                {
+                    nextLock = Earlier(nextLock, entry.LockedUntil);
+                }
+                if (entry.State == MessageState.Scheduled)
+                {
+                    scheduled = Earlier(scheduled, entry.ScheduledFor);
+                }
+                // A lock postpones expiry until the lock is released.
+                if (entry.ExpiresAt is { } expires)
+                {
+                    expiry = Earlier(
+                        expiry,
+                        entry.State == MessageState.Locked && entry.LockedUntil > expires
+                            ? entry.LockedUntil
+                            : expires
+                    );
+                }
+            }
+            foreach (var session in _sessions.Values)
+            {
+                if (session.LockOwner is not null)
+                {
+                    nextLock = Earlier(nextLock, session.LockedUntil);
+                }
+            }
+            return (nextLock, scheduled, expiry);
+        }
+    }
+
     internal void ProcessTimeChange()
     {
         lock (_sync)

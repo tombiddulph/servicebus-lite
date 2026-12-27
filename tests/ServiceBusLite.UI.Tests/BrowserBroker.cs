@@ -9,6 +9,7 @@ using ServiceBusLite.Explorer.Host;
 using ServiceBusLite.Management;
 using ServiceBusLite.Management.Local;
 using ServiceBusLite.Native.Administration;
+using ServiceBusLite.Native.Clock;
 using Xunit.Abstractions;
 
 namespace ServiceBusLite.UI.Tests;
@@ -21,13 +22,23 @@ internal sealed record BrowserBroker(
     Uri AdministrationEndpoint,
     string AdministrationConnectionString)
 {
-    public static async Task RunAsync(ITestOutputHelper output, bool sqlite, Func<BrowserBroker, Task> workflow)
+    public static async Task RunAsync(ITestOutputHelper output, bool sqlite, Func<BrowserBroker, Task> workflow,
+        bool manualClock = false)
     {
+        if (sqlite && manualClock)
+        {
+            throw new ArgumentException("Manual clock browser tests require in-memory storage.");
+        }
         var directory = Directory.CreateTempSubdirectory("sbl-ui-");
         try
         {
             var database = sqlite ? Path.Combine(directory.FullName, "broker.db") : null;
             using var store = new QueueMetadataStore(database);
+            var clock = manualClock ? new ManualBrokerClock(new DateTimeOffset(2026, 12, 26, 8, 0, 0, TimeSpan.Zero)) : null;
+            if (clock is not null)
+            {
+                store.Clock = clock;
+            }
             var config = await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "Config.json"));
             store.SeedQueues(ConfigJsonParser.Parse(config), output.WriteLine);
 
@@ -35,11 +46,11 @@ internal sealed record BrowserBroker(
             using var reservation = new TcpListener(IPAddress.Loopback, 0);
             reservation.Start();
             var port = ((IPEndPoint)reservation.LocalEndpoint).Port;
-            using var host = new AmqpHost(port, store);
+            using var host = new AmqpHost(port, store, timeProvider: clock);
             reservation.Stop();
             host.Start();
             var reader = host.CreateManagementReader(configFile: true);
-            await using var management = await StartManagementAsync(reader, store);
+            await using var management = await StartManagementAsync(reader, store, host.ClockManager);
             await using var administration = await NativeAdministrationServer.StartAsync(store, isReady: () => host.IsReady,
                 prometheusEnabled: false);
             host.LocalAdministration = administration.Endpoint;
@@ -80,7 +91,7 @@ internal sealed record BrowserBroker(
     private static string NewInstance() => $"ui-{Guid.NewGuid():N}"[..16];
 
     internal static async Task<LocalManagementServer> StartManagementAsync(IManagementReader reader,
-        QueueMetadataStore? store = null)
+        QueueMetadataStore? store = null, IBrokerClockManager? clockManager = null)
     {
         var instance = NewInstance();
         var options = new LocalManagementServerOptions
@@ -100,7 +111,8 @@ internal sealed record BrowserBroker(
             RuleManager = reader as IRuleManager ?? (store is null ? null : new RuleManager(store)),
             ConfigurationPreview = reader as IConfigurationPreview ??
                 (store is null ? null : new ConfigurationPreview(store)),
-            SnapshotManager = reader as ISnapshotManager
+            SnapshotManager = reader as ISnapshotManager,
+            ClockManager = clockManager
         };
         var server = await LocalManagementServer.StartAsync(options);
         ServerInstances.Add(server, instance);

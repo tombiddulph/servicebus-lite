@@ -305,6 +305,21 @@ public sealed partial class LocalManagementClient : IMessageSender, IRedrive, IR
             LocalManagementJsonContext.Default.BrokerClockStatus).GetAwaiter().GetResult();
     }
 
+    public BrokerClockStatus AdvanceToDeadline(DateTimeOffset target)
+    {
+        EnsureCapability(LocalManagementCapabilities.ManualClock);
+        return InvokeSync(
+                LocalOperation.AdvanceBrokerClock,
+                LocalPayload.Encode(
+                    new AdvanceBrokerClockRequest(TimeSpan.Zero, target),
+                    LocalManagementJsonContext.Default.AdvanceBrokerClockRequest
+                ),
+                LocalManagementJsonContext.Default.BrokerClockStatus
+            )
+            .GetAwaiter()
+            .GetResult();
+    }
+
     public MissingEntitiesSnapshot GetMissingEntities() =>
         InvokeSync(LocalOperation.GetMissingEntities, null,
             LocalManagementJsonContext.Default.MissingEntitiesSnapshot).GetAwaiter().GetResult();

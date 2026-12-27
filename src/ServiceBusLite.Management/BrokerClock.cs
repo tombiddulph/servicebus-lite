@@ -10,16 +10,22 @@ public enum BrokerClockMode
 /// <summary>Snapshot of the broker's current clock mode and UTC time.</summary>
 public sealed record BrokerClockStatus(
     BrokerClockMode Mode,
-    DateTimeOffset UtcNow);
+    DateTimeOffset UtcNow,
+    DateTimeOffset? NextLock = null,
+    DateTimeOffset? NextScheduledActivation = null,
+    DateTimeOffset? NextExpiry = null);
 
 /// <summary>Request to advance a manual broker clock forward by a bounded positive duration.</summary>
-public sealed record AdvanceBrokerClockRequest(TimeSpan Elapsed);
+public sealed record AdvanceBrokerClockRequest(TimeSpan Elapsed, DateTimeOffset? Target = null);
 
 /// <summary>Local management contract for opt-in manual broker clock control.</summary>
 public interface IBrokerClockManager
 {
     BrokerClockStatus GetClock();
     BrokerClockStatus Advance(TimeSpan elapsed);
+    /// <summary>Advance to a current deadline, rejecting stale selections.</summary>
+    BrokerClockStatus AdvanceToDeadline(DateTimeOffset target) =>
+        throw new NotSupportedException("Advancing to a deadline is not supported by this broker.");
 }
 
 /// <summary>Shared validation bounds for manual broker clock advances.</summary>

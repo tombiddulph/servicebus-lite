@@ -215,6 +215,9 @@ internal sealed class ScopedManagementClient : IManagementReader, IMessageSender
 
     public BrokerClockStatus Advance(TimeSpan elapsed) => RunSync(client => client.Advance(elapsed));
 
+    public BrokerClockStatus AdvanceToDeadline(DateTimeOffset target) =>
+        RunSync(client => client.AdvanceToDeadline(target));
+
     public IRemovalSession CreateRemovalSession()
     {
         LocalManagementClient? client = null;

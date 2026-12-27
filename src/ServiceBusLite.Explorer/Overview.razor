@@ -52,6 +52,36 @@
             <div class="manual-clock" role="region" aria-label="Manual broker clock">
                 <p><strong>Manual clock test mode:</strong> broker UTC time stays frozen until advanced forward.
                     Transport timeouts and external applications continue to use real time.</p>
+                @if (clockStatus is not null)
+                {
+                    <p>Next deadlines (relative to broker UTC; refresh to update):</p>
+                    <ul>
+                        @foreach (var item in DeadlineItems(clockStatus))
+                        {
+                            <li>
+                                @item.Label:
+                                @if (item.When is { } when)
+                                {
+                                    <span>@when.ToString("O", CultureInfo.InvariantCulture) (@Remaining(when, clockStatus.UtcNow))</span>
+                                    <button type="button" disabled="@(!RendererInfo.IsInteractive || advancingClock)"
+                                            @onclick="() => SelectDeadline(item.Label, when)">Select</button>
+                                }
+                                else
+                                {
+                                    <span>None available</span>
+                                }
+                            </li>
+                        }
+                    </ul>
+                    @if (selectedDeadline is { } selected)
+                    {
+                        <p>Advance to @selectedLabel at @selected.ToString("O", CultureInfo.InvariantCulture)?
+                            Other deadlines at or before this time will also be processed.</p>
+                        <button type="button" disabled="@(!RendererInfo.IsInteractive || advancingClock)"
+                                @onclick="() => AdvanceToDeadlineAsync(clockManager, selected)">Confirm advance</button>
+                        <button type="button" @onclick="() => selectedDeadline = null">Cancel</button>
+                    }
+                }
                 <div class="manual-clock-controls">
                     <button type="button" disabled="@(!RendererInfo.IsInteractive || advancingClock)"
                             @onclick="() => AdvanceClockAsync(clockManager, TimeSpan.FromMinutes(1))">+1m</button>
@@ -270,6 +300,53 @@ else if (backlog is not null)
     private bool advancingClock;
     private string customAdvance = "00:05:00";
     private string? clockError, clockNotice;
+    private BrokerClockStatus? clockStatus;
+    private DateTimeOffset? selectedDeadline;
+    private string? selectedLabel;
+
+    private static (string Label, DateTimeOffset? When)[] DeadlineItems(BrokerClockStatus status) =>
+    [
+        ("Lock", status.NextLock),
+        ("Scheduled activation", status.NextScheduledActivation),
+        ("Expiry", status.NextExpiry)
+    ];
+
+    private static string Remaining(DateTimeOffset deadline, DateTimeOffset now) =>
+        deadline <= now ? "due" : $"in {deadline - now:c}";
+
+    private void SelectDeadline(string label, DateTimeOffset when)
+    {
+        selectedLabel = label;
+        selectedDeadline = when;
+        clockError = clockNotice = null;
+    }
+
+    private async Task AdvanceToDeadlineAsync(IBrokerClockManager manager, DateTimeOffset target)
+    {
+        selectedDeadline = null;
+        advancingClock = true;
+        clockError = clockNotice = null;
+        try
+        {
+            var before = clockStatus;
+            var status = manager.AdvanceToDeadline(target);
+            clockStatus = status;
+            clockNotice = $"Advanced broker clock to {status.UtcNow:O}. Observed next deadlines before → after: " +
+                $"lock {Describe(before?.NextLock)} → {Describe(status.NextLock)}, " +
+                $"scheduled activation {Describe(before?.NextScheduledActivation)} → {Describe(status.NextScheduledActivation)}, " +
+                $"expiry {Describe(before?.NextExpiry)} → {Describe(status.NextExpiry)}. " +
+                "Refresh entities to inspect message changes.";
+            await RefreshAsync();
+        }
+        catch (Exception ex) when (ex is ManagementException or ArgumentException or NotSupportedException or TimeoutException or IOException)
+        {
+            clockError = ex.Message;
+        }
+        finally
+        {
+            advancingClock = false;
+        }
+    }
 
     protected override Task OnInitializedAsync() => RefreshAsync();
 
@@ -300,8 +377,14 @@ else if (backlog is not null)
         try
         {
             BrokerClockValidation.ValidateAdvance(elapsed);
+            var before = clockStatus;
             var status = clockManager.Advance(elapsed);
-            clockNotice = $"Advanced broker clock to {status.UtcNow.UtcDateTime.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)} UTC.";
+            clockStatus = status;
+            clockNotice = $"Advanced broker clock to {status.UtcNow:O}. " +
+                (before is null ? "Refresh entities to inspect changes." :
+                    $"Observed next deadlines after processing: lock {Describe(status.NextLock)}, " +
+                    $"scheduled activation {Describe(status.NextScheduledActivation)}, expiry {Describe(status.NextExpiry)}. " +
+                    "Refresh entities to inspect message changes.");
             await RefreshAsync();
         }
         catch (Exception ex) when (ex is ManagementException or ArgumentException or NotSupportedException or TimeoutException or IOException)
@@ -313,6 +396,8 @@ else if (backlog is not null)
             advancingClock = false;
         }
     }
+
+    private static string Describe(DateTimeOffset? value) => value?.ToString("O", CultureInfo.InvariantCulture) ?? "none";
 
     private Task AdvanceCustomClockAsync(IBrokerClockManager clockManager)
     {
@@ -338,6 +423,10 @@ else if (backlog is not null)
             var summary = await Reader.GetBrokerAsync(request.Token);
             request.Token.ThrowIfCancellationRequested();
             broker = summary;
+            clockStatus = summary.ClockMode == BrokerClockMode.Manual &&
+                ExplorerServices.Resolve<IBrokerClockManager>(Services, Reader) is { } manager
+                ? manager.GetClock() : null;
+            selectedDeadline = null;
             checkedAt = DateTime.UtcNow;
             var result = summary.Ready && RendererInfo.IsInteractive
                 ? await BacklogPage.LoadAsync(Reader, page, request.Token) : null;
