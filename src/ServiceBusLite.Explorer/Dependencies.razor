@@ -1,0 +1,175 @@
+@page "/dependencies"
+@implements IDisposable
+@using Microsoft.Extensions.DependencyInjection
+@inject IServiceScopeFactory ScopeFactory
+
+<h1>Messaging dependencies</h1>
+<p>Configured routes are not attached applications. An attached link does not prove processing succeeded;
+    a polling consumer may detach while idle. Activity means observed deliveries in the last five minutes.</p>
+<form @onsubmit="ApplyFilter" @onsubmit:preventDefault>
+    <label for="dependency-filter">Filter graph and table</label>
+    <input id="dependency-filter" type="search" maxlength="260" @bind="filterInput" />
+    <button type="submit">Apply filter</button>
+    <button type="button" @onclick="RefreshAsync" disabled="@busy">Refresh</button>
+</form>
+@if (failed)
+{
+    <p role="alert">Could not refresh dependencies. The broker may be unavailable; refresh will retry.</p>
+}
+@if (truncated || activity?.IsTruncated == true)
+{
+    <p role="status">Partial snapshot: the broker or entity scan reached its limit. Use the entity list for a complete view.</p>
+}
+@if (activity is null)
+{
+    <p>Attached links are unavailable from this broker.</p>
+}
+<p>@visible.Count matching paths@(matchingCount > visible.Count ? $" (showing {visible.Count} of {matchingCount}; narrow the filter)" : "").</p>
+<section aria-labelledby="graph-title">
+    <h2 id="graph-title">Graph</h2>
+    <p>Arrows show direction. Solid lines indicate attached links; dashed lines indicate configured paths.</p>
+    <div class="dependency-graph" aria-hidden="true">
+        @foreach (var edge in visible)
+        {
+            <div class="dependency-edge @(edge.State == "Configured" ? "configured" : "attached")">
+                <span>@edge.From</span><span> → @edge.Kind → </span><span>@edge.To</span>
+                <strong>@edge.State</strong>
+            </div>
+        }
+    </div>
+</section>
+<section aria-labelledby="paths-title">
+    <h2 id="paths-title">Equivalent paths table</h2>
+    <div class="message-rows" tabindex="0" role="region" aria-label="Dependency paths">
+        <table>
+            <thead><tr><th scope="col">From</th><th scope="col">Relationship</th><th scope="col">To</th><th scope="col">State</th><th scope="col">Details</th></tr></thead>
+            <tbody>
+            @foreach (var edge in visible)
+            {
+                <tr><td>@edge.From</td><td>@edge.Kind</td><td>@edge.To</td><td>@edge.State</td><td>@edge.Detail</td></tr>
+            }
+            </tbody>
+        </table>
+    </div>
+</section>
+<section aria-labelledby="dependency-entities">
+    <h2 id="dependency-entities">Entities</h2>
+    <div class="message-rows" tabindex="0" role="region" aria-label="Dependency entities">
+        <table>
+            <thead><tr><th scope="col">Entity</th><th scope="col">Type</th><th scope="col">Sessions</th><th scope="col">Receivers</th><th scope="col">Session receivers</th><th scope="col">Credit</th></tr></thead>
+            <tbody>
+            @foreach (var entity in entities.Where(MatchesEntity).Take(DisplayLimit))
+            {
+                counts.TryGetValue(entity.Id, out var count);
+                <tr><th scope="row">@DependencyGraph.Path(entity.Id)</th><td>@entity.Id.Kind</td>
+                    <td>@(entity.Id.Kind == EntityKind.Topic ? "Not applicable" : entity.RequiresSession ? "Required" : "Not required")</td>
+                    <td>@(count?.AttachedReceivers?.ToString() ?? "Unavailable")</td>
+                    <td>@(count?.SessionReceivers?.ToString() ?? "Unavailable")</td>
+                    <td>@(count?.AvailableCredit?.ToString() ?? "Unavailable")</td></tr>
+            }
+            </tbody>
+        </table>
+    </div>
+</section>
+
+@code {
+    private const int ScanLimit = 500, DisplayLimit = 100;
+    private readonly CancellationTokenSource stop = new();
+    private readonly PeriodicTimer timer = new(TimeSpan.FromSeconds(5));
+    private List<EntitySummary> entities = [];
+    private Dictionary<EntityId, MessageCounts> counts = [];
+    private ConnectionActivity? activity;
+    private IReadOnlyList<DependencyGraph.Edge> visible = [];
+    private string filter = "", filterInput = "";
+    private int matchingCount;
+    private bool failed, truncated, busy;
+
+    protected override Task OnInitializedAsync() => RefreshAsync();
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || !RendererInfo.IsInteractive) return;
+        try
+        {
+            while (await timer.WaitForNextTickAsync(stop.Token))
+            {
+                await RefreshAsync();
+                StateHasChanged();
+            }
+        }
+        catch (OperationCanceledException) { }
+    }
+
+    private async Task RefreshAsync()
+    {
+        if (busy) return;
+        busy = true;
+        try
+        {
+            using var scope = ScopeFactory.CreateScope();
+            var reader = scope.ServiceProvider.GetRequiredService<IManagementReader>();
+            var nextEntities = new List<EntitySummary>();
+            bool partial = false;
+            async Task Scan(EntityKind kind, EntityId? parent = null)
+            {
+                string? continuation = null;
+                do
+                {
+                    var page = await reader.ListEntitiesAsync(new(kind, parent, Continuation: continuation), stop.Token);
+                    foreach (var entity in page.Items)
+                    {
+                        if (nextEntities.Count == ScanLimit) { partial = true; return; }
+                        nextEntities.Add(entity);
+                    }
+                    continuation = page.Continuation;
+                } while (continuation is not null);
+            }
+            await Scan(EntityKind.Queue);
+            await Scan(EntityKind.Topic);
+            foreach (var topic in nextEntities.Where(e => e.Id.Kind == EntityKind.Topic).ToArray())
+            {
+                if (partial) break;
+                await Scan(EntityKind.Subscription, topic.Id);
+            }
+            var nextCounts = new Dictionary<EntityId, MessageCounts>();
+            foreach (var entity in nextEntities.Where(e => e.Id.Kind != EntityKind.Topic))
+            {
+                try { nextCounts[entity.Id] = await reader.GetCountsAsync(entity.Id, stop.Token); }
+                catch (ManagementException) { /* An entity may disappear between requests. */ }
+            }
+            var nextActivity = scope.ServiceProvider.GetService<IActivityReader>()?.GetConnections();
+            entities = nextEntities;
+            counts = nextCounts;
+            activity = nextActivity;
+            truncated = partial;
+            failed = false;
+            Rebuild();
+        }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+        catch (Exception)
+        {
+            failed = true;
+            entities = [];
+            counts = [];
+            activity = null;
+            truncated = false;
+            Rebuild();
+        }
+        finally { busy = false; }
+    }
+
+    private bool MatchesEntity(EntitySummary entity) => string.IsNullOrWhiteSpace(filter) ||
+        DependencyGraph.Path(entity.Id).Contains(filter, StringComparison.OrdinalIgnoreCase);
+
+    private void ApplyFilter() { filter = filterInput.Trim(); Rebuild(); }
+
+    private void Rebuild()
+    {
+        var matches = DependencyGraph.Build(entities, activity, DateTimeOffset.UtcNow)
+            .Where(edge => DependencyGraph.Matches(edge, filter)).ToArray();
+        matchingCount = matches.Length;
+        visible = matches.Take(DisplayLimit).ToArray();
+    }
+
+    public void Dispose() { stop.Cancel(); timer.Dispose(); stop.Dispose(); }
+}

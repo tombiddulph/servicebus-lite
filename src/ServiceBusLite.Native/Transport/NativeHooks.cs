@@ -25,7 +25,10 @@ internal sealed record NativeListenerOptions
     {
         if (Port is < 1 or > 65535)
         {
-            throw new ArgumentOutOfRangeException(nameof(Port), "Port must be between 1 and 65535.");
+            throw new ArgumentOutOfRangeException(
+                nameof(Port),
+                "Port must be between 1 and 65535."
+            );
         }
 
         if (MaxConcurrentConnections < 0)
@@ -40,7 +43,10 @@ internal sealed record NativeListenerOptions
 
         if (MaxMessageSize is < 512 or > 16 * 1024 * 1024)
         {
-            throw new ArgumentOutOfRangeException(nameof(MaxMessageSize), "MaxMessageSize must be between 512 bytes and 16 MiB.");
+            throw new ArgumentOutOfRangeException(
+                nameof(MaxMessageSize),
+                "MaxMessageSize must be between 512 bytes and 16 MiB."
+            );
         }
 
         if (MaxReceiveCredit is < 1 or > 100_000)
@@ -73,14 +79,20 @@ internal sealed record NativeListenerOptions
 
         if (string.IsNullOrWhiteSpace(ContainerId) || ContainerId.Length > 128)
         {
-            throw new ArgumentException("ContainerId is required and must be at most 128 characters.", nameof(ContainerId));
+            throw new ArgumentException(
+                "ContainerId is required and must be at most 128 characters.",
+                nameof(ContainerId)
+            );
         }
 
         ArgumentNullException.ThrowIfNull(TimeProvider);
 
         if (TlsCertificate is { HasPrivateKey: false })
         {
-            throw new ArgumentException("TlsCertificate must include a private key.", nameof(TlsCertificate));
+            throw new ArgumentException(
+                "TlsCertificate must include a private key.",
+                nameof(TlsCertificate)
+            );
         }
     }
 }
@@ -94,7 +106,11 @@ internal sealed class NativeListenerHooks
     public NativeEndpointHook? Coordinator { get; init; }
     public NativeEndpointHook? Management { get; init; }
     public Action<NativeConnectionEvent>? ConnectionEvent { get; init; }
-    public Action<ServiceBusLite.Management.MissingEntityOperation, ServiceBusLite.Management.MissingEntityType, string>? MissingEntity { get; init; }
+    public Action<
+        ServiceBusLite.Management.MissingEntityOperation,
+        ServiceBusLite.Management.MissingEntityType,
+        string
+    >? MissingEntity { get; init; }
     public Faults.NativeFaultManager? Faults { get; init; }
 }
 
@@ -135,31 +151,35 @@ internal readonly record struct NativeInboundResult
     public static NativeInboundResult Reject(Exception error) =>
         new() { Outcome = NativeInboundOutcome.Reject, Error = error };
 
-    public static NativeInboundResult Release() =>
-        new() { Outcome = NativeInboundOutcome.Release };
+    public static NativeInboundResult Release() => new() { Outcome = NativeInboundOutcome.Release };
 
-    public static NativeInboundResult Settle(DeliveryState state, bool? settled = null, bool batchable = false) =>
-        new() { Outcome = NativeInboundOutcome.Custom, State = state, Settled = settled, Batchable = batchable };
+    public static NativeInboundResult Settle(
+        DeliveryState state,
+        bool? settled = null,
+        bool batchable = false
+    ) =>
+        new()
+        {
+            Outcome = NativeInboundOutcome.Custom,
+            State = state,
+            Settled = settled,
+            Batchable = batchable,
+        };
 }
 
 internal abstract class NativeDeliveryHook
 {
-    public virtual void OnLinkOpened(NativeLinkHandle link)
-    {
-    }
+    public virtual void OnLinkOpened(NativeLinkHandle link) { }
 
     public abstract ValueTask<NativeInboundResult> OnInboundMessageAsync(
         NativeLinkHandle link,
         AmqpMessage message,
-        CancellationToken cancellationToken);
+        CancellationToken cancellationToken
+    );
 
-    public virtual void OnOutboundCredit(NativeLinkHandle link, bool drain)
-    {
-    }
+    public virtual void OnOutboundCredit(NativeLinkHandle link, bool drain) { }
 
-    public virtual void OnOutboundDisposition(NativeLinkHandle link, Delivery delivery)
-    {
-    }
+    public virtual void OnOutboundDisposition(NativeLinkHandle link, Delivery delivery) { }
 
     public abstract void OnLinkClosed(NativeLinkHandle link, Exception? error);
 }
@@ -173,7 +193,8 @@ internal sealed class NativeSessionAttachContext
         Source source,
         string? sessionId,
         AmqpSession session,
-        AmqpConnection connection)
+        AmqpConnection connection
+    )
     {
         Link = link;
         Entity = entity;
@@ -204,7 +225,8 @@ internal abstract class NativeSessionAttachHook
 {
     public abstract ValueTask<NativeSessionAttachResult> AttachAsync(
         NativeSessionAttachContext context,
-        CancellationToken cancellationToken);
+        CancellationToken cancellationToken
+    );
 }
 
 internal sealed record NativeEndpointAttachContext(
@@ -213,17 +235,14 @@ internal sealed record NativeEndpointAttachContext(
     AmqpLinkSettings Settings,
     AmqpSession Session,
     AmqpConnection Connection,
-    string? Address);
+    string? Address
+);
 
 internal abstract class NativeEndpointHook
 {
-    public virtual void OnAttach(NativeEndpointAttachContext context)
-    {
-    }
+    public virtual void OnAttach(NativeEndpointAttachContext context) { }
 
-    public virtual void OnLinkOpened(NativeLinkHandle link)
-    {
-    }
+    public virtual void OnLinkOpened(NativeLinkHandle link) { }
 
     public virtual void OnMessage(NativeLinkHandle link, AmqpMessage message)
     {
@@ -231,17 +250,11 @@ internal abstract class NativeEndpointHook
         message.Dispose();
     }
 
-    public virtual void OnCredit(NativeLinkHandle link, bool drain)
-    {
-    }
+    public virtual void OnCredit(NativeLinkHandle link, bool drain) { }
 
-    public virtual void OnDisposition(NativeLinkHandle link, Delivery delivery)
-    {
-    }
+    public virtual void OnDisposition(NativeLinkHandle link, Delivery delivery) { }
 
-    public virtual void OnClosed(NativeLinkHandle link, Exception? error)
-    {
-    }
+    public virtual void OnClosed(NativeLinkHandle link, Exception? error) { }
 }
 
 internal enum NativeConnectionEventKind
@@ -267,18 +280,17 @@ internal sealed record NativeConnectionEvent(
     string? ErrorCondition,
     DateTimeOffset TimestampUtc,
     uint? LinkCredit = null,
-    int? UnsettledCount = null);
+    int? UnsettledCount = null
+);
 
 internal sealed record NativeConnectionInfo(
     long Id,
     string? RemoteEndpoint,
     string? ContainerIdHash,
-    DateTimeOffset StartedUtc);
+    DateTimeOffset StartedUtc
+);
 
-internal sealed record NativeSessionInfo(
-    long Id,
-    long ConnectionId,
-    DateTimeOffset StartedUtc);
+internal sealed record NativeSessionInfo(long Id, long ConnectionId, DateTimeOffset StartedUtc);
 
 internal sealed record NativeLinkInfo(
     long Id,
@@ -290,14 +302,19 @@ internal sealed record NativeLinkInfo(
     DateTimeOffset StartedUtc,
     uint LinkCredit,
     int UnsettledCount,
-    bool IsOpen = true);
+    bool IsOpen = true,
+    DateTimeOffset? LastDeliveryUtc = null,
+    long DeliveryCount = 0
+);
 
 internal readonly record struct NativeReceiverSummary(
     int AttachedReceivers,
     int SessionReceivers,
-    long AvailableCredit);
+    long AvailableCredit
+);
 
 internal sealed record NativeListenerSnapshot(
     IReadOnlyList<NativeConnectionInfo> Connections,
     IReadOnlyList<NativeSessionInfo> Sessions,
-    IReadOnlyList<NativeLinkInfo> Links);
+    IReadOnlyList<NativeLinkInfo> Links
+);

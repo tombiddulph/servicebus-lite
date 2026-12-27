@@ -10,7 +10,11 @@ namespace ServiceBusLite.Native.Diagnostics;
 /// registry, listener snapshot and local metric sampler. Activity reads are
 /// metadata-only unless body capture is explicitly granted.
 /// </summary>
-internal sealed partial class NativeDiagnostics : IActivityReader, IActivityCapture, IMetricReader, IDisposable
+internal sealed partial class NativeDiagnostics
+    : IActivityReader,
+        IActivityCapture,
+        IMetricReader,
+        IDisposable
 {
     private readonly Lock _gate = new();
     private readonly NativeEntityRegistry _registry;
@@ -33,7 +37,8 @@ internal sealed partial class NativeDiagnostics : IActivityReader, IActivityCapt
         Func<bool>? isReady = null,
         string? databasePath = null,
         TimeProvider? timeProvider = null,
-        bool listenForOperations = false)
+        bool listenForOperations = false
+    )
     {
         ArgumentNullException.ThrowIfNull(registry);
         _registry = registry;
@@ -45,7 +50,13 @@ internal sealed partial class NativeDiagnostics : IActivityReader, IActivityCapt
         _missingEntities = new NativeMissingEntityTracker(_timeProvider);
         _registry.Changed += OnEntityChanged;
         _source = new NativeMetricSource(
-            registry, snapshot, History, isReady, databasePath, NativeDiagnosticsLimits.MaxEntities);
+            registry,
+            snapshot,
+            History,
+            isReady,
+            databasePath,
+            NativeDiagnosticsLimits.MaxEntities
+        );
     }
 
     internal DiagnosticHistory History { get; }
@@ -75,7 +86,11 @@ internal sealed partial class NativeDiagnostics : IActivityReader, IActivityCapt
         _tracker.Observe(connectionEvent);
     }
 
-    internal void RecordMissingEntity(MissingEntityOperation operation, MissingEntityType entityType, string? target)
+    internal void RecordMissingEntity(
+        MissingEntityOperation operation,
+        MissingEntityType entityType,
+        string? target
+    )
     {
         if (Volatile.Read(ref _disposed) != 0)
         {
@@ -103,7 +118,11 @@ internal sealed partial class NativeDiagnostics : IActivityReader, IActivityCapt
         lock (_gate)
         {
             EnsureNotDisposed();
-            sampler = _sampler ??= new LocalMetricSampler(_source.Read, _timeProvider, _listenForOperations);
+            sampler = _sampler ??= new LocalMetricSampler(
+                _source.Read,
+                _timeProvider,
+                _listenForOperations
+            );
         }
 
         return sampler.Snapshot(windowMinutes);
@@ -113,7 +132,10 @@ internal sealed partial class NativeDiagnostics : IActivityReader, IActivityCapt
     {
         EnsureNotDisposed();
         var history = History;
-        var cursor = new DiagnosticCursor(history.BrokerInstanceId, Interlocked.Read(ref _lastPosition));
+        var cursor = new DiagnosticCursor(
+            history.BrokerInstanceId,
+            Interlocked.Read(ref _lastPosition)
+        );
         // Bound catch-up even if producers continuously fill the 10,000-event ring.
         for (int i = 0; i < 40; i++)
         {
@@ -128,15 +150,26 @@ internal sealed partial class NativeDiagnostics : IActivityReader, IActivityCapt
         var head = history.ReadAfter(limit: 1);
         var missing = head.Gap?.Last ?? 0;
         var budget = history.BodyByteBudget;
-        return new(history.BrokerInstanceId, Math.Max(cursor.Position, missing), missing, head.Enabled,
-            budget > 0, budget > 0 ? budget : DiagnosticHistory.MaxBodyByteBudget);
+        return new(
+            history.BrokerInstanceId,
+            Math.Max(cursor.Position, missing),
+            missing,
+            head.Enabled,
+            budget > 0,
+            budget > 0 ? budget : DiagnosticHistory.MaxBodyByteBudget
+        );
     }
 
     public ActivityPage ReadActivity(ActivityQuery query)
     {
         EnsureNotDisposed();
-        if (query is null || query.Through < 0 || query.Entity is { Length: > 512 } ||
-            query.Result is { Length: > 32 } || query.Id is { Length: > 128 })
+        if (
+            query is null
+            || query.Through < 0
+            || query.Entity is { Length: > 512 }
+            || query.Result is { Length: > 32 }
+            || query.Id is { Length: > 128 }
+        )
         {
             throw Invalid();
         }
@@ -144,7 +177,10 @@ internal sealed partial class NativeDiagnostics : IActivityReader, IActivityCapt
         var history = History;
         if (query.BrokerInstanceId != history.BrokerInstanceId)
         {
-            throw new ManagementException(ManagementError.StaleTarget, "Broker restarted. Refresh activity.");
+            throw new ManagementException(
+                ManagementError.StaleTarget,
+                "Broker restarted. Refresh activity."
+            );
         }
 
         var rows = new List<ActivityEvent>();
@@ -157,7 +193,10 @@ internal sealed partial class NativeDiagnostics : IActivityReader, IActivityCapt
             {
                 page = history.ReadAfter(new(history.BrokerInstanceId, start), (int)(end - start));
             }
-            catch (ArgumentOutOfRangeException) { throw Invalid(); }
+            catch (ArgumentOutOfRangeException)
+            {
+                throw Invalid();
+            }
             if (page.Next.Position < end)
             {
                 throw Invalid();
@@ -173,16 +212,24 @@ internal sealed partial class NativeDiagnostics : IActivityReader, IActivityCapt
                     continue;
                 }
 
-                if (query.Publication is { } root &&
-                    message.RootInstanceId != root &&
-                    (message.ParentInstanceId ?? message.InstanceId) != root)
+                if (
+                    query.Publication is { } root
+                    && message.RootInstanceId != root
+                    && (message.ParentInstanceId ?? message.InstanceId) != root
+                )
                 {
                     continue;
                 }
 
                 var result = item.Kind.ToString();
-                if (!Matches(item.EntityPath, query.Entity) || !Matches(result, query.Result) ||
-                    !(Matches(message.MessageId, query.Id) || Matches(message.CorrelationId, query.Id)))
+                if (
+                    !Matches(item.EntityPath, query.Entity)
+                    || !Matches(result, query.Result)
+                    || !(
+                        Matches(message.MessageId, query.Id)
+                        || Matches(message.CorrelationId, query.Id)
+                    )
+                )
                 {
                     continue;
                 }
@@ -192,10 +239,24 @@ internal sealed partial class NativeDiagnostics : IActivityReader, IActivityCapt
                     return new(rows, item.Cursor.Position);
                 }
 
-                rows.Add(new(item.Cursor.Position, item.TimestampUtc, result, item.EntityPath, item.SequenceNumber,
-                    item.DeliveryAttempt, item.RuleName, message.InstanceId, message.ParentInstanceId,
-                    message.MessageId, message.CorrelationId, item.CapturedBodyBytes, item.FaultType,
-                    item.FaultRuleId));
+                rows.Add(
+                    new(
+                        item.Cursor.Position,
+                        item.TimestampUtc,
+                        result,
+                        item.EntityPath,
+                        item.SequenceNumber,
+                        item.DeliveryAttempt,
+                        item.RuleName,
+                        message.InstanceId,
+                        message.ParentInstanceId,
+                        message.MessageId,
+                        message.CorrelationId,
+                        item.CapturedBodyBytes,
+                        item.FaultType,
+                        item.FaultRuleId
+                    )
+                );
             }
             if (page.Gap is not null)
             {
@@ -207,7 +268,8 @@ internal sealed partial class NativeDiagnostics : IActivityReader, IActivityCapt
         return new(rows, null);
 
         static bool Matches(string? value, string filter) =>
-            filter.Length == 0 || value?.Contains(filter, StringComparison.OrdinalIgnoreCase) == true;
+            filter.Length == 0
+            || value?.Contains(filter, StringComparison.OrdinalIgnoreCase) == true;
     }
 
     public ConnectionActivity GetConnections()
@@ -230,44 +292,62 @@ internal sealed partial class NativeDiagnostics : IActivityReader, IActivityCapt
         }
 
         var trackedConnections = tracked.Connections.ToDictionary(item => item.Id);
-        var trackedLinks = tracked.Links.ToDictionary(item => item.Id);
-        bool truncated = tracked.IsTruncated ||
-            live.Connections.Count > NativeDiagnosticsLimits.MaxConnections ||
-            live.Sessions.Count > NativeDiagnosticsLimits.MaxSessions ||
-            live.Links.Count > NativeDiagnosticsLimits.MaxLinks;
+        var dataLinks = live
+            .Links.Where(item =>
+                item.IsOpen && item.Kind is NativeLinkKind.Entity or NativeLinkKind.Session
+            )
+            .ToArray();
+        bool truncated =
+            tracked.IsTruncated
+            || live.Connections.Count > NativeDiagnosticsLimits.MaxConnections
+            || live.Sessions.Count > NativeDiagnosticsLimits.MaxSessions
+            || dataLinks.Length > NativeDiagnosticsLimits.MaxLinks;
         return new ConnectionActivity(
-            [.. live.Connections
-                .OrderBy(item => item.Id)
-                .Take(NativeDiagnosticsLimits.MaxConnections)
-                .Select(item => new ActivityConnection(
-                    item.Id,
-                    item.ContainerIdHash,
-                    item.StartedUtc,
-                    trackedConnections.TryGetValue(item.Id, out var trackedConnection)
-                        ? trackedConnection.LastActivityUtc
-                        : item.StartedUtc))],
+            [
+                .. live
+                    .Connections.OrderBy(item => item.Id)
+                    .Take(NativeDiagnosticsLimits.MaxConnections)
+                    .Select(item => new ActivityConnection(
+                        item.Id,
+                        item.ContainerIdHash,
+                        item.StartedUtc,
+                        trackedConnections.TryGetValue(item.Id, out var trackedConnection)
+                            ? trackedConnection.LastActivityUtc
+                            : item.StartedUtc
+                    )),
+            ],
             Math.Min(live.Sessions.Count, NativeDiagnosticsLimits.MaxSessions),
-            [.. live.Links
-                .OrderBy(item => item.Id)
-                .Take(NativeDiagnosticsLimits.MaxLinks)
-                .Select(item => new ActivityLink(
-                    item.Id,
-                    item.ConnectionId,
-                    item.SessionId,
-                    item.ClientRole.ToString(),
-                    NativeConnectionTracker.SafePath(item.EntityPath),
-                    trackedLinks.TryGetValue(item.Id, out var trackedLink)
-                        ? trackedLink.LastActivityUtc
-                        : item.StartedUtc,
-                    trackedLink?.DeliveryCount ?? 0))],
-            truncated);
+            [
+                .. dataLinks
+                    .OrderBy(item => item.Id)
+                    .Take(NativeDiagnosticsLimits.MaxLinks)
+                    .Select(item => new ActivityLink(
+                        item.Id,
+                        item.ConnectionId,
+                        item.SessionId,
+                        item.ClientRole.ToString(),
+                        NativeConnectionTracker.SafePath(item.EntityPath),
+                        item.LastDeliveryUtc is { } last && last > item.StartedUtc
+                            ? last
+                            : item.StartedUtc,
+                        item.DeliveryCount,
+                        IsSession: item.Kind == NativeLinkKind.Session,
+                        Credit: item.ClientRole == NativeClientRole.Receiver
+                            ? item.LinkCredit
+                            : null
+                    )),
+            ],
+            truncated
+        );
     }
 
     public byte[]? ReadCapturedBody(Guid brokerInstanceId, long position)
     {
         EnsureNotDisposed();
         var history = History;
-        return brokerInstanceId == history.BrokerInstanceId ? history.ReadBody(new(brokerInstanceId, position)) : null;
+        return brokerInstanceId == history.BrokerInstanceId
+            ? history.ReadBody(new(brokerInstanceId, position))
+            : null;
     }
 
     public void SetCapture(bool enabled)
@@ -305,22 +385,42 @@ internal sealed partial class NativeDiagnostics : IActivityReader, IActivityCapt
         }
     }
 
-    private static ConnectionActivity FromTracked(NativeConnectionTracker.NativeTrackedSnapshot tracked)
+    private static ConnectionActivity FromTracked(
+        NativeConnectionTracker.NativeTrackedSnapshot tracked
+    )
     {
-        bool truncated = tracked.IsTruncated ||
-            tracked.Connections.Count > NativeDiagnosticsLimits.MaxConnections ||
-            tracked.Sessions.Count > NativeDiagnosticsLimits.MaxSessions ||
-            tracked.Links.Count > NativeDiagnosticsLimits.MaxLinks;
+        bool truncated =
+            tracked.IsTruncated
+            || tracked.Connections.Count > NativeDiagnosticsLimits.MaxConnections
+            || tracked.Sessions.Count > NativeDiagnosticsLimits.MaxSessions
+            || tracked.Links.Count > NativeDiagnosticsLimits.MaxLinks;
         return new ConnectionActivity(
-            [.. tracked.Connections.Take(NativeDiagnosticsLimits.MaxConnections)
-                .Select(item => new ActivityConnection(
-                    item.Id, item.ContainerIdHash, item.StartedUtc, item.LastActivityUtc))],
+            [
+                .. tracked
+                    .Connections.Take(NativeDiagnosticsLimits.MaxConnections)
+                    .Select(item => new ActivityConnection(
+                        item.Id,
+                        item.ContainerIdHash,
+                        item.StartedUtc,
+                        item.LastActivityUtc
+                    )),
+            ],
             Math.Min(tracked.Sessions.Count, NativeDiagnosticsLimits.MaxSessions),
-            [.. tracked.Links.Take(NativeDiagnosticsLimits.MaxLinks)
-                .Select(item => new ActivityLink(
-                    item.Id, item.ConnectionId, item.SessionId, item.Role, item.EntityPath,
-                    item.LastActivityUtc, item.DeliveryCount))],
-            truncated);
+            [
+                .. tracked
+                    .Links.Take(NativeDiagnosticsLimits.MaxLinks)
+                    .Select(item => new ActivityLink(
+                        item.Id,
+                        item.ConnectionId,
+                        item.SessionId,
+                        item.Role,
+                        item.EntityPath,
+                        item.LastActivityUtc,
+                        item.DeliveryCount
+                    )),
+            ],
+            truncated
+        );
     }
 
     private static ManagementException Invalid() =>
@@ -328,18 +428,20 @@ internal sealed partial class NativeDiagnostics : IActivityReader, IActivityCapt
 
     private void OnEntityChanged(NativeEntityChange change)
     {
-        if (Volatile.Read(ref _disposed) != 0 ||
-            change.Kind != NativeEntityChangeKind.Added ||
-            change.Current is not { } binding)
+        if (
+            Volatile.Read(ref _disposed) != 0
+            || change.Kind != NativeEntityChangeKind.Added
+            || change.Current is not { } binding
+        )
         {
             return;
         }
 
-        MissingEntityType entityType = binding.EntityName.Contains("/Subscriptions/", StringComparison.OrdinalIgnoreCase)
-            ? MissingEntityType.Subscription
-            : binding.RootQueue.TopicName is not null
-                ? MissingEntityType.Topic
-                : MissingEntityType.Queue;
+        MissingEntityType entityType =
+            binding.EntityName.Contains("/Subscriptions/", StringComparison.OrdinalIgnoreCase)
+                ? MissingEntityType.Subscription
+            : binding.RootQueue.TopicName is not null ? MissingEntityType.Topic
+            : MissingEntityType.Queue;
         _missingEntities.MarkResolved(binding.EntityName, entityType);
     }
 

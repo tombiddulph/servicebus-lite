@@ -23,20 +23,20 @@
         </div>
     }
     <h2>Data links</h2>
-    <p>Deliveries count observed receives or send attempts. Remaining credit and unsettled counts are unavailable.</p>
+    <p>Deliveries count observed receives or send attempts. Credit and session status are shown where available; unsettled counts are unavailable.</p>
     @if (Snapshot.Links.Count > 0)
     {
         <div class="message-rows" tabindex="0" role="region" aria-label="Current links">
             <table aria-label="AMQP links">
                 <thead>
-                    <tr><th>Connection</th><th>Session</th><th>Link</th><th>Client role</th><th>Entity</th><th>Deliveries</th><th>Last activity (UTC)</th></tr>
+                    <tr><th>Connection</th><th>Session</th><th>Link</th><th>Client role</th><th>Entity</th><th>Session receiver</th><th>Credit</th><th>Deliveries</th><th>Last activity (UTC)</th></tr>
                 </thead>
                 <tbody>
                     @foreach (var l in Snapshot.Links.OrderByDescending(l => l.LastActivityUtc).Take(100))
                     {
                         <tr @key="l.Id">
                             <td>@(l.ConnectionId?.ToString() ?? "—")</td><td>@l.SessionId</td><td>@l.Id</td>
-                            <td>@l.Role</td><td>@(l.EntityPath ?? "—")</td><td>@l.DeliveryCount</td><td>@l.LastActivityUtc.ToString("u")</td>
+                            <td>@l.Role</td><td>@(l.EntityPath ?? "—")</td><td>@(l.IsSession is null ? "—" : l.IsSession.Value ? "Yes" : "No")</td><td>@(l.Credit?.ToString() ?? "—")</td><td>@l.DeliveryCount</td><td>@l.LastActivityUtc.ToString("u")</td>
                         </tr>
                     }
                 </tbody>

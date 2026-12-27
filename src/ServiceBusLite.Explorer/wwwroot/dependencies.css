@@ -1,0 +1,4 @@
+.dependency-graph { display: grid; gap: .5rem; margin-block: 1rem; }
+.dependency-edge { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; border: 2px solid currentColor; padding: .6rem; }
+.dependency-edge.configured { border-style: dashed; }
+.dependency-edge strong { margin-inline-start: auto; }

@@ -21,6 +21,7 @@
                 <nav aria-label="Workspace">
                     <NavLink href="" Match="NavLinkMatch.All"><Glyph Name="overview" />Overview</NavLink>
                     <NavLink href="entities"><Glyph Name="queue" />Entities</NavLink>
+                    <NavLink href="dependencies"><Glyph Name="queue" />Dependencies</NavLink>
                     <NavLink href="dead-letters"><Glyph Name="inbox" />Dead letters</NavLink>
                     @if (Services.GetService(typeof(IActivityReader)) is not null)
                     {
