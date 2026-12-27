@@ -33,14 +33,16 @@ After the Release build, `test-ci.sh` runs differential and session conformance 
 
 The job summary shows test totals, failures and the 20 slowest tests. Only the sanitised Markdown summary is retained as a one-day artefact on test failure. Raw TRX files can contain message bodies and credentials; they stay in a temporary directory on the runner. To investigate locally, run `dotnet test -c Release --filter 'FullyQualifiedName~MethodName'` with the method from the summary.
 
-**Integration** runs manually from Actions (pick a single lane, `all`, or `arm64`). Run the lanes locally from the repository root using the commands below (install Chromium's OS dependencies separately outside Actions):
+**Integration** runs manually from Actions (pick a single lane, `frameworks`, `all`, or `arm64`). Run the lanes locally as a non-root user from the repository root using the commands below (install Chromium's OS dependencies separately outside Actions):
 
 | Lane | Command | Scope |
 | --- | --- | --- |
 | `browser` | `dotnet run --file tests/integration.cs -c Release -- browser` | [Playwright Explorer suite](../../tests/ServiceBusLite.UI.Tests/README.md) with test discovery required. |
 | `oci` | `dotnet run --file tests/integration.cs -c Release -- oci` | Docker persistence, packaging, version coherence, and offline Explorer on/off checks. |
 | `aspire` | `dotnet run --file tests/integration.cs -c Release -- aspire` | Packed Aspire library, isolated AppHosts, tool, Azure adapter and in-process suites (no skips), generated TypeScript exports and a live Node client. Requires Node.js 24 and npm. |
-| `masstransit` | `dotnet run --file tests/integration.cs -c Release -- masstransit` | `MassTransit.Azure.ServiceBus.Core` 8.5.13 probe on ports `15671`/`15301` with local overrides and restart checks. |
+| `masstransit` | `dotnet run --file tests/integration.cs -c Release -- masstransit` | [Topology and hosted order scenarios](../../docs/integrations/masstransit.md). |
+| `wolverine` | `dotnet run --file tests/integration.cs -c Release -- wolverine` | [Wolverine order flow and provisioning](../../docs/integrations/wolverine.md). |
+| `frameworks` | `dotnet run --file tests/integration.cs -c Release -- frameworks` | Both suites, sequentially locally or in separate Actions jobs. Also included in `all` on x64. [NServiceBus](../../docs/integrations/nservicebus.md) is excluded pending licence review. |
 | `rust` | `bash tests/rust/run.sh` | [Rust SDK probe](../../tests/rust/README.md) over AMQPS on ports `5671`/`15302` using a temporary certificate. |
 | `identity` | `bash tests/identity/run.sh docker` | [Synthetic managed identity](../../docs/managed-identity.md) with both .NET credentials on fixed loopback ports `15671`, `15301` and `15303` inside one network-isolated container. |
 

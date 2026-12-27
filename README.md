@@ -229,6 +229,7 @@ Browse the hosted documentation site at [tombiddulph.github.io/servicebus-lite](
 | **Explorer & API** | [Explorer guide](docs/management-ui.md) · [Diagnostic workflows](docs/diagnostic-workflows.md) · [Local JSON API](docs/management-api.md) · [Browser safety](docs/browser-safety.md) |
 | **Broker features** | [Filters](docs/filters.md) · [Duplicate detection](docs/duplicate-detection.md) · [Local TLS and SAS](docs/tls-and-sas.md) · [HTTPS administration](docs/https.md) · [Synthetic managed identity](docs/managed-identity.md) · [Telemetry](docs/telemetry.md) |
 | **Hosting & frameworks** | [In-process testing](docs/testing.md) · [Docker](docs/docker.md) · [.NET tool](docs/dotnet-tool.md) · [Aspire hosting](src/ServiceBusLite.Aspire.Hosting/README.md) · [Azure Functions](docs/functions.md) |
+| **.NET messaging** | [Framework compatibility](docs/integrations/index.md) · [MassTransit](docs/integrations/masstransit.md) · [Wolverine](docs/integrations/wolverine.md) · [NServiceBus prerequisites](docs/integrations/nservicebus.md) |
 
 ## Contributing, security, and licence
 

@@ -27,6 +27,15 @@ export default defineConfig({
           label: 'Guides',
           items: [
             { label: 'SDK compatibility', slug: 'compatibility' },
+            {
+              label: '.NET messaging frameworks',
+              items: [
+                { label: 'Compatibility matrix', slug: 'integrations' },
+                { label: 'MassTransit', slug: 'integrations/masstransit' },
+                { label: 'Wolverine', slug: 'integrations/wolverine' },
+                { label: 'NServiceBus prerequisites', slug: 'integrations/nservicebus' },
+              ],
+            },
             { label: 'Migration & troubleshooting', slug: 'migration' },
             { label: 'Project scope', slug: 'scope' },
             { label: 'Roadmap', slug: 'roadmap' },
