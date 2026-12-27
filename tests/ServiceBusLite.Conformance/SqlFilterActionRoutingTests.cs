@@ -8,9 +8,50 @@ namespace ServiceBusLite.Conformance;
 public sealed class SqlFilterActionRoutingTests
 {
     [Fact]
+    public async Task Sql_filter_routes_matching_integer_but_not_nonmatching_or_missing_property()
+    {
+        var config = Broker.Configuration.ConfigJsonParser.Parse(
+            """
+            {"UserConfig":{"Namespaces":[{"Name":"local","Topics":[{
+              "Name":"parcel-events","Subscriptions":[{"Name":"priority","Rules":[{
+                "Name":"priority-rule","Properties":{"FilterType":"Sql",
+                  "SqlFilter":{"SqlExpression":"user.Priority = 2"}}
+              }]}]
+            }]}]}}
+            """
+        );
+        var port = GetFreeLoopbackPort();
+        using var host = new AmqpHost(port);
+        host.AddTopic(config.Topics.Single());
+        host.Start();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+        var ct = timeout.Token;
+        await using var client = CreateClient(port);
+        await using var sender = client.CreateSender("parcel-events");
+        await using var receiver = client.CreateReceiver("parcel-events", "priority");
+
+        await sender.SendMessageAsync(new ServiceBusMessage("missing"), ct);
+        await sender.SendMessageAsync(
+            new ServiceBusMessage("other") { ApplicationProperties = { ["Priority"] = 1 } },
+            ct
+        );
+        await sender.SendMessageAsync(
+            new ServiceBusMessage("match") { ApplicationProperties = { ["Priority"] = 2 } },
+            ct
+        );
+
+        var message = await receiver.ReceiveMessageAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.NotNull(message);
+        Assert.Equal("match", message.Body.ToString());
+        await receiver.CompleteMessageAsync(message, ct);
+        Assert.Null(await receiver.ReceiveMessageAsync(TimeSpan.FromMilliseconds(300), ct));
+    }
+
+    [Fact]
     public async Task Arithmetic_and_function_filters_route_expected_messages()
     {
-        var config = Broker.Configuration.ConfigJsonParser.Parse("""
+        var config = Broker.Configuration.ConfigJsonParser.Parse(
+            """
             {
               "UserConfig": {
                 "Namespaces": [{
@@ -47,7 +88,8 @@ public sealed class SqlFilterActionRoutingTests
                 }]
               }
             }
-            """);
+            """
+        );
 
         var port = GetFreeLoopbackPort();
         using var host = new AmqpHost(port);
@@ -62,11 +104,21 @@ public sealed class SqlFilterActionRoutingTests
 
         var nonMatching = new ServiceBusMessage("skip")
         {
-            ApplicationProperties = { ["Qty"] = 2, ["Price"] = 5, ["my-tag"] = "hot" }
+            ApplicationProperties =
+            {
+                ["Qty"] = 2,
+                ["Price"] = 5,
+                ["my-tag"] = "hot",
+            },
         };
         var matching = new ServiceBusMessage("match")
         {
-            ApplicationProperties = { ["Qty"] = 4, ["Price"] = 5, ["my-tag"] = "hot" }
+            ApplicationProperties =
+            {
+                ["Qty"] = 4,
+                ["Price"] = 5,
+                ["my-tag"] = "hot",
+            },
         };
 
         await sender.SendMessageAsync(nonMatching, ct);
@@ -84,7 +136,8 @@ public sealed class SqlFilterActionRoutingTests
     [Fact]
     public async Task Actions_apply_arithmetic_functions_remove_and_writable_sys_properties_end_to_end()
     {
-        var config = Broker.Configuration.ConfigJsonParser.Parse("""
+        var config = Broker.Configuration.ConfigJsonParser.Parse(
+            """
             {
               "UserConfig": {
                 "Namespaces": [{
@@ -113,7 +166,8 @@ public sealed class SqlFilterActionRoutingTests
                 }]
               }
             }
-            """);
+            """
+        );
 
         var port = GetFreeLoopbackPort();
         using var host = new AmqpHost(port);
@@ -144,7 +198,7 @@ public sealed class SqlFilterActionRoutingTests
                 ["extra-key"] = "found-it",
                 ["Temp"] = "drop-me",
                 ["Scratch"] = "drop-me-too",
-            }
+            },
         };
 
         await sender.SendMessageAsync(message, ct);
@@ -155,7 +209,9 @@ public sealed class SqlFilterActionRoutingTests
 
         // User properties modified by arithmetic, functions, and REMOVE
         Assert.Equal(35L, acted.ApplicationProperties["Total"]);
-        Assert.True(Guid.TryParse(Assert.IsType<string>(acted.ApplicationProperties["GeneratedId"]), out _));
+        Assert.True(
+            Guid.TryParse(Assert.IsType<string>(acted.ApplicationProperties["GeneratedId"]), out _)
+        );
         Assert.Equal("found-it", acted.ApplicationProperties["Dynamic"]);
         Assert.False(acted.ApplicationProperties.ContainsKey("Temp"));
         Assert.False(acted.ApplicationProperties.ContainsKey("Scratch"));
@@ -172,7 +228,10 @@ public sealed class SqlFilterActionRoutingTests
         Assert.Equal("rewritten-msg-1", acted.MessageId);
         Assert.Equal("pk-new", acted.PartitionKey);
         Assert.InRange(acted.TimeToLive, TimeSpan.FromSeconds(115), TimeSpan.FromSeconds(121));
-        Assert.Equal(new DateTimeOffset(2030, 6, 7, 8, 9, 10, TimeSpan.Zero), acted.ScheduledEnqueueTime);
+        Assert.Equal(
+            new DateTimeOffset(2030, 6, 7, 8, 9, 10, TimeSpan.Zero),
+            acted.ScheduledEnqueueTime
+        );
         await actedReceiver.CompleteMessageAsync(acted, ct);
 
         // Peer subscription without action receives the untouched original message
@@ -194,11 +253,17 @@ public sealed class SqlFilterActionRoutingTests
     }
 
     private static ServiceBusClient CreateClient(int port) =>
-        new($"Endpoint=sb://127.0.0.1:{port};SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;",
+        new(
+            $"Endpoint=sb://127.0.0.1:{port};SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;",
             new ServiceBusClientOptions
             {
-                RetryOptions = new ServiceBusRetryOptions { MaxRetries = 0, TryTimeout = TimeSpan.FromSeconds(10) }
-            });
+                RetryOptions = new ServiceBusRetryOptions
+                {
+                    MaxRetries = 0,
+                    TryTimeout = TimeSpan.FromSeconds(10),
+                },
+            }
+        );
 
     private static int GetFreeLoopbackPort()
     {

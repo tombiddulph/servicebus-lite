@@ -11,6 +11,7 @@ A lightweight, clean-room Azure Service Bus emulator for local development and t
 - **Separate offline Explorer & API:** browse, send, settle, preview topic routing, and recover dead letters in a managed Blazor host with zero CDN assets.
 - **[Read-only MCP server](mcp.md) (local preview):** inspect message counts, preview routing and investigate dead letters from a coding agent.
 - **Flexible local hosting:** run the headless broker from a [standalone native download](native-binaries.md), a Native AOT [Docker](docker.md) image, a [.NET tool](dotnet-tool.md), or from source via `src/ServiceBusLite.Native` for managed debugging; use [Aspire](aspire.md) or in-process tests via [ServiceBusLite.Testing](testing.md).
+- **[Local recovery guide](local-recovery.md):** expected behavior after worker, management client, and broker interruptions.
 
 ![Service Bus Lite Explorer showing a synthetic orders queue with a selected JSON message](images/explorer-orders.png)
 
