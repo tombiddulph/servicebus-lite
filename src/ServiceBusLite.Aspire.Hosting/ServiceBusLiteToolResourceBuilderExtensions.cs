@@ -1,3 +1,4 @@
+using Aspire.Hosting.Internal;
 using Aspire.Hosting.ApplicationModel;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -252,6 +253,7 @@ public static class ServiceBusLiteToolResourceBuilderExtensions
             return existing;
         }
 
+        var identity = AspireManagementIdentity.Create(builder.ApplicationBuilder.AppHostDirectory, tool.Name);
         var instanceId = $"sbl-{Guid.NewGuid():N}"[..24];
         var dashboard = new ToolDashboardAnnotation(instanceId);
         tool.Annotations.Add(dashboard);
@@ -263,10 +265,12 @@ public static class ServiceBusLiteToolResourceBuilderExtensions
             if (dashboard.LocalManagement)
             {
                 context.EnvironmentVariables["SERVICEBUSLITE_LOCAL_MANAGEMENT_INSTANCE"] = dashboard.InstanceId;
+                context.EnvironmentVariables[AspireManagementIdentity.IdentityEnvironmentVariable] = identity;
             }
             else
             {
                 context.EnvironmentVariables.Remove("SERVICEBUSLITE_LOCAL_MANAGEMENT_INSTANCE");
+                context.EnvironmentVariables.Remove(AspireManagementIdentity.IdentityEnvironmentVariable);
             }
         });
 

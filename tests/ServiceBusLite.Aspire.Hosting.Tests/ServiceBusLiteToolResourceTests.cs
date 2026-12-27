@@ -171,6 +171,8 @@ public partial class ServiceBusLiteToolResourceTests
         var instanceId = busEnv["SERVICEBUSLITE_LOCAL_MANAGEMENT_INSTANCE"];
         Assert.Matches(ValidInstanceIdRegex(), instanceId);
         Assert.Equal(24, instanceId.Length);
+        Assert.Equal(ServiceBusLite.Management.Local.AspireManagementIdentity.Create(builder.AppHostDirectory, "messaging"),
+            busEnv["SERVICEBUSLITE_ASPIRE_MANAGEMENT_IDENTITY"]);
 
         Assert.Equal("messaging-explorer", explorer.Name);
         var fullInput = Path.GetFullPath(explorerInput, builder.AppHostDirectory);
@@ -210,6 +212,7 @@ public partial class ServiceBusLiteToolResourceTests
         var disabledEnv = await EnvironmentFor(disabled.Resource);
         Assert.Equal("false", disabledEnv["SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED"]);
         Assert.False(disabledEnv.ContainsKey("SERVICEBUSLITE_LOCAL_MANAGEMENT_INSTANCE"));
+        Assert.False(disabledEnv.ContainsKey("SERVICEBUSLITE_ASPIRE_MANAGEMENT_IDENTITY"));
     }
 
     [Fact]
@@ -328,12 +331,14 @@ public partial class ServiceBusLiteToolResourceTests
         using (var wait = CancellationTokenSource.CreateLinkedTokenSource(ct))
         {
             wait.CancelAfter(TimeSpan.FromSeconds(30));
-            while (!File.Exists(descriptorPath))
+            while (!File.Exists(descriptorPath) || !File.Exists(descriptorPath + ".aspire"))
             {
                 await Task.Delay(100, wait.Token);
             }
         }
 
+        var identity = AspireManagementIdentity.Create(builder.AppHostDirectory, "messaging");
+        Assert.Equal(instanceId, await AspireManagementDiscovery.ResolveAsync(identity, cancellationToken: ct));
         await using var client = await LocalManagementClient.ConnectAsync(
             new LocalManagementClientOptions { Instance = instanceId }, ct);
         Assert.True(client.IsConnected);
