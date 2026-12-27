@@ -1,28 +1,29 @@
 # Aspire CLI discovery and TypeScript AppHosts
 
-Install `ServiceBusLite.Aspire.Hosting` (`0.2.0`) from NuGet.org (or a trusted
-local feed) for C# or TypeScript Aspire AppHosts. The package ships
-both `net11.0` (C#) and `net10.0` (TypeScript restore) assemblies; see
-[compatibility](compatibility.md) for tested SDK, Aspire CLI and
-Node/TypeScript versions.
+`ServiceBusLite.Aspire.Hosting` (`0.2.0`) ships `net11.0` (C#) and `net10.0` (TypeScript restore) assemblies.
 
-## Install from NuGet.org or a local feed
+## Install with Aspire CLI
 
-Use Aspire CLI 17.0.2 to run
-`aspire add ServiceBusLite.Aspire.Hosting --version 0.2.0 --non-interactive`;
-`AddServiceBusLite` defaults to `ghcr.io/tombiddulph/servicebus-lite:0.2.0` with
-`ImagePullPolicy.Missing` (use `.WithLocalImage()` or `.WithLocalImage(tag)`
-instead of `.WithImageTag(tag)` for locally built images).
+Install directly from NuGet.org with Aspire CLI 17.0.2:
 
-To test a local build from this repository instead, pack the hosting package and
-build `servicebus-lite:local` first (see [Docker](docker.md) and the
-[Aspire sample](../samples/Aspire/README.md)):
+**Bash**
 
-- **C# AppHost**: Copy [samples/Aspire/NuGet.Config](../samples/Aspire/NuGet.Config)
-  (which maps `ServiceBusLite.Aspire.Hosting` to the local feed) into your
-  AppHost directory and adjust the feed path.
-- **Aspire CLI (`aspire add`)**: Start in an AppHost directory with its own
-  `nuget.config` so the CLI does not modify user-level NuGet settings:
+```bash
+aspire add ServiceBusLite.Aspire.Hosting --version 0.2.0 --non-interactive
+```
+
+**PowerShell**
+
+```pwsh
+aspire add ServiceBusLite.Aspire.Hosting --version 0.2.0 --non-interactive
+```
+
+### Use a local feed
+
+To test a local repository build instead, pack `ServiceBusLite.Aspire.Hosting` and build `servicebus-lite:local` ([Docker](docker.md)), then:
+
+- **C# AppHost:** Copy [samples/Aspire/NuGet.Config](../samples/Aspire/NuGet.Config) into your AppHost directory and update the feed path.
+- **Aspire CLI:** Add a local `nuget.config` in the AppHost directory so the CLI does not touch user-level NuGet settings:
 
 ```xml
 <configuration>
@@ -37,8 +38,7 @@ build `servicebus-lite:local` first (see [Docker](docker.md) and the
 </configuration>
 ```
 
-Merge the local feed into `aspire.config.json` (use forward slashes in paths on
-Windows):
+Merge the local feed into `aspire.config.json` (use forward slashes on Windows):
 
 ```json
 {
@@ -49,20 +49,29 @@ Windows):
 }
 ```
 
-Then discover and add the package with Aspire CLI 17.0.2:
+Then discover, add, and restore:
 
-```sh
+**Bash**
+
+```bash
 aspire integration search ServiceBusLite --non-interactive
 aspire add ServiceBusLite.Aspire.Hosting --version 0.2.0 --non-interactive
 aspire restore --non-interactive
 ```
 
-Use a fresh `NUGET_PACKAGES` directory when repacking the same version to avoid
-reusing a cached build.
+**PowerShell**
 
-## TypeScript AppHost usage
+```pwsh
+aspire integration search ServiceBusLite --non-interactive
+aspire add ServiceBusLite.Aspire.Hosting --version 0.2.0 --non-interactive
+aspire restore --non-interactive
+```
 
-In a `typescript/nodejs` AppHost (`apphost.mts`), call the generated SDK:
+Use a fresh `NUGET_PACKAGES` directory when repacking the same version to avoid cached copies.
+
+## TypeScript AppHost
+
+In `apphost.mts` (`typescript/nodejs`):
 
 ```ts
 import { createBuilder } from './.aspire/modules/aspire.mjs';
@@ -74,25 +83,11 @@ await builder.addExecutable('probe', 'node', '.', ['probe.mjs'])
 await builder.build().run();
 ```
 
-Consumers receive `MESSAGING_CONNECTION_STRING` and
-`ConnectionStrings__messaging` (AMQP) plus `MESSAGING_ADMIN_CONNECTION_STRING`
-(HTTP), all with `UseDevelopmentEmulator=true`. Use injected values directly,
-as host ports vary per run. The default container broker is headless.
-`WithManagementUi()` selects the bundled Explorer image and adds a loopback
-dashboard link; `WithExplorerLink()` on child entities remains a no-op. See
-[Aspire hosting](aspire.md) for details. For local safety limits, see
-[SECURITY.md](../SECURITY.md).
+Consumers receive `MESSAGING_CONNECTION_STRING`, `ConnectionStrings__messaging` (AMQP), and `MESSAGING_ADMIN_CONNECTION_STRING` (HTTP) with `UseDevelopmentEmulator=true`. Chain `.withLocalImage()` for local images or `.withManagementUi()` for the bundled Explorer image.
 
 ## Export limits
 
-- The `ServiceBusLiteCorrelationFilter` overload of `WithCorrelationRule` is C#
-  only (excluded from multi-language generation due to heterogeneous .NET
-  property types); use `withSimpleCorrelationRule` in TypeScript for standard
-  system-property correlation filters.
-- `ServiceBusLite.Aspire.Hosting.Azure` and `ServiceBusLite.Aspire.Hosting.InProcess`
-  are source-only repository projects (`IsPackable=false`) referenced via
-  `<ProjectReference>`, not published NuGet packages.
-- No ServiceBus Lite callback overloads or arbitrary .NET delegates are
-  exported; see
-  [Aspire's export guidance](https://aspire.dev/extensibility/multi-language-integration-authoring/).
-- Only C# and TypeScript AppHosts are verified; Go AppHosts are untested.
+- `WithCorrelationRule`'s `ServiceBusLiteCorrelationFilter` overload is C# only; use `withSimpleCorrelationRule` in TypeScript for system-property correlation filters.
+- `ServiceBusLite.Aspire.Hosting.Azure` and `ServiceBusLite.Aspire.Hosting.InProcess` are source-only (`<ProjectReference>`), not published NuGet packages.
+- Arbitrary .NET callback/delegate overloads are not exported.
+- C# and TypeScript AppHosts are verified; Go AppHosts are untested.

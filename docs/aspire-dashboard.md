@@ -1,63 +1,27 @@
-# Private management channel and telemetry in Aspire
+# Aspire dashboard and telemetry
 
-In an [Aspire 17.0.2 AppHost](../src/ServiceBusLite.Aspire.Hosting/README.md),
-configure the broker's private local management channel and telemetry
-independently:
+Configure Explorer and telemetry independently on any Aspire broker resource:
 
 ```csharp
 var bus = builder.AddServiceBusLite("messaging")
     .WithManagementUi()
-    .WithDiagnostics();
+    .WithDiagnostics()
+    .WithOperationLogs();
 
 bus.AddQueue("orders");
 var events = bus.AddTopic("events");
 events.AddSubscription("west");
 ```
 
-## Explorer and the private management channel
+## Dashboard features
 
-- `WithManagementUi()` selects the matching `servicebus-lite-explorer` image
-  and adds an **Explorer** dashboard link. The bundled processes communicate via
-  private in-container IPC. Aspire maps port 5301 through a loopback endpoint
-  and pins the browser origin to its allocated port. Pass `false` to return to
-  the headless image. The broker still serves `/health`, AMQP and SDK Atom
-  administration separately.
-- Do not make the Explorer endpoint public. Other containers on the Aspire
-  network can reach it; use trusted local workloads and synthetic data only.
-  A separately managed Explorer cannot access the broker's private IPC across
-  container boundaries. For Explorer in Aspire without Docker, use
-  [`AddServiceBusLiteTool`](aspire-tool.md) with
-  `.WithManagementUi(true, explorerPath)`, which assigns an isolated
-  `SERVICEBUSLITE_LOCAL_MANAGEMENT_INSTANCE` channel and launches a companion
-  `ServiceBusLite.Explorer.Host` resource with an **Explorer** dashboard link
-  (or use the source-only
-  [`ServiceBusLite.Aspire.Hosting.InProcess`](../src/ServiceBusLite.Aspire.Hosting.InProcess/README.md)
-  project). Outside Aspire, start a host-process broker (the `.NET` tool or
-  `dotnet run --project src/ServiceBusLite.Native`) with
-  `SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED=true` (and optional matching
-  `SERVICEBUSLITE_LOCAL_MANAGEMENT_INSTANCE`) and run the portable Explorer host
-  (`dotnet ServiceBusLite.Explorer.Host.dll`) or
-  `dotnet run --project src/ServiceBusLite.Explorer.Host` as the same OS user.
-- `WithExplorerLink()` on queues, topics, and subscriptions remains exported for
-  AppHost source compatibility but adds no Explorer link.
-- Every broker resource automatically displays its **Health** link (`/health`,
-  where HTTP 200 means AMQP is ready), icon, and display name. Declared queues
-  and subscriptions automatically stream live Atom runtime counts
-  (`ActiveMessages`, `DeadLetterMessages`, `ScheduledMessages`, `Status`) and
-  expose **Pause Receives** and **Resume** commands in the Aspire dashboard.
-  Restarting an in-memory broker discards its messages; use `.WithDataVolume()`
-  or [topology persistence](aspire-topology.md) to keep SQLite state. For origin
-  enforcement and trust boundaries, see [browser safety](browser-safety.md).
+- **Health & entity counts:** Every broker displays a **Health** link (`/health`), and declared queues and subscriptions stream live Atom counts (`ActiveMessages`, `DeadLetterMessages`, `ScheduledMessages`, `Status`) with **Pause Receives** and **Resume** commands.
+- **Explorer (`WithManagementUi`):** On container brokers, selects the bundled `servicebus-lite-explorer` image, maps port `5301` on loopback with a pinned browser origin, and adds an **Explorer** link (pass `false` to stay headless; keep the endpoint private on trusted local networks). On Docker-free [`AddServiceBusLiteTool`](aspire-tool.md) resources, `.WithManagementUi(true, explorerPath)` launches a companion Explorer process over an isolated management instance.
+- `WithExplorerLink()` on child entities remains exported as a no-op for source compatibility.
 
-## Traces, metrics and operation logs
+## Traces, metrics, and operation logs
 
-- `WithDiagnostics()` sets `SERVICEBUSLITE_OTEL_ENABLED=true` and exports traces
-  and metrics to Aspire's OTLP collector. Omit it to keep telemetry export off.
-- Send and receive a message, then inspect `servicebuslite.*` spans in
-  **Traces** and `servicebuslite.operations` in **Metrics**.
-- For collector-free JSON operation lines in Aspire **Console logs**, call
-  `.WithOperationLogs()` on the broker resource (works without
-  `WithDiagnostics()`).
-- See [telemetry](telemetry.md) for trace correlation, attributes and operation
-  log fields, and [diagnostic workflows](diagnostic-workflows.md) for a retry
-  walkthrough.
+- **`WithDiagnostics()`:** Sets `SERVICEBUSLITE_OTEL_ENABLED=true` and exports `servicebuslite.*` spans and `servicebuslite.operations` metrics to Aspire's OTLP collector (off by default).
+- **`WithOperationLogs()`:** Emits redacted JSON operation lines to Aspire **Console logs** without requiring OTLP export.
+
+See [Telemetry](telemetry.md) for trace correlation and field definitions.

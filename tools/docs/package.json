@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "dev": "node sync-docs.mjs && astro dev",
-    "build": "node sync-docs.mjs && astro build",
+    "build": "node sync-docs.mjs && astro build && node check-dist.mjs",
     "test": "node --test sync-docs.test.mjs",
     "preview": "astro preview"
   },
