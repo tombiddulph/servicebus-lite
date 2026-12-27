@@ -13,35 +13,70 @@ internal sealed partial class NativeDiagnostics
         ValidateTraceQuery(query, out string? normalizedTraceId);
 
         DiagnosticSnapshot snapshot = History.Snapshot();
-        if (query.BrokerInstanceId is { } expectedBroker && expectedBroker != snapshot.BrokerInstanceId)
+        if (
+            query.BrokerInstanceId is { } expectedBroker
+            && expectedBroker != snapshot.BrokerInstanceId
+        )
         {
-            throw new ManagementException(ManagementError.StaleTarget, "Broker restarted. Refresh trace.");
+            throw new ManagementException(
+                ManagementError.StaleTarget,
+                "Broker restarted. Refresh trace."
+            );
+        }
+        if (
+            query.SnapshotPosition is { } watermark
+            && (
+                watermark > snapshot.Latest
+                || snapshot.MissingThrough > query.SnapshotMissingThrough
+            )
+        )
+        {
+            throw new ManagementException(
+                ManagementError.StaleTarget,
+                "Trace history expired. Restart trace."
+            );
         }
 
         var gaps = new List<TraceGap>();
         var notes = new List<TraceNote>();
         if (!snapshot.Enabled)
         {
-            gaps.Add(new TraceGap(TraceGapKind.CaptureDisabled,
-                "Activity capture is disabled; new events are not being recorded."));
+            gaps.Add(
+                new TraceGap(
+                    TraceGapKind.CaptureDisabled,
+                    "Activity capture is disabled; new events are not being recorded."
+                )
+            );
         }
 
         if (snapshot.MissingThrough > 0)
         {
-            gaps.Add(new TraceGap(TraceGapKind.HistoryEvicted,
-                $"Activity history is incomplete: events 1–{snapshot.MissingThrough} expired, were cleared, or were evicted.",
-                snapshot.MissingThrough));
+            gaps.Add(
+                new TraceGap(
+                    TraceGapKind.HistoryEvicted,
+                    $"Activity history is incomplete: events 1–{snapshot.MissingThrough} expired, were cleared, or were evicted.",
+                    snapshot.MissingThrough
+                )
+            );
         }
 
-        List<PublicationGroup> groups = GroupEvents(snapshot.Events);
+        List<PublicationGroup> groups = GroupEvents(
+            query.SnapshotPosition is { } position
+                ? [.. snapshot.Events.Where(item => item.Cursor.Position <= position)]
+                : snapshot.Events
+        );
         List<PublicationGroup> matches = FilterMatches(groups, query, normalizedTraceId);
 
         if (matches.Count == 0)
         {
             if (gaps.Count > 0)
             {
-                notes.Add(new TraceNote(TraceNoteKind.HistoryIncomplete,
-                    "Retained activity history is incomplete; the requested message may have been evicted or sent while capture was disabled."));
+                notes.Add(
+                    new TraceNote(
+                        TraceNoteKind.HistoryIncomplete,
+                        "Retained activity history is incomplete; the requested message may have been evicted or sent while capture was disabled."
+                    )
+                );
             }
 
             return new MessageTraceResult(
@@ -55,18 +90,23 @@ internal sealed partial class NativeDiagnostics
                 RelatedSends: [],
                 AmbiguousMatches: [],
                 Gaps: gaps,
-                Notes: notes);
+                Notes: notes
+            );
         }
 
         if (matches.Count > 1)
         {
-            matches.Sort(static (left, right) =>
-            {
-                int byTime = right.LastObservedUtc.CompareTo(left.LastObservedUtc);
-                return byTime != 0
-                    ? byTime
-                    : right.Events[^1].Cursor.Position.CompareTo(left.Events[^1].Cursor.Position);
-            });
+            matches.Sort(
+                static (left, right) =>
+                {
+                    int byTime = right.LastObservedUtc.CompareTo(left.LastObservedUtc);
+                    return byTime != 0
+                        ? byTime
+                        : right
+                            .Events[^1]
+                            .Cursor.Position.CompareTo(left.Events[^1].Cursor.Position);
+                }
+            );
 
             bool candidatesTruncated = matches.Count > query.MaxCandidates;
             int candidateCount = Math.Min(matches.Count, query.MaxCandidates);
@@ -78,16 +118,28 @@ internal sealed partial class NativeDiagnostics
 
             if (candidatesTruncated)
             {
-                gaps.Add(new TraceGap(TraceGapKind.CandidatesTruncated,
-                    $"Showing {candidateCount} of {matches.Count} matching broker publications."));
+                gaps.Add(
+                    new TraceGap(
+                        TraceGapKind.CandidatesTruncated,
+                        $"Showing {candidateCount} of {matches.Count} matching broker publications."
+                    )
+                );
             }
 
-            notes.Add(new TraceNote(TraceNoteKind.AmbiguousMatch,
-                $"Matched {matches.Count} distinct broker publications. Specify entityPath and sequenceNumber, or publicationId, to trace a single observed message instance."));
+            notes.Add(
+                new TraceNote(
+                    TraceNoteKind.AmbiguousMatch,
+                    $"Matched {matches.Count} distinct broker publications. Specify entityPath and sequenceNumber, or publicationId, to trace a single observed message instance."
+                )
+            );
             if (gaps.Count > 0)
             {
-                notes.Add(new TraceNote(TraceNoteKind.HistoryIncomplete,
-                    "Retained activity history is incomplete or bounded; additional matching publications may be missing."));
+                notes.Add(
+                    new TraceNote(
+                        TraceNoteKind.HistoryIncomplete,
+                        "Retained activity history is incomplete or bounded; additional matching publications may be missing."
+                    )
+                );
             }
 
             return new MessageTraceResult(
@@ -102,29 +154,41 @@ internal sealed partial class NativeDiagnostics
                 AmbiguousMatches: candidates,
                 Gaps: gaps,
                 Notes: notes,
-                CandidatesTruncated: candidatesTruncated);
+                CandidatesTruncated: candidatesTruncated
+            );
         }
 
         PublicationGroup target = matches[0];
         if (snapshot.MissingThrough > 0 && !target.HasRootOrigin)
         {
-            gaps.Add(new TraceGap(TraceGapKind.OriginMissing,
-                "The original publication event for this message is no longer in retained history; earlier hops or copies may be missing.",
-                snapshot.MissingThrough));
+            gaps.Add(
+                new TraceGap(
+                    TraceGapKind.OriginMissing,
+                    "The original publication event for this message is no longer in retained history; earlier hops or copies may be missing.",
+                    snapshot.MissingThrough
+                )
+            );
         }
 
-        bool eventsTruncated = target.Events.Count > query.MaxEvents;
-        int eventCount = Math.Min(target.Events.Count, query.MaxEvents);
+        var remainingEvents = target
+            .Events.Where(item => item.Cursor.Position > query.EventsAfter)
+            .ToList();
+        bool eventsTruncated = remainingEvents.Count > query.MaxEvents;
+        int eventCount = Math.Min(remainingEvents.Count, query.MaxEvents);
         var observedEvents = new List<MessageTraceEvent>(eventCount);
         for (int i = 0; i < eventCount; i++)
         {
-            observedEvents.Add(ToTraceEvent(target.Events[i]));
+            observedEvents.Add(ToTraceEvent(remainingEvents[i]));
         }
 
         if (eventsTruncated)
         {
-            gaps.Add(new TraceGap(TraceGapKind.EventsTruncated,
-                $"Showing {eventCount} of {target.Events.Count} broker-observed events for this publication."));
+            gaps.Add(
+                new TraceGap(
+                    TraceGapKind.EventsTruncated,
+                    $"Showing {eventCount} of {target.Events.Count} broker-observed events for this publication."
+                )
+            );
         }
 
         var relatedMatches = new List<(PublicationGroup Group, List<TraceLinkEvidence> Evidence)>();
@@ -145,14 +209,20 @@ internal sealed partial class NativeDiagnostics
             }
         }
 
-        relatedMatches.Sort(static (left, right) =>
-        {
-            int byTime = left.Group.FirstObservedUtc.CompareTo(right.Group.FirstObservedUtc);
-            return byTime != 0
-                ? byTime
-                : left.Group.Events[0].Cursor.Position.CompareTo(right.Group.Events[0].Cursor.Position);
-        });
+        relatedMatches.Sort(
+            static (left, right) =>
+                left
+                    .Group.Events[0]
+                    .Cursor.Position.CompareTo(right.Group.Events[0].Cursor.Position)
+        );
 
+        int retainedRelatedCount = relatedMatches.Count;
+        relatedMatches =
+        [
+            .. relatedMatches.Where(item =>
+                item.Group.Events[0].Cursor.Position > query.RelatedAfter
+            ),
+        ];
         bool relatedTruncated = relatedMatches.Count > query.MaxRelated;
         int relatedCount = Math.Min(relatedMatches.Count, query.MaxRelated);
         int relatedEventLimit = Math.Min(query.MaxEvents, MaxRelatedEventsPerSend);
@@ -168,47 +238,75 @@ internal sealed partial class NativeDiagnostics
                 sendEvents.Add(ToTraceEvent(group.Events[j]));
             }
 
-            relatedSends.Add(new RelatedMessageTrace(
-                BuildSummary(group),
-                evidence,
-                sendEvents,
-                sendEventsTruncated));
+            relatedSends.Add(
+                new RelatedMessageTrace(
+                    BuildSummary(group),
+                    evidence,
+                    sendEvents,
+                    sendEventsTruncated,
+                    group.Events[0].Cursor.Position
+                )
+            );
         }
 
         if (relatedTruncated)
         {
-            gaps.Add(new TraceGap(TraceGapKind.RelatedTruncated,
-                $"Showing {relatedCount} of {relatedMatches.Count} related separate sends."));
+            gaps.Add(
+                new TraceGap(
+                    TraceGapKind.RelatedTruncated,
+                    $"Showing {relatedCount} of {relatedMatches.Count} related separate sends."
+                )
+            );
         }
 
         if (relatedSends.Count > 0)
         {
-            notes.Add(new TraceNote(TraceNoteKind.SharedIdDoesNotProveCausality,
-                "Related sends are separate broker publications matched only by retained correlation ID or W3C trace context; shared IDs alone do not prove causality."));
+            notes.Add(
+                new TraceNote(
+                    TraceNoteKind.SharedIdDoesNotProveCausality,
+                    "Related sends are separate broker publications matched only by retained correlation ID or W3C trace context; shared IDs alone do not prove causality."
+                )
+            );
         }
 
         if (target.CorrelationIds.Count == 0)
         {
-            notes.Add(new TraceNote(TraceNoteKind.MissingCorrelationId,
-                "The traced message has no CorrelationId; correlation-based linking is unavailable."));
+            notes.Add(
+                new TraceNote(
+                    TraceNoteKind.MissingCorrelationId,
+                    "The traced message has no CorrelationId; correlation-based linking is unavailable."
+                )
+            );
         }
 
         if (target.TraceIds.Count == 0)
         {
-            notes.Add(new TraceNote(TraceNoteKind.MissingTraceContext,
-                "The traced message has no retained W3C trace context (traceparent or Diagnostic-Id); trace-based linking is unavailable."));
+            notes.Add(
+                new TraceNote(
+                    TraceNoteKind.MissingTraceContext,
+                    "The traced message has no retained W3C trace context (traceparent or Diagnostic-Id); trace-based linking is unavailable."
+                )
+            );
         }
 
         if (relatedSends.Count == 0)
         {
-            notes.Add(new TraceNote(TraceNoteKind.NoRelatedSends,
-                "No separate sends in retained history matched this message's correlation or trace metadata."));
+            notes.Add(
+                new TraceNote(
+                    TraceNoteKind.NoRelatedSends,
+                    "No separate sends in retained history matched this message's correlation or trace metadata."
+                )
+            );
         }
 
         if (gaps.Count > 0)
         {
-            notes.Add(new TraceNote(TraceNoteKind.HistoryIncomplete,
-                "Retained activity history is incomplete or bounded; earlier hops or additional related sends may be missing."));
+            notes.Add(
+                new TraceNote(
+                    TraceNoteKind.HistoryIncomplete,
+                    "Retained activity history is incomplete or bounded; earlier hops or additional related sends may be missing."
+                )
+            );
         }
 
         return new MessageTraceResult(
@@ -224,20 +322,34 @@ internal sealed partial class NativeDiagnostics
             Gaps: gaps,
             Notes: notes,
             EventsTruncated: eventsTruncated,
-            RelatedTruncated: relatedTruncated);
+            RelatedTruncated: relatedTruncated,
+            RetainedEventCount: target.Events.Count,
+            RetainedRelatedCount: retainedRelatedCount
+        );
     }
 
     private static void ValidateTraceQuery(MessageTraceQuery? query, out string? normalizedTraceId)
     {
         normalizedTraceId = null;
-        if (query is null ||
-            query.MaxEvents is < 1 or > 256 ||
-            query.MaxRelated is < 1 or > 50 ||
-            query.MaxCandidates is < 1 or > 50 ||
-            query.EntityPath is { Length: > 512 } ||
-            query.MessageId is { Length: > 128 } ||
-            query.CorrelationId is { Length: > 128 } ||
-            query.TraceId is { Length: > 64 })
+        if (
+            query is null
+            || query.MaxEvents is < 0 or > 256
+            || query.MaxRelated is < 0 or > 50
+            || query.MaxCandidates is < 1 or > 50
+            || query.EventsAfter < 0
+            || query.RelatedAfter < 0
+            || (query.SnapshotPosition is null) != (query.SnapshotMissingThrough is null)
+            || (query.SnapshotPosition is not null && query.BrokerInstanceId is null)
+            || query.SnapshotPosition < 0
+            || query.SnapshotMissingThrough < 0
+            || query.SnapshotMissingThrough > query.SnapshotPosition
+            || query.EventsAfter > (query.SnapshotPosition ?? long.MaxValue)
+            || query.RelatedAfter > (query.SnapshotPosition ?? long.MaxValue)
+            || query.EntityPath is { Length: > 512 }
+            || query.MessageId is { Length: > 128 }
+            || query.CorrelationId is { Length: > 128 }
+            || query.TraceId is { Length: > 64 }
+        )
         {
             throw InvalidTrace();
         }
@@ -267,8 +379,10 @@ internal sealed partial class NativeDiagnostics
             normalizedTraceId = normalized;
         }
 
-        if (query.SequenceNumber is { } sequence &&
-            (sequence <= 0 || string.IsNullOrWhiteSpace(query.EntityPath)))
+        if (
+            query.SequenceNumber is { } sequence
+            && (sequence <= 0 || string.IsNullOrWhiteSpace(query.EntityPath))
+        )
         {
             throw InvalidTrace();
         }
@@ -278,11 +392,12 @@ internal sealed partial class NativeDiagnostics
             throw InvalidTrace();
         }
 
-        bool hasSelector = query.SequenceNumber.HasValue ||
-            query.PublicationId.HasValue ||
-            !string.IsNullOrWhiteSpace(query.MessageId) ||
-            !string.IsNullOrWhiteSpace(query.CorrelationId) ||
-            normalizedTraceId is not null;
+        bool hasSelector =
+            query.SequenceNumber.HasValue
+            || query.PublicationId.HasValue
+            || !string.IsNullOrWhiteSpace(query.MessageId)
+            || !string.IsNullOrWhiteSpace(query.CorrelationId)
+            || normalizedTraceId is not null;
         if (!hasSelector)
         {
             throw InvalidTrace();
@@ -317,7 +432,8 @@ internal sealed partial class NativeDiagnostics
     private static List<PublicationGroup> FilterMatches(
         List<PublicationGroup> groups,
         MessageTraceQuery query,
-        string? normalizedTraceId)
+        string? normalizedTraceId
+    )
     {
         string? entityPath = query.EntityPath?.Trim();
         string? messageId = query.MessageId;
@@ -326,9 +442,11 @@ internal sealed partial class NativeDiagnostics
         var matches = new List<PublicationGroup>();
         foreach (PublicationGroup group in groups)
         {
-            if (query.PublicationId is { } publicationId &&
-                group.PublicationId != publicationId &&
-                !group.InstanceIds.Contains(publicationId))
+            if (
+                query.PublicationId is { } publicationId
+                && group.PublicationId != publicationId
+                && !group.InstanceIds.Contains(publicationId)
+            )
             {
                 continue;
             }
@@ -338,8 +456,14 @@ internal sealed partial class NativeDiagnostics
                 bool matchedObservedInstance = false;
                 foreach (DiagnosticEvent item in group.Events)
                 {
-                    if (item.SequenceNumber == sequence &&
-                        string.Equals(item.EntityPath, entityPath, StringComparison.OrdinalIgnoreCase))
+                    if (
+                        item.SequenceNumber == sequence
+                        && string.Equals(
+                            item.EntityPath,
+                            entityPath,
+                            StringComparison.OrdinalIgnoreCase
+                        )
+                    )
                     {
                         matchedObservedInstance = true;
                         break;
@@ -356,8 +480,18 @@ internal sealed partial class NativeDiagnostics
                 bool matchedEntity = false;
                 foreach (DiagnosticEvent item in group.Events)
                 {
-                    if (string.Equals(item.EntityPath, entityPath, StringComparison.OrdinalIgnoreCase) ||
-                        string.Equals(item.SourceEntityPath, entityPath, StringComparison.OrdinalIgnoreCase))
+                    if (
+                        string.Equals(
+                            item.EntityPath,
+                            entityPath,
+                            StringComparison.OrdinalIgnoreCase
+                        )
+                        || string.Equals(
+                            item.SourceEntityPath,
+                            entityPath,
+                            StringComparison.OrdinalIgnoreCase
+                        )
+                    )
                     {
                         matchedEntity = true;
                         break;
@@ -391,7 +525,10 @@ internal sealed partial class NativeDiagnostics
         return matches;
     }
 
-    private static List<TraceLinkEvidence>? BuildEvidence(PublicationGroup target, PublicationGroup other)
+    private static List<TraceLinkEvidence>? BuildEvidence(
+        PublicationGroup target,
+        PublicationGroup other
+    )
     {
         List<TraceLinkEvidence>? evidence = null;
 
@@ -412,11 +549,14 @@ internal sealed partial class NativeDiagnostics
                 evidence ??= [];
                 foreach (string correlationId in sharedCorrelations)
                 {
-                    evidence.Add(new TraceLinkEvidence(
-                        TraceEvidenceKind.CorrelationId,
-                        correlationId,
-                        Source: null,
-                        Explanation: $"Shared CorrelationId '{correlationId}' with the traced message. Shared IDs alone do not prove causality."));
+                    evidence.Add(
+                        new TraceLinkEvidence(
+                            TraceEvidenceKind.CorrelationId,
+                            correlationId,
+                            Source: null,
+                            Explanation: $"Shared CorrelationId '{correlationId}' with the traced message. Shared IDs alone do not prove causality."
+                        )
+                    );
                 }
             }
         }
@@ -434,16 +574,21 @@ internal sealed partial class NativeDiagnostics
 
             if (sharedTraces is not null)
             {
-                sharedTraces.Sort(static (a, b) => StringComparer.Ordinal.Compare(a.TraceId, b.TraceId));
+                sharedTraces.Sort(
+                    static (a, b) => StringComparer.Ordinal.Compare(a.TraceId, b.TraceId)
+                );
                 evidence ??= [];
                 foreach ((string traceId, string? source) in sharedTraces)
                 {
                     string sourceDetail = source is not null ? $" (from {source})" : "";
-                    evidence.Add(new TraceLinkEvidence(
-                        TraceEvidenceKind.TraceId,
-                        traceId,
-                        Source: source,
-                        Explanation: $"Shared W3C trace ID '{traceId}'{sourceDetail} with the traced message. Shared IDs alone do not prove causality."));
+                    evidence.Add(
+                        new TraceLinkEvidence(
+                            TraceEvidenceKind.TraceId,
+                            traceId,
+                            Source: source,
+                            Explanation: $"Shared W3C trace ID '{traceId}'{sourceDetail} with the traced message. Shared IDs alone do not prove causality."
+                        )
+                    );
                 }
             }
         }
@@ -491,7 +636,8 @@ internal sealed partial class NativeDiagnostics
             group.PrimaryTraceSource,
             group.Events.Count,
             entities,
-            outcomes);
+            outcomes
+        );
     }
 
     private static MessageTraceEvent ToTraceEvent(DiagnosticEvent item)
@@ -515,7 +661,8 @@ internal sealed partial class NativeDiagnostics
             message.TraceId,
             message.TraceSource,
             item.FaultType,
-            item.FaultRuleId);
+            item.FaultRuleId
+        );
     }
 
     private static ManagementException InvalidTrace() =>
@@ -538,9 +685,9 @@ internal sealed partial class NativeDiagnostics
         public DateTimeOffset LastObservedUtc { get; private set; }
 
         public bool HasRootOrigin =>
-            Events.Count > 0 &&
-            Events[0].Message.ParentInstanceId is null &&
-            Events[0].Kind is DiagnosticEventKind.Published or DiagnosticEventKind.Scheduled;
+            Events.Count > 0
+            && Events[0].Message.ParentInstanceId is null
+            && Events[0].Kind is DiagnosticEventKind.Published or DiagnosticEventKind.Scheduled;
 
         public void Add(DiagnosticEvent item)
         {
@@ -580,7 +727,10 @@ internal sealed partial class NativeDiagnostics
                     PrimaryTraceSource = message.TraceSource;
                 }
 
-                if (!TraceIds.TryGetValue(traceId, out string? existingSource) || existingSource is null)
+                if (
+                    !TraceIds.TryGetValue(traceId, out string? existingSource)
+                    || existingSource is null
+                )
                 {
                     TraceIds[traceId] = message.TraceSource;
                 }
