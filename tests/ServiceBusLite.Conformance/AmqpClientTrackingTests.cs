@@ -6,6 +6,7 @@ using Amqp.Handler;
 using Amqp.Sasl;
 using Azure.Messaging.ServiceBus;
 using ServiceBusLite.Diagnostics;
+using ServiceBusLite.Management.Local;
 using ServiceBusLite.Native.Diagnostics;
 using Xunit;
 
@@ -14,6 +15,84 @@ namespace ServiceBusLite.Conformance;
 public sealed class AmqpClientTrackingTests
 {
     private static readonly TimeSpan Wait = TimeSpan.FromSeconds(5);
+
+    [Fact]
+    public async Task Only_explicit_safe_labels_are_exposed_and_duplicate_labels_remain_distinct()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var ct = timeout.Token;
+        var port = FreePort();
+        using var host = new AmqpHost(port);
+        host.Start();
+        var connections = new List<Connection>();
+        try
+        {
+            foreach (
+                var label in new[]
+                {
+                    "sbl-display:sorting",
+                    "sbl-display:sorting",
+                    "sbl-display:127.0.0.1",
+                    "ordinary-private-container",
+                }
+            )
+            {
+                var factory = new ConnectionFactory
+                {
+                    SASL = { Profile = SaslProfile.Anonymous },
+                    AMQP = { ContainerId = label },
+                };
+                var connection = await factory.CreateAsync(
+                    new Address($"amqp://127.0.0.1:{port}"),
+                    ct
+                );
+                connections.Add(connection);
+                var session = new Session(connection);
+                _ = new ReceiverLink(session, $"r-{connections.Count}", "orders");
+            }
+            await Until(host, s => s.Links.Count == 4, ct);
+            var activity = (
+                (ServiceBusLite.Management.IActivityReader)host.CreateManagementReader()
+            ).GetConnections();
+            Assert.Equal(2, activity.Connections.Count(c => c.DisplayLabel == "sorting"));
+            Assert.Equal(2, activity.Connections.Count(c => c.DisplayLabel is null));
+            Assert.Equal(4, activity.Connections.Select(c => c.Id).Distinct().Count());
+            var json = JsonSerializer.Serialize(activity);
+            Assert.DoesNotContain("127.0.0.1", json, StringComparison.Ordinal);
+            Assert.DoesNotContain("ordinary-private-container", json, StringComparison.Ordinal);
+            var instance = $"labels-{Guid.NewGuid():N}"[..16];
+            await using var local = await LocalManagementServer.StartAsync(
+                new LocalManagementServerOptions
+                {
+                    Enabled = true,
+                    Instance = instance,
+                    Reader = host.CreateManagementReader(),
+                },
+                ct
+            );
+            await using var client = await LocalManagementClient.ConnectAsync(
+                new LocalManagementClientOptions { Instance = instance },
+                ct
+            );
+            var channel = client.GetConnections();
+            Assert.Equal(2, channel.Connections.Count(c => c.DisplayLabel == "sorting"));
+            var channelJson = JsonSerializer.Serialize(channel);
+            Assert.DoesNotContain("sbl-display:sorting", channelJson, StringComparison.Ordinal);
+            Assert.DoesNotContain("ordinary-private-container", channelJson, StringComparison.Ordinal);
+            Assert.DoesNotContain(
+                "127.0.0.1",
+                JsonSerializer.Serialize(channel),
+                StringComparison.Ordinal
+            );
+        }
+        finally
+        {
+            foreach (var connection in connections)
+            {
+                await connection.CloseAsync(Wait);
+            }
+        }
+    }
 
     [Fact]
     public async Task Sdk_receivers_are_distinct_and_failed_or_closed_links_are_absent()
@@ -64,6 +143,52 @@ public sealed class AmqpClientTrackingTests
                 "SharedAccessSignature", one.LockToken, two.LockToken, Convert.ToHexString(Guid.Parse(one.LockToken).ToByteArray()) })
             {
                 Assert.DoesNotContain(secret, json, StringComparison.OrdinalIgnoreCase);
+            }
+
+            var instance = $"graph-{Guid.NewGuid():N}"[..16];
+            await using (
+                var local = await LocalManagementServer.StartAsync(
+                    new LocalManagementServerOptions
+                    {
+                        Enabled = true,
+                        Instance = instance,
+                        Reader = host.CreateManagementReader(),
+                    },
+                    ct
+                )
+            )
+            await using (
+                var management = await LocalManagementClient.ConnectAsync(
+                    new LocalManagementClientOptions { Instance = instance },
+                    ct
+                )
+            )
+            {
+                var connections = management.GetConnections();
+                Assert.Equal(2, connections.Links.Count(l => l.Role == "Receiver"));
+                Assert.All(connections.Links.Where(l => l.Role == "Receiver"), link =>
+                {
+                    Assert.True(link.DeliveryCount > 0);
+                    Assert.NotNull(link.Credit);
+                    Assert.False(link.IsSession);
+                });
+                var projectedJson = JsonSerializer.Serialize(connections);
+                foreach (
+                    var secret in new[]
+                    {
+                        "127.0.0.1",
+                        "private-body",
+                        "private-key-name",
+                        "secret-key",
+                    }
+                )
+                {
+                    Assert.DoesNotContain(
+                        secret,
+                        projectedJson,
+                        StringComparison.OrdinalIgnoreCase
+                    );
+                }
             }
 
             await first.CompleteMessageAsync(one, ct);
@@ -143,6 +268,17 @@ public sealed class AmqpClientTrackingTests
             var receiver = new ReceiverLink(session, "private-link", "amqp://user:private-password@localhost/orders?sig=private-token");
             receiver.SetCredit(1, autoRestore: false);
             var snapshot = await Until(host, s => s.Links.Count == 1, ct);
+            var activity = (
+                (ServiceBusLite.Management.IActivityReader)host.CreateManagementReader()
+            ).GetConnections();
+            var idle = Assert.Single(activity.Links);
+            Assert.Equal(0, idle.DeliveryCount);
+            Assert.Equal("Receiver", idle.Role);
+            Assert.DoesNotContain(
+                "private",
+                JsonSerializer.Serialize(activity),
+                StringComparison.OrdinalIgnoreCase
+            );
             var client = Assert.Single(snapshot.Connections);
             Assert.NotEqual(previous, client.Id);
             previous = client.Id;

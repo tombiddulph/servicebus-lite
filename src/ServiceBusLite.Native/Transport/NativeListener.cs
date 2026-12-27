@@ -277,7 +277,7 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
                 [.. _connections.Values
                     .OrderBy(state => state.Id)
                     .Select(state => new NativeConnectionInfo(
-                        state.Id, state.RemoteEndpoint, state.ContainerIdHash, state.StartedUtc))],
+                        state.Id, state.RemoteEndpoint, state.ContainerIdHash, state.StartedUtc, state.DisplayLabel))],
                 [.. _sessions.Values
                     .OrderBy(state => state.Id)
                     .Select(state => new NativeSessionInfo(state.Id, state.ConnectionId, state.StartedUtc))],
@@ -293,7 +293,8 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
                         state.StartedUtc,
                         state.Handle.LinkCredit,
                         state.Handle.UnsettledCount,
-                        Volatile.Read(ref state.Opened) != 0 && !state.Handle.IsClosed))]);
+                        Volatile.Read(ref state.Opened) != 0 && !state.Handle.IsClosed,
+                        state.Handle.LastDelivery, state.Handle.DeliveryCount))]);
         }
     }
 
@@ -1368,6 +1369,7 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
         lock (_gate)
         {
             state.ContainerIdHash = containerHash;
+            state.DisplayLabel = ParseDisplayLabel(connection.Settings.RemoteContainerId);
         }
 
         Emit(
@@ -1831,6 +1833,19 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
         }
     }
 
+    private static string? ParseDisplayLabel(string? containerId)
+    {
+        const string prefix = "sbl-display:";
+        if (containerId is null || !containerId.StartsWith(prefix, StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        string label = containerId[prefix.Length..];
+        return label.Length is > 0 and <= 32 &&
+            label.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_') ? label : null;
+    }
+
     private sealed class ConnectionState
     {
         public ConnectionState(long id, AmqpConnection connection, DateTimeOffset startedUtc, string? remoteEndpoint)
@@ -1846,6 +1861,7 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
         public DateTimeOffset StartedUtc { get; }
         public string? RemoteEndpoint { get; }
         public string? ContainerIdHash { get; set; }
+        public string? DisplayLabel { get; set; }
         public int Opened;
     }
 

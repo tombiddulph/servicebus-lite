@@ -54,7 +54,8 @@ public sealed record ActivityEvent(
 public sealed record ConnectionActivity(IReadOnlyList<ActivityConnection> Connections, int SessionCount,
     IReadOnlyList<ActivityLink> Links, bool IsTruncated);
 
-public sealed record ActivityConnection(long Id, string? ContainerIdHash, DateTimeOffset StartedUtc, DateTimeOffset LastActivityUtc);
+public sealed record ActivityConnection(long Id, string? ContainerIdHash, DateTimeOffset StartedUtc, DateTimeOffset LastActivityUtc,
+    string? DisplayLabel = null);
 
 public sealed record ActivityLink(long Id, long? ConnectionId, long SessionId, string Role, string? EntityPath,
-    DateTimeOffset LastActivityUtc, long DeliveryCount);
+    DateTimeOffset LastActivityUtc, long DeliveryCount, bool? IsSession = null, long? Credit = null);

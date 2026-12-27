@@ -11,7 +11,8 @@ public enum EntityKind { Queue, Topic, Subscription }
 public sealed record EntityId(EntityKind Kind, string Name, Guid InstanceId, string? Topic = null);
 
 public sealed record EntitySummary(EntityId Id, bool ConfigurationOwned, bool CanEdit, bool CanSend, bool CanReceive,
-    EntitySettings? Settings = null, bool RequiresSession = false);
+    EntitySettings? Settings = null, bool RequiresSession = false, string? ForwardTo = null,
+    string? ForwardDeadLetteredMessagesTo = null);
 
 /// <summary>Null values leave stored settings unchanged. Status names are case-sensitive and depend on the entity kind.</summary>
 public sealed record EntitySettings(TimeSpan? DefaultTimeToLive = null, int? MaxDeliveryCount = null,

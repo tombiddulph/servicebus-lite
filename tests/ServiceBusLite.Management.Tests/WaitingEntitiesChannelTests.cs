@@ -25,6 +25,10 @@ public sealed class WaitingEntitiesChannelTests
             Instance = instance
         });
         Assert.Equal(LocalManagementCapabilities.Reader, client.Capabilities);
+        var entities = await client.ListEntitiesAsync(new EntityQuery(EntityKind.Queue, Search: "labels"), default);
+        var labels = Assert.Single(entities.Items);
+        Assert.Equal("sorting", labels.ForwardTo);
+        Assert.Equal("errors", labels.ForwardDeadLetteredMessagesTo);
 
         var counts = await client.GetCountsAsync(reader.AttachedZeroCredit.Id, default);
         Assert.Equal(4, counts.Active);
@@ -87,7 +91,8 @@ public sealed class WaitingEntitiesChannelTests
         {
             _now = now;
             var labels = new EntitySummary(new(EntityKind.Queue, "labels", Guid.NewGuid()),
-                false, true, true, true, new(Status: "Active"), RequiresSession: false);
+                false, true, true, true, new(Status: "Active"), RequiresSession: false,
+                ForwardTo: "sorting", ForwardDeadLetteredMessagesTo: "errors");
             var sessions = new EntitySummary(new(EntityKind.Queue, "sessions", Guid.NewGuid()),
                 false, true, true, true, new(Status: "Active"), RequiresSession: true);
             var paused = new EntitySummary(new(EntityKind.Queue, "paused", Guid.NewGuid()),

@@ -63,7 +63,7 @@ public sealed partial class AmqpHost : IDisposable
         _clock = timeProvider ?? TimeProvider.System;
         if (_clock is ManualBrokerClock manualClock)
         {
-            ClockManager = new NativeBrokerClockManager(manualClock, AdvanceTime);
+            ClockManager = new NativeBrokerClockManager(manualClock, AdvanceTime, GetClockSnapshot);
         }
         StartedAt = _clock.GetUtcNow();
         LocalAmqpPort = listenOnAllInterfaces ? null : port;
@@ -197,6 +197,26 @@ public sealed partial class AmqpHost : IDisposable
         _listener.Start();
         Routing.Start();
         _queues.StartAutoDelete();
+    }
+
+    private BrokerClockStatus GetClockSnapshot()
+    {
+        DateTimeOffset? nextLock = null,
+            scheduled = null,
+            expiry = null;
+        static DateTimeOffset? Earlier(DateTimeOffset? a, DateTimeOffset? b) =>
+            b is not null && (a is null || b < a) ? b : a;
+        foreach (var root in _queues.GetLiveRootQueues())
+        {
+            foreach (var queue in new[] { root, root.DeadLetterQueue })
+            {
+                var deadlines = queue.GetDebugDeadlines();
+                nextLock = Earlier(nextLock, deadlines.Lock);
+                scheduled = Earlier(scheduled, deadlines.Scheduled);
+                expiry = Earlier(expiry, deadlines.Expiry);
+            }
+        }
+        return new(BrokerClockMode.Manual, _clock.GetUtcNow(), nextLock, scheduled, expiry);
     }
 
     internal void AdvanceTime()

@@ -93,6 +93,8 @@ dotnet run --project src/ServiceBusLite.Explorer.Host
 
 Open `http://127.0.0.1:5301/$explorer/` in a browser with WebSockets enabled. Explorer connects over a private per-user named-pipe channel and cannot cross a container boundary.
 
+The read-only [Dependencies view](docs/dependencies.md) shows configured routes and currently attached AMQP data links alongside an accessible table.
+
 ### 2. Send and receive with the .NET SDK
 
 In a scratch directory outside this repository:

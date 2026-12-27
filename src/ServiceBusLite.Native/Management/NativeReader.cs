@@ -103,7 +103,8 @@ internal sealed partial class NativeReader(
             CanReceive: options.Status is MessagingStatus.Active or MessagingStatus.SendDisabled,
             new(options.DefaultTimeToLive, options.MaxDeliveryCount, options.LockDuration,
                 options.DeadLetterOnExpiration, Status: options.Status.ToString()),
-            RequiresSession: options.RequiresSession);
+            RequiresSession: options.RequiresSession, ForwardTo: options.ForwardTo,
+            ForwardDeadLetteredMessagesTo: options.ForwardDeadLetteredMessagesTo);
     }
 
     private static QueueOptions SubscriptionOptions(
@@ -161,7 +162,8 @@ internal sealed partial class NativeReader(
         return new(id, owned, !owned, CanSend: topic is null && queue.CanSend, CanReceive: queue.CanReceive,
             new(options.DefaultTimeToLive, options.MaxDeliveryCount, options.LockDuration, options.DeadLetterOnExpiration,
                 Status: options.Status.ToString()),
-            RequiresSession: options.RequiresSession);
+            RequiresSession: options.RequiresSession, ForwardTo: options.ForwardTo,
+            ForwardDeadLetteredMessagesTo: options.ForwardDeadLetteredMessagesTo);
     }
 
     public Task<MessageCounts> GetCountsAsync(EntityId entity, CancellationToken cancellationToken) =>

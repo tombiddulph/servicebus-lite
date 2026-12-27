@@ -273,7 +273,8 @@ internal sealed record NativeConnectionInfo(
     long Id,
     string? RemoteEndpoint,
     string? ContainerIdHash,
-    DateTimeOffset StartedUtc);
+    DateTimeOffset StartedUtc,
+    string? DisplayLabel = null);
 
 internal sealed record NativeSessionInfo(
     long Id,
@@ -290,7 +291,9 @@ internal sealed record NativeLinkInfo(
     DateTimeOffset StartedUtc,
     uint LinkCredit,
     int UnsettledCount,
-    bool IsOpen = true);
+    bool IsOpen = true,
+    DateTimeOffset? LastDeliveryUtc = null,
+    long DeliveryCount = 0);
 
 internal readonly record struct NativeReceiverSummary(
     int AttachedReceivers,

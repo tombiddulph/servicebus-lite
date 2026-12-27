@@ -230,11 +230,12 @@ internal sealed partial class NativeDiagnostics : IActivityReader, IActivityCapt
         }
 
         var trackedConnections = tracked.Connections.ToDictionary(item => item.Id);
-        var trackedLinks = tracked.Links.ToDictionary(item => item.Id);
+        var dataLinks = live.Links.Where(item => item.IsOpen &&
+            item.Kind is NativeLinkKind.Entity or NativeLinkKind.Session).ToArray();
         bool truncated = tracked.IsTruncated ||
             live.Connections.Count > NativeDiagnosticsLimits.MaxConnections ||
             live.Sessions.Count > NativeDiagnosticsLimits.MaxSessions ||
-            live.Links.Count > NativeDiagnosticsLimits.MaxLinks;
+            dataLinks.Length > NativeDiagnosticsLimits.MaxLinks;
         return new ConnectionActivity(
             [.. live.Connections
                 .OrderBy(item => item.Id)
@@ -245,9 +246,10 @@ internal sealed partial class NativeDiagnostics : IActivityReader, IActivityCapt
                     item.StartedUtc,
                     trackedConnections.TryGetValue(item.Id, out var trackedConnection)
                         ? trackedConnection.LastActivityUtc
-                        : item.StartedUtc))],
+                        : item.StartedUtc,
+                    item.DisplayLabel))],
             Math.Min(live.Sessions.Count, NativeDiagnosticsLimits.MaxSessions),
-            [.. live.Links
+            [.. dataLinks
                 .OrderBy(item => item.Id)
                 .Take(NativeDiagnosticsLimits.MaxLinks)
                 .Select(item => new ActivityLink(
@@ -256,10 +258,9 @@ internal sealed partial class NativeDiagnostics : IActivityReader, IActivityCapt
                     item.SessionId,
                     item.ClientRole.ToString(),
                     NativeConnectionTracker.SafePath(item.EntityPath),
-                    trackedLinks.TryGetValue(item.Id, out var trackedLink)
-                        ? trackedLink.LastActivityUtc
-                        : item.StartedUtc,
-                    trackedLink?.DeliveryCount ?? 0))],
+                    item.LastDeliveryUtc is { } last && last > item.StartedUtc ? last : item.StartedUtc,
+                    item.DeliveryCount, IsSession: item.Kind == NativeLinkKind.Session,
+                    Credit: item.ClientRole == NativeClientRole.Receiver ? item.LinkCredit : null))],
             truncated);
     }
 

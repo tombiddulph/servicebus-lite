@@ -3,6 +3,7 @@ using System.Net.Sockets;
 using Azure.Messaging.ServiceBus;
 using Azure.Messaging.ServiceBus.Administration;
 using ServiceBusLite.Administration;
+using ServiceBusLite.Management;
 using Xunit;
 
 namespace ServiceBusLite.Conformance;
@@ -70,6 +71,11 @@ public sealed class AutoForwardingTests
         Assert.Equal("target", created.Value.ForwardTo);
         Assert.Equal("target", created.Value.ForwardDeadLetteredMessagesTo);
         Assert.Equal("target", (await admin.GetQueueAsync("source", ct)).Value.ForwardTo);
+        var entities = await host.CreateManagementReader().ListEntitiesAsync(
+            new EntityQuery(EntityKind.Queue, Search: "source", ExactName: true), ct);
+        var source = Assert.Single(entities.Items);
+        Assert.Equal("target", source.ForwardTo);
+        Assert.Equal("target", source.ForwardDeadLetteredMessagesTo);
 
         await using var sender = client.CreateSender("source");
         await using var receiver = client.CreateReceiver("target");

@@ -1,0 +1,7 @@
+.dependency-graph { overflow: auto; max-height: 40rem; margin-block: 1rem; }
+.dependency-link { stroke: currentColor; stroke-width: 2; fill: none; }
+.dependency-link.configured { stroke-dasharray: 7 5; }
+.dependency-link.recent { stroke-width: 5; }
+.dependency-node rect { fill: var(--panel, white); stroke: currentColor; }
+.dependency-node text { fill: currentColor; font-size: 13px; }
+#dependency-arrow path { fill: currentColor; }

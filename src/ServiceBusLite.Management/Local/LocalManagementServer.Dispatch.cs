@@ -439,6 +439,11 @@ public sealed partial class LocalManagementServer
     private JsonElement? AdvanceBrokerClock(JsonElement? payload)
     {
         var request = LocalPayload.DecodeRequired(payload, LocalManagementJsonContext.Default.AdvanceBrokerClockRequest);
+        if (request.Target is { } target)
+        {
+            return LocalPayload.Encode(_clockManager!.AdvanceToDeadline(target),
+                LocalManagementJsonContext.Default.BrokerClockStatus);
+        }
         try
         {
             BrokerClockValidation.ValidateAdvance(request.Elapsed);
