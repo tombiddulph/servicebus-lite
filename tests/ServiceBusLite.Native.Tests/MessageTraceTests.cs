@@ -16,26 +16,26 @@ public sealed class MessageTraceTests
     [Fact]
     public void TraceMessage_pages_a_fixed_snapshot_and_rejects_expired_history()
     {
-        var history = new DiagnosticHistory(capacity: 64);
+        var history = new DiagnosticHistory(capacity: 512);
         using var diagnostics = new NativeDiagnostics(new NativeEntityRegistry(), history: history);
         var root = new DiagnosticMessage("paging", "shared");
         history.Record(Published, root, "parcels");
-        for (int i = 0; i < 8; i++)
+        for (int i = 0; i < 160; i++)
         {
             history.Record(Copied, root.CreateCopy(), $"depot-{i}");
         }
-        for (int i = 0; i < 5; i++)
+        for (int i = 0; i < 30; i++)
         {
             history.Record(Published, new DiagnosticMessage($"related-{i}", "shared"), "other");
         }
         var query = new MessageTraceQuery(
             PublicationId: root.InstanceId,
-            MaxEvents: 2,
-            MaxRelated: 2
+            MaxEvents: 17,
+            MaxRelated: 3
         );
         var first = diagnostics.TraceMessage(query);
-        Assert.Equal(9, first.RetainedEventCount);
-        Assert.Equal(5, first.RetainedRelatedCount);
+        Assert.Equal(161, first.RetainedEventCount);
+        Assert.Equal(30, first.RetainedRelatedCount);
         query = query with
         {
             BrokerInstanceId = first.BrokerInstanceId,
@@ -64,11 +64,11 @@ public sealed class MessageTraceTests
                         : query.RelatedAfter,
             };
         } while (page.EventsTruncated || page.RelatedTruncated);
-        Assert.Equal(9, positions.Count);
+        Assert.Equal(161, positions.Count);
         Assert.Equal(positions.Order(), positions);
-        Assert.Equal(9, positions.Distinct().Count());
-        Assert.Equal(5, related.Distinct().Count());
-        for (int i = 0; i < 64; i++)
+        Assert.Equal(161, positions.Distinct().Count());
+        Assert.Equal(30, related.Distinct().Count());
+        for (int i = 0; i < 512; i++)
         {
             history.Record(Published, new DiagnosticMessage($"noise-{i}"), "noise");
         }

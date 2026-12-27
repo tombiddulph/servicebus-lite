@@ -246,6 +246,44 @@ Check `headersOmitted` and `reasonOmitted` for unusually large values. For large
 topologies, `rulesTruncated` or `subscriptionsTruncated` means the result is partial.
 An omitted subscription or rule may still match.
 
+### Following a message trace
+
+`trace_message` resolves retained broker activity by publication ID, message ID,
+correlation ID, trace ID, or entity and sequence number. For example, call:
+
+```json
+{"messageId":"parcel-100","summaryOnly":true}
+```
+
+If the result is ambiguous, use a candidate's `publicationId` as the selector
+instead. The summary reports `retainedEventCount` and `retainedRelatedCount`,
+returned counts, truncation reasons, and independent `eventCursor` and
+`relatedCursor` values. Entity lists in summaries are compact: compare
+`retainedEntityCount` and `entitiesTruncated`.
+
+To follow the publication through its final retained settlement, repeatedly call
+`trace_message` with the **same selectors**, for example:
+
+```json
+{"messageId":"parcel-100","eventCursor":"<eventCursor>","limit":50}
+```
+
+Read `brokerObservedEvents` in order and replace `eventCursor` with the returned
+value until it is null. `Completed`, `DeadLettered`, and other outcomes describe
+broker-observed actions, not application causality. To explore separate related
+sends, use `relatedCursor` instead (one cursor per call) and `relatedLimit` from
+1 to 25. Trace a related send's `summary.publicationId` to page its own events.
+Shared correlation or trace IDs do not prove causality.
+
+Each cursor fixes the broker run and the retained snapshot at the first call.
+New activity does not appear in those pages; start a new trace to see it. If the
+broker restarted or any snapshot history expired, the call reports
+`trace_snapshot_expired`; restart from a summary. `missingThrough`, capture
+status and gaps still indicate history already missing at the initial snapshot.
+The 32 KiB budget can reduce a page below its requested limit; its cursor resumes
+after the last returned item. Cursors contain selector data and are not secrets
+or authorization tokens; treat them as potentially sensitive.
+
 ## Troubleshooting and removal
 
 - **Tools appear while the broker is offline:** discovery works before the first
