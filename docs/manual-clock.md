@@ -75,9 +75,11 @@ forward:
   Select a deadline and confirm to advance to it; all simultaneous and earlier
   deadlines are processed together. A stale selection is rejected. The resulting
   next deadlines are displayed; inspect entity views for individual message changes.
-  Deadlines are point-in-time observations and may change as clients work. In normal
-  system-clock mode, the advance control is hidden and the clock endpoints fail closed
-  (`404`/`405`).
+  Deadlines are point-in-time observations and may change as clients work. Collecting
+  them scans live messages; refreshes, including the optional 30-second automatic
+  refresh, can therefore be expensive on large backlogs. System-clock mode does not
+  collect these snapshots, hides the advance control, and fails closed on clock
+  endpoints (`404`/`405`).
 - **Local management HTTP API (on Explorer host):**
   - `GET /$explorer/api/v1/namespace` includes `clockMode` (`System` or `Manual`) and
     `brokerUtcNow`.
