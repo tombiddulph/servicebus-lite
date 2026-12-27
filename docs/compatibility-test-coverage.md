@@ -1,38 +1,69 @@
-# Behavioural compatibility test coverage
+# Behavioural compatibility matrix
 
-This is an inventory of selected **local** SDK-facing tests, not a claim of
-Azure Service Bus compatibility. The project pins `Azure.Messaging.ServiceBus`
-7.21.0 in `Directory.Packages.props`. The tests below run against Service Bus
-Lite; no Azure namespace or tier has been verified by this inventory.
+The `BehavioralCompatibility` suite runs the same SDK operations against
+Service Bus Lite and, separately and only with explicit opt-in, a reference
+service. The pinned SDK is `Azure.Messaging.ServiceBus` **7.21.0**. The Azure
+scenario configuration targets **Standard or Premium**; Basic is not a target
+for this suite. Neither Azure tier has been verified by the offline run below.
+This matrix describes specific scenarios, not complete Service Bus parity.
 
-| Area | Selected local conformance test | Azure comparison |
-| --- | --- | --- |
-| SQL matching | `SqlFilterActionRoutingTests.Sql_filter_routes_matching_integer_but_not_nonmatching_or_missing_property` | Not run |
-| Dead-letter forwarding | `AutoForwardingTests.Dead_letter_forwarding_preserves_order_for_explicit_and_automatic_dead_letters` | Not run |
-| Settlement | `ServiceBusRoundTripTests.AbandonRedeliversWithANewTokenAndDeadLetterMovesToSubqueue` | Not run |
-| Settlement error | `ErrorMappingTests.Settling_after_the_lock_expires_fails_with_MessageLockLost` | Not run |
-| Session ownership | `SessionTests.Session_queue_orders_delivery_and_supports_state_renewal_and_exclusivity` | Not run |
-| Duplicate detection | `DuplicateDetectionTests.Queue_drops_duplicate_ids_in_single_and_batch_sends_and_accepts_distinct_ids` | Not run |
-| Scheduling | `AmqpQueueManagementTests.OfficialSdkPeeksSchedulesAndCancelsMessages` | Not run |
+| Scenario | Observable comparison | Local memory and SQLite | Azure Standard / Premium |
+| --- | --- | --- | --- |
+| SQL types | Integer and long equality; different integer, string, Boolean and missing property; subscription destination and count | Passed | Skipped / not verified |
+| Dead-letter forwarding | Explicit dead-letter settlement, destination message and count, empty source DLQ | Passed | Skipped / not verified |
+| Settlement | Abandon and redelivery, same message/new lock relationships, delivery count, complete, repeated-settlement SDK error category, remaining count | Passed | Skipped / not verified |
+| Session ownership | Concurrent ownership SDK error category, owner delivery and completion | Passed | Skipped / not verified |
+| Duplicate detection | Repeated and distinct message IDs, destination messages and count | Passed | Skipped / not verified |
+| Scheduled expiry | No pre-due active or DLQ delivery after the TTL interval, expiry after activation into DLQ rather than active queue, counts | Passed | Skipped / not verified |
 
-The SQL test covers integer equality, a different integer and a missing
-property, not a comprehensive type coercion matrix. The scheduling test does
-not establish scheduled-message expiry parity. The tests have local-specific
-setup; they are not yet a shared two-service harness. In particular, no
-cross-service comparison of destinations, counts, settlement results or
-error categories has been performed, and no Azure tier is verified.
+Local status reflects the focused Release test run in this change; reference
+results are explicitly skipped, not passes. For actual reference results,
+record the commit, SDK version, tier, date and individual test results without
+publishing namespace names, credentials or payloads. A failed comparison is a
+finding to investigate, not an automatic declaration that either implementation
+is correct.
 
-Run the local conformance project with `dotnet test
-tests/ServiceBusLite.Conformance/ServiceBusLite.Conformance.csproj -c Release`.
-The selected tests use loopback and do not require cloud credentials. Other
-tests in that project have their own prerequisites; this inventory does not
-certify the behavior of every test in the project.
+Observations use fixed synthetic message labels, logical destination labels,
+counts, settlement outcomes, and `ServiceBusFailureReason` values. They are
+sorted as a multiset, preserving duplicates. Run-specific entity names,
+service-generated IDs, lock tokens, sequence numbers, and absolute timestamps
+are not compared literally. Sequence identity and lock changes are compared as
+relationships; scheduling uses a bounded pre-due check and an expiry window.
+Unexpected payloads are reported only as `unexpected`. No throughput or
+latency comparisons are made. This initial matrix does not exhaust SQL types,
+forwarding topologies, or every settlement and expiry condition.
 
-## Remaining work
+## Run locally
 
-Issue #183 requires a shared SDK harness and opt-in Azure runs, including
-run-scoped disposable entities, bounded cleanup, isolation from production,
-cost documentation, normalized service-generated IDs and timestamps, and
-separate reporting of skipped versus verified cloud scenarios. These are not
-implemented here. Until those runs exist, unknown differences must not be
-reported as matches.
+```sh
+DOTNET_PROCESSOR_COUNT=2 dotnet test tests/ServiceBusLite.Conformance/ServiceBusLite.Conformance.csproj -c Release \
+  --filter "Category=BehavioralCompatibility&Target=Local"
+```
+
+Reference tests have separate xUnit test cases and report **skipped** when not
+configured. For explicit opt-in, connection-string safeguards, dedicated empty
+namespace requirements, timeouts and cleanup instructions, see
+[differential conformance](maintainers/differential-conformance.md). Select
+only these comparisons with:
+
+```sh
+dotnet test tests/ServiceBusLite.Conformance/ServiceBusLite.Conformance.csproj -c Release \
+  --filter "Category=BehavioralCompatibility&Target=Reference"
+```
+
+## Known deviations and costs
+
+The separate lifecycle suite records a known TTL dead-letter reason difference:
+local uses `MessageTimeToLiveExpired`, while the Azure expectation there is
+`TTLExpiredException`. The scheduled-expiry scenario above compares
+destination/count, not reason. Other known emulator-specific deviations are
+listed in [differential conformance](maintainers/differential-conformance.md).
+No new Azure result was collected for this matrix.
+
+Cloud runs create queues, a topic and subscriptions and perform management and
+messaging operations. A dedicated Standard or Premium namespace and its
+operations can incur charges even if tests fail or no messages remain. Review
+current provider pricing, quotas and budget alerts before opting in; stop and
+delete the dedicated namespace when no longer needed. A failed or interrupted
+create can leave an entity requiring manual cleanup; the linked safety
+contract explains how to inspect leftovers. Never run against production.
