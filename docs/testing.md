@@ -5,11 +5,10 @@ dynamic IPv4 loopback ports, an empty namespace, and in-memory storage by defaul
 No child process, Docker, Explorer, or environment configuration is needed.
 The .NET and ASP.NET Core 11 runtimes are required.
 
-The examples below use APIs introduced in `0.2.0-preview.1`. To opt in,
-add the preview package to your .NET 11 test project from NuGet.org:
+Add the package to your .NET 11 test project from NuGet.org:
 
 ```sh
-dotnet add package ServiceBusLite.Testing --version 0.2.0-preview.2
+dotnet add package ServiceBusLite.Testing --version 0.2.0
 ```
 
 ```csharp
@@ -352,7 +351,7 @@ expected.AssertMatches(actual); // throws MessageFlowComparisonException with fu
   or interrupted by `RestoreAsync()` or host disposal are marked incomplete and
   never produce a passing comparison.
 
-To build a local package from the repository, run
+To build a local package from the repository instead of using NuGet.org, run
 `dotnet pack src/ServiceBusLite.Testing -o ./artifacts` and add the resulting
-directory as a NuGet source alongside nuget.org. Reference version `0.1.1`
+directory as a NuGet source alongside nuget.org. Reference version `0.2.0`
 of `ServiceBusLite.Testing` from your test project.

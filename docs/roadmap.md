@@ -1,6 +1,7 @@
 # What's next
 
-[0.1.1](release-notes/0.1.1.md) adds the standalone Apple Silicon macOS broker,
+[0.2.0](release-notes/0.2.0.md) is the current stable release.
+[0.1.1](release-notes/0.1.1.md) added the standalone Apple Silicon macOS broker,
 so [standalone brokers](native-binaries.md) are available for Windows, Linux and
 macOS.
 Core messaging, sessions, local

@@ -18,13 +18,13 @@ Explorer assets or AMQPNetLite dependency.
 Run without a separate install step using `dnx` (included with the .NET 11 SDK):
 
 ```sh
-dnx ServiceBusLite@0.1.1
+dnx ServiceBusLite@0.2.0
 ```
 
 Or install globally:
 
 ```sh
-dotnet tool install -g ServiceBusLite --version 0.1.1
+dotnet tool install -g ServiceBusLite --version 0.2.0
 servicebus-lite
 ```
 
@@ -32,7 +32,7 @@ Or pin it in a repository tool manifest:
 
 ```sh
 dotnet new tool-manifest
-dotnet tool install ServiceBusLite --version 0.1.1
+dotnet tool install ServiceBusLite --version 0.2.0
 dotnet tool run servicebus-lite
 ```
 
@@ -48,16 +48,19 @@ for [Docker](docker.md). For safety limits and optional features, see
 ## Explorer with the tool
 
 The offline Explorer is a separate managed application, not part of the tool
-package. To use it, start the broker from your OS user on loopback with the
-private local management channel enabled, then start the Explorer host from the
-repository root in another terminal:
+package. Download the [portable Explorer 0.2.0 ZIP](https://github.com/tombiddulph/servicebus-lite/releases/download/v0.2.0/servicebus-lite-0.2.0-explorer.zip)
+(requires the ASP.NET Core 11 runtime) or run it from the repository root. To use
+it, start the broker from your OS user on loopback with the private local
+management channel enabled, then in another terminal start the Explorer host from
+the extracted ZIP or repository root:
 
 ```sh
 SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED=true servicebus-lite
 ```
 
 ```sh
-dotnet run --project src/ServiceBusLite.Explorer.Host
+dotnet ServiceBusLite.Explorer.Host.dll   # from the extracted Explorer ZIP
+# or: dotnet run --project src/ServiceBusLite.Explorer.Host
 ```
 
 Open `http://127.0.0.1:5301/$explorer/`. The channel is limited to the same OS
@@ -91,7 +94,7 @@ Use only a trusted local folder. Install the exact version into a private tool
 directory:
 
 ```sh
-dotnet tool install ServiceBusLite --version 0.1.1 \
+dotnet tool install ServiceBusLite --version 0.2.0 \
   --source "./local feed" --tool-path "./local tools"
 "./local tools/servicebus-lite"
 ```

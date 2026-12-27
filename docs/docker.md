@@ -13,8 +13,8 @@ Blazor, shell, package manager, or `dotnet`. The administration port serves
 
 Pull the published image for `linux/amd64` and `linux/arm64`:
 
-- GHCR: `ghcr.io/tombiddulph/servicebus-lite:0.1.1`
-- Docker Hub: `tombiddulph/servicebus-lite:0.1.1`
+- GHCR: `ghcr.io/tombiddulph/servicebus-lite:0.2.0`
+- Docker Hub: `tombiddulph/servicebus-lite:0.2.0`
 
 To build `servicebus-lite:local` from source and substitute it in the examples
 below instead, see [Build from source](#build-from-source).
@@ -27,7 +27,7 @@ inside a container to bind AMQP (`5672`) and HTTP administration (`5300`) to
 docker run --rm --name servicebus-lite \
   -e SERVICEBUSLITE_CONTAINER_BIND=true \
   -p 127.0.0.1:5672:5672 -p 127.0.0.1:5300:5300 \
-  ghcr.io/tombiddulph/servicebus-lite:0.1.1
+  ghcr.io/tombiddulph/servicebus-lite:0.2.0
 ```
 
 To run alongside another broker on ports `5672`/`5300`, map different host ports
@@ -46,7 +46,15 @@ application, described below.
 
 ## Run the bundled Explorer image
 
-Build the optional image from the repository root:
+Pull the published optional image for `linux/amd64` and `linux/arm64`:
+
+```sh
+docker run --rm --name sbl-explorer \
+  -p 127.0.0.1:5672:5672 -p 127.0.0.1:5300:5300 -p 127.0.0.1:5301:5301 \
+  ghcr.io/tombiddulph/servicebus-lite-explorer:0.2.0
+```
+
+To build the optional image from the repository root instead:
 
 ```sh
 docker build -f Dockerfile.explorer -t servicebus-lite-explorer:local .
@@ -65,10 +73,13 @@ loopback port mappings. See [Explorer](management-ui.md) for MCP and
 
 Explorer is not included in the default image and cannot be enabled with
 `SERVICEBUSLITE_UI_ENABLED=true` (the headless broker rejects that setting at
-startup). The offline Blazor Explorer is a separate managed application started
-from the repository root with `dotnet run --project src/ServiceBusLite.Explorer.Host`;
-it watches the broker's private per-user named-pipe management channel. Start the
-broker with `SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED=true` to opt in.
+startup). The optional bundled Explorer image above runs both processes in one
+container. A host-process Explorer can instead run from the portable Explorer
+ZIP (`dotnet ServiceBusLite.Explorer.Host.dll`, requiring the ASP.NET Core 11
+runtime) or from the repository root with
+`dotnet run --project src/ServiceBusLite.Explorer.Host`; it watches the broker's
+private per-user named-pipe management channel. Start the broker with
+`SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED=true` to opt in.
 
 The channel uses a per-user named pipe and descriptor in the current OS user's
 local application data (or a user-specific temporary fallback), optionally
@@ -97,7 +108,7 @@ docker run --rm \
   -v "$PWD/samples/Config.json:/app/Config.json:ro" \
   -v servicebus-lite-data:/data \
   -p 127.0.0.1:5672:5672 -p 127.0.0.1:5300:5300 \
-  ghcr.io/tombiddulph/servicebus-lite:0.1.1
+  ghcr.io/tombiddulph/servicebus-lite:0.2.0
 ```
 
 Stop and re-run with the same volume and configuration to recover messages. Run
@@ -130,7 +141,7 @@ stage. The image has no shell or shared .NET runtime. It uses invariant
 globalization and UTC, without ICU or the IANA time-zone database. Use
 explicit UTC timestamps; setting `TZ` to a regional zone is unsupported.
 In [Aspire](aspire.md), `AddServiceBusLite` defaults to
-`ghcr.io/tombiddulph/servicebus-lite:0.1.1`; chain `.WithLocalImage()` to use
+`ghcr.io/tombiddulph/servicebus-lite:0.2.0`; chain `.WithLocalImage()` to use
 this `servicebus-lite:local` build instead.
 
 ## Telemetry

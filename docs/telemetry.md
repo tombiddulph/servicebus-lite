@@ -1,6 +1,6 @@
 # Local diagnostics and OpenTelemetry
 
-Explorer works offline with OpenTelemetry disabled. The separate Explorer host displays broker diagnostic state over the private local management channel; start the broker with `SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED=true` and run `dotnet run --project src/ServiceBusLite.Explorer.Host` (see [management-ui.md](management-ui.md)). See [diagnostic-workflows.md](diagnostic-workflows.md) for walkthroughs using synthetic data.
+Explorer works offline with OpenTelemetry disabled. The separate Explorer host displays broker diagnostic state over the private local management channel; start the broker with `SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED=true` and run the portable Explorer host ZIP (`dotnet ServiceBusLite.Explorer.Host.dll`) or `dotnet run --project src/ServiceBusLite.Explorer.Host` (see [management-ui.md](management-ui.md)). See [diagnostic-workflows.md](diagnostic-workflows.md) for walkthroughs using synthetic data.
 
 | Question | Where to look | Default and scope |
 | --- | --- | --- |
@@ -10,7 +10,7 @@ Explorer works offline with OpenTelemetry disabled. The separate Explorer host d
 | Can I read the body? | **Entities → Peek** (live) or **Activity → Lifecycle** (captured) | Body capture off by default. |
 | Which client operation led to this span? | OTLP collector or [Aspire dashboard](aspire-dashboard.md) | External trace/metric export off until enabled. |
 | Which broker operation ran without a collector? | Process stdout, `docker logs`, or Aspire console logs | Off until `SERVICEBUSLITE_OPERATION_LOGS=true`. |
-| Can Explorer show it? | Separate `src/ServiceBusLite.Explorer.Host` process | Requires broker `SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED=true`; same OS user/namespace only. |
+| Can Explorer show it? | Separate Explorer host (portable ZIP or `src/ServiceBusLite.Explorer.Host`) | Requires broker `SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED=true`; same OS user/namespace only. |
 
 ## Activity and retention
 
