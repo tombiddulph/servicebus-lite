@@ -41,9 +41,14 @@ management instance before retrying; do not delete a live database.
 Focused regression coverage can be run from the repository root:
 
 ```sh
-DOTNET_PROCESSOR_COUNT=2 dotnet test tests/ServiceBusLite.Conformance/ServiceBusLite.Conformance.csproj -c Release --filter 'FullyQualifiedName~RestartRecoveryTests|FullyQualifiedName~Killed_broker_restarts|FullyQualifiedName~PeekLockReconnectTests|FullyQualifiedName~Session_lock_expiry_loses_lease'
+DOTNET_PROCESSOR_COUNT=2 dotnet test tests/ServiceBusLite.Conformance/ServiceBusLite.Conformance.csproj -c Release --filter 'FullyQualifiedName~WorkerTerminationTests|FullyQualifiedName~RestartRecoveryTests|FullyQualifiedName~Killed_broker_restarts|FullyQualifiedName~PeekLockReconnectTests|FullyQualifiedName~Session_lock_expiry_loses_lease'
+DOTNET_PROCESSOR_COUNT=2 dotnet test tests/ServiceBusLite.Mcp.Tests/ServiceBusLite.Mcp.Tests.csproj -c Release --filter 'FullyQualifiedName~CompanionLifecycleTests'
 ```
 
-These tests exercise a disconnected SDK receiver, session lock expiry, graceful
-in-process shutdown, and a killed standalone broker. They do not simulate an
+These tests kill a separate worker holding a queue or session delivery, stop
+Explorer and MCP during an outstanding SDK receive, and restart a killed
+standalone broker on the same ports and management instance. They cover both
+storage modes; on Unix they also check graceful process shutdown removes the
+management discovery descriptor. A force-killed process cannot clean up its
+descriptor itself; a restarted broker replaces it. The tests do not simulate an
 operating-system suspend or prove power-loss durability.

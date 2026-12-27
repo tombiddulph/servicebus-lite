@@ -119,6 +119,7 @@ internal sealed class DiagnosticFixture : IAsyncDisposable
     public string ConnectionString => _connectionString ?? throw new InvalidOperationException("Broker is not running.");
     public IManagementReader Reader => _reader ?? throw new InvalidOperationException("Broker is not running.");
     public ServiceBusClient Client => _client ?? throw new InvalidOperationException("Broker is not running.");
+    public AmqpHost Host => _host ?? throw new InvalidOperationException("Broker is not running.");
     public ServiceBusAdministrationClient Administration =>
         _administrationClient ?? throw new InvalidOperationException("Broker is not running.");
     public string Capability => _management?.Capability ?? throw new InvalidOperationException("Management is not running.");

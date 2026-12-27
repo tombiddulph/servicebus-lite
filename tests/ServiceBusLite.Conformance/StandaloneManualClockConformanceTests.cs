@@ -22,6 +22,7 @@ public sealed class StandaloneManualClockConformanceTests
     public async Task Killed_broker_restarts_on_same_ports_with_expected_storage_state(bool durable)
     {
         var directory = Directory.CreateTempSubdirectory("sbl-kill-recovery-");
+        var instance = "lc" + Guid.NewGuid().ToString("N")[..12];
         var amqpPort = FreePort();
         var adminPort = FreePort();
         while (adminPort == amqpPort)
@@ -39,6 +40,16 @@ public sealed class StandaloneManualClockConformanceTests
                 UseShellExecute = false,
                 CreateNoWindow = true,
             };
+            foreach (
+                var key in start
+                    .Environment.Keys.Where(key =>
+                        key.StartsWith("SERVICEBUSLITE_", StringComparison.OrdinalIgnoreCase)
+                    )
+                    .ToArray()
+            )
+            {
+                start.Environment.Remove(key);
+            }
             start.ArgumentList.Add(typeof(ServiceBusLite.Native.Program).Assembly.Location);
             start.Environment["SERVICEBUSLITE_AMQP_PORT"] = amqpPort.ToString(
                 System.Globalization.CultureInfo.InvariantCulture
@@ -47,6 +58,8 @@ public sealed class StandaloneManualClockConformanceTests
                 System.Globalization.CultureInfo.InvariantCulture
             );
             start.Environment.Remove("SERVICEBUSLITE_METADATA_PATH");
+            start.Environment["SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED"] = "true";
+            start.Environment[LocalManagementChannel.InstanceEnvironmentVariable] = instance;
             if (durable)
             {
                 start.Environment["SERVICEBUSLITE_METADATA_PATH"] = Path.Combine(
@@ -73,6 +86,25 @@ public sealed class StandaloneManualClockConformanceTests
                 try
                 {
                     await WaitForReadyLineAsync(first.StandardOutput, TimeSpan.FromSeconds(20));
+                    await using (
+                        var management = await LocalManagementClient.ConnectAsync(
+                            new LocalManagementClientOptions
+                            {
+                                Instance = instance,
+                                ConnectTimeout = TimeSpan.FromSeconds(5),
+                                RequestTimeout = TimeSpan.FromSeconds(5),
+                            }
+                        )
+                    )
+                    {
+                        Assert.True(
+                            (
+                                await management
+                                    .GetBrokerAsync(default)
+                                    .WaitAsync(TimeSpan.FromSeconds(10))
+                            ).Ready
+                        );
+                    }
                     await using var client = new ServiceBusClient(connection);
                     await using var sender = client.CreateSender("orders");
                     await sender
@@ -90,6 +122,25 @@ public sealed class StandaloneManualClockConformanceTests
                 try
                 {
                     await WaitForReadyLineAsync(second.StandardOutput, TimeSpan.FromSeconds(20));
+                    await using (
+                        var management = await LocalManagementClient.ConnectAsync(
+                            new LocalManagementClientOptions
+                            {
+                                Instance = instance,
+                                ConnectTimeout = TimeSpan.FromSeconds(5),
+                                RequestTimeout = TimeSpan.FromSeconds(5),
+                            }
+                        )
+                    )
+                    {
+                        Assert.True(
+                            (
+                                await management
+                                    .GetBrokerAsync(default)
+                                    .WaitAsync(TimeSpan.FromSeconds(10))
+                            ).Ready
+                        );
+                    }
                     await using var client = new ServiceBusClient(connection);
                     await using var receiver = client.CreateReceiver("orders");
                     var message = await receiver
@@ -107,6 +158,26 @@ public sealed class StandaloneManualClockConformanceTests
                     {
                         Assert.Null(message);
                     }
+
+                    // SIGTERM follows the normal host shutdown path. The first broker
+                    // was killed, so reaching this point also proves stale discovery
+                    // state did not prevent reuse of this exact management instance.
+                    if (!OperatingSystem.IsWindows())
+                    {
+                        var signal = new ProcessStartInfo("kill") { UseShellExecute = false };
+                        signal.ArgumentList.Add("-TERM");
+                        signal.ArgumentList.Add(
+                            second.Id.ToString(System.Globalization.CultureInfo.InvariantCulture)
+                        );
+                        using var signalProcess = Process.Start(signal)!;
+                        await signalProcess.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
+                        Assert.Equal(0, signalProcess.ExitCode);
+                        await second.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
+                        Assert.Equal(0, second.ExitCode);
+                        Assert.False(
+                            File.Exists(LocalManagementChannel.GetDescriptorPath(instance))
+                        );
+                    }
                 }
                 finally
                 {
@@ -116,6 +187,9 @@ public sealed class StandaloneManualClockConformanceTests
         }
         finally
         {
+            // A force-killed process cannot remove its own discovery descriptor.
+            // This unique instance belongs only to this test.
+            File.Delete(LocalManagementChannel.GetDescriptorPath(instance));
             directory.Delete(recursive: true);
         }
     }
