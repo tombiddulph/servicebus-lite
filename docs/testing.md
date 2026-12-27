@@ -302,6 +302,9 @@ by the original or rule-rewritten message id.
 
 ## Scoped flow recording and baseline comparison
 
+For assertions about one publication's paths, copy counts, outcomes and excluded
+destinations, see [message journey assertions](message-journey-assertions.md).
+
 To detect routing or settlement regressions across integration test runs, start
 an opt-in, bounded recording scope on `ServiceBusLiteHost` and compare
 versioned `MessageFlowBaseline` exports:
