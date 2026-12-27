@@ -89,7 +89,14 @@ using ServiceBusLite.Broker.Configuration;
 using ServiceBusLite.Broker.Routing;
 using ServiceBusLite.Testing;
 
-var config = ConfigJsonParser.Parse(File.ReadAllText("Config.json"));
+var config = ConfigJsonParser.Parse(
+    """
+    {"UserConfig":{"Namespaces":[{"Name":"ns","Topics":[{"Name":"orders",
+      "Subscriptions":[{"Name":"priority","Rules":[
+        {"Name":"match","Properties":{"FilterType":"Sql",
+          "SqlFilter":{"SqlExpression":"priority = 'high'"}}}
+      ]}]}]}]}}
+    """);
 var topology = RoutingTopologySnapshot.FromConfiguration(config);
 var before = new RoutingContractFixture("OrderCreated",
     new Dictionary<string, object?> { ["priority"] = "high" });
@@ -97,6 +104,9 @@ var after = new RoutingContractFixture("OrderCreated",
     new Dictionary<string, object?> { ["priority"] = 1 });
 var comparison = RoutingContractComparer.Compare(topology, "orders", before, after,
     allowedApplicationProperties: ["priority"]);
+if (!comparison.IsComplete || !comparison.HasObservedDifferences ||
+    comparison.Subscriptions.Single().Delta != -1)
+    throw new InvalidOperationException("Expected the priority subscription to lose one copy.");
 Console.WriteLine(comparison.ToJson(indented: true));
 ```
 
