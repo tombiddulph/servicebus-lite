@@ -231,6 +231,23 @@ public sealed class ExplorerHostTests
         Assert.Contains("current rules", recursiveRouting.RootElement.GetProperty("note").GetString(),
             StringComparison.OrdinalIgnoreCase);
 
+        services.PreviewHandler = (_, _) => new RoutingPreview(ManagementExamples.Now, [], Recursive: true,
+            Analysis: [new ForwardingAnalysisFinding("Contradiction", ["source", "source/regional", "depot"],
+                ["source/regional/rule: kind = 'dispatched'", "depot/returns/rule: kind = 'returned'"],
+                "The supported filters cannot match the same message.")], AnalysisTruncated: true);
+        using var analyzedPreview = await session.Client.PostAsJsonAsync(Api + "preview-routing", new
+        {
+            destination = entity,
+            body = Convert.ToBase64String("hello"u8.ToArray()),
+            recursive = true
+        });
+        analyzedPreview.EnsureSuccessStatusCode();
+        using var analyzed = JsonDocument.Parse(await analyzedPreview.Content.ReadAsStringAsync());
+        Assert.True(analyzed.RootElement.GetProperty("analysisTruncated").GetBoolean());
+        Assert.Equal("Contradiction", analyzed.RootElement.GetProperty("analysis")[0].GetProperty("classification").GetString());
+        Assert.Equal("source/regional", analyzed.RootElement.GetProperty("analysis")[0].GetProperty("path")[1].GetString());
+        services.PreviewHandler = null;
+
         using var invalidRecursive = await session.Client.PostAsJsonAsync(Api + "preview-routing", new
         {
             destination = entity,

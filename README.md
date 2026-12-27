@@ -183,7 +183,7 @@ Explorer serves the [local JSON API](docs/management-api.md) on its own listener
 |---|---|---|
 | `SERVICEBUSLITE_METADATA_PATH` | *(in-memory)* | SQLite file path in an existing writable directory to persist entities, rules, messages, schedules, dead letters, and locks. Run one broker per file; the broker holds an exclusive file lock. |
 | `SERVICEBUSLITE_SQLITE_SYNCHRONOUS` | `NORMAL` | WAL sync mode for SQLite: `NORMAL` syncs at checkpoints (may lose recent commits after an OS crash or power loss); `FULL` syncs every commit. |
-| `SERVICEBUSLITE_CONFIG_PATH` | *(none)* | Startup topology file (see [samples/Config.json](samples/Config.json)). Seeds missing queues; loads topics, subscriptions, and [rules](docs/filters.md) on every startup. |
+| `SERVICEBUSLITE_CONFIG_PATH` | *(none)* | Startup topology file (see [samples/Config.json](samples/Config.json) and [offline validation](docs/config-validation.md)). Seeds missing queues; loads topics, subscriptions, and [rules](docs/filters.md) on every startup. |
 | `SERVICEBUSLITE_AMQP_PORT` | `5672` | Loopback AMQP listener port (`127.0.0.1`). |
 | `SERVICEBUSLITE_ADMIN_PORT` | `5300` | Loopback HTTP administration, `/health`, Atom, and optional `/metrics` port (`127.0.0.1`). Never serves Explorer or `/$explorer/api/v1`. |
 | `SERVICEBUSLITE_ADMIN_HTTPS_PEM` | *(off)* | Serve broker HTTP administration over HTTPS on the admin port using a PEM certificate and key; see [HTTPS administration](docs/https.md). |

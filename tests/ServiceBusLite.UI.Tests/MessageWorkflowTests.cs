@@ -54,8 +54,11 @@ public sealed class MessageWorkflowTests(ITestOutputHelper output)
             await dialog.GetByLabel("Property name").FillAsync("region");
             await dialog.GetByLabel("Property value").FillAsync("east");
             await dialog.GetByRole(AriaRole.Tab, new() { Name = "Preview" }).ClickAsync();
+            await dialog.GetByLabel("Explain SQL rules").CheckAsync();
             await Button(page, "Preview routing").ClickAsync();
             await Expect(dialog.GetByText("west · Copies: 0")).ToBeVisibleAsync();
+            await dialog.GetByText("west · Copies: 0").ClickAsync();
+            await Expect(dialog.GetByText("SQL result: false")).ToBeVisibleAsync();
             await Button(page, "Edit draft").ClickAsync();
             await dialog.GetByRole(AriaRole.Tab, new() { Name = "Properties" }).ClickAsync();
             await dialog.GetByLabel("Property value").FillAsync("west");
@@ -144,8 +147,8 @@ public sealed class MessageWorkflowTests(ITestOutputHelper output)
             await sender.SendMessageAsync(new ServiceBusMessage("""{"Id":102,"Quantity":0}""")
             {
                 MessageId = "order-102",
-                ContentType = "application/json"
-            });
+                ContentType = "application/json",
+                });
             await using var receiver = broker.Client.CreateReceiver("orders");
             await receiver.DeadLetterMessageAsync(await receiver.ReceiveMessageAsync(), "InvalidQuantity");
             await CorrectOrderAsync(broker.Page, "/$explorer/");

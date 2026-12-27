@@ -89,8 +89,23 @@ public sealed record CorrelationRuleFilter(
 
 public sealed record SqlRuleFilter(string Expression) : RuleFilter;
 
-public sealed class ConfigurationParseException(string message, string path, Exception? innerException = null)
-    : FormatException($"{message} (at {path})", innerException)
+public sealed class ConfigurationParseException : FormatException
 {
-    public string Path { get; } = path;
+    public ConfigurationParseException(string message, string path, Exception? innerException = null)
+        : this(message, path, innerException, "SBLV001", null)
+    {
+    }
+
+    internal ConfigurationParseException(string message, string path, Exception? innerException,
+        string code, string? safePath)
+        : base($"{message} (at {path})", innerException)
+    {
+        Path = path;
+        DiagnosticCode = code;
+        SafePath = safePath ?? path;
+    }
+
+    public string Path { get; }
+    public string DiagnosticCode { get; }
+    public string SafePath { get; }
 }
