@@ -170,7 +170,7 @@ public partial class ServiceBusLiteToolResourceTests
         Assert.Equal("true", busEnv["SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED"]);
         var instanceId = busEnv["SERVICEBUSLITE_LOCAL_MANAGEMENT_INSTANCE"];
         Assert.Matches(ValidInstanceIdRegex(), instanceId);
-        Assert.Equal(12, instanceId.Length);
+        Assert.Equal(24, instanceId.Length);
 
         Assert.Equal("messaging-explorer", explorer.Name);
         var fullInput = Path.GetFullPath(explorerInput, builder.AppHostDirectory);
@@ -192,6 +192,7 @@ public partial class ServiceBusLiteToolResourceTests
 
         var explorerEnv = await EnvironmentFor(explorer);
         Assert.Equal(instanceId, explorerEnv["SERVICEBUSLITE_LOCAL_MANAGEMENT_INSTANCE"]);
+        Assert.Equal("true", explorerEnv["SERVICEBUSLITE_EXPLORER_WAIT_FOR_MANAGEMENT"]);
         Assert.Equal("http://localhost:32180", explorerEnv["SERVICEBUSLITE_EXPLORER_ORIGIN"]);
 
         var explorerUrls = await ResolveUrls(builder, explorer, explorer.HttpEndpoint);
@@ -209,6 +210,21 @@ public partial class ServiceBusLiteToolResourceTests
         var disabledEnv = await EnvironmentFor(disabled.Resource);
         Assert.Equal("false", disabledEnv["SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED"]);
         Assert.False(disabledEnv.ContainsKey("SERVICEBUSLITE_LOCAL_MANAGEMENT_INSTANCE"));
+    }
+
+    [Fact]
+    public async Task Independent_apphosts_use_distinct_management_instances()
+    {
+        var first = CreateBuilder().AddServiceBusLiteTool("messaging").WithManagementUi();
+        var second = CreateBuilder().AddServiceBusLiteTool("messaging").WithManagementUi();
+        Allocate(first.Resource.AmqpEndpoint, 32201);
+        Allocate(first.Resource.HttpEndpoint, 32202);
+        Allocate(second.Resource.AmqpEndpoint, 32203);
+        Allocate(second.Resource.HttpEndpoint, 32204);
+        var firstEnv = await EnvironmentFor(first.Resource);
+        var secondEnv = await EnvironmentFor(second.Resource);
+        Assert.NotEqual(firstEnv["SERVICEBUSLITE_LOCAL_MANAGEMENT_INSTANCE"],
+            secondEnv["SERVICEBUSLITE_LOCAL_MANAGEMENT_INSTANCE"]);
     }
 
     [LocalToolFact]
@@ -432,7 +448,7 @@ public partial class ServiceBusLiteToolResourceTests
     private static IDistributedApplicationBuilder CreateBuilder() =>
         DistributedApplication.CreateBuilder(new DistributedApplicationOptions { DisableDashboard = true });
 
-    [GeneratedRegex("^sbl-[a-z0-9]{8}$")]
+    [GeneratedRegex("^sbl-[a-z0-9]{20}$")]
     private static partial Regex ValidInstanceIdRegex();
 
     private sealed class LocalToolFactAttribute : FactAttribute

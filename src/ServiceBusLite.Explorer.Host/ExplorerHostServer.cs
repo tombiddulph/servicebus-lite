@@ -16,6 +16,8 @@ public sealed record ExplorerHostOptions
     public bool MappedPorts { get; init; }
     public string? AdminAlias { get; init; }
     public LocalManagementClientOptions? LocalManagement { get; init; }
+    /// <summary>Maximum time to wait for an unavailable local management endpoint. Zero disables retries.</summary>
+    public TimeSpan ManagementStartupTimeout { get; init; }
 }
 
 /// <summary>
@@ -54,6 +56,11 @@ public sealed class ExplorerHostServer : IAsyncDisposable
             throw new ArgumentOutOfRangeException(nameof(options), "Port must be between 0 and 65535.");
         }
 
+        if (options.ManagementStartupTimeout < TimeSpan.Zero || options.ManagementStartupTimeout > TimeSpan.FromMinutes(5))
+        {
+            throw new ArgumentOutOfRangeException(nameof(options), "ManagementStartupTimeout must be between zero and five minutes.");
+        }
+
         var scheme = options.HttpsCertificatePath is null ? "http" : "https";
         if (options.UiOrigin is not null && !ExplorerHosting.ValidOrigin(options.UiOrigin, scheme))
         {
@@ -87,7 +94,7 @@ public sealed class ExplorerHostServer : IAsyncDisposable
         {
             try
             {
-                await using var probe = await LocalManagementClient.ConnectAsync(options.LocalManagement, cancellationToken)
+                await using var probe = await ConnectForStartupAsync(options, cancellationToken)
                     .ConfigureAwait(false);
                 capabilities = probe.Capabilities;
             }
@@ -100,7 +107,9 @@ public sealed class ExplorerHostServer : IAsyncDisposable
             {
                 certificate?.Dispose();
                 throw new InvalidOperationException(
-                    "Cannot connect to the local management endpoint. Start the broker with local management enabled.", ex);
+                    $"Cannot connect to local management instance '{options.LocalManagement?.Instance ?? "default"}'. " +
+                    "Ensure the matching broker is running with local management enabled and compatible versions are installed. " +
+                    ex.Message, ex);
             }
         }
 
@@ -181,6 +190,38 @@ public sealed class ExplorerHostServer : IAsyncDisposable
             }
 
             throw;
+        }
+    }
+
+    private static async Task<LocalManagementClient> ConnectForStartupAsync(
+        ExplorerHostOptions options, CancellationToken cancellationToken)
+    {
+        if (options.ManagementStartupTimeout == TimeSpan.Zero)
+        {
+            return await LocalManagementClient.ConnectAsync(options.LocalManagement, cancellationToken).ConfigureAwait(false);
+        }
+
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(options.ManagementStartupTimeout);
+        Exception? lastError = null;
+        try
+        {
+            while (true)
+            {
+                try
+                {
+                    return await LocalManagementClient.ConnectAsync(options.LocalManagement, deadline.Token).ConfigureAwait(false);
+                }
+                catch (LocalChannelException ex) when (ex.Error is LocalChannelError.Unavailable or LocalChannelError.Busy)
+                {
+                    lastError = ex;
+                    await Task.Delay(TimeSpan.FromMilliseconds(250), deadline.Token).ConfigureAwait(false);
+                }
+            }
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && deadline.IsCancellationRequested)
+        {
+            throw new TimeoutException("Timed out waiting for the local management endpoint.", lastError);
         }
     }
 

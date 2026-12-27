@@ -1,5 +1,3 @@
-using System.Security.Cryptography;
-using System.Text;
 using Aspire.Hosting.ApplicationModel;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -219,6 +217,7 @@ public static class ServiceBusLiteToolResourceBuilderExtensions
                 .WithHttpEndpoint(env: "SERVICEBUSLITE_EXPLORER_PORT", isProxied: false)
                 .WithHttpHealthCheck("/health")
                 .WithEnvironment("SERVICEBUSLITE_LOCAL_MANAGEMENT_INSTANCE", dashboard.InstanceId)
+                .WithEnvironment("SERVICEBUSLITE_EXPLORER_WAIT_FOR_MANAGEMENT", "true")
                 .WithEnvironment("SERVICEBUSLITE_EXPLORER_ORIGIN", $"http://localhost:{explorerHttp.Property(EndpointProperty.Port)}")
                 .WithUrlForEndpoint(explorerHttp, url =>
                 {
@@ -253,8 +252,7 @@ public static class ServiceBusLiteToolResourceBuilderExtensions
             return existing;
         }
 
-        var hash = SHA256.HashData(Encoding.UTF8.GetBytes($"{builder.ApplicationBuilder.AppHostDirectory}\0{tool.Name}"));
-        var instanceId = $"sbl-{Convert.ToHexStringLower(hash.AsSpan(0, 4))}";
+        var instanceId = $"sbl-{Guid.NewGuid():N}"[..24];
         var dashboard = new ToolDashboardAnnotation(instanceId);
         tool.Annotations.Add(dashboard);
 
