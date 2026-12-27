@@ -72,6 +72,22 @@ public sealed class SqlFilter
         IReadOnlyDictionary<string, object?> user)
         => _eval(system, user) == true;
 
+    /// <summary>
+    /// Evaluates the filter once and records bounded comparison diagnostics without recording values.
+    /// This currently traces comparison operators only.
+    /// </summary>
+    public SqlFilterEvaluation Explain(
+        IReadOnlyDictionary<string, object?> system,
+        IReadOnlyDictionary<string, object?> user
+    )
+    {
+        ArgumentNullException.ThrowIfNull(system);
+        ArgumentNullException.ThrowIfNull(user);
+        var trace = new SqlEvaluationTrace(system);
+        bool? result = _eval(trace, user);
+        return new SqlFilterEvaluation(result, trace.Comparisons, trace.Truncated);
+    }
+
     private sealed class Parser
     {
         private readonly List<Tok> _tokens;
@@ -238,7 +254,17 @@ public sealed class SqlFilter
                 Count();
                 string op = Advance().Text;
                 Operand right = ParseValue();
-                return Expr.FromPred((sys, usr) => Compare(op, left.Resolve(sys, usr), right.Resolve(sys, usr)), startPos);
+                return Expr.FromPred((sys, usr) =>
+                {
+                    Resolved l = left.Resolve(sys, usr);
+                    Resolved r = right.Resolve(sys, usr);
+                    bool? result = Compare(op, l, r);
+                    if (sys is SqlEvaluationTrace trace)
+                    {
+                        trace.Add(left, op, right, l, r, result);
+                    }
+                    return result;
+                }, startPos);
             }
 
             if (AtKeyword("LIKE") || AtKeyword("NOT") && AtKeyword(1, "LIKE"))

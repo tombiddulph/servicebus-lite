@@ -28,6 +28,67 @@ public class SqlFilterTests
     private static bool Match(string expression, Dictionary<string, object?> user) =>
         SqlFilter.Parse(expression).Matches(System, user);
 
+    [Fact]
+    public void Explain_records_nested_comparisons_using_broker_semantics()
+    {
+        var filter = SqlFilter.Parse("(region = 'eu' AND Name = 'john') OR Age > 20");
+        SqlFilterEvaluation result = filter.Explain(System, User);
+
+        Assert.Equal(filter.Matches(System, User), result.Result == true);
+        Assert.True(result.Result);
+        Assert.Collection(
+            result.Comparisons,
+            c =>
+            {
+                Assert.Equal("user.region", c.LeftProperty);
+                Assert.True(c.Result);
+            },
+            c =>
+            {
+                Assert.Equal("user.Name", c.LeftProperty);
+                Assert.False(c.Result);
+            },
+            c =>
+            {
+                Assert.Equal("user.Age", c.LeftProperty);
+                Assert.True(c.Result);
+            }
+        );
+        Assert.False(result.Truncated);
+    }
+
+    [Theory]
+    [InlineData("absent = 1", null, "missing")]
+    [InlineData("Empty = 1", null, "null")]
+    [InlineData("Age = '30'", false, "incompatible-types")]
+    [InlineData("Age > '30'", null, "incompatible-types")]
+    [InlineData("Age = 30", true, null)]
+    public void Explain_distinguishes_comparison_outcomes(
+        string expression,
+        bool? expected,
+        string? reason
+    )
+    {
+        var filter = SqlFilter.Parse(expression);
+        SqlFilterEvaluation result = filter.Explain(System, User);
+
+        Assert.Equal(expected, result.Result);
+        Assert.Equal(filter.Matches(System, User), result.Result == true);
+        Assert.Equal(reason, Assert.Single(result.Comparisons).Reason);
+    }
+
+    [Fact]
+    public void Explain_bounds_comparisons_without_affecting_result()
+    {
+        string expression = string.Join(" OR ", Enumerable.Repeat("Age = 30", 70));
+        var filter = SqlFilter.Parse(expression, new SqlOptions { MaxExpressions = 256 });
+        SqlFilterEvaluation result = filter.Explain(System, User);
+
+        Assert.True(result.Truncated);
+        Assert.Equal(64, result.Comparisons.Count);
+        Assert.Equal(filter.Matches(System, User), result.Result == true);
+    }
+
     // --- comparisons ---
 
     [Fact]
