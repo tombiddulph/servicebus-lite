@@ -72,8 +72,53 @@ public sealed class OwnedResourceCleanupTests
         Assert.DoesNotContain(admin.DeleteSequence, entry => entry.Contains("ambiguous", StringComparison.Ordinal));
     }
 
+    [Fact]
+    public async Task Cleanup_failure_is_redacted_attempts_remaining_owned_resources_and_disposes_admin()
+    {
+        var admin = new FakeAdmin { DeleteFailure = new InvalidOperationException("secret-marker") };
+        var target = DifferentialTarget.CreateReferenceForTest(ReferenceTargetKind.Azure, admin);
+        var queue = await target.CreateQueueAsync("first", null, CancellationToken.None);
+        var topic = await target.CreateTopicAsync("second", CancellationToken.None);
+        var error = await Assert.ThrowsAsync<Xunit.Sdk.XunitException>(async () => await target.DisposeAsync());
+        Assert.DoesNotContain("secret-marker", error.Message);
+        Assert.Equal([$"topic:{topic}", $"queue:{queue}"], admin.DeleteSequence);
+        Assert.True(admin.Disposed);
+        Assert.All(admin.DeleteTokens, token => Assert.True(token.CanBeCanceled));
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task Preflight_rejects_nonempty_reference_without_creating_or_deleting(bool queues, bool topics)
+    {
+        var admin = new FakeAdmin { HasQueues = queues, HasTopics = topics };
+        await using var target = DifferentialTarget.CreateReferenceForTest(ReferenceTargetKind.Azure, admin);
+        await Assert.ThrowsAsync<ReferenceTargetConfigurationException>(() =>
+            target.EnsureEmptyDedicatedReferenceTargetAsync(CancellationToken.None));
+        Assert.Empty(admin.CreatedQueues);
+        Assert.Empty(admin.CreatedTopics);
+        Assert.Empty(admin.DeleteSequence);
+    }
+
+    [Fact]
+    public async Task Preflight_redacts_unexpected_errors_and_creates_nothing()
+    {
+        var admin = new FakeAdmin { PreflightFailure = new InvalidOperationException("secret-marker") };
+        await using var target = DifferentialTarget.CreateReferenceForTest(ReferenceTargetKind.Azure, admin);
+        var error = await Assert.ThrowsAsync<ReferenceTargetConfigurationException>(() =>
+            target.EnsureEmptyDedicatedReferenceTargetAsync(CancellationToken.None));
+        Assert.DoesNotContain("secret-marker", error.Message);
+        Assert.Empty(admin.CreatedQueues);
+        Assert.Empty(admin.CreatedTopics);
+    }
+
     private sealed class FakeAdmin : IDifferentialAdmin
     {
+        public bool HasQueues { get; set; }
+        public bool HasTopics { get; set; }
+        public Exception? PreflightFailure { get; set; }
+        public Exception? DeleteFailure { get; set; }
+        public List<CancellationToken> DeleteTokens { get; } = [];
         public Exception? QueueCreateFailure { get; set; }
         public Exception? TopicCreateFailure { get; set; }
         public List<string> CreatedQueues { get; } = [];
@@ -107,20 +152,23 @@ public sealed class OwnedResourceCleanupTests
             CreateSubscriptionOptions options,
             CancellationToken cancellationToken) => Task.CompletedTask;
 
-        public Task<bool> HasQueuesAsync(CancellationToken cancellationToken) => Task.FromResult(false);
+        public Task<bool> HasQueuesAsync(CancellationToken cancellationToken) =>
+            PreflightFailure is null ? Task.FromResult(HasQueues) : Task.FromException<bool>(PreflightFailure);
 
-        public Task<bool> HasTopicsAsync(CancellationToken cancellationToken) => Task.FromResult(false);
+        public Task<bool> HasTopicsAsync(CancellationToken cancellationToken) => Task.FromResult(HasTopics);
 
         public Task DeleteQueueAsync(string name, CancellationToken cancellationToken)
         {
             DeleteSequence.Add($"queue:{name}");
-            return Task.CompletedTask;
+            DeleteTokens.Add(cancellationToken);
+            return DeleteFailure is null ? Task.CompletedTask : Task.FromException(DeleteFailure);
         }
 
         public Task DeleteTopicAsync(string name, CancellationToken cancellationToken)
         {
             DeleteSequence.Add($"topic:{name}");
-            return Task.CompletedTask;
+            DeleteTokens.Add(cancellationToken);
+            return DeleteFailure is null ? Task.CompletedTask : Task.FromException(DeleteFailure);
         }
 
         public ValueTask DisposeAsync()

@@ -282,10 +282,16 @@ public sealed class DifferentialTarget : IAsyncDisposable
 
         if (IsReference)
         {
-            await CleanupReferenceAsync();
-            if (_admin is not null)
+            try
             {
-                await _admin.DisposeAsync();
+                await CleanupReferenceAsync();
+            }
+            finally
+            {
+                if (_admin is not null)
+                {
+                    await _admin.DisposeAsync();
+                }
             }
 
             return;
@@ -318,7 +324,7 @@ public sealed class DifferentialTarget : IAsyncDisposable
     private IDifferentialAdmin Admin =>
         _admin ??= new ServiceBusDifferentialAdmin(CreateAdmin());
 
-    private async Task EnsureEmptyDedicatedReferenceTargetAsync(CancellationToken cancellationToken)
+    internal async Task EnsureEmptyDedicatedReferenceTargetAsync(CancellationToken cancellationToken)
     {
         try
         {
