@@ -10,9 +10,11 @@ using System.Xml.Linq;
 using static System.Environment;
 
 var lane = args.Length == 0 ? GetEnvironmentVariable("LANE") : args.Single();
-if (lane is not ("browser" or "oci" or "aspire" or "masstransit"))
+if (lane is not ("browser" or "oci" or "aspire" or "masstransit" or "wolverine" or "frameworks"))
 {
-    Console.Error.WriteLine("Usage: dotnet run --file tests/integration.cs -c Release -- browser|oci|aspire|masstransit");
+    Console.Error.WriteLine(
+        "Usage: dotnet run --file tests/integration.cs -c Release -- browser|oci|aspire|masstransit|wolverine|frameworks"
+    );
     return 2;
 }
 
@@ -75,16 +77,34 @@ try
     }
 
     ArchitectureGuard("--no-docker");
-    if (lane == "masstransit")
+    if (lane is "masstransit" or "wolverine" or "frameworks")
     {
-        stage = "MassTransit integration";
-        var output = Run(stage, "bash", "tests/masstransit/run.sh");
-        foreach (var line in output.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        Report(
+            "NServiceBus excluded: pending licence review (see docs/integrations/nservicebus.md)."
+        );
+        var failed = false;
+        foreach (var framework in new[] { "masstransit", "wolverine" })
         {
-            Report(line);
-        }
+            if (lane != "frameworks" && lane != framework)
+            {
+                continue;
+            }
 
-        return 0;
+            try
+            {
+                RunFramework($"tests/{framework}/run.sh");
+                if (framework == "masstransit")
+                {
+                    RunFramework("tests/masstransit/orders.sh");
+                }
+            }
+            catch (InvalidOperationException)
+            {
+                Report($"Failed: {stage}. Run the script locally for full diagnostics.");
+                failed = true;
+            }
+        }
+        return failed ? 1 : 0;
     }
     if (lane != "browser")
     {
@@ -627,6 +647,16 @@ void Inspect(string id, string version)
         };
         Report($"Artifact dependency: {item.Name} {label}");
     }
+}
+
+void RunFramework(string script)
+{
+    var output = Run(script, "bash", script);
+    if (!ci)
+    {
+        Console.WriteLine(output);
+    }
+    Report($"Passed: {script}");
 }
 
 string Run(string name, string command, params string[] arguments)
