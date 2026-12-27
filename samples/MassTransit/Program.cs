@@ -1,4 +1,6 @@
 using System.Collections.Concurrent;
+using System.Globalization;
+using System.Text.Json;
 using System.Threading.Channels;
 using Azure.Messaging.ServiceBus;
 using Azure.Messaging.ServiceBus.Administration;
@@ -8,11 +10,24 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
-var amqpPort = Environment.GetEnvironmentVariable("SERVICEBUSLITE_MASSTRANSIT_AMQP_PORT")
-    ?? "15671";
-var adminPort = Environment.GetEnvironmentVariable("SERVICEBUSLITE_MASSTRANSIT_ADMIN_PORT")
-    ?? "15301";
-static string Connection(string port) =>
+static bool TryPort(string name, string fallback, out ushort port)
+{
+    var value = Environment.GetEnvironmentVariable(name) ?? fallback;
+    return ushort.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out port)
+        && port != 0;
+}
+
+if (
+    !TryPort("SERVICEBUSLITE_MASSTRANSIT_AMQP_PORT", "15671", out var amqpPort)
+    || !TryPort("SERVICEBUSLITE_MASSTRANSIT_ADMIN_PORT", "15301", out var adminPort)
+    || amqpPort == adminPort
+)
+{
+    Console.Error.WriteLine("AMQP and admin ports must be distinct numbers in the range 1..65535.");
+    return 2;
+}
+
+static string Connection(ushort port) =>
     $"Endpoint=sb://localhost:{port};SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;";
 
 var builder = Host.CreateApplicationBuilder(args);
@@ -68,6 +83,8 @@ namespace MassTransitOrders
         public ConcurrentDictionary<string, int> Attempts { get; } = new();
         public Channel<string> Billing { get; } = Channel.CreateUnbounded<string>();
         public Channel<string> Shipping { get; } = Channel.CreateUnbounded<string>();
+        public Channel<(string Id, DateTime Received)> ScheduledReceipts { get; } =
+            Channel.CreateUnbounded<(string, DateTime)>();
         public bool Succeeded { get; set; }
     }
 
@@ -75,7 +92,10 @@ namespace MassTransitOrders
     {
         public async Task Consume(ConsumeContext<SubmitOrder> context)
         {
+            var received = DateTime.UtcNow;
             var order = context.Message;
+            if (order.Behavior == "scheduled")
+                await evidence.ScheduledReceipts.Writer.WriteAsync((order.Id, received));
             var attempt = evidence.Attempts.AddOrUpdate(order.Id, 1, (_, count) => count + 1);
             if (order.Behavior == "permanent" || (order.Behavior == "transient" && attempt < 3))
                 throw new InvalidOperationException("Synthetic order failure");
@@ -112,12 +132,17 @@ namespace MassTransitOrders
                 timeout.CancelAfter(TimeSpan.FromSeconds(45));
                 var token = timeout.Token;
                 var sender = await bus.GetSendEndpoint(new Uri("queue:orders"));
+                var runId = Guid.NewGuid().ToString("N");
+                var successId = $"{runId}-success";
+                var retryId = $"{runId}-retry";
+                var failureId = $"{runId}-failure";
+                var scheduledId = $"{runId}-scheduled";
                 foreach (
                     var order in new[]
                     {
-                        new SubmitOrder("success", "normal"),
-                        new SubmitOrder("retry", "transient"),
-                        new SubmitOrder("failure", "permanent"),
+                        new SubmitOrder(successId, "normal"),
+                        new SubmitOrder(retryId, "transient"),
+                        new SubmitOrder(failureId, "permanent"),
                     }
                 )
                     await sender.Send(order, token);
@@ -126,20 +151,29 @@ namespace MassTransitOrders
                     var received = new HashSet<string>();
                     while (received.Count < 2)
                         received.Add(await channel.Reader.ReadAsync(token));
-                    if (!received.SetEquals(["success", "retry"]))
+                    if (!received.SetEquals([successId, retryId]))
                         throw new InvalidOperationException("Unexpected order publication");
                 }
-                if (evidence.Attempts["success"] != 1 || evidence.Attempts["retry"] != 3)
+                if (evidence.Attempts[successId] != 1 || evidence.Attempts[retryId] != 3)
                     throw new InvalidOperationException("Unexpected successful attempt counts");
                 while (!await admin.QueueExistsAsync("orders_error", token))
                     await Task.Delay(100, token);
                 await using var receiver = client.CreateReceiver("orders_error");
                 var fault = await receiver.ReceiveMessageAsync(TimeSpan.FromSeconds(20), token)
                     ?? throw new InvalidOperationException("Missing error message");
+                using var envelope = JsonDocument.Parse(fault.Body);
                 if (
-                    !fault.Body.ToString().Contains("failure", StringComparison.Ordinal)
-                    || evidence.Attempts["failure"] != 3
+                    !envelope.RootElement.TryGetProperty("message", out var message)
+                    || !message.TryGetProperty("id", out var id)
+                    || id.GetString() != failureId
                 )
+                {
+                    await receiver.AbandonMessageAsync(fault, cancellationToken: token);
+                    throw new InvalidOperationException(
+                        "Error queue contained an unrelated order; message abandoned"
+                    );
+                }
+                if (evidence.Attempts[failureId] != 3)
                     throw new InvalidOperationException("Unexpected failed order or attempt count");
                 await receiver.CompleteMessageAsync(fault, token);
                 Console.WriteLine(
@@ -151,15 +185,17 @@ namespace MassTransitOrders
                 await scheduler.ScheduleSend(
                     new Uri("queue:orders"),
                     due,
-                    new SubmitOrder("scheduled", "normal"),
+                    new SubmitOrder(scheduledId, "scheduled"),
                     token
                 );
+                var receipt = await evidence.ScheduledReceipts.Reader.ReadAsync(token);
                 var billing = await evidence.Billing.Reader.ReadAsync(token);
                 var shipping = await evidence.Shipping.Reader.ReadAsync(token);
                 if (
-                    billing != "scheduled"
-                    || shipping != "scheduled"
-                    || DateTime.UtcNow < due.AddMilliseconds(-250)
+                    receipt.Id != scheduledId
+                    || receipt.Received < due.AddMilliseconds(-250)
+                    || billing != scheduledId
+                    || shipping != scheduledId
                 )
                     throw new InvalidOperationException(
                         "Scheduled order arrived unexpectedly or early"

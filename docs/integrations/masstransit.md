@@ -23,8 +23,9 @@ dotnet run --project samples/MassTransit/MassTransitOrders.csproj -c Release
 ```
 
 Use free ports and, if changing them, set `SERVICEBUSLITE_MASSTRANSIT_AMQP_PORT`
-and `SERVICEBUSLITE_MASSTRANSIT_ADMIN_PORT` on the sample as well. The host
-starts the bus via dependency injection, sends three orders, then exits. Expected
+and `SERVICEBUSLITE_MASSTRANSIT_ADMIN_PORT` on the sample as well. Ports must be
+distinct decimal numbers in the range 1–65535. The host starts the bus via
+dependency injection, sends three orders, schedules a fourth, then exits. Expected
 output includes:
 
 ```text
@@ -33,13 +34,14 @@ Scheduled order: delivered to billing and shipping after due time
 ```
 
 Retry warnings and a fault log for the synthetic failure are expected. The
-sample receives and completes the terminal error message after checking its
-body; it does not leave that message for later inspection. Stop the broker with
+sample checks the order ID in the error message's JSON envelope before completing
+it; it abandons an unrelated order and fails rather than consuming it. It does
+not leave its own error message for later inspection. Stop the broker with
 Ctrl-C. The default broker is in-memory; for SQLite use a disposable path and
 remove its database and sidecars after stopping. No Explorer is required.
 
-For repeatable isolated checks, after the shared `tests/frameworks/broker.sh`
-from #197 is present, run `bash tests/masstransit/orders.sh`. It uses a fresh
+For isolated checks on Linux with Bash, curl and GNU `timeout`, run
+`bash tests/masstransit/orders.sh`. It uses a fresh
 SQLite broker, checks ports, builds, runs the hosted sample twice and cleans up.
 `bash tests/masstransit/run.sh` runs the existing independent blocker and probe
 checks. Both scripts accept the port overrides above. The probe optionally tests
@@ -62,9 +64,23 @@ HTTPS administration with `SERVICEBUSLITE_MASSTRANSIT_HTTPS=true`.
 | Publish/subscribe | The order handler publishes `OrderSubmitted`; independent billing and shipping subscriptions each receive both successful orders. |
 | Retries and fault routing | Hosted sample asserts one successful attempt, three transient attempts and three permanent attempts, then receives and completes the matching message from `orders_error`. Existing probe independently exercises retries and error routing. |
 | Request/reply | Existing probe sends a request and validates its response. |
-| Scheduled delivery | Hosted sample schedules a command through MassTransit's Service Bus scheduler and checks both subscribers receive it no earlier than the due time (250 ms clock tolerance). Cancellation and restart while scheduled are not tested. |
-| Transactions | Commit and rollback through the MassTransit transport are **untested**; this sample does not claim atomic publish/consume or outbox semantics. |
-| Restart | Sample starts twice against the same running SQLite broker. Existing probe restarts its bus, compares topology, then restarts the broker with the same SQLite database and reruns its scenario. This is not evidence that a pending order survives broker restart; that separate check is owned by #197. |
+| Scheduled delivery | Hosted sample schedules a command through MassTransit's Service Bus scheduler, records the initial order consumer's receipt time and checks it is no earlier than the due time (250 ms clock tolerance); both subscribers must receive the resulting event. Cancellation and restart while scheduled are not tested. |
+| Transactions | Broker transaction commit and rollback through MassTransit are **untested**; this sample does not claim atomic publish/consume or outbox semantics. See the investigation below. |
+| Restart | The hosted sample starts twice against the same broker. The [topology probe](../../tests/masstransit/README.md) checks repeat provisioning. A [separate persistence check](../../tests/masstransit/PersistenceProbe.cs) sends a unique message before the SQLite broker stops and consumes it after restart without republishing. |
 
-The live checks above were run on loopback AMQP 16671 and HTTP administration
-16301. They are scenario evidence, not a general compatibility guarantee.
+The checks are scenario evidence, not a general compatibility guarantee.
+
+### Transaction investigation
+
+[MassTransit's transaction middleware documentation](https://masstransit.io/documentation/configuration/middleware/transactions)
+describes a `CommittableTransaction` shared with explicitly enlisted consumer
+dependencies; it does not demonstrate enlistment of the Azure Service Bus
+transport or a transport-specific broker transaction switch. In the
+[8.5.13 transport source](https://github.com/MassTransit/MassTransit/blob/v8.5.13/src/Transports/MassTransit.Azure.ServiceBus.Core/AzureServiceBusTransport/ConnectionContextFactory.cs),
+the transport-created SDK client explicitly sets `EnableCrossEntityTransactions`
+to `false`; the sample supplies its own client, so that setting does not describe
+the supplied client's options. No public transport-specific switch was identified
+in the reviewed configuration documentation or pinned transport API. This does
+not establish that every transaction scenario is impossible. Database transaction
+middleware or an SDK-only transaction check would not demonstrate MassTransit
+broker commit/rollback, and neither is substituted here.
