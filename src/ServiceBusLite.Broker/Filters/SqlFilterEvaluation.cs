@@ -36,7 +36,8 @@ internal sealed class SqlEvaluationTrace(IReadOnlyDictionary<string, object?> sy
         }
 
         string? reason =
-            !l.Exists || !r.Exists ? "missing"
+            (!l.Exists && left.IsProperty) || (!r.Exists && right.IsProperty) ? "missing"
+            : !l.Exists || !r.Exists ? "unknown"
             : l.Value is null || r.Value is null ? "null"
             : !Compatible(l.Value, r.Value) ? "incompatible-types"
             : result is null ? "unknown"
