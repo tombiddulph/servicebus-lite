@@ -216,6 +216,8 @@ public sealed class McpMessageTraceTests
         Assert.True(mismatchCall.IsError);
 
         Assert.Equal("Resolved", trace.GetProperty("resolution").GetString());
+        Assert.Equal("DeadLettered", trace.GetProperty("lifecycle").GetProperty("state").GetString());
+        Assert.Equal("DeadLettered", trace.GetProperty("lifecycle").GetProperty("evidence").GetProperty("result").GetString());
         Assert.Equal("ParcelAccepted", trace.GetProperty("target").GetProperty("subject").GetString());
         Assert.Equal(SharedTraceId, trace.GetProperty("target").GetProperty("traceId").GetString());
 
@@ -255,6 +257,7 @@ public sealed class McpMessageTraceTests
         McpDiagnostics.AssertSafeText(McpTestProtocol.Text(ambiguousCall), secrets);
         JsonElement ambiguous = McpDiagnostics.AssertSuccess(ambiguousCall);
         Assert.Equal("Ambiguous", ambiguous.GetProperty("resolution").GetString());
+        Assert.Equal("Ambiguous", ambiguous.GetProperty("lifecycle").GetProperty("state").GetString());
         Assert.Equal(2, ambiguous.GetProperty("ambiguousMatches").GetArrayLength());
         Assert.Contains(ambiguous.GetProperty("notes").EnumerateArray(), note =>
             note.GetProperty("kind").GetString() == "AmbiguousMatch");

@@ -556,7 +556,7 @@ internal sealed partial class NativeDiagnostics
         public bool HasRootOrigin =>
             Events.Count > 0 &&
             Events[0].Message.ParentInstanceId is null &&
-            Events[0].Kind is DiagnosticEventKind.Published or DiagnosticEventKind.Scheduled;
+            Events[0].Kind is DiagnosticEventKind.Published or DiagnosticEventKind.Scheduled or DiagnosticEventKind.DuplicateSuppressed;
 
         public void Add(DiagnosticEvent item)
         {

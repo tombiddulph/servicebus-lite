@@ -135,6 +135,7 @@ internal sealed partial class DiagnosticTools
     private static object FitTraceResult(MessageTraceResult trace, MessageTraceQuery query, string key,
         bool summaryOnly, bool both, bool eventsOnly, bool relatedOnly, CancellationToken ct)
     {
+        LifecycleObservation lifecycle = LifecycleDiagnostics.Observe(trace);
         int eventLimit = trace.BrokerObservedEvents.Count;
         int relatedLimit = trace.RelatedSends.Count;
         int relatedEventLimit = trace.RelatedSends.Count == 0
@@ -190,6 +191,13 @@ internal sealed partial class DiagnosticTools
             return new
             {
                 brokerInstanceId = trace.BrokerInstanceId.ToString(),
+                lifecycle = new
+                {
+                    state = lifecycle.State,
+                    incomplete = lifecycle.Incomplete,
+                    explanation = lifecycle.Explanation,
+                    evidence = lifecycle.Evidence is null ? null : TraceEventItem(lifecycle.Evidence)
+                },
                 resolution = trace.Resolution.ToString(),
                 captureEnabled = trace.CaptureEnabled,
                 latestPosition = trace.LatestPosition.ToString(CultureInfo.InvariantCulture),
