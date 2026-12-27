@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
 using System.Text.Json;
+using ServiceBusLite.Broker.Configuration;
 using ServiceBusLite.Broker.Filters;
 using Xunit;
 
@@ -12,6 +13,68 @@ public sealed class ConfigurationValidationTests
 {
     private static string Config(string entities) =>
         "{\"UserConfig\":{\"Namespaces\":[{\"Name\":\"local\"," + entities + "}]}}";
+
+    [Fact]
+    public void Original_exception_constructor_remains_public_and_compatible()
+    {
+        var constructor = typeof(ConfigurationParseException).GetConstructor([
+            typeof(string),
+            typeof(string),
+            typeof(Exception),
+        ]);
+        Assert.NotNull(constructor);
+        var inner = new InvalidOperationException("inner");
+        var exception = Assert.IsType<ConfigurationParseException>(
+            constructor.Invoke(["message", "$.path", inner])
+        );
+        Assert.Equal("message (at $.path)", exception.Message);
+        Assert.Equal("$.path", exception.Path);
+        Assert.Same(inner, exception.InnerException);
+        Assert.Equal("SBLV001", exception.DiagnosticCode);
+        Assert.Equal("$.path", exception.SafePath);
+    }
+
+    [Fact]
+    public void Wide_fanout_hop_analysis_visits_edges_at_most_five_times()
+    {
+        const int width = 12;
+        const int layers = 6;
+        var topics = new List<string>();
+        for (int layer = 0; layer < layers; layer++)
+        {
+            for (int node = 0; node < width; node++)
+            {
+                var subscriptions = new List<string>();
+                if (layer == layers - 1)
+                {
+                    subscriptions.Add("{\"Name\":\"terminal\"}");
+                }
+                else
+                {
+                    for (int target = 0; target < width; target++)
+                    {
+                        subscriptions.Add(
+                            $"{{\"Name\":\"s{target}\",\"Properties\":{{\"ForwardTo\":\"t{layer + 1}-{target}\"}}}}"
+                        );
+                    }
+                }
+                topics.Add(
+                    $"{{\"Name\":\"t{layer}-{node}\",\"Subscriptions\":[{string.Join(",", subscriptions)}]}}"
+                );
+            }
+        }
+
+        int visits = 0;
+        var diagnostics = ConfigurationValidationCommand.Validate(
+            Config($"\"Topics\":[{string.Join(",", topics)}]"),
+            new SqlOptions(),
+            () => visits++
+        );
+        int edges = (layers - 1) * width * width;
+        Assert.InRange(visits, edges, 5 * edges);
+        Assert.Equal(width * width, diagnostics.Count(item => item.Code == "SBLV102"));
+        Assert.All(diagnostics, item => Assert.Equal("warning", item.Severity));
+    }
 
     [Fact]
     public void Valid_and_empty_topic()

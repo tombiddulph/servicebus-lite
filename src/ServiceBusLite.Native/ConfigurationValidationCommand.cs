@@ -85,7 +85,11 @@ internal static class ConfigurationValidationCommand
         return diagnostics.Any(item => item.Severity == "error") ? 1 : 0;
     }
 
-    internal static List<Diagnostic> Validate(string json, SqlOptions sql)
+    internal static List<Diagnostic> Validate(
+        string json,
+        SqlOptions sql,
+        Action? onHopEdgeVisited = null
+    )
     {
         BrokerConfiguration config;
         try
@@ -151,13 +155,14 @@ internal static class ConfigurationValidationCommand
             edges.Add(topic.Name, links);
         }
 
-        // The parser already rejects cycles and missing targets. Explore at most five
-        // edges per starting point; longer paths do not need further traversal.
+        // The parser already rejects cycles and missing targets. Memoizing each
+        // node/depth pair bounds edge visits to at most five times the edge count.
         var memo = new Dictionary<(string Node, int Depth), bool>();
         foreach (var links in edges.Values)
         {
             foreach (var link in links)
             {
+                onHopEdgeVisited?.Invoke();
                 if (ReachesFifthHop(link.Target, 1))
                 {
                     diagnostics.Add(
@@ -182,7 +187,12 @@ internal static class ConfigurationValidationCommand
             var key = (node, depth);
             if (!memo.TryGetValue(key, out bool found))
             {
-                found = edges[node].Any(link => ReachesFifthHop(link.Target, depth + 1));
+                found = edges[node]
+                    .Any(link =>
+                    {
+                        onHopEdgeVisited?.Invoke();
+                        return ReachesFifthHop(link.Target, depth + 1);
+                    });
                 memo[key] = found;
             }
             return found;
