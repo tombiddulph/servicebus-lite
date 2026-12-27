@@ -6,7 +6,8 @@ public enum DiagnosticEventKind
 {
     Published, Copied, Scheduled, Activated, Cancelled, Delivered, LockRenewed,
     Abandoned, LockExpired, Deferred, DeferredRetrieved, Completed, ReceivedAndDeleted,
-    Expired, DeadLettered, Removed, FaultInjected, Forwarded, DeadLetterForwarded, Redriven
+    Expired, DeadLettered, Removed, FaultInjected, Forwarded, DeadLetterForwarded, Redriven,
+    DuplicateSuppressed, Unmatched
 }
 
 /// <summary>

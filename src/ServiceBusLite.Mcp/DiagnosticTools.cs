@@ -140,6 +140,7 @@ internal sealed partial class DiagnosticTools(ManagementConnection connection)
 
     private static (string Code, string Message) DescribeException(Exception exception) => exception switch
     {
+        TraceSnapshotExpiredException => ("trace_snapshot_expired", "The broker restarted or retained trace history expired. Start a new trace."),
         StaleCursorException => ("stale_cursor", "The cursor is stale or does not belong to this request."),
         ArgumentException => ("invalid_input", "The request input is invalid."),
         ManagementException { Error: ManagementError.InvalidRequest } =>

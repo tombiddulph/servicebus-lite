@@ -356,9 +356,16 @@ internal static class LocalValidation
     public static void Validate(MessageTraceQuery? query)
     {
         if (query is null ||
-            query.MaxEvents is < 1 or > 256 ||
-            query.MaxRelated is < 1 or > 50 ||
+            query.MaxEvents is < 0 or > 256 ||
+            query.MaxRelated is < 0 or > 50 ||
             query.MaxCandidates is < 1 or > 50 ||
+            query.EventsAfter < 0 || query.RelatedAfter < 0 ||
+            (query.SnapshotPosition is null) != (query.SnapshotMissingThrough is null) ||
+            (query.SnapshotPosition is not null && query.BrokerInstanceId is null) ||
+            query.SnapshotPosition < 0 || query.SnapshotMissingThrough < 0 ||
+            query.SnapshotMissingThrough > query.SnapshotPosition ||
+            query.EventsAfter > (query.SnapshotPosition ?? long.MaxValue) ||
+            query.RelatedAfter > (query.SnapshotPosition ?? long.MaxValue) ||
             query.EntityPath is { Length: > 512 } ||
             query.MessageId is { Length: > 128 } ||
             query.CorrelationId is { Length: > 128 } ||

@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Sockets;
 using Azure.Messaging.ServiceBus;
+using ServiceBusLite.Native.Clock;
 using Xunit;
 
 namespace ServiceBusLite.Conformance;
@@ -94,7 +95,8 @@ public sealed class AmqpQueueManagementTests
     public async Task OfficialSdkRenewsAMessageLock()
     {
         var port = GetFreeLoopbackPort();
-        using var host = new AmqpHost(port);
+        var clock = new ManualBrokerClock(DateTimeOffset.UtcNow);
+        using var host = new AmqpHost(port, timeProvider: clock);
         host.Start();
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var ct = timeout.Token;
@@ -106,6 +108,7 @@ public sealed class AmqpQueueManagementTests
         var received = await receiver.ReceiveMessageAsync(TimeSpan.FromSeconds(5), ct);
         Assert.NotNull(received);
         var oldExpiration = received.LockedUntil;
+        clock.Advance(TimeSpan.FromSeconds(2));
         await receiver.RenewMessageLockAsync(received, ct);
         Assert.True(received.LockedUntil > oldExpiration);
         await receiver.CompleteMessageAsync(received, ct);

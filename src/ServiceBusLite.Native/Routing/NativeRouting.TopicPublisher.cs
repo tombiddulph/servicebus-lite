@@ -262,7 +262,7 @@ internal sealed class NativeTopicPublisher
         DiagnosticMessage? topicIdentity = _scheduled.History is not null
             ? MessageQueue.CreateDiagnosticMessage(message)
             : null;
-        prepared.Add((_scheduled, new Broker.Message
+        var marker = new Broker.Message
         {
             PublishTopic = _name,
             DiagnosticBody = message.DiagnosticBody,
@@ -275,7 +275,8 @@ internal sealed class NativeTopicPublisher
             FlowId = flowId,
             FlowStarted = true,
             BranchId = parentBranchId
-        }, null));
+        };
+        prepared.Add((_scheduled, marker, null));
 
         PrepareRoutes(
             state,
@@ -290,6 +291,7 @@ internal sealed class NativeTopicPublisher
             flowId: flowId,
             parentBranchId: parentBranchId,
             diagnosticParent: topicIdentity);
+        marker.DiagnosticUnmatched = ReferenceEquals(prepared[^1].Message, marker);
     }
 
     internal void PrepareForwarded(
@@ -329,7 +331,7 @@ internal sealed class NativeTopicPublisher
                 : MessageQueue.CreateDiagnosticMessage(message);
         }
 
-        prepared.Add((_scheduled, new Broker.Message
+        var marker = new Broker.Message
         {
             PublishTopic = _name,
             DiagnosticBody = message.DiagnosticBody,
@@ -344,7 +346,8 @@ internal sealed class NativeTopicPublisher
             FlowId = flowId,
             FlowStarted = true,
             BranchId = parentBranchId
-        }, null));
+        };
+        prepared.Add((_scheduled, marker, null));
 
         PrepareRoutes(
             state,
@@ -359,6 +362,7 @@ internal sealed class NativeTopicPublisher
             flowId: flowId,
             parentBranchId: parentBranchId,
             diagnosticParent: topicIdentity);
+        marker.DiagnosticUnmatched = ReferenceEquals(prepared[^1].Message, marker);
         if (message.DeadLetterReason is { } reason)
         {
             for (int index = start; index < prepared.Count; index++)

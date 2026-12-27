@@ -14,6 +14,71 @@ public sealed class MessageTraceTests
     private const string TraceIdHex = "11111111111111111111111111111111";
 
     [Fact]
+    public void TraceMessage_pages_a_fixed_snapshot_and_rejects_expired_history()
+    {
+        var history = new DiagnosticHistory(capacity: 512);
+        using var diagnostics = new NativeDiagnostics(new NativeEntityRegistry(), history: history);
+        var root = new DiagnosticMessage("paging", "shared");
+        history.Record(Published, root, "parcels");
+        for (int i = 0; i < 160; i++)
+        {
+            history.Record(Copied, root.CreateCopy(), $"depot-{i}");
+        }
+        for (int i = 0; i < 30; i++)
+        {
+            history.Record(Published, new DiagnosticMessage($"related-{i}", "shared"), "other");
+        }
+        var query = new MessageTraceQuery(
+            PublicationId: root.InstanceId,
+            MaxEvents: 17,
+            MaxRelated: 3
+        );
+        var first = diagnostics.TraceMessage(query);
+        Assert.Equal(161, first.RetainedEventCount);
+        Assert.Equal(30, first.RetainedRelatedCount);
+        query = query with
+        {
+            BrokerInstanceId = first.BrokerInstanceId,
+            SnapshotPosition = first.LatestPosition,
+            SnapshotMissingThrough = first.MissingThrough,
+        };
+        history.Record(Completed, root, "parcels");
+        history.Record(Published, new DiagnosticMessage("late", "shared"), "other");
+        var positions = new List<long>();
+        var related = new List<Guid>();
+        MessageTraceResult page;
+        do
+        {
+            page = diagnostics.TraceMessage(query);
+            positions.AddRange(page.BrokerObservedEvents.Select(item => item.Position));
+            related.AddRange(page.RelatedSends.Select(item => item.Summary.PublicationId));
+            query = query with
+            {
+                EventsAfter =
+                    page.BrokerObservedEvents.Count > 0
+                        ? page.BrokerObservedEvents[^1].Position
+                        : query.EventsAfter,
+                RelatedAfter =
+                    page.RelatedSends.Count > 0
+                        ? page.RelatedSends[^1].FirstPosition
+                        : query.RelatedAfter,
+            };
+        } while (page.EventsTruncated || page.RelatedTruncated);
+        Assert.Equal(161, positions.Count);
+        Assert.Equal(positions.Order(), positions);
+        Assert.Equal(161, positions.Distinct().Count());
+        Assert.Equal(30, related.Distinct().Count());
+        for (int i = 0; i < 512; i++)
+        {
+            history.Record(Published, new DiagnosticMessage($"noise-{i}"), "noise");
+        }
+        Assert.Equal(
+            ManagementError.StaleTarget,
+            Assert.Throws<ManagementException>(() => diagnostics.TraceMessage(query)).Error
+        );
+    }
+
+    [Fact]
     public void TraceMessage_resolves_by_entity_and_sequence_and_separates_broker_observed_flow_from_related_sends()
     {
         var history = new DiagnosticHistory();

@@ -50,7 +50,11 @@ public sealed record MessageTraceQuery(
     string? TraceId = null,
     int MaxEvents = 100,
     int MaxRelated = 25,
-    int MaxCandidates = 25);
+    int MaxCandidates = 25,
+    long? SnapshotPosition = null,
+    long? SnapshotMissingThrough = null,
+    long EventsAfter = 0,
+    long RelatedAfter = 0);
 
 /// <summary>Retained metadata for a single broker-observed event (omits payloads and arbitrary application properties).</summary>
 public sealed record MessageTraceEvent(
@@ -107,7 +111,9 @@ public sealed record RelatedMessageTrace(
     MessageTraceSummary Summary,
     IReadOnlyList<TraceLinkEvidence> Evidence,
     IReadOnlyList<MessageTraceEvent> Events,
-    bool EventsTruncated = false);
+    bool EventsTruncated = false,
+    [property: JsonNumberHandling(JsonNumberHandling.WriteAsString | JsonNumberHandling.AllowReadingFromString)]
+    long FirstPosition = 0);
 
 public sealed record TraceGap(
     TraceGapKind Kind,
@@ -136,4 +142,6 @@ public sealed record MessageTraceResult(
     IReadOnlyList<TraceNote> Notes,
     bool EventsTruncated = false,
     bool RelatedTruncated = false,
-    bool CandidatesTruncated = false);
+    bool CandidatesTruncated = false,
+    int RetainedEventCount = 0,
+    int RetainedRelatedCount = 0);
