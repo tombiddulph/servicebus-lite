@@ -16,7 +16,6 @@ public sealed record ExplorerHostOptions
     public bool MappedPorts { get; init; }
     public string? AdminAlias { get; init; }
     public LocalManagementClientOptions? LocalManagement { get; init; }
-
     /// <summary>Maximum time to wait for an unavailable local management endpoint. Zero disables retries.</summary>
     public TimeSpan ManagementStartupTimeout { get; init; }
 }
@@ -33,12 +32,8 @@ public sealed class ExplorerHostServer : IAsyncDisposable
     private readonly WebApplication _app;
     private readonly X509Certificate2? _certificate;
 
-    private ExplorerHostServer(
-        WebApplication app,
-        Uri endpoint,
-        LocalManagementCapabilities capabilities,
-        X509Certificate2? certificate
-    )
+    private ExplorerHostServer(WebApplication app, Uri endpoint, LocalManagementCapabilities capabilities,
+        X509Certificate2? certificate)
     {
         _app = app;
         Endpoint = endpoint;
@@ -49,40 +44,28 @@ public sealed class ExplorerHostServer : IAsyncDisposable
     public Uri Endpoint { get; }
     public int Port => Endpoint.Port;
     public LocalManagementCapabilities Capabilities { get; }
-
     public Task WaitForShutdownAsync() => _app.WaitForShutdownAsync();
 
-    public static async Task<ExplorerHostServer> StartAsync(
-        ExplorerHostOptions? options = null,
-        CancellationToken cancellationToken = default
-    )
+    public static async Task<ExplorerHostServer> StartAsync(ExplorerHostOptions? options = null,
+        CancellationToken cancellationToken = default)
     {
         options ??= new ExplorerHostOptions();
         LocalManagementChannel.ValidateInstance(options.LocalManagement?.Instance);
         if (options.Port is < 0 or > 65535)
         {
-            throw new ArgumentOutOfRangeException(
-                nameof(options),
-                "Port must be between 0 and 65535."
-            );
+            throw new ArgumentOutOfRangeException(nameof(options), "Port must be between 0 and 65535.");
         }
-        if (
-            options.ManagementStartupTimeout < TimeSpan.Zero
-            || options.ManagementStartupTimeout > TimeSpan.FromMinutes(5)
-        )
+
+        if (options.ManagementStartupTimeout < TimeSpan.Zero || options.ManagementStartupTimeout > TimeSpan.FromMinutes(5))
         {
-            throw new ArgumentOutOfRangeException(
-                nameof(options),
-                "ManagementStartupTimeout must be between zero and five minutes."
-            );
+            throw new ArgumentOutOfRangeException(nameof(options), "ManagementStartupTimeout must be between zero and five minutes.");
         }
 
         var scheme = options.HttpsCertificatePath is null ? "http" : "https";
         if (options.UiOrigin is not null && !ExplorerHosting.ValidOrigin(options.UiOrigin, scheme))
         {
             throw new InvalidOperationException(
-                $"Set SERVICEBUSLITE_EXPLORER_ORIGIN to {scheme}://localhost:<port> or {scheme}://127.0.0.1:<port>."
-            );
+                $"Set SERVICEBUSLITE_EXPLORER_ORIGIN to {scheme}://localhost:<port> or {scheme}://127.0.0.1:<port>.");
         }
 
         X509Certificate2? certificate = null;
@@ -92,23 +75,14 @@ public sealed class ExplorerHostServer : IAsyncDisposable
             {
                 certificate = X509Certificate2.CreateFromPemFile(options.HttpsCertificatePath);
             }
-            catch (Exception ex)
-                when (ex
-                        is IOException
-                            or UnauthorizedAccessException
-                            or ArgumentException
-                            or System.Security.Cryptography.CryptographicException
-                            or NotSupportedException
-                )
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException
+                or System.Security.Cryptography.CryptographicException or NotSupportedException)
             {
                 throw new InvalidOperationException(CertificateError, ex);
             }
 
             var now = DateTime.UtcNow;
-            if (
-                now < certificate.NotBefore.ToUniversalTime()
-                || now > certificate.NotAfter.ToUniversalTime()
-            )
+            if (now < certificate.NotBefore.ToUniversalTime() || now > certificate.NotAfter.ToUniversalTime())
             {
                 certificate.Dispose();
                 throw new InvalidOperationException(CertificateError);
@@ -133,24 +107,20 @@ public sealed class ExplorerHostServer : IAsyncDisposable
             {
                 certificate?.Dispose();
                 throw new InvalidOperationException(
-                    $"Cannot connect to local management instance '{options.LocalManagement?.Instance ?? "default"}'. "
-                        + "Ensure the matching broker is running with local management enabled and compatible versions are installed. "
-                        + ex.Message,
-                    ex
-                );
+                    $"Cannot connect to local management instance '{options.LocalManagement?.Instance ?? "default"}'. " +
+                    "Ensure the matching broker is running with local management enabled and compatible versions are installed. " +
+                    ex.Message, ex);
             }
         }
 
         WebApplication? app = null;
         try
         {
-            var builder = WebApplication.CreateSlimBuilder(
-                new WebApplicationOptions
-                {
-                    ApplicationName = typeof(ExplorerHostServer).Assembly.GetName().Name,
-                    ContentRootPath = AppContext.BaseDirectory,
-                }
-            );
+            var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions
+            {
+                ApplicationName = typeof(ExplorerHostServer).Assembly.GetName().Name,
+                ContentRootPath = AppContext.BaseDirectory
+            });
             // Never pick up additional listeners or configuration from the environment.
             builder.Configuration.Sources.Clear();
             // Hosting diagnostics include the SignalR connection token in request URLs.
@@ -159,25 +129,16 @@ public sealed class ExplorerHostServer : IAsyncDisposable
             builder.WebHost.ConfigureKestrel(kestrel =>
             {
                 kestrel.Limits.MaxRequestBodySize = 256 * 1024;
-                kestrel.Listen(
-                    options.MappedPorts ? IPAddress.Any : IPAddress.Loopback,
-                    options.Port,
-                    listen =>
+                kestrel.Listen(options.MappedPorts ? IPAddress.Any : IPAddress.Loopback, options.Port, listen =>
+                {
+                    if (certificate is not null)
                     {
-                        if (certificate is not null)
-                        {
-                            listen.UseHttps(certificate);
-                        }
+                        listen.UseHttps(certificate);
                     }
-                );
+                });
             });
             app = builder.Build();
-            app.UseExplorerBoundary(
-                options.MappedPorts,
-                options.Enabled,
-                options.AdminAlias,
-                options.UiOrigin
-            );
+            app.UseExplorerBoundary(options.MappedPorts, options.Enabled, options.AdminAlias, options.UiOrigin);
             if (options.Enabled)
             {
                 app.MapExplorer(capabilities);
@@ -190,12 +151,9 @@ public sealed class ExplorerHostServer : IAsyncDisposable
                 try
                 {
                     var reader = context.RequestServices.GetRequiredService<IManagementReader>();
-                    ready = (
-                        await reader.GetBrokerAsync(context.RequestAborted).ConfigureAwait(false)
-                    ).Ready;
+                    ready = (await reader.GetBrokerAsync(context.RequestAborted).ConfigureAwait(false)).Ready;
                 }
-                catch (OperationCanceledException)
-                    when (context.RequestAborted.IsCancellationRequested)
+                catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)
                 {
                     throw;
                 }
@@ -204,28 +162,17 @@ public sealed class ExplorerHostServer : IAsyncDisposable
                     ready = false;
                 }
 
-                context.Response.StatusCode = ready
-                    ? StatusCodes.Status200OK
-                    : StatusCodes.Status503ServiceUnavailable;
+                context.Response.StatusCode = ready ? StatusCodes.Status200OK : StatusCodes.Status503ServiceUnavailable;
                 context.Response.ContentType = "application/json";
                 context.Response.Headers.CacheControl = "no-store";
-                await context
-                    .Response.WriteAsync(
-                        ready ? """{"ready":true}""" : """{"ready":false}""",
-                        context.RequestAborted
-                    )
-                    .ConfigureAwait(false);
+                await context.Response.WriteAsync(ready ? """{"ready":true}""" : """{"ready":false}""",
+                    context.RequestAborted).ConfigureAwait(false);
             });
             await app.StartAsync(cancellationToken).ConfigureAwait(false);
-            var addresses = app
-                .Services.GetRequiredService<IServer>()
-                .Features.Get<IServerAddressesFeature>()!
-                .Addresses;
-            var endpoint = new Uri(
-                addresses.Single(address =>
-                    address.StartsWith(scheme + "://", StringComparison.Ordinal)
-                )
-            );
+            var addresses = app.Services.GetRequiredService<IServer>()
+                .Features.Get<IServerAddressesFeature>()!.Addresses;
+            var endpoint = new Uri(addresses.Single(address =>
+                address.StartsWith(scheme + "://", StringComparison.Ordinal)));
             return new ExplorerHostServer(app, endpoint, capabilities, certificate);
         }
         catch
@@ -247,15 +194,11 @@ public sealed class ExplorerHostServer : IAsyncDisposable
     }
 
     private static async Task<LocalManagementClient> ConnectForStartupAsync(
-        ExplorerHostOptions options,
-        CancellationToken cancellationToken
-    )
+        ExplorerHostOptions options, CancellationToken cancellationToken)
     {
         if (options.ManagementStartupTimeout == TimeSpan.Zero)
         {
-            return await LocalManagementClient
-                .ConnectAsync(options.LocalManagement, cancellationToken)
-                .ConfigureAwait(false);
+            return await LocalManagementClient.ConnectAsync(options.LocalManagement, cancellationToken).ConfigureAwait(false);
         }
 
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -267,26 +210,18 @@ public sealed class ExplorerHostServer : IAsyncDisposable
             {
                 try
                 {
-                    return await LocalManagementClient
-                        .ConnectAsync(options.LocalManagement, deadline.Token)
-                        .ConfigureAwait(false);
+                    return await LocalManagementClient.ConnectAsync(options.LocalManagement, deadline.Token).ConfigureAwait(false);
                 }
-                catch (LocalChannelException ex)
-                    when (ex.Error is LocalChannelError.Unavailable or LocalChannelError.Busy)
+                catch (LocalChannelException ex) when (ex.Error is LocalChannelError.Unavailable or LocalChannelError.Busy)
                 {
                     lastError = ex;
-                    await Task.Delay(TimeSpan.FromMilliseconds(250), deadline.Token)
-                        .ConfigureAwait(false);
+                    await Task.Delay(TimeSpan.FromMilliseconds(250), deadline.Token).ConfigureAwait(false);
                 }
             }
         }
-        catch (OperationCanceledException)
-            when (!cancellationToken.IsCancellationRequested && deadline.IsCancellationRequested)
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && deadline.IsCancellationRequested)
         {
-            throw new TimeoutException(
-                "Timed out waiting for the local management endpoint.",
-                lastError
-            );
+            throw new TimeoutException("Timed out waiting for the local management endpoint.", lastError);
         }
     }
 

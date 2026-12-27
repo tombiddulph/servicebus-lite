@@ -57,7 +57,7 @@ commands in the Aspire dashboard.
 
 ## Explorer and the private management channel
 
-`.WithManagementUi()` switches from the headless broker image to the matching
+For container resources, `.WithManagementUi()` switches from the headless broker image to the matching
 `ghcr.io/tombiddulph/servicebus-lite-explorer` image and adds an **Explorer**
 dashboard link. The bundled Explorer and broker share private in-container IPC.
 Aspire assigns a loopback host port for container port 5301 and pins the browser
@@ -140,7 +140,10 @@ explicit local `packageSource` folder) and rejects container consumers. Tool
 resources support fluent topology (`AddQueue`, `AddTopic`), `WithConfigFile`,
 `WithDataPath`, `WithDiagnostics`, `WithOperationLogs`, and `WithManagementUi`
 with an instance-scoped pipe (`SERVICEBUSLITE_LOCAL_MANAGEMENT_INSTANCE`) and
-optional companion `ServiceBusLite.Explorer.Host` launcher. See
+optional companion `ServiceBusLite.Explorer.Host` launcher. Each AppHost
+registration gets a fresh instance ID, shared with its companion and stable across
+broker restarts within that AppHost. The companion waits up to 30 seconds for
+its management channel without delaying messaging readiness. See
 [aspire-tool](aspire-tool.md) for setup and limits.
 
 For `.NET 11` source-checkout integrations (`<ProjectReference>` only;

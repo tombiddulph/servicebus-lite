@@ -15,17 +15,12 @@ public static class ServiceBusLiteToolResourceBuilderExtensions
     /// <returns>The executable builder for use with WithReference and WaitFor from host processes.</returns>
     [AspireExport]
     public static IResourceBuilder<ServiceBusLiteToolResource> AddServiceBusLiteTool(
-        this IDistributedApplicationBuilder builder,
-        [ResourceName] string name,
-        string? packageSource = null
-    )
+        this IDistributedApplicationBuilder builder, [ResourceName] string name, string? packageSource = null)
     {
         ArgumentNullException.ThrowIfNull(builder);
         if (!builder.ExecutionContext.IsRunMode)
         {
-            throw new InvalidOperationException(
-                "Register the ServiceBus Lite tool only in Aspire run mode."
-            );
+            throw new InvalidOperationException("Register the ServiceBus Lite tool only in Aspire run mode.");
         }
 
         string[] toolArgs;
@@ -36,10 +31,7 @@ public static class ServiceBusLiteToolResourceBuilderExtensions
             var package = Path.Combine(source, $"ServiceBusLite.{Version}.nupkg");
             if (!File.Exists(package))
             {
-                throw new FileNotFoundException(
-                    $"Pack ServiceBusLite {Version} with the .NET 11 SDK into '{source}'.",
-                    package
-                );
+                throw new FileNotFoundException($"Pack ServiceBusLite {Version} with the .NET 11 SDK into '{source}'.", package);
             }
 
             toolArgs = ["tool", "exec", "--yes", "--source", source, $"ServiceBusLite@{Version}"];
@@ -50,8 +42,7 @@ public static class ServiceBusLiteToolResourceBuilderExtensions
         }
 
         var resource = new ServiceBusLiteToolResource(name);
-        var tool = builder
-            .AddResource(resource)
+        var tool = builder.AddResource(resource)
             .WithArgs(toolArgs)
             .WithEnvironment("SERVICEBUSLITE_CONTAINER_BIND", "false")
             .WithEnvironment("SERVICEBUSLITE_METADATA_PATH", "broker.db")
@@ -68,48 +59,29 @@ public static class ServiceBusLiteToolResourceBuilderExtensions
         // DCP otherwise returns before the tool releases its SQLite and package files on Windows.
         builder.Configuration["DcpPublisher:WaitForResourceCleanup"] ??= "true";
         builder.Services.AddKeyedSingleton(resource, (_, _) =>
-            builder.FileSystemService.TempDirectory.CreateTempSubdirectory("servicebus-lite-")
-        );
-        builder.OnBeforeStart(
-            (e, ct) =>
+            builder.FileSystemService.TempDirectory.CreateTempSubdirectory("servicebus-lite-"));
+        builder.OnBeforeStart((e, ct) =>
+        {
+            ct.ThrowIfCancellationRequested();
+            foreach (var consumer in e.Model.Resources.Where(r => r.IsContainer()))
             {
-                ct.ThrowIfCancellationRequested();
-                foreach (var consumer in e.Model.Resources.Where(r => r.IsContainer()))
+                if (consumer.Annotations.OfType<ResourceRelationshipAnnotation>()
+                    .Any(a => a.Resource == resource && a.Type == "Reference"))
                 {
-                    if (
-                        consumer
-                            .Annotations.OfType<ResourceRelationshipAnnotation>()
-                            .Any(a => a.Resource == resource && a.Type == "Reference")
-                    )
-                    {
-                        throw new InvalidOperationException(
-                            $"Container '{consumer.Name}' cannot reference loopback-only '{name}'. Use AddServiceBusLite for container clients."
-                        );
-                    }
+                    throw new InvalidOperationException($"Container '{consumer.Name}' cannot reference loopback-only '{name}'. Use AddServiceBusLite for container clients.");
                 }
-
-                var path = e.Services.GetRequiredKeyedService<TempDirectory>(resource).Path;
-                File.WriteAllText(
-                    Path.Combine(path, "global.json"),
-                    """{"sdk":{"version":"11.0.100","rollForward":"latestFeature","allowPrerelease":false}}"""
-                );
-                if (
-                    ServiceBusLiteTopologyExtensions.TrySerializeConfiguration(
-                        resource,
-                        out var configJson
-                    )
-                )
-                {
-                    File.WriteAllText(
-                        Path.Combine(path, ServiceBusLiteTopologyExtensions.ToolConfigFileName),
-                        configJson
-                    );
-                }
-
-                ApplyToolEnvironment(tool, path);
-                return Task.CompletedTask;
             }
-        );
+
+            var path = e.Services.GetRequiredKeyedService<TempDirectory>(resource).Path;
+            File.WriteAllText(Path.Combine(path, "global.json"), """{"sdk":{"version":"11.0.100","rollForward":"latestFeature","allowPrerelease":false}}""");
+            if (ServiceBusLiteTopologyExtensions.TrySerializeConfiguration(resource, out var configJson))
+            {
+                File.WriteAllText(Path.Combine(path, ServiceBusLiteTopologyExtensions.ToolConfigFileName), configJson);
+            }
+
+            ApplyToolEnvironment(tool, path);
+            return Task.CompletedTask;
+        });
         return tool;
     }
 
@@ -122,10 +94,7 @@ public static class ServiceBusLiteToolResourceBuilderExtensions
     // and other host clients inherit, so redirecting it either fails bind() or hides the local
     // management pipe. Windows named pipes live in the kernel namespace, so TEMP can stay
     // inside the cleaned-up run directory there.
-    internal static void ApplyToolEnvironment(
-        IResourceBuilder<ServiceBusLiteToolResource> tool,
-        string path
-    )
+    internal static void ApplyToolEnvironment(IResourceBuilder<ServiceBusLiteToolResource> tool, string path)
     {
         tool.WithWorkingDirectory(path)
             .WithEnvironment("DOTNET_CLI_HOME", path)
@@ -144,8 +113,7 @@ public static class ServiceBusLiteToolResourceBuilderExtensions
     /// <returns>The tool broker resource builder.</returns>
     [AspireExport("withToolDiagnostics")]
     public static IResourceBuilder<ServiceBusLiteToolResource> WithDiagnostics(
-        this IResourceBuilder<ServiceBusLiteToolResource> builder
-    )
+        this IResourceBuilder<ServiceBusLiteToolResource> builder)
     {
         ArgumentNullException.ThrowIfNull(builder);
         return builder.WithOtlpExporter().WithEnvironment("SERVICEBUSLITE_OTEL_ENABLED", "true");
@@ -157,9 +125,7 @@ public static class ServiceBusLiteToolResourceBuilderExtensions
     /// <returns>The tool broker resource builder.</returns>
     [AspireExport("withToolOperationLogs")]
     public static IResourceBuilder<ServiceBusLiteToolResource> WithOperationLogs(
-        this IResourceBuilder<ServiceBusLiteToolResource> builder,
-        bool enabled = true
-    )
+        this IResourceBuilder<ServiceBusLiteToolResource> builder, bool enabled = true)
     {
         ArgumentNullException.ThrowIfNull(builder);
         return builder.WithEnvironment("SERVICEBUSLITE_OPERATION_LOGS", enabled ? "true" : "false");
@@ -171,9 +137,7 @@ public static class ServiceBusLiteToolResourceBuilderExtensions
     /// <returns>The tool broker resource builder.</returns>
     [AspireExport("withToolDataPath")]
     public static IResourceBuilder<ServiceBusLiteToolResource> WithDataPath(
-        this IResourceBuilder<ServiceBusLiteToolResource> builder,
-        string databasePath
-    )
+        this IResourceBuilder<ServiceBusLiteToolResource> builder, string databasePath)
     {
         ArgumentNullException.ThrowIfNull(builder);
         ArgumentException.ThrowIfNullOrWhiteSpace(databasePath);
@@ -187,9 +151,8 @@ public static class ServiceBusLiteToolResourceBuilderExtensions
     /// <returns>The tool broker resource builder.</returns>
     [AspireExport("withToolConfigFile")]
     public static IResourceBuilder<ServiceBusLiteToolResource> WithConfigFile(
-        this IResourceBuilder<ServiceBusLiteToolResource> builder,
-        string path
-    ) => ServiceBusLiteTopologyExtensions.ConfigureToolConfigFile(builder, path);
+        this IResourceBuilder<ServiceBusLiteToolResource> builder, string path)
+        => ServiceBusLiteTopologyExtensions.ConfigureToolConfigFile(builder, path);
 
     /// <summary>
     /// Configures the private local management channel and optionally launches a companion Explorer host process.
@@ -205,8 +168,7 @@ public static class ServiceBusLiteToolResourceBuilderExtensions
     public static IResourceBuilder<ServiceBusLiteToolResource> WithManagementUi(
         this IResourceBuilder<ServiceBusLiteToolResource> builder,
         bool enabled = true,
-        string? explorerHostProjectOrExecutable = null
-    )
+        string? explorerHostProjectOrExecutable = null)
     {
         ArgumentNullException.ThrowIfNull(builder);
         var dashboard = EnsureToolDashboard(builder);
@@ -216,15 +178,10 @@ public static class ServiceBusLiteToolResourceBuilderExtensions
         {
             if (dashboard.Explorer is not null)
             {
-                throw new InvalidOperationException(
-                    $"Broker '{builder.Resource.Name}' already has an Explorer resource registered."
-                );
+                throw new InvalidOperationException($"Broker '{builder.Resource.Name}' already has an Explorer resource registered.");
             }
 
-            var fullPath = Path.GetFullPath(
-                explorerHostProjectOrExecutable,
-                builder.ApplicationBuilder.AppHostDirectory
-            );
+            var fullPath = Path.GetFullPath(explorerHostProjectOrExecutable, builder.ApplicationBuilder.AppHostDirectory);
             string command;
             string[] args;
             if (fullPath.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase))
@@ -246,8 +203,7 @@ public static class ServiceBusLiteToolResourceBuilderExtensions
             var explorerResource = new ServiceBusLiteExplorerResource(
                 $"{builder.Resource.Name}-explorer",
                 command,
-                builder.ApplicationBuilder.AppHostDirectory
-            );
+                builder.ApplicationBuilder.AppHostDirectory);
             var explorer = builder.ApplicationBuilder.AddResource(explorerResource);
             if (args.Length > 0)
             {
@@ -262,10 +218,7 @@ public static class ServiceBusLiteToolResourceBuilderExtensions
                 .WithHttpHealthCheck("/health")
                 .WithEnvironment("SERVICEBUSLITE_LOCAL_MANAGEMENT_INSTANCE", dashboard.InstanceId)
                 .WithEnvironment("SERVICEBUSLITE_EXPLORER_WAIT_FOR_MANAGEMENT", "true")
-                .WithEnvironment(
-                    "SERVICEBUSLITE_EXPLORER_ORIGIN",
-                    $"http://localhost:{explorerHttp.Property(EndpointProperty.Port)}"
-                )
+                .WithEnvironment("SERVICEBUSLITE_EXPLORER_ORIGIN", $"http://localhost:{explorerHttp.Property(EndpointProperty.Port)}")
                 .WithUrlForEndpoint(explorerHttp, url =>
                 {
                     url.Url = $"http://localhost:{explorerHttp.Port}/$explorer/";
@@ -276,14 +229,12 @@ public static class ServiceBusLiteToolResourceBuilderExtensions
             {
                 if (explorerHttp.IsAllocated)
                 {
-                    context.Urls.Add(
-                        new ResourceUrlAnnotation
-                        {
-                            Endpoint = explorerHttp,
-                            Url = $"http://localhost:{explorerHttp.Port}/$explorer/",
-                            DisplayText = "Explorer",
-                        }
-                    );
+                    context.Urls.Add(new ResourceUrlAnnotation
+                    {
+                        Endpoint = explorerHttp,
+                        Url = $"http://localhost:{explorerHttp.Port}/$explorer/",
+                        DisplayText = "Explorer"
+                    });
                 }
             });
 
@@ -293,9 +244,7 @@ public static class ServiceBusLiteToolResourceBuilderExtensions
         return builder;
     }
 
-    private static ToolDashboardAnnotation EnsureToolDashboard(
-        IResourceBuilder<ServiceBusLiteToolResource> builder
-    )
+    private static ToolDashboardAnnotation EnsureToolDashboard(IResourceBuilder<ServiceBusLiteToolResource> builder)
     {
         var tool = builder.Resource;
         if (tool.TryGetLastAnnotation<ToolDashboardAnnotation>(out var existing))
@@ -313,8 +262,7 @@ public static class ServiceBusLiteToolResourceBuilderExtensions
                 dashboard.LocalManagement ? "true" : "false";
             if (dashboard.LocalManagement)
             {
-                context.EnvironmentVariables["SERVICEBUSLITE_LOCAL_MANAGEMENT_INSTANCE"] =
-                    dashboard.InstanceId;
+                context.EnvironmentVariables["SERVICEBUSLITE_LOCAL_MANAGEMENT_INSTANCE"] = dashboard.InstanceId;
             }
             else
             {
