@@ -231,6 +231,23 @@ public sealed class ExplorerHostTests
         Assert.Contains("current rules", recursiveRouting.RootElement.GetProperty("note").GetString(),
             StringComparison.OrdinalIgnoreCase);
 
+        services.PreviewHandler = (_, _) => new RoutingPreview(ManagementExamples.Now, [], Recursive: true,
+            Analysis: [new ForwardingAnalysisFinding("Contradiction", ["source", "source/regional", "depot"],
+                ["source/regional/rule: kind = 'dispatched'", "depot/returns/rule: kind = 'returned'"],
+                "The supported filters cannot match the same message.")], AnalysisTruncated: true);
+        using var analyzedPreview = await session.Client.PostAsJsonAsync(Api + "preview-routing", new
+        {
+            destination = entity,
+            body = Convert.ToBase64String("hello"u8.ToArray()),
+            recursive = true
+        });
+        analyzedPreview.EnsureSuccessStatusCode();
+        using var analyzed = JsonDocument.Parse(await analyzedPreview.Content.ReadAsStringAsync());
+        Assert.True(analyzed.RootElement.GetProperty("analysisTruncated").GetBoolean());
+        Assert.Equal("Contradiction", analyzed.RootElement.GetProperty("analysis")[0].GetProperty("classification").GetString());
+        Assert.Equal("source/regional", analyzed.RootElement.GetProperty("analysis")[0].GetProperty("path")[1].GetString());
+        services.PreviewHandler = null;
+
         using var invalidRecursive = await session.Client.PostAsJsonAsync(Api + "preview-routing", new
         {
             destination = entity,
@@ -605,6 +622,116 @@ public sealed class ExplorerHostTests
         }
 
         Assert.Single((await pending).Removed);
+    }
+
+    [Fact]
+    public async Task Startup_waits_for_the_selected_management_instance_and_recovers_after_restart()
+    {
+        var instance = $"exp-{Guid.NewGuid():N}"[..20];
+        var other = $"other-{Guid.NewGuid():N}"[..20];
+        var options = new ExplorerHostOptions
+        {
+            ManagementStartupTimeout = TimeSpan.FromSeconds(5),
+            LocalManagement = new LocalManagementClientOptions { Instance = instance },
+        };
+        await using var unrelated = await LocalManagementServer.StartAsync(
+            new LocalManagementServerOptions
+            {
+                Enabled = true,
+                Instance = other,
+                Reader = new ScopedTestServices(other),
+            }
+        );
+        var pending = ExplorerHostServer.StartAsync(options);
+        await Task.Delay(300);
+        Assert.False(pending.IsCompleted);
+        await using (
+            var server = await LocalManagementServer.StartAsync(
+                new LocalManagementServerOptions
+                {
+                    Enabled = true,
+                    Instance = instance,
+                    Reader = new ScopedTestServices(instance),
+                }
+            )
+        )
+        {
+            await using var host = await pending;
+            using var http = Client(host);
+            using var result = await http.GetFromJsonAsync<JsonDocument>(Api + "namespace");
+            Assert.Equal(instance, result!.RootElement.GetProperty("version").GetString());
+        }
+        var restarting = ExplorerHostServer.StartAsync(options);
+        await Task.Delay(300);
+        Assert.False(restarting.IsCompleted);
+        await using var restarted = await LocalManagementServer.StartAsync(
+            new LocalManagementServerOptions
+            {
+                Enabled = true,
+                Instance = instance,
+                Reader = new ScopedTestServices(instance),
+            }
+        );
+        await using var secondHost = await restarting;
+        using var secondHttp = Client(secondHost);
+        using var secondResult = await secondHttp.GetFromJsonAsync<JsonDocument>(Api + "namespace");
+        Assert.Equal(instance, secondResult!.RootElement.GetProperty("version").GetString());
+    }
+
+    [Fact]
+    public async Task Startup_wait_is_bounded_and_cancellable()
+    {
+        var instance = $"exp-{Guid.NewGuid():N}"[..20];
+        var options = new ExplorerHostOptions
+        {
+            ManagementStartupTimeout = TimeSpan.FromMilliseconds(400),
+            LocalManagement = new LocalManagementClientOptions { Instance = instance },
+        };
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            ExplorerHostServer.StartAsync(options)
+        );
+        Assert.Contains(instance, error.Message);
+        Assert.Contains("Timed out", error.Message);
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromMilliseconds(100));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            ExplorerHostServer.StartAsync(
+                options with
+                {
+                    ManagementStartupTimeout = TimeSpan.FromSeconds(5),
+                },
+                cancellation.Token
+            )
+        );
+    }
+
+    [Fact]
+    public async Task Startup_reports_incompatible_management_protocol()
+    {
+        var instance = $"exp-{Guid.NewGuid():N}"[..20];
+        await using var server = await LocalManagementServer.StartAsync(
+            new LocalManagementServerOptions
+            {
+                Enabled = true,
+                Instance = instance,
+                Reader = new ScopedTestServices(instance),
+            }
+        );
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            ExplorerHostServer.StartAsync(
+                new ExplorerHostOptions
+                {
+                    ManagementStartupTimeout = TimeSpan.FromSeconds(5),
+                    LocalManagement = new LocalManagementClientOptions
+                    {
+                        Instance = instance,
+                        ProtocolVersion = 999,
+                    },
+                }
+            )
+        );
+        Assert.Contains(instance, error.Message);
+        Assert.Contains("compatible", error.Message);
+        Assert.IsType<LocalChannelException>(error.InnerException);
     }
 
     [Fact]

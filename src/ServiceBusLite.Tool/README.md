@@ -68,6 +68,12 @@ for exit before reusing ports or database files) and `SERVICEBUSLITE_CONFIG_PATH
 for a `Config.json` entity file (see the
 [sample configuration](https://github.com/tombiddulph/servicebus-lite/blob/main/samples/Config.json)).
 
+Validate a topology offline with `servicebus-lite validate Config.json`, or add
+`--json` for machine-readable diagnostics. Exit status is 0 for valid or
+warning-only configurations, 1 for validation or read errors, and 2 for usage
+errors. See the [validation guide](https://github.com/tombiddulph/servicebus-lite/blob/main/docs/config-validation.md)
+for diagnostic codes and limitations.
+
 To run a second instance alongside the defaults, choose two unused distinct
 ports (`1`–`65535`):
 

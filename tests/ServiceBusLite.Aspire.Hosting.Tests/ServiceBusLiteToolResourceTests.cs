@@ -170,7 +170,9 @@ public partial class ServiceBusLiteToolResourceTests
         Assert.Equal("true", busEnv["SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED"]);
         var instanceId = busEnv["SERVICEBUSLITE_LOCAL_MANAGEMENT_INSTANCE"];
         Assert.Matches(ValidInstanceIdRegex(), instanceId);
-        Assert.Equal(12, instanceId.Length);
+        Assert.Equal(24, instanceId.Length);
+        Assert.Equal(ServiceBusLite.Management.Local.AspireManagementIdentity.Create(builder.AppHostDirectory, "messaging"),
+            busEnv["SERVICEBUSLITE_ASPIRE_MANAGEMENT_IDENTITY"]);
 
         Assert.Equal("messaging-explorer", explorer.Name);
         var fullInput = Path.GetFullPath(explorerInput, builder.AppHostDirectory);
@@ -192,6 +194,7 @@ public partial class ServiceBusLiteToolResourceTests
 
         var explorerEnv = await EnvironmentFor(explorer);
         Assert.Equal(instanceId, explorerEnv["SERVICEBUSLITE_LOCAL_MANAGEMENT_INSTANCE"]);
+        Assert.Equal("true", explorerEnv["SERVICEBUSLITE_EXPLORER_WAIT_FOR_MANAGEMENT"]);
         Assert.Equal("http://localhost:32180", explorerEnv["SERVICEBUSLITE_EXPLORER_ORIGIN"]);
 
         var explorerUrls = await ResolveUrls(builder, explorer, explorer.HttpEndpoint);
@@ -209,6 +212,22 @@ public partial class ServiceBusLiteToolResourceTests
         var disabledEnv = await EnvironmentFor(disabled.Resource);
         Assert.Equal("false", disabledEnv["SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED"]);
         Assert.False(disabledEnv.ContainsKey("SERVICEBUSLITE_LOCAL_MANAGEMENT_INSTANCE"));
+        Assert.False(disabledEnv.ContainsKey("SERVICEBUSLITE_ASPIRE_MANAGEMENT_IDENTITY"));
+    }
+
+    [Fact]
+    public async Task Independent_apphosts_use_distinct_management_instances()
+    {
+        var first = CreateBuilder().AddServiceBusLiteTool("messaging").WithManagementUi();
+        var second = CreateBuilder().AddServiceBusLiteTool("messaging").WithManagementUi();
+        Allocate(first.Resource.AmqpEndpoint, 32201);
+        Allocate(first.Resource.HttpEndpoint, 32202);
+        Allocate(second.Resource.AmqpEndpoint, 32203);
+        Allocate(second.Resource.HttpEndpoint, 32204);
+        var firstEnv = await EnvironmentFor(first.Resource);
+        var secondEnv = await EnvironmentFor(second.Resource);
+        Assert.NotEqual(firstEnv["SERVICEBUSLITE_LOCAL_MANAGEMENT_INSTANCE"],
+            secondEnv["SERVICEBUSLITE_LOCAL_MANAGEMENT_INSTANCE"]);
     }
 
     [LocalToolFact]
@@ -312,12 +331,14 @@ public partial class ServiceBusLiteToolResourceTests
         using (var wait = CancellationTokenSource.CreateLinkedTokenSource(ct))
         {
             wait.CancelAfter(TimeSpan.FromSeconds(30));
-            while (!File.Exists(descriptorPath))
+            while (!File.Exists(descriptorPath) || !File.Exists(descriptorPath + ".aspire"))
             {
                 await Task.Delay(100, wait.Token);
             }
         }
 
+        var identity = AspireManagementIdentity.Create(builder.AppHostDirectory, "messaging");
+        Assert.Equal(instanceId, await AspireManagementDiscovery.ResolveAsync(identity, cancellationToken: ct));
         await using var client = await LocalManagementClient.ConnectAsync(
             new LocalManagementClientOptions { Instance = instanceId }, ct);
         Assert.True(client.IsConnected);
@@ -432,7 +453,7 @@ public partial class ServiceBusLiteToolResourceTests
     private static IDistributedApplicationBuilder CreateBuilder() =>
         DistributedApplication.CreateBuilder(new DistributedApplicationOptions { DisableDashboard = true });
 
-    [GeneratedRegex("^sbl-[a-z0-9]{8}$")]
+    [GeneratedRegex("^sbl-[a-z0-9]{20}$")]
     private static partial Regex ValidInstanceIdRegex();
 
     private sealed class LocalToolFactAttribute : FactAttribute

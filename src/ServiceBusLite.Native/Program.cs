@@ -32,6 +32,11 @@ public static class Program
 
     public static async Task<int> Main(string[] args)
     {
+        if (args.Length > 0 && args[0] == "validate")
+        {
+            return await ConfigurationValidationCommand.RunAsync(args).ConfigureAwait(false);
+        }
+
         if (args.Length == 1 && args[0] is FoundationSmokeArgument or ListenerSmokeArgument)
         {
             return await RunSmokeAsync(args[0] == ListenerSmokeArgument).ConfigureAwait(false);
@@ -308,6 +313,7 @@ public static class Program
         {
             Enabled = true,
             Instance = instance,
+            DiscoveryIdentity = Environment.GetEnvironmentVariable(AspireManagementIdentity.IdentityEnvironmentVariable),
             Reader = reader,
             Sender = reader,
             Redrive = reader,

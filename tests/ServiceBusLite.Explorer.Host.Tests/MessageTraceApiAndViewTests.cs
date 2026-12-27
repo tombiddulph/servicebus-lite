@@ -204,6 +204,8 @@ public sealed class MessageTraceApiAndViewTests
         {
             var resolvedHtml = (await renderer.RenderComponentAsync<MessageTraceView>(ParameterView.FromDictionary(
                 new Dictionary<string, object?> { [nameof(MessageTraceView.Trace)] = resolved }))).ToHtmlString();
+            Assert.Contains("Last retained lifecycle observation: Forwarded", resolvedHtml, StringComparison.Ordinal);
+            Assert.Contains("Evidence: Forwarded", resolvedHtml, StringComparison.Ordinal);
             Assert.Contains("Broker-observed copies, forwarding and settlements", resolvedHtml, StringComparison.Ordinal);
             Assert.Contains("parcels/Subscriptions/sorting → sorting-work", resolvedHtml, StringComparison.Ordinal);
             Assert.Contains("Related separate sends (1)", resolvedHtml, StringComparison.Ordinal);
@@ -214,6 +216,7 @@ public sealed class MessageTraceApiAndViewTests
 
             var ambiguousHtml = (await renderer.RenderComponentAsync<MessageTraceView>(ParameterView.FromDictionary(
                 new Dictionary<string, object?> { [nameof(MessageTraceView.Trace)] = ambiguous }))).ToHtmlString();
+            Assert.Contains("Last retained lifecycle observation: Ambiguous", ambiguousHtml, StringComparison.Ordinal);
             Assert.Contains("Ambiguous match (2 publications)", ambiguousHtml, StringComparison.Ordinal);
             Assert.Contains("First", ambiguousHtml, StringComparison.Ordinal);
             Assert.Contains("Second", ambiguousHtml, StringComparison.Ordinal);

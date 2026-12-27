@@ -7,7 +7,7 @@ public enum RoutingNodeKind
 {
     Queue,
     Topic,
-    Subscription
+    Subscription,
 }
 
 public sealed record RoutingNodeRef(RoutingNodeKind Kind, string Name, string? Topic = null);
@@ -20,21 +20,23 @@ public enum RoutingHopStatus
     NoMatch,
     MissingDestination,
     CycleDetected,
-    LimitExceeded
+    LimitExceeded,
 }
 
 public enum RoutingIssueKind
 {
     MissingDestination,
     CycleDetected,
-    LimitExceeded
+    LimitExceeded,
 }
 
 public sealed record RoutingPreviewLimits(
     int MaxDepth = RoutingPreviewLimits.DefaultMaxDepth,
     int MaxHops = RoutingPreviewLimits.DefaultMaxHops,
     int MaxEvaluatedRules = RoutingPreviewLimits.DefaultMaxEvaluatedRules,
-    int MaxCopies = RoutingPreviewLimits.DefaultMaxCopies)
+    int MaxCopies = RoutingPreviewLimits.DefaultMaxCopies,
+    bool Explain = false
+)
 {
     public const int DefaultMaxDepth = 16;
     public const int DefaultMaxHops = 64;
@@ -75,6 +77,13 @@ public sealed record RoutingTopologySnapshot(
 
 public sealed record RoutingSubscriptionNode(SubscriptionPreview Preview, string? ForwardTo);
 
+public sealed record RoutingActionOrigin(
+    string Topic,
+    string Subscription,
+    string Rule,
+    string Action
+);
+
 public sealed record RoutingHopPreview(
     int Depth,
     RoutingNodeRef From,
@@ -84,7 +93,8 @@ public sealed record RoutingHopPreview(
     RoutingHopStatus Status,
     string? ForwardTo = null,
     IReadOnlyList<RoutingSubscriptionNode>? Subscriptions = null,
-    string? Detail = null);
+    string? Detail = null,
+    IReadOnlyList<RoutingActionOrigin>? ActionOrigins = null);
 
 public sealed record RoutingFinalDelivery(
     RoutingNodeKind Kind,
@@ -163,6 +173,7 @@ public static class RoutingTopologyPreview
         private readonly List<RoutingIssue> _issues = [];
         private readonly Dictionary<DeliveryKey, DeliveryCounter> _deliveries = [];
         private readonly List<(string Key, string DisplayName)> _ancestors = [];
+        private readonly List<RoutingActionOrigin> _actionOrigins = [];
         private int _evaluatedRules;
         private int _totalHops;
         private int _totalCopies;
@@ -196,7 +207,7 @@ public static class RoutingTopologyPreview
                         .OrderBy(static item => item.Kind)
                         .ThenBy(static item => item.Topic, StringComparer.OrdinalIgnoreCase)
                         .ThenBy(static item => item.Name, StringComparer.OrdinalIgnoreCase)
-                        .Select(static item => new RoutingFinalDelivery(item.Kind, item.Name, item.Topic, item.Copies))
+                        .Select(static item => new RoutingFinalDelivery(item.Kind, item.Name, item.Topic, item.Copies)),
                 ];
 
                 return new RecursiveRoutingPreview(
@@ -236,7 +247,9 @@ public static class RoutingTopologyPreview
                 }
 
                 _evaluatedRules += ruleCost;
-                SubscriptionPreview preview = SubscriptionRouter.Preview(sub, systemProperties, applicationProperties, sqlOptions);
+                SubscriptionPreview preview = SubscriptionRouter.Preview(sub, systemProperties, applicationProperties, sqlOptions,
+                    limits.Explain
+                );
                 string? forwardTo = NormalizeOptionalForward(sub.Properties.ForwardTo);
                 results.Add(new RoutingSubscriptionNode(preview, forwardTo));
             }
@@ -266,7 +279,33 @@ public static class RoutingTopologyPreview
                 }
 
                 RoutedMessage copy = subNode.Preview.Copies[copyIndex];
-                FollowForward(from, copyIndex, subNode.ForwardTo, copy.SystemProperties, copy.ApplicationProperties, depth + 1);
+                RulePreview? action = limits.Explain
+                    ? subNode.Preview.Rules.FirstOrDefault(r =>
+                        r.CopyIndex == copyIndex && r.ActionExpression is not null
+                    )
+                    : null;
+                if (action is not null)
+                {
+                    _actionOrigins.Add(
+                        new RoutingActionOrigin(
+                            topicName,
+                            subNode.Preview.SubscriptionName,
+                            action.Name,
+                            action.ActionExpression!
+                        )
+                    );
+                }
+                try
+                {
+                    FollowForward(from, copyIndex, subNode.ForwardTo, copy.SystemProperties, copy.ApplicationProperties, depth + 1);
+                }
+                finally
+                {
+                    if (action is not null)
+                    {
+                        _actionOrigins.RemoveAt(_actionOrigins.Count - 1);
+                    }
+                }
             }
         }
 
@@ -396,10 +435,18 @@ public static class RoutingTopologyPreview
                     {
                         bool anyMatch = subNodes.Any(static item => item.Preview.CopyCount > 0);
                         status = anyMatch ? RoutingHopStatus.Routed : RoutingHopStatus.NoMatch;
+                        if (!anyMatch)
+                        {
+                            detail = topic.Subscriptions.Count == 0
+                                ? $"Topic '{topic.Name}' has no subscriptions."
+                                : "No subscription matched this synthetic message; other messages may match.";
+                        }
                     }
 
                     _hops.Add(new RoutingHopPreview(depth, from, sourceCopyIndex, topic.Name, RoutingNodeKind.Topic,
-                        status, Subscriptions: subNodes, Detail: detail));
+                        status, Subscriptions: subNodes, Detail: detail,
+                            ActionOrigins: limits.Explain ? [.. _actionOrigins] : null
+                        ));
 
                     foreach (RoutingSubscriptionNode subNode in subNodes)
                     {

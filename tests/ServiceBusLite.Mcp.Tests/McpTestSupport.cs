@@ -99,6 +99,7 @@ internal sealed class TestBroker : IAsyncDisposable
     }
 
     public string Instance { get; }
+    public string? DiscoveryIdentity { get; set; }
     public ControllableReader Probe { get; private set; } = null!;
     public string? Capability => _server?.Capability;
 
@@ -121,6 +122,7 @@ internal sealed class TestBroker : IAsyncDisposable
         {
             Enabled = true,
             Instance = Instance,
+            DiscoveryIdentity = DiscoveryIdentity,
             Reader = Probe,
             ClockManager = clockManager,
             RequestTimeout = TimeSpan.FromSeconds(30)
@@ -245,8 +247,11 @@ internal sealed class McpHost : IAsyncDisposable
         CancellationToken cancellationToken = default) =>
         StartCoreAsync(instance, controlledStdin: true, cancellationToken);
 
+    public static Task<McpHost> StartDiscoveredAsync(string appHost, string resource) =>
+        StartCoreAsync(null, controlledStdin: false, CancellationToken.None, ["--apphost", appHost, "--resource", resource]);
+
     private static async Task<McpHost> StartCoreAsync(string? instance, bool controlledStdin,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, string[]? extraArgs = null)
     {
         var environment = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
         foreach (DictionaryEntry entry in Environment.GetEnvironmentVariables())
@@ -269,7 +274,7 @@ internal sealed class McpHost : IAsyncDisposable
         var useInstalled = !string.IsNullOrWhiteSpace(installedTool);
         var hostDll = useInstalled ? installedTool! : GetHostDllPath();
         var command = useInstalled ? hostDll : "dotnet";
-        string[] arguments = useInstalled ? [] : [hostDll];
+        string[] arguments = useInstalled ? (extraArgs ?? []) : [hostDll, .. extraArgs ?? []];
         var workingDirectory = Path.GetDirectoryName(hostDll)!;
 
         var standardError = new ConcurrentQueue<string>();

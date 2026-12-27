@@ -77,6 +77,52 @@ the host. Each host accepts placeholder credentials; use synthetic data only.
   owns the file and any sidecars. Reopen it with one host at a time and supply
   the next starting instant explicitly if using manual time.
 
+## Compare synthetic routing contracts
+
+`RoutingContractComparer` is an explicit, non-publishing comparison of two
+synthetic messages through the **same** configuration snapshot. It complements
+event shape comparison: a body change does not affect routing, while an AMQP
+application property or subject change can. No live broker topology is read.
+
+```csharp
+using ServiceBusLite.Broker.Configuration;
+using ServiceBusLite.Broker.Routing;
+using ServiceBusLite.Testing;
+
+var config = ConfigJsonParser.Parse(File.ReadAllText("Config.json"));
+var topology = RoutingTopologySnapshot.FromConfiguration(config);
+var before = new RoutingContractFixture("OrderCreated",
+    new Dictionary<string, object?> { ["priority"] = "high" });
+var after = new RoutingContractFixture("OrderCreated",
+    new Dictionary<string, object?> { ["priority"] = 1 });
+var comparison = RoutingContractComparer.Compare(topology, "orders", before, after,
+    allowedApplicationProperties: ["priority"]);
+Console.WriteLine(comparison.ToJson(indented: true));
+```
+
+Only allowlisted application properties participate; names are case-sensitive.
+Include every property used by your filters and actions, otherwise the preview
+may not reflect the intended fixture. Subject is supplied separately and maps
+to the broker's subject/label system property. Other system properties are not
+currently supported by this comparison. Inputs should be synthetic, and the
+caller must not mutate fixtures or topology while comparing. The same snapshot
+is used for both evaluations: reported differences are input effects, not a
+comparison of topology revisions. To investigate topology changes, run separate
+comparisons with explicitly selected snapshots.
+
+The result reports changed subscription copy counts, matched rule counts,
+final destination counts and both ordered forwarding-hop lists. Downstream
+rules see rule-action changes. The two truncation flags signal incomplete
+results; do not interpret a truncated comparison as definitive. Hops and counts
+are predictions, not published messages or proof of live delivery. `IsComplete`
+is false if either traversal is truncated, and `IsMatch` is true only for a
+complete comparison with no observed differences. `HasDifferences` is also
+true for incomplete comparisons; use `HasObservedDifferences` to distinguish
+observed changes from incompleteness. JSON exports carry these same flags.
+Exports exclude fixture property values, rule actions and message bodies, but entity,
+rule and destination names may themselves be sensitive. This local testing API
+does not change the MCP privacy boundary.
+
 ## Fault injection
 
 Fault injection is strictly opt-in and off by default. Set
@@ -255,6 +301,9 @@ dead-letter, and `ForwardDeadLetteredMessagesTo` hops. Traces remain queryable
 by the original or rule-rewritten message id.
 
 ## Scoped flow recording and baseline comparison
+
+For assertions about one publication's paths, copy counts, outcomes and excluded
+destinations, see [message journey assertions](message-journey-assertions.md).
 
 To detect routing or settlement regressions across integration test runs, start
 an opt-in, bounded recording scope on `ServiceBusLiteHost` and compare

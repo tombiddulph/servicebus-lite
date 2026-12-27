@@ -23,12 +23,120 @@ public class SqlFilterTests
         ["Empty"] = null,
     };
 
-    private static bool Match(string expression) => SqlFilter.Parse(expression).Matches(System, User);
+    private static bool Match(string expression) =>
+        SqlFilter.Parse(expression).Matches(System, User);
 
     private static bool Match(string expression, Dictionary<string, object?> user) =>
         SqlFilter.Parse(expression).Matches(System, user);
 
+    [Fact]
+    public void Explain_records_nested_comparisons_using_broker_semantics()
+    {
+        var filter = SqlFilter.Parse("(region = 'eu' AND Name = 'john') OR Age > 20");
+        SqlFilterEvaluation result = filter.Explain(System, User);
+
+        Assert.Equal(filter.Matches(System, User), result.Result == true);
+        Assert.True(result.Result);
+        Assert.Collection(
+            result.Comparisons,
+            c =>
+            {
+                Assert.Equal("user.region", c.LeftProperty);
+                Assert.True(c.Result);
+            },
+            c =>
+            {
+                Assert.Equal("user.Name", c.LeftProperty);
+                Assert.False(c.Result);
+            },
+            c =>
+            {
+                Assert.Equal("user.Age", c.LeftProperty);
+                Assert.True(c.Result);
+            }
+        );
+        Assert.False(result.Truncated);
+    }
+
+    [Theory]
+    [InlineData("absent = 1", null, "missing")]
+    [InlineData("Empty = 1", null, "null")]
+    [InlineData("Age = '30'", false, "incompatible-types")]
+    [InlineData("Age > '30'", null, "incompatible-types")]
+    [InlineData("Age / 0 = 1", null, "unknown")]
+    [InlineData("Age = 30", true, null)]
+    public void Explain_distinguishes_comparison_outcomes(
+        string expression,
+        bool? expected,
+        string? reason
+    )
+    {
+        var filter = SqlFilter.Parse(expression);
+        SqlFilterEvaluation result = filter.Explain(System, User);
+
+        Assert.Equal(expected, result.Result);
+        Assert.Equal(filter.Matches(System, User), result.Result == true);
+        Assert.Equal(reason, Assert.Single(result.Comparisons).Reason);
+    }
+
+    [Fact]
+    public void Explain_bounds_comparisons_without_affecting_result()
+    {
+        string expression = string.Join(" OR ", Enumerable.Repeat("Age = 30", 70));
+        var filter = SqlFilter.Parse(expression, new SqlOptions { MaxExpressions = 256 });
+        SqlFilterEvaluation result = filter.Explain(System, User);
+
+        Assert.True(result.Truncated);
+        Assert.Equal(64, result.Comparisons.Count);
+        Assert.Equal(filter.Matches(System, User), result.Result == true);
+    }
+
+    [Fact]
+    public void Explain_records_noncomparison_predicates_and_three_valued_logical_nodes()
+    {
+        var filter = SqlFilter.Parse("(missing IS NULL AND Name LIKE 'J%') OR EXISTS(missing)");
+        var result = filter.Explain(System, User);
+
+        Assert.Equal(filter.Matches(System, User), result.Result == true);
+        Assert.True(result.Result);
+        Assert.Contains(result.Predicates, p => p.Kind == "AND" && p.Result == true);
+        Assert.Contains(result.Predicates, p => p.Kind == "OR" && p.Result == true);
+        Assert.Contains(result.Predicates, p =>
+            result.Expression[p.Start..p.End].Contains("EXISTS") && p.Result == false
+        );
+        Assert.Contains(result.Predicates, p =>
+            p.Properties.Any(v => v.Name == "user.missing" && v.State == "missing")
+        );
+    }
+
     // --- comparisons ---
+
+    [Theory]
+    [InlineData("Name LIKE 'J%'", true)]
+    [InlineData("Age IN (10, 30)", true)]
+    [InlineData("Empty IS NULL", true)]
+    [InlineData("NOT EXISTS(missing)", true)]
+    [InlineData("missing LIKE 'x%'", null)]
+    [InlineData("Empty IN (1, 2)", null)]
+    public void Explain_preserves_noncomparison_predicate_results(string expression, bool? expected)
+    {
+        var filter = SqlFilter.Parse(expression);
+        var evaluation = filter.Explain(System, User);
+        Assert.Equal(expected, evaluation.Result);
+        Assert.Equal(filter.Matches(System, User), evaluation.Result == true);
+        Assert.NotEmpty(evaluation.Predicates);
+        Assert.NotEmpty(evaluation.Predicates.SelectMany(p => p.Properties));
+    }
+
+    [Fact]
+    public void Explain_distinguishes_null_and_missing_property_reads()
+    {
+        var evaluation = SqlFilter.Parse("Empty IS NULL AND missing IS NULL").Explain(System, User);
+        var properties = evaluation.Predicates.SelectMany(p => p.Properties).ToArray();
+        Assert.Contains(properties, p => p.Name == "user.Empty" && p.State == "null");
+        Assert.Contains(properties, p => p.Name == "user.missing" && p.State == "missing");
+        Assert.True(evaluation.Result);
+    }
 
     [Fact]
     public void Equality_string() => Assert.True(Match("user.Name = 'John'"));
@@ -66,13 +174,16 @@ public class SqlFilterTests
     // --- case-insensitive property names ---
 
     [Fact]
-    public void System_property_name_is_case_insensitive() => Assert.True(Match("sys.label = 'hello'"));
+    public void System_property_name_is_case_insensitive() =>
+        Assert.True(Match("sys.label = 'hello'"));
 
     [Fact]
-    public void System_property_name_case_is_ignored_for_matching() => Assert.True(Match("sys.SEQUENCENUMBER = 42"));
+    public void System_property_name_case_is_ignored_for_matching() =>
+        Assert.True(Match("sys.SEQUENCENUMBER = 42"));
 
     [Fact]
-    public void User_property_name_is_case_insensitive() => Assert.True(Match("user.name = 'John'"));
+    public void User_property_name_is_case_insensitive() =>
+        Assert.True(Match("user.name = 'John'"));
 
     [Fact]
     public void Bare_property_name_is_case_insensitive() => Assert.True(Match("NAME = 'John'"));
@@ -115,39 +226,68 @@ public class SqlFilterTests
     [InlineData("user.ESCAPE = 'a'")]
     [InlineData("sys.NULL = 1")]
     [InlineData("user.TRUE = 1")]
-    public void Reserved_keywords_cannot_be_unquoted_property_names(string expression)
-        => Assert.Throws<SqlParseException>(() => SqlFilter.Parse(expression));
+    public void Reserved_keywords_cannot_be_unquoted_property_names(string expression) =>
+        Assert.Throws<SqlParseException>(() => SqlFilter.Parse(expression));
 
     // --- quoted and bracket-delimited identifiers ---
 
     [Fact]
     public void Double_quoted_identifier() =>
-        Assert.True(Match("\"Order Type\" = 'priority'", new Dictionary<string, object?> { ["Order Type"] = "priority" }));
+        Assert.True(
+            Match(
+                "\"Order Type\" = 'priority'",
+                new Dictionary<string, object?> { ["Order Type"] = "priority" }
+            )
+        );
 
     [Fact]
     public void Double_quoted_identifier_after_user_scope() =>
-        Assert.True(Match("user.\"HR-EmployeeID\" = 'E123'", new Dictionary<string, object?> { ["HR-EmployeeID"] = "E123" }));
+        Assert.True(
+            Match(
+                "user.\"HR-EmployeeID\" = 'E123'",
+                new Dictionary<string, object?> { ["HR-EmployeeID"] = "E123" }
+            )
+        );
 
     [Fact]
-    public void Double_quoted_identifier_after_sys_scope() => Assert.True(Match("sys.\"Label\" = 'hello'"));
+    public void Double_quoted_identifier_after_sys_scope() =>
+        Assert.True(Match("sys.\"Label\" = 'hello'"));
 
     [Fact]
     public void Double_quoted_identifier_with_escaped_quote() =>
-        Assert.True(Match("\"Contoso \"\"&\"\" Northwind\" = 'x'",
-            new Dictionary<string, object?> { ["Contoso \"&\" Northwind"] = "x" }));
+        Assert.True(
+            Match(
+                "\"Contoso \"\"&\"\" Northwind\" = 'x'",
+                new Dictionary<string, object?> { ["Contoso \"&\" Northwind"] = "x" }
+            )
+        );
 
     [Fact]
     public void Bracket_identifier_with_escaped_bracket() =>
-        Assert.True(Match("[Order]]Type] = 'priority'", new Dictionary<string, object?> { ["Order]Type"] = "priority" }));
+        Assert.True(
+            Match(
+                "[Order]]Type] = 'priority'",
+                new Dictionary<string, object?> { ["Order]Type"] = "priority" }
+            )
+        );
 
     [Fact]
     public void Bracket_identifier_containing_punctuation() =>
-        Assert.True(Match("[http://schemas.microsoft.com/xrm/2011/Claims/EntityLogicalName] = 'account'",
-            new Dictionary<string, object?> { ["http://schemas.microsoft.com/xrm/2011/Claims/EntityLogicalName"] = "account" }));
+        Assert.True(
+            Match(
+                "[http://schemas.microsoft.com/xrm/2011/Claims/EntityLogicalName] = 'account'",
+                new Dictionary<string, object?>
+                {
+                    ["http://schemas.microsoft.com/xrm/2011/Claims/EntityLogicalName"] = "account",
+                }
+            )
+        );
 
     [Fact]
     public void Quoted_identifier_equal_to_keyword_literal() =>
-        Assert.True(Match("\"TRUE\" = 'yes'", new Dictionary<string, object?> { ["TRUE"] = "yes" }));
+        Assert.True(
+            Match("\"TRUE\" = 'yes'", new Dictionary<string, object?> { ["TRUE"] = "yes" })
+        );
 
     [Fact]
     public void Bracket_identifier_equal_to_keyword() =>
@@ -159,29 +299,37 @@ public class SqlFilterTests
 
     [Fact]
     public void Quoted_identifier_in_in_list() =>
-        Assert.True(Match("\"Order Type\" IN ('priority', 'normal')",
-            new Dictionary<string, object?> { ["Order Type"] = "priority" }));
+        Assert.True(
+            Match(
+                "\"Order Type\" IN ('priority', 'normal')",
+                new Dictionary<string, object?> { ["Order Type"] = "priority" }
+            )
+        );
 
     [Fact]
     public void Bracket_identifier_in_like_predicate() =>
-        Assert.True(Match("user.[Order]]Type] LIKE 'pri%'", new Dictionary<string, object?> { ["Order]Type"] = "priority" }));
+        Assert.True(
+            Match(
+                "user.[Order]]Type] LIKE 'pri%'",
+                new Dictionary<string, object?> { ["Order]Type"] = "priority" }
+            )
+        );
 
     [Fact]
-    public void Quoted_identifier_in_is_null() =>
-        Assert.True(Match("\"Order Type\" IS NULL", []));
+    public void Quoted_identifier_in_is_null() => Assert.True(Match("\"Order Type\" IS NULL", []));
 
     [Theory]
-    [InlineData("\"\" = 1")]                 // empty quoted identifier
-    [InlineData("[] = 1")]                   // empty bracket identifier
-    [InlineData("\"abc = 1")]                // unterminated quoted identifier
-    [InlineData("[abc = 1")]                 // unterminated bracket identifier
-    [InlineData("\"user\".Name = 'x'")]      // quoted identifier cannot be a scope
-    [InlineData("other.Name = 'x'")]         // unknown unquoted scope
-    [InlineData("user.\"\" = 1")]            // empty quoted identifier after a scope
-    [InlineData("sys.[] = 1")]               // empty bracket identifier after a scope
-    [InlineData("EXISTS(\"\")")]             // empty quoted identifier inside EXISTS
-    public void Invalid_identifiers_throw(string expression)
-        => Assert.Throws<SqlParseException>(() => SqlFilter.Parse(expression));
+    [InlineData("\"\" = 1")] // empty quoted identifier
+    [InlineData("[] = 1")] // empty bracket identifier
+    [InlineData("\"abc = 1")] // unterminated quoted identifier
+    [InlineData("[abc = 1")] // unterminated bracket identifier
+    [InlineData("\"user\".Name = 'x'")] // quoted identifier cannot be a scope
+    [InlineData("other.Name = 'x'")] // unknown unquoted scope
+    [InlineData("user.\"\" = 1")] // empty quoted identifier after a scope
+    [InlineData("sys.[] = 1")] // empty bracket identifier after a scope
+    [InlineData("EXISTS(\"\")")] // empty quoted identifier inside EXISTS
+    public void Invalid_identifiers_throw(string expression) =>
+        Assert.Throws<SqlParseException>(() => SqlFilter.Parse(expression));
 
     // --- LIKE ---
 
@@ -198,10 +346,21 @@ public class SqlFilterTests
     public void Like_backslash_is_a_literal_without_escape()
     {
         // Without ESCAPE, '\' is an ordinary character and '_'/'%' stay wildcards.
-        Assert.True(Match("user.Name LIKE 'abc\\'", new Dictionary<string, object?> { ["Name"] = "abc\\" }));
-        Assert.True(Match("user.Value LIKE 'C:\\temp\\%'", new Dictionary<string, object?> { ["Value"] = @"C:\temp\file.txt" }));
-        Assert.False(Match("user.Code LIKE 'a\\_c'", new Dictionary<string, object?> { ["Code"] = "aXc" }));
-        Assert.True(Match("user.Code LIKE 'a\\_c'", new Dictionary<string, object?> { ["Code"] = @"a\Xc" }));
+        Assert.True(
+            Match("user.Name LIKE 'abc\\'", new Dictionary<string, object?> { ["Name"] = "abc\\" })
+        );
+        Assert.True(
+            Match(
+                "user.Value LIKE 'C:\\temp\\%'",
+                new Dictionary<string, object?> { ["Value"] = @"C:\temp\file.txt" }
+            )
+        );
+        Assert.False(
+            Match("user.Code LIKE 'a\\_c'", new Dictionary<string, object?> { ["Code"] = "aXc" })
+        );
+        Assert.True(
+            Match("user.Code LIKE 'a\\_c'", new Dictionary<string, object?> { ["Code"] = @"a\Xc" })
+        );
     }
 
     [Theory]
@@ -239,7 +398,10 @@ public class SqlFilterTests
     {
         var filter = SqlFilter.Parse($"user.Value LIKE {like}");
 
-        Assert.Equal(expected, filter.Matches(System, new Dictionary<string, object?> { ["Value"] = value }));
+        Assert.Equal(
+            expected,
+            filter.Matches(System, new Dictionary<string, object?> { ["Value"] = value })
+        );
     }
 
     [Theory]
@@ -249,25 +411,44 @@ public class SqlFilterTests
     [InlineData(@"'order!_%' ESCAPE '!'", "orderX123", false)]
     [InlineData(@"'folder!!%' ESCAPE '!'", "folder!logs", true)]
     [InlineData(@"'folder!!%' ESCAPE '!'", "folderlogs", false)]
-    public void Like_with_bang_escape_matches_documented_examples(string like, string value, bool expected)
+    public void Like_with_bang_escape_matches_documented_examples(
+        string like,
+        string value,
+        bool expected
+    )
     {
         var filter = SqlFilter.Parse($"user.Value LIKE {like}");
 
-        Assert.Equal(expected, filter.Matches(System, new Dictionary<string, object?> { ["Value"] = value }));
+        Assert.Equal(
+            expected,
+            filter.Matches(System, new Dictionary<string, object?> { ["Value"] = value })
+        );
     }
 
     [Fact]
     public void NotLike_with_escape()
     {
-        Assert.True(Match("user.Value NOT LIKE 'order!_%' ESCAPE '!'", new Dictionary<string, object?> { ["Value"] = "invoice" }));
-        Assert.False(Match("user.Value NOT LIKE 'order!_%' ESCAPE '!'", new Dictionary<string, object?> { ["Value"] = "order_1" }));
+        Assert.True(
+            Match(
+                "user.Value NOT LIKE 'order!_%' ESCAPE '!'",
+                new Dictionary<string, object?> { ["Value"] = "invoice" }
+            )
+        );
+        Assert.False(
+            Match(
+                "user.Value NOT LIKE 'order!_%' ESCAPE '!'",
+                new Dictionary<string, object?> { ["Value"] = "order_1" }
+            )
+        );
     }
 
     [Fact]
     public void Like_pattern_may_be_a_property()
     {
         var escaped = new Dictionary<string, object?> { ["Code"] = "A_B", ["Pattern"] = "A!_B" };
-        Assert.True(SqlFilter.Parse("user.Code LIKE user.Pattern ESCAPE '!'").Matches(System, escaped));
+        Assert.True(
+            SqlFilter.Parse("user.Code LIKE user.Pattern ESCAPE '!'").Matches(System, escaped)
+        );
 
         var wildcard = new Dictionary<string, object?> { ["Code"] = "A_B", ["Pattern"] = "A_B" };
         Assert.True(SqlFilter.Parse("user.Code LIKE user.Pattern").Matches(System, wildcard));
@@ -282,15 +463,17 @@ public class SqlFilterTests
 
     [Fact]
     public void Like_with_dangling_escape_throws() =>
-        Assert.Throws<SqlParseException>(() => SqlFilter.Parse(@"user.Name LIKE 'abc\' ESCAPE '\'"));
+        Assert.Throws<SqlParseException>(() =>
+            SqlFilter.Parse(@"user.Name LIKE 'abc\' ESCAPE '\'")
+        );
 
     [Theory]
-    [InlineData("user.Name LIKE 'a%' ESCAPE ''")]    // escape must be exactly one character
-    [InlineData("user.Name LIKE 'a%' ESCAPE 'ab'")]  // escape must be exactly one character
-    [InlineData("user.Name LIKE 'a%' ESCAPE 1")]     // escape must be a string
-    [InlineData("user.Name LIKE 'a%' ESCAPE")]       // missing escape argument
-    public void Like_with_invalid_escape_throws(string expression)
-        => Assert.Throws<SqlParseException>(() => SqlFilter.Parse(expression));
+    [InlineData("user.Name LIKE 'a%' ESCAPE ''")] // escape must be exactly one character
+    [InlineData("user.Name LIKE 'a%' ESCAPE 'ab'")] // escape must be exactly one character
+    [InlineData("user.Name LIKE 'a%' ESCAPE 1")] // escape must be a string
+    [InlineData("user.Name LIKE 'a%' ESCAPE")] // missing escape argument
+    public void Like_with_invalid_escape_throws(string expression) =>
+        Assert.Throws<SqlParseException>(() => SqlFilter.Parse(expression));
 
     [Fact]
     public void Like_on_non_string_is_false_and_negated_like_on_non_string_is_true()
@@ -319,12 +502,21 @@ public class SqlFilterTests
         var user = new Dictionary<string, object?> { ["Age"] = 30, ["Value"] = 1L };
         Assert.True(SqlFilter.Parse("user.Age IN (30, 40.0, '30', TRUE)").Matches(System, user));
         Assert.True(SqlFilter.Parse("user.Value IN (1.0)").Matches(System, user));
-        Assert.True(SqlFilter.Parse("user.Value IN (1e300)").Matches(
-            System, new Dictionary<string, object?> { ["Value"] = 1e300 }));
-        Assert.False(SqlFilter.Parse("user.Age IN (30, NULL)").Matches(
-            System, new Dictionary<string, object?> { ["Age"] = 31 }));
-        Assert.False(SqlFilter.Parse("user.Age NOT IN (30, NULL)").Matches(
-            System, new Dictionary<string, object?> { ["Age"] = 31 }));
+        Assert.True(
+            SqlFilter
+                .Parse("user.Value IN (1e300)")
+                .Matches(System, new Dictionary<string, object?> { ["Value"] = 1e300 })
+        );
+        Assert.False(
+            SqlFilter
+                .Parse("user.Age IN (30, NULL)")
+                .Matches(System, new Dictionary<string, object?> { ["Age"] = 31 })
+        );
+        Assert.False(
+            SqlFilter
+                .Parse("user.Age NOT IN (30, NULL)")
+                .Matches(System, new Dictionary<string, object?> { ["Age"] = 31 })
+        );
 
         var infinity = new Dictionary<string, object?> { ["Value"] = double.PositiveInfinity };
         Assert.False(SqlFilter.Parse("user.Value IN (1, 2)").Matches(System, infinity));
@@ -389,10 +581,12 @@ public class SqlFilterTests
     public void Not_of_unknown_is_unknown() => Assert.False(Match("NOT (user.Missing = 'x')"));
 
     [Fact]
-    public void Unknown_or_true_is_true() => Assert.True(Match("user.Missing = 'x' OR user.Name = 'John'"));
+    public void Unknown_or_true_is_true() =>
+        Assert.True(Match("user.Missing = 'x' OR user.Name = 'John'"));
 
     [Fact]
-    public void Unknown_and_true_is_unknown() => Assert.False(Match("user.Missing = 'x' AND user.Name = 'John'"));
+    public void Unknown_and_true_is_unknown() =>
+        Assert.False(Match("user.Missing = 'x' AND user.Name = 'John'"));
 
     [Fact]
     public void Null_value_comparison_is_unknown() => Assert.False(Match("user.Empty = 'x'"));
@@ -409,16 +603,19 @@ public class SqlFilterTests
     public void Bool_equality() => Assert.True(Match("user.Active = TRUE"));
 
     [Fact]
-    public void Ordering_on_incompatible_types_is_unknown() => Assert.False(Match("user.Name > 20"));
+    public void Ordering_on_incompatible_types_is_unknown() =>
+        Assert.False(Match("user.Name > 20"));
 
     [Fact]
-    public void Not_of_incompatible_ordering_is_unknown() => Assert.False(Match("NOT (user.Name > 20)"));
+    public void Not_of_incompatible_ordering_is_unknown() =>
+        Assert.False(Match("NOT (user.Name > 20)"));
 
     [Fact]
     public void Ordering_on_booleans_is_unknown() => Assert.False(Match("NOT (TRUE < FALSE)"));
 
     [Fact]
-    public void Ordering_boolean_properties_is_unknown() => Assert.False(Match("user.Active < TRUE"));
+    public void Ordering_boolean_properties_is_unknown() =>
+        Assert.False(Match("user.Active < TRUE"));
 
     // --- typed comparisons ---
 
@@ -500,15 +697,21 @@ public class SqlFilterTests
     [InlineData("user.Value = +0.25", 0.25)]
     [InlineData("user.Value = 9223372036854775807", long.MaxValue)]
     [InlineData("user.Value = -9223372036854775808", long.MinValue)]
-    public void Signed_numeric_literals_match(string expression, object value)
-        => Assert.True(Match(expression, new Dictionary<string, object?> { ["Value"] = value }));
+    public void Signed_numeric_literals_match(string expression, object value) =>
+        Assert.True(Match(expression, new Dictionary<string, object?> { ["Value"] = value }));
 
     [Fact]
     public void Signed_numeric_literals_in_in_list()
     {
-        Assert.True(Match("user.Value IN (-1, 0, +1)", new Dictionary<string, object?> { ["Value"] = -1 }));
-        Assert.True(Match("user.Value IN (-1, 0, +1)", new Dictionary<string, object?> { ["Value"] = 1 }));
-        Assert.False(Match("user.Value IN (-1, 0, +1)", new Dictionary<string, object?> { ["Value"] = 2 }));
+        Assert.True(
+            Match("user.Value IN (-1, 0, +1)", new Dictionary<string, object?> { ["Value"] = -1 })
+        );
+        Assert.True(
+            Match("user.Value IN (-1, 0, +1)", new Dictionary<string, object?> { ["Value"] = 1 })
+        );
+        Assert.False(
+            Match("user.Value IN (-1, 0, +1)", new Dictionary<string, object?> { ["Value"] = 2 })
+        );
     }
 
     // --- exact numeric comparison ---
@@ -527,9 +730,15 @@ public class SqlFilterTests
     public void Decimal_max_value_is_less_than_two_to_the_96()
     {
         var user = new Dictionary<string, object?> { ["Value"] = decimal.MaxValue };
-        Assert.False(SqlFilter.Parse("user.Value = 79228162514264337593543950336.0").Matches(System, user));
-        Assert.False(SqlFilter.Parse("user.Value IN (79228162514264337593543950336.0)").Matches(System, user));
-        Assert.True(SqlFilter.Parse("user.Value < 79228162514264337593543950336.0").Matches(System, user));
+        Assert.False(
+            SqlFilter.Parse("user.Value = 79228162514264337593543950336.0").Matches(System, user)
+        );
+        Assert.False(
+            SqlFilter.Parse("user.Value IN (79228162514264337593543950336.0)").Matches(System, user)
+        );
+        Assert.True(
+            SqlFilter.Parse("user.Value < 79228162514264337593543950336.0").Matches(System, user)
+        );
     }
 
     [Fact]
@@ -562,8 +771,10 @@ public class SqlFilterTests
     }
 
     [Fact]
-    public void Parenthesis_nesting_is_bounded()
-        => Assert.Throws<SqlParseException>(() => SqlFilter.Parse(new string('(', 65) + "a = 1" + new string(')', 65)));
+    public void Parenthesis_nesting_is_bounded() =>
+        Assert.Throws<SqlParseException>(() =>
+            SqlFilter.Parse(new string('(', 65) + "a = 1" + new string(')', 65))
+        );
 
     [Fact]
     public void Like_patterns_do_not_backtrack_exponentially()
@@ -571,17 +782,31 @@ public class SqlFilterTests
         var pattern = string.Concat(Enumerable.Repeat("%a", 200)) + "%b";
         var filter = SqlFilter.Parse($"user.Name LIKE '{pattern}'");
 
-        Assert.False(filter.Matches(System, new Dictionary<string, object?> { ["Name"] = new string('a', 10000) }));
+        Assert.False(
+            filter.Matches(
+                System,
+                new Dictionary<string, object?> { ["Name"] = new string('a', 10000) }
+            )
+        );
     }
 
     [Fact]
     public void Numeric_overflow_is_rejected_and_large_runtime_values_do_not_throw()
     {
         Assert.Throws<SqlParseException>(() => SqlFilter.Parse("user.Value = 1e9999"));
-        Assert.True(SqlFilter.Parse("user.Value > 1").Matches(
-            System, new Dictionary<string, object?> { ["Value"] = double.MaxValue }));
-        Assert.False(SqlFilter.Parse("user.Value > 1").Matches(
-            System, new Dictionary<string, object?> { ["Value"] = double.PositiveInfinity }));
+        Assert.True(
+            SqlFilter
+                .Parse("user.Value > 1")
+                .Matches(System, new Dictionary<string, object?> { ["Value"] = double.MaxValue })
+        );
+        Assert.False(
+            SqlFilter
+                .Parse("user.Value > 1")
+                .Matches(
+                    System,
+                    new Dictionary<string, object?> { ["Value"] = double.PositiveInfinity }
+                )
+        );
     }
 
     // --- invalid / unsupported syntax ---
@@ -589,21 +814,21 @@ public class SqlFilterTests
     [Theory]
     [InlineData("")]
     [InlineData("   ")]
-    [InlineData("user.Name")]                       // missing predicate
-    [InlineData("user.Name = 'x' AND")]             // dangling AND
-    [InlineData("user.Name = 'x' OR")]              // dangling OR
-    [InlineData("NOT")]                             // dangling NOT
-    [InlineData("user.Name =")]                     // missing right operand
-    [InlineData("'unterminated")]                   // unterminated string
-    [InlineData("user.Name LIKE")]                  // LIKE without a pattern
-    [InlineData("user.Age IN (1,")]                 // malformed IN
-    [InlineData("SELECT * FROM x")]                 // SQL not allowed
-    [InlineData("user.Name = 'a' ; DROP TABLE x")]  // trailing input
-    [InlineData("EXISTS(1)")]                       // EXISTS requires a property
-    [InlineData("COUNT(user.Name) = 1")]            // functions are unsupported
-    [InlineData("user.Name = 'a' & user.Age = 1")]  // unknown operator
-    public void Unsupported_or_invalid_throws(string expression)
-        => Assert.Throws<SqlParseException>(() => SqlFilter.Parse(expression));
+    [InlineData("user.Name")] // missing predicate
+    [InlineData("user.Name = 'x' AND")] // dangling AND
+    [InlineData("user.Name = 'x' OR")] // dangling OR
+    [InlineData("NOT")] // dangling NOT
+    [InlineData("user.Name =")] // missing right operand
+    [InlineData("'unterminated")] // unterminated string
+    [InlineData("user.Name LIKE")] // LIKE without a pattern
+    [InlineData("user.Age IN (1,")] // malformed IN
+    [InlineData("SELECT * FROM x")] // SQL not allowed
+    [InlineData("user.Name = 'a' ; DROP TABLE x")] // trailing input
+    [InlineData("EXISTS(1)")] // EXISTS requires a property
+    [InlineData("COUNT(user.Name) = 1")] // functions are unsupported
+    [InlineData("user.Name = 'a' & user.Age = 1")] // unknown operator
+    public void Unsupported_or_invalid_throws(string expression) =>
+        Assert.Throws<SqlParseException>(() => SqlFilter.Parse(expression));
 
     [Fact]
     public void Invalid_numeric_or_unary_syntax_throws_and_arithmetic_works()
@@ -625,7 +850,9 @@ public class SqlFilterTests
         Assert.Throws<SqlParseException>(() => SqlFilter.Parse("property() = 'x'"));
         Assert.Throws<SqlParseException>(() => SqlFilter.Parse("property('a', 'b') = 'x'"));
         Assert.Throws<SqlParseException>(() => SqlFilter.Parse("unknownfn(1) = 1"));
-        Assert.Throws<SqlParseException>(() => SqlFilter.Parse(new string('(', 65) + "1" + new string(')', 65) + " = 1"));
+        Assert.Throws<SqlParseException>(() =>
+            SqlFilter.Parse(new string('(', 65) + "1" + new string(')', 65) + " = 1")
+        );
     }
 
     // --- arithmetic ---
@@ -659,8 +886,8 @@ public class SqlFilterTests
     [InlineData("user.Name LIKE 'Jo' + '%'")]
     [InlineData("sys.SequenceNumber * 2 = 84")]
     [InlineData("(user.Age + 10) / 2 = 20")]
-    public void Arithmetic_and_string_concatenation_match(string expression)
-        => Assert.True(Match(expression));
+    public void Arithmetic_and_string_concatenation_match(string expression) =>
+        Assert.True(Match(expression));
 
     [Theory]
     [InlineData("user.Missing + 1 = 2")]
@@ -677,8 +904,9 @@ public class SqlFilterTests
     [InlineData("user.Name * 2 = 4")]
     [InlineData("-user.Name = 0")]
     [InlineData("user.Name + 1 = 2")]
-    public void Arithmetic_null_propagation_division_by_zero_and_type_mismatch_evaluate_safely(string expression)
-        => Assert.False(Match(expression));
+    public void Arithmetic_null_propagation_division_by_zero_and_type_mismatch_evaluate_safely(
+        string expression
+    ) => Assert.False(Match(expression));
 
     [Theory]
     [InlineData("user.Missing + 1 IS NULL")]
@@ -687,8 +915,8 @@ public class SqlFilterTests
     [InlineData("user.Age % 0 IS NULL")]
     [InlineData("user.Score / 0.0 IS NULL")]
     [InlineData("user.Name + user.Missing IS NULL")]
-    public void Arithmetic_null_and_div_by_zero_are_null(string expression)
-        => Assert.True(Match(expression));
+    public void Arithmetic_null_and_div_by_zero_are_null(string expression) =>
+        Assert.True(Match(expression));
 
     [Fact]
     public void Arithmetic_handles_long_overflow_and_decimal_promotion()

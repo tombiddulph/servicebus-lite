@@ -191,6 +191,7 @@
                             {
                                 <button @onclick="() => RunAsync(Operation.Simulate)">Preview routing</button>
                                 <label class="substitute"><input type="checkbox" @bind="recursivePreview" /> Follow forwarding</label>
+                                <label class="substitute"><input type="checkbox" @bind="explainPreview" /> Explain SQL rules</label>
                             }
                         </div>
                     }
@@ -230,6 +231,21 @@
                                     {
                                         <p>@rule.Name @(rule.ImplicitDefault ? "(implicit)" : ""):
                                             @(rule.CopyIndex is int index ? $"copy {index + 1}" : "no match")</p>
+                                        @if (rule.Explanation is { } explanation)
+                                        {
+                                            <p>SQL result: @FormatSqlResult(explanation.Result)</p>
+                                            @foreach (var predicate in explanation.Predicates)
+                                            {
+                                                <p><code>@PredicateText(explanation, predicate)</code> (@predicate.Kind): @FormatSqlResult(predicate.Result)</p>
+                                                @foreach (var property in predicate.Properties) { <p>@property.Name: @property.State</p> }
+                                            }
+                                            @foreach (var comparison in explanation.Comparisons)
+                                            {
+                                                <p>@(comparison.LeftProperty ?? "expression") @comparison.Operator @(comparison.RightProperty ?? "expression"):
+                                                    @FormatSqlResult(comparison.Result) @comparison.Reason</p>
+                                            }
+                                            @if (explanation.Truncated) { <p>Comparison explanation truncated.</p> }
+                                        }
                                         @if (rule.Action is not null)
                                         {
                                             <p class="rule-action">Action: <code>@rule.Action</code></p>
@@ -243,6 +259,36 @@
                             }
                             @if (preview.Recursive)
                             {
+                                <section aria-label="Forwarding analysis">
+                                    <h3>Forwarding analysis</h3>
+                                    <p>Static findings describe individual rule paths, not all routes. Final destinations below use this example message.</p>
+                                    @if (preview.AnalysisTruncated)
+                                    {
+                                        <p role="alert">Static analysis reached a limit; findings are incomplete.</p>
+                                    }
+                                    @if (preview.Analysis is null)
+                                    {
+                                        <p>Static analysis is unavailable from this broker.</p>
+                                    }
+                                    else if (preview.Analysis.Count > 0)
+                                    {
+                                        @foreach (var finding in preview.Analysis)
+                                        {
+                                            <details>
+                                                <summary>@finding.Classification · @string.Join(" → ", finding.Path)</summary>
+                                                <p>@finding.Detail</p>
+                                                @foreach (var rule in finding.Rules)
+                                                {
+                                                    <p><code>@rule</code></p>
+                                                }
+                                            </details>
+                                        }
+                                    }
+                                    else
+                                    {
+                                        <p>No static findings in the analysed paths.</p>
+                                    }
+                                </section>
                                 @if (preview.Issues is { Count: > 0 } || preview.Truncated)
                                 {
                                     <section class="routing-issues" aria-label="Routing preview issues">
@@ -284,6 +330,13 @@
                                         {
                                             <details class="routing-hop" open="@(hop.Outcome is RoutingHopOutcome.MissingDestination or RoutingHopOutcome.CycleDetected or RoutingHopOutcome.LimitExceeded)">
                                                 <summary>Hop @hop.Depth · @FormatEntity(hop.From)@(hop.SourceCopyIndex is int copyIdx ? $" (copy {copyIdx + 1})" : "") → @(hop.ToKind is { } toKind ? $"{toKind} " : "")@hop.ToName · @FormatOutcome(hop.Outcome)</summary>
+                                                @if (hop.ActionOrigins is not null)
+                                                {
+                                                    @foreach (var origin in hop.ActionOrigins)
+                                                    {
+                                                        <p>Upstream action @origin.Topic/@origin.Subscription · @origin.Rule: <code>@origin.Action</code></p>
+                                                    }
+                                                }
                                                 @if (hop.ForwardTo is not null)
                                                 {
                                                     <p>Forwards to: @hop.ForwardTo</p>
@@ -302,6 +355,21 @@
                                                             {
                                                                 <p>@rule.Name @(rule.ImplicitDefault ? "(implicit)" : ""):
                                                                     @(rule.CopyIndex is int index ? $"copy {index + 1}" : "no match")</p>
+                                                                @if (rule.Explanation is { } explanation)
+                                                                {
+                                                                    <p>SQL result: @FormatSqlResult(explanation.Result)</p>
+                                                                    @foreach (var predicate in explanation.Predicates)
+                                                                    {
+                                                                        <p><code>@PredicateText(explanation, predicate)</code> (@predicate.Kind): @FormatSqlResult(predicate.Result)</p>
+                                                                        @foreach (var property in predicate.Properties) { <p>@property.Name: @property.State</p> }
+                                                                    }
+                                                                    @foreach (var comparison in explanation.Comparisons)
+                                                                    {
+                                                                        <p>@(comparison.LeftProperty ?? "expression") @comparison.Operator @(comparison.RightProperty ?? "expression"):
+                                                                            @FormatSqlResult(comparison.Result) @comparison.Reason</p>
+                                                                    }
+                                                                    @if (explanation.Truncated) { <p>Comparison explanation truncated.</p> }
+                                                                }
                                                                 @if (rule.Action is not null)
                                                                 {
                                                                     <p class="rule-action">Action: <code>@rule.Action</code></p>
@@ -456,7 +524,14 @@
     private ElementReference dialog, keep, bodyEditor;
     private IJSObjectReference module = default!;
     private MessageDraft draft = default!;
-    private bool busy, review, discard, plain, focusErrorTab, recursivePreview;
+    private bool busy, review, discard, plain, focusErrorTab, recursivePreview, explainPreview;
+
+    private static string FormatSqlResult(bool? value) => value is null ? "unknown" : value.Value ? "true" : "false";
+
+    private static string PredicateText(FilterExplanation explanation, FilterPredicate predicate) =>
+        predicate.Start >= 0 && predicate.End >= predicate.Start && predicate.End <= explanation.Expression.Length
+            ? explanation.Expression[predicate.Start..predicate.End]
+            : "(expression unavailable)";
     private bool CanSendByKey => !Replay && !Move && sample is null && preview is null;
     private string activeTab = BodyTab;
     private string? status, error;
@@ -672,8 +747,8 @@
                     if (destination.Kind == EntityKind.Topic)
                     {
                         var routing = ExplorerServices.Require<IRoutingPreview>(Services, Sender);
-                        preview = operation == Operation.Simulate && recursivePreview
-                            ? routing.Preview(request, new RoutingPreviewOptions(Recursive: true), lifetime.Token)
+                        preview = operation == Operation.Simulate && (recursivePreview || explainPreview)
+                            ? routing.Preview(request, new RoutingPreviewOptions(Recursive: recursivePreview, Explain: explainPreview), lifetime.Token)
                             : routing.Preview(request, lifetime.Token);
                     }
                     sample = request;

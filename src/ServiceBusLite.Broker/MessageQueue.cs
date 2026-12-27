@@ -131,6 +131,7 @@ public sealed class Message
 
     // Transient inputs, never cloned into a queue entry or persisted.
     internal string? PublishTopic { get; init; }
+    internal bool DiagnosticUnmatched { get; set; }
     internal string? CopyRule { get; init; }
     internal bool TopicCopy { get; init; }
     internal byte[]? DiagnosticBody { get; init; }
@@ -894,6 +895,7 @@ public sealed partial class MessageQueue : IDisposable
             var entry = NewEntry(message, now, null, clonePayload);
             if (!TryAllocateSequence(entry, message, now, out var sequence))
             {
+                History?.Record(DuplicateSuppressed, CreateDiagnosticMessage(message), TopicName ?? Name);
                 return 0;
             }
 
@@ -920,6 +922,7 @@ public sealed partial class MessageQueue : IDisposable
             entry.State = MessageState.Scheduled;
             if (!TryAllocateSequence(entry, message, now, out var sequence))
             {
+                History?.Record(DuplicateSuppressed, CreateDiagnosticMessage(message), TopicName ?? Name);
                 return 0;
             }
 
@@ -1320,6 +1323,10 @@ public sealed partial class MessageQueue : IDisposable
             {
                 first.Record(consumed, Activated);
                 publication = consumed.Identity;
+                if (batch.Count == 0 && first.TopicName is not null)
+                {
+                    first.Record(consumed, Unmatched);
+                }
                 if (publication is not null)
                 {
                     (recorded ??= []).Add(publication.InstanceId);
@@ -1336,10 +1343,25 @@ public sealed partial class MessageQueue : IDisposable
                 }
             }
 
+            var recordedSuppressions = new HashSet<int>();
             for (var index = 0; index < expanded.Count; index++)
             {
                 if (dropped[index])
                 {
+                    int probe = itemProbes[index]!.Value;
+                    while (probes[probe].Probe.DependsOn is { } dependency && !accepted[dependency])
+                    {
+                        probe = dependency;
+                    }
+                    if (recordedSuppressions.Add(probe))
+                    {
+                        var droppedMessage = expanded[index].Message;
+                        var identity = droppedMessage.DiagnosticIdentity ??
+                            (droppedMessage.DiagnosticParent is { } parent
+                                ? CreateDiagnosticChild(parent, droppedMessage)
+                                : CreateDiagnosticMessage(droppedMessage));
+                        history.Record(DuplicateSuppressed, identity, probes[probe].Context.Key);
+                    }
                     continue;
                 }
 
@@ -1373,6 +1395,10 @@ public sealed partial class MessageQueue : IDisposable
                             history.Record(Published, publication, topic, body: message.DiagnosticBody,
                                 sourceEntityPath: redriveSource);
                         }
+                    }
+                    if (message.DiagnosticUnmatched)
+                    {
+                        history.Record(Unmatched, publication, topic);
                     }
                 }
                 else if (message.ForwardHops.Count > 0)

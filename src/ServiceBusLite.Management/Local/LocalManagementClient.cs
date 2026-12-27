@@ -56,7 +56,15 @@ public sealed partial class LocalManagementClient : IManagementReader, IAsyncDis
         options ??= new LocalManagementClientOptions();
         ValidateOptions(options);
         cancellationToken.ThrowIfCancellationRequested();
-        var capability = options.Capability ?? LocalEndpointStore.Read(options.Instance).Capability;
+        var descriptor = options.Capability is null || options.ExpectedDiscoveryIdentity is not null
+            ? LocalEndpointStore.Read(options.Instance) : null;
+        if (options.ExpectedDiscoveryIdentity is not null &&
+            (options.Capability is not null || !AspireRegistration.Matches(options.Instance, descriptor!.ServerId, options.ExpectedDiscoveryIdentity)))
+        {
+            throw new LocalChannelException(LocalChannelError.Unavailable,
+                "The local management registration does not match the requested AppHost and resource.");
+        }
+        var capability = options.Capability ?? descriptor!.Capability;
         var pipe = new NamedPipeClientStream(".", LocalManagementChannel.GetPipeName(options.Instance), PipeDirection.InOut,
             PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
         try

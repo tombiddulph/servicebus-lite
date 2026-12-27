@@ -116,6 +116,7 @@ public sealed record LocalManagementServerOptions
 {
     public bool Enabled { get; init; }
     public string? Instance { get; init; }
+    public string? DiscoveryIdentity { get; init; }
     public IManagementReader? Reader { get; init; }
     public IMessageSender? Sender { get; init; }
     public IRedrive? Redrive { get; init; }
@@ -146,6 +147,7 @@ public sealed record LocalManagementClientOptions
 {
     public int ProtocolVersion { get; init; } = LocalManagementChannel.ProtocolVersion;
     public string? Instance { get; init; }
+    public string? ExpectedDiscoveryIdentity { get; init; }
     /// <summary>Optional out-of-band capability. When null the fixed per-user descriptor is read.</summary>
     public string? Capability { get; init; }
     public TimeSpan ConnectTimeout { get; init; } = TimeSpan.FromSeconds(5);

@@ -25,27 +25,31 @@ public sealed class NativeRoutingPreviewTests
         [
             new SubscriptionConfiguration("bristol",
                 new SubscriptionProperties(false, null, null, null, null, null, ForwardTo: "depot-bristol"),
-                [new RuleConfiguration("to-bristol", new SqlRuleFilter("depot = 'bristol'"), null)],
+                [new RuleConfiguration("to-bristol", new SqlRuleFilter("depot = 'bristol'"), null),
+                    ],
                 CreateDefaultRuleWhenEmpty: false),
             new SubscriptionConfiguration("cardiff",
                 new SubscriptionProperties(false, null, null, null, null, null, ForwardTo: "depot-cardiff"),
-                [new RuleConfiguration("to-cardiff", new SqlRuleFilter("depot = 'cardiff'"), null)],
+                [new RuleConfiguration("to-cardiff", new SqlRuleFilter("depot = 'cardiff'"), null),
+                    ],
                 CreateDefaultRuleWhenEmpty: false),
             new SubscriptionConfiguration("audit",
                 new SubscriptionProperties(false, null, null, null, null, null, ForwardTo: null),
-                [])
-        ]);
+                []),
+            ]);
         var parcels = new TopicConfiguration("parcels", new TopicProperties(null, null, null),
         [
             new SubscriptionConfiguration("westbound",
                 new SubscriptionProperties(false, null, null, null, null, null, ForwardTo: "regional"),
-                [new RuleConfiguration("route-west", new SqlRuleFilter("region = 'west'"), "SET depot = 'bristol'")],
+                [new RuleConfiguration("route-west", new SqlRuleFilter("region = 'west'"), "SET depot = 'bristol'"),
+                    ],
                 CreateDefaultRuleWhenEmpty: false),
             new SubscriptionConfiguration("eastbound",
                 new SubscriptionProperties(false, null, null, null, null, null, ForwardTo: "east-queue"),
-                [new RuleConfiguration("route-east", new SqlRuleFilter("region = 'east'"), null)],
-                CreateDefaultRuleWhenEmpty: false)
-        ]);
+                [new RuleConfiguration("route-east", new SqlRuleFilter("region = 'east'"), null),
+                    ],
+                CreateDefaultRuleWhenEmpty: false),
+            ]);
         Assert.Equal(TopicMutationResult.Success, store.TryAddTopic(TopicMetadataOptionsMapper.FromConfiguration(regional)));
         Assert.Equal(TopicMutationResult.Success, store.TryAddTopic(TopicMetadataOptionsMapper.FromConfiguration(parcels)));
 
@@ -81,19 +85,33 @@ public sealed class NativeRoutingPreviewTests
         Assert.Equal("SET depot = 'bristol'", Assert.Single(flatWest.Rules).Action);
 
         // Recursive preview follows westbound -> regional -> depot-bristol + regional/audit.
-        RoutingPreview recursive = reader.Preview(draft, new RoutingPreviewOptions(Recursive: true), default);
+        RoutingPreview recursive = reader.Preview(draft, new RoutingPreviewOptions(Recursive: true, Explain: true), default);
         Assert.True(recursive.Recursive);
         Assert.False(recursive.Truncated);
         Assert.Empty(recursive.Issues!);
         Assert.Equal(2, recursive.Hops!.Count);
         Assert.Equal(RoutingHopOutcome.Routed, recursive.Hops[0].Outcome);
         Assert.Equal("regional", recursive.Hops[0].ToName);
+        RuleResult upstreamRule = Assert.Single(
+            recursive.Subscriptions.Single(s => s.Name == "westbound").Rules
+        );
+        Assert.True(upstreamRule.Explanation!.Result);
+        RuleResult downstreamRule = Assert.Single(
+            recursive.Hops[0].Subscriptions!.Single(s => s.Name == "bristol").Rules
+        );
+        Assert.True(downstreamRule.Explanation!.Result);
+        Assert.Equal(
+            "user.depot",
+            Assert.Single(downstreamRule.Explanation.Comparisons).LeftProperty
+        );
+        Assert.Equal(upstreamRule.CopyIndex, recursive.Hops[0].SourceCopyIndex);
+        Assert.Equal("route-west", Assert.Single(recursive.Hops[0].ActionOrigins!).Rule);
         Assert.Equal(RoutingHopOutcome.Delivered, recursive.Hops[1].Outcome);
         Assert.Equal("depot-bristol", recursive.Hops[1].ToName);
         Assert.Equal(
             [
                 new RoutingDelivery(EntityKind.Queue, "depot-bristol", null, 1),
-                new RoutingDelivery(EntityKind.Subscription, "audit", "regional", 1)
+                new RoutingDelivery(EntityKind.Subscription, "audit", "regional", 1),
             ],
             recursive.FinalDeliveries);
 
@@ -123,13 +141,13 @@ public sealed class NativeRoutingPreviewTests
         var beta = new TopicConfiguration("beta", new TopicProperties(null, null, null),
         [
             new SubscriptionConfiguration("to-sink",
-                new SubscriptionProperties(false, null, null, null, null, null, ForwardTo: "sink"), [])
-        ]);
+                new SubscriptionProperties(false, null, null, null, null, null, ForwardTo: "sink"), []),
+            ]);
         var alpha = new TopicConfiguration("alpha", new TopicProperties(null, null, null),
         [
             new SubscriptionConfiguration("to-beta",
-                new SubscriptionProperties(false, null, null, null, null, null, ForwardTo: "beta"), [])
-        ]);
+                new SubscriptionProperties(false, null, null, null, null, null, ForwardTo: "beta"), []),
+            ]);
         Assert.Equal(TopicMutationResult.Success, store.TryAddTopic(TopicMetadataOptionsMapper.FromConfiguration(beta)));
         Assert.Equal(TopicMutationResult.Success, store.TryAddTopic(TopicMetadataOptionsMapper.FromConfiguration(alpha)));
 

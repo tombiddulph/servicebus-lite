@@ -43,7 +43,13 @@ public sealed class SqlFilter
 
     private readonly Pred _eval;
 
-    private SqlFilter(Pred eval) => _eval = eval;
+    private readonly string _expression;
+
+    private SqlFilter(Pred eval, string expression)
+    {
+        _eval = eval;
+        _expression = expression;
+    }
 
     public static SqlFilter Parse(string expression) => Parse(expression, new SqlOptions());
 
@@ -61,7 +67,7 @@ public sealed class SqlFilter
         var parser = new Parser(Lexer.Lex(expression), options);
         Pred pred = parser.ParseRoot();
         parser.ExpectEnd();
-        return new SqlFilter(pred);
+        return new SqlFilter(pred, expression);
     }
 
     /// <summary>
@@ -71,6 +77,24 @@ public sealed class SqlFilter
         IReadOnlyDictionary<string, object?> system,
         IReadOnlyDictionary<string, object?> user)
         => _eval(system, user) == true;
+
+    /// <summary>
+    /// Evaluates the filter once and records bounded predicate diagnostics without recording values.
+    /// </summary>
+    public SqlFilterEvaluation Explain(
+        IReadOnlyDictionary<string, object?> system,
+        IReadOnlyDictionary<string, object?> user
+    )
+    {
+        ArgumentNullException.ThrowIfNull(system);
+        ArgumentNullException.ThrowIfNull(user);
+        var trace = new SqlEvaluationTrace(system);
+        bool? result = _eval(trace, new SqlTraceProperties(user, trace));
+        return new SqlFilterEvaluation(result, trace.Comparisons, trace.Truncated,
+            trace.Predicates,
+            _expression
+        );
+    }
 
     private sealed class Parser
     {
@@ -154,6 +178,8 @@ public sealed class SqlFilter
 
             public static Expr FromPred(Pred pred, int pos) => new(pred, null, pos);
             public static Expr FromValue(Operand value, int pos) => new(null, value, pos);
+
+            public Expr WithPos(int pos) => new(Pred, Value, pos);
         }
 
         public Pred ParseRoot()
@@ -168,6 +194,16 @@ public sealed class SqlFilter
         private static Operand RequireValue(Expr expr) =>
             expr.Value ?? throw new SqlParseException("Expected a value expression.", expr.Pos);
 
+        private static Pred Observe(Pred predicate, string kind, int start, int end) =>
+            (sys, usr) =>
+            {
+                var trace = sys as SqlEvaluationTrace;
+                int readStart = trace?.ReadCount ?? 0;
+                bool? result = predicate(sys, usr);
+                trace?.AddPredicate(kind, start, end, result, readStart);
+                return result;
+            };
+
         private Expr ParseOr()
         {
             Expr left = ParseAnd();
@@ -177,7 +213,10 @@ public sealed class SqlFilter
                 Advance();
                 Count();
                 Pred r = RequirePredicate(ParseAnd());
-                left = Expr.FromPred((sys, usr) => l(sys, usr) | r(sys, usr), left.Pos); // nullable | is SQL OR
+                left = Expr.FromPred(
+                    Observe((sys, usr) => l(sys, usr) | r(sys, usr), "OR", left.Pos, Cur.Pos),
+                    left.Pos
+                );
             }
             return left;
         }
@@ -191,7 +230,10 @@ public sealed class SqlFilter
                 Advance();
                 Count();
                 Pred r = RequirePredicate(ParseNot());
-                left = Expr.FromPred((sys, usr) => l(sys, usr) & r(sys, usr), left.Pos); // nullable & is SQL AND
+                left = Expr.FromPred(
+                    Observe((sys, usr) => l(sys, usr) & r(sys, usr), "AND", left.Pos, Cur.Pos),
+                    left.Pos
+                );
             }
             return left;
         }
@@ -199,25 +241,32 @@ public sealed class SqlFilter
         private Expr ParseNot()
         {
             int startPos = Cur.Pos;
-            int count = 0;
+            var notPositions = new List<int>();
             while (AtKeyword("NOT"))
             {
+                notPositions.Add(Cur.Pos);
                 Advance();
                 Count();
-                count++;
             }
 
             Expr innerExpr = ParseComparison();
-            if (count == 0)
+            if (innerExpr.IsPredicate)
+            {
+                innerExpr = Expr.FromPred(
+                    Observe(RequirePredicate(innerExpr), "predicate", innerExpr.Pos, Cur.Pos),
+                    innerExpr.Pos
+                );
+            }
+            if (notPositions.Count == 0)
             {
                 return innerExpr;
             }
 
             Pred result = RequirePredicate(innerExpr);
-            while (count-- > 0)
+            for (int i = notPositions.Count - 1; i >= 0; i--)
             {
                 Pred inner = result;
-                result = (sys, usr) => !inner(sys, usr); // nullable ! is SQL NOT
+                result = Observe((sys, usr) => !inner(sys, usr), "NOT", notPositions[i], Cur.Pos);
             }
             return Expr.FromPred(result, startPos);
         }
@@ -238,7 +287,17 @@ public sealed class SqlFilter
                 Count();
                 string op = Advance().Text;
                 Operand right = ParseValue();
-                return Expr.FromPred((sys, usr) => Compare(op, left.Resolve(sys, usr), right.Resolve(sys, usr)), startPos);
+                return Expr.FromPred((sys, usr) =>
+                {
+                    Resolved l = left.Resolve(sys, usr);
+                    Resolved r = right.Resolve(sys, usr);
+                    bool? result = Compare(op, l, r);
+                    if (sys is SqlEvaluationTrace trace)
+                    {
+                        trace.Add(left, op, right, l, r, result);
+                    }
+                    return result;
+                }, startPos);
             }
 
             if (AtKeyword("LIKE") || AtKeyword("NOT") && AtKeyword(1, "LIKE"))
@@ -474,7 +533,7 @@ public sealed class SqlFilter
                 {
                     Expr inner = ParseOr();
                     Expect(TokKind.RParen, "')'");
-                    return inner;
+                    return inner.WithPos(parenPos);
                 }
                 finally
                 {

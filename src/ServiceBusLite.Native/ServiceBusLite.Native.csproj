@@ -27,6 +27,7 @@
     <InternalsVisibleTo Include="ServiceBusLite.Conformance" />
     <InternalsVisibleTo Include="ServiceBusLite.Testing" />
     <InternalsVisibleTo Include="ServiceBusLite.UI.Tests" />
+    <InternalsVisibleTo Include="ServiceBusLite.Native.Tests" />
     <InternalsVisibleTo Include="ServiceBusLite.Aspire.Hosting.InProcess" />
     <ProjectReference Include="../ServiceBusLite.Broker/ServiceBusLite.Broker.csproj" />
     <ProjectReference Include="../ServiceBusLite.Management/ServiceBusLite.Management.csproj" />
