@@ -67,7 +67,11 @@ internal sealed class ManagementConnection : IAsyncDisposable
                     ex);
             }
         }
-        _options = new LocalManagementClientOptions { Instance = instance };
+        _options = new LocalManagementClientOptions
+        {
+            Instance = instance,
+            ExpectedDiscoveryIdentity = Environment.GetEnvironmentVariable(AspireManagementIdentity.IdentityEnvironmentVariable)
+        };
         _lifetimeToken = _lifetime.Token;
     }
 
@@ -237,7 +241,15 @@ internal sealed class ManagementConnection : IAsyncDisposable
                 await stale.DisposeAsync().ConfigureAwait(false);
             }
 
-            var client = await LocalManagementClient.ConnectAsync(_options, cancellationToken).ConfigureAwait(false);
+            var options = _options;
+            if (options.ExpectedDiscoveryIdentity is { } identity)
+            {
+                var selected = Environment.GetEnvironmentVariable("SERVICEBUSLITE_MCP_DISCOVERY_INSTANCE");
+                var instance = await AspireManagementDiscovery.ResolveAsync(identity, selected, cancellationToken)
+                    .ConfigureAwait(false);
+                options = options with { Instance = instance };
+            }
+            var client = await LocalManagementClient.ConnectAsync(options, cancellationToken).ConfigureAwait(false);
             if (Volatile.Read(ref _disposed) != 0)
             {
                 await client.DisposeAsync().ConfigureAwait(false);

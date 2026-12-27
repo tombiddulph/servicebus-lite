@@ -110,3 +110,25 @@ Bodies are captured once per publication or routed copy and cannot be replayed i
 | Template file size | 512 KiB JSON (Version 1 requires matching entity) |
 | Application properties | 128 per message |
 | Encoded AMQP message | 256 KiB including headers and properties |
+# Lifecycle observations in message traces
+
+Explorer's message trace and MCP's `trace_message` include a lifecycle observation
+derived from retained activity metadata. The observation identifies its supporting
+event and refers to one broker-observed copy, not the state of every routed copy.
+It is not a live queue inspection, and settlement does not prove delivery to an
+external system. Missing matches are unknown, reused IDs can be ambiguous, and
+truncated event lists are incomplete; an empty queue never implies completion.
+History can be evicted, disabled or lost on restart. Delivered means a delivery was
+observed, not that its lock is still valid.
+
+Duplicate-suppressed sends and unmatched topic publications have distinct retained
+events. Reused message IDs can match both the accepted publication and a suppressed
+send; select a publication ID to distinguish them. Unmatched means no subscription
+route matched at publication or scheduled activation, not an external delivery result.
+Capture gaps, including periods before capture was enabled, can hide later events.
+
+For a resolved MCP trace, a summary or a page that omits later events reports an
+incomplete lifecycle observation without evidence. A final event page can identify the last
+retained observation within its fixed snapshot, but remains incomplete when earlier
+events are on preceding pages. Later broker activity is not included; request a
+new trace to observe it.

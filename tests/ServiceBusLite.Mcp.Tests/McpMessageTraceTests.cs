@@ -142,7 +142,82 @@ public sealed class McpMessageTraceTests
         McpDiagnostics.AssertSafeText(McpTestProtocol.Text(byEntitySeqCall), secrets);
         JsonElement trace = McpDiagnostics.AssertSuccess(byEntitySeqCall);
 
+        var summaryCall = await host.CallToolAsync(
+                "trace_message",
+                new Dictionary<string, object?>
+                {
+                    ["messageId"] = "parcel-100",
+                    ["summaryOnly"] = true,
+                }
+            )
+            .WaitAsync(Timeout);
+        JsonElement summary = McpDiagnostics.AssertSuccess(summaryCall);
+        Assert.Equal(0, summary.GetProperty("returnedEventCount").GetInt32());
+        Assert.True(summary.GetProperty("retainedEventCount").GetInt32() > 1);
+        string? eventCursor = summary.GetProperty("eventCursor").GetString();
+        string? relatedCursor = summary.GetProperty("relatedCursor").GetString();
+        Assert.NotNull(eventCursor);
+        Assert.NotNull(relatedCursor);
+        await plainSender.SendMessageAsync(
+            new ServiceBusMessage("later") { MessageId = "late-activity" }
+        );
+        var positions = new List<long>();
+        while (eventCursor is not null)
+        {
+            var pageCall = await host.CallToolAsync(
+                    "trace_message",
+                    new Dictionary<string, object?>
+                    {
+                        ["messageId"] = "parcel-100",
+                        ["eventCursor"] = eventCursor,
+                        ["limit"] = 1,
+                    }
+                )
+                .WaitAsync(Timeout);
+            Assert.InRange(McpDiagnostics.SerializedLength(pageCall), 1, 32 * 1024);
+            JsonElement page = McpDiagnostics.AssertSuccess(pageCall);
+            positions.AddRange(
+                page.GetProperty("brokerObservedEvents")
+                    .EnumerateArray()
+                    .Select(item =>
+                        long.Parse(
+                            item.GetProperty("position").GetString()!,
+                            System.Globalization.CultureInfo.InvariantCulture
+                        )
+                    )
+            );
+            eventCursor = page.GetProperty("eventCursor").GetString();
+        }
+        Assert.Equal(summary.GetProperty("retainedEventCount").GetInt32(), positions.Count);
+        Assert.Equal(positions.Order(), positions);
+        Assert.Equal(positions.Count, positions.Distinct().Count());
+        var relatedCall = await host.CallToolAsync(
+                "trace_message",
+                new Dictionary<string, object?>
+                {
+                    ["messageId"] = "parcel-100",
+                    ["relatedCursor"] = relatedCursor,
+                    ["relatedLimit"] = 1,
+                }
+            )
+            .WaitAsync(Timeout);
+        Assert.Single(
+            McpDiagnostics.AssertSuccess(relatedCall).GetProperty("relatedSends").EnumerateArray()
+        );
+        var mismatchCall = await host.CallToolAsync(
+                "trace_message",
+                new Dictionary<string, object?>
+                {
+                    ["messageId"] = "different",
+                    ["relatedCursor"] = relatedCursor,
+                }
+            )
+            .WaitAsync(Timeout);
+        Assert.True(mismatchCall.IsError);
+
         Assert.Equal("Resolved", trace.GetProperty("resolution").GetString());
+        Assert.Equal("DeadLettered", trace.GetProperty("lifecycle").GetProperty("state").GetString());
+        Assert.Equal("DeadLettered", trace.GetProperty("lifecycle").GetProperty("evidence").GetProperty("result").GetString());
         Assert.Equal("ParcelAccepted", trace.GetProperty("target").GetProperty("subject").GetString());
         Assert.Equal(SharedTraceId, trace.GetProperty("target").GetProperty("traceId").GetString());
 
@@ -182,6 +257,7 @@ public sealed class McpMessageTraceTests
         McpDiagnostics.AssertSafeText(McpTestProtocol.Text(ambiguousCall), secrets);
         JsonElement ambiguous = McpDiagnostics.AssertSuccess(ambiguousCall);
         Assert.Equal("Ambiguous", ambiguous.GetProperty("resolution").GetString());
+        Assert.Equal("Ambiguous", ambiguous.GetProperty("lifecycle").GetProperty("state").GetString());
         Assert.Equal(2, ambiguous.GetProperty("ambiguousMatches").GetArrayLength());
         Assert.Contains(ambiguous.GetProperty("notes").EnumerateArray(), note =>
             note.GetProperty("kind").GetString() == "AmbiguousMatch");
@@ -211,6 +287,21 @@ public sealed class McpMessageTraceTests
 
         // 4. Truncated/cleared history is explicitly flagged as a gap.
         activityCapture.ClearHistory();
+        var expiredCall = await host.CallToolAsync(
+                "trace_message",
+                new Dictionary<string, object?>
+                {
+                    ["messageId"] = "parcel-100",
+                    ["relatedCursor"] = relatedCursor,
+                }
+            )
+            .WaitAsync(Timeout);
+        Assert.True(expiredCall.IsError);
+        Assert.Contains(
+            "trace_snapshot_expired",
+            McpTestProtocol.Text(expiredCall),
+            StringComparison.Ordinal
+        );
         await plainSender.SendMessageAsync(new ServiceBusMessage("after-clear")
         {
             MessageId = "after-clear-1",

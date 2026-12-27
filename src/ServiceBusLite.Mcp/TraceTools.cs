@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Globalization;
+using System.Text;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 using ServiceBusLite.Management;
@@ -48,6 +49,14 @@ internal sealed partial class DiagnosticTools
         string? traceId = null,
         [Description("Maximum broker-observed events to return (1 to 100). Defaults to 50.")]
         int limit = 50,
+        [Description("Return only the compact summary and cursors.")]
+        bool summaryOnly = false,
+        [Description("Continue broker-observed events using the cursor from a previous response.")]
+        string? eventCursor = null,
+        [Description("Continue related sends using the cursor from a previous response.")]
+        string? relatedCursor = null,
+        [Description("Maximum related sends to return (1 to 25).")]
+        int relatedLimit = 25,
         CancellationToken cancellationToken = default)
     {
         return RunAsync(async (client, ct) =>
@@ -56,6 +65,19 @@ internal sealed partial class DiagnosticTools
             {
                 throw new ArgumentOutOfRangeException(nameof(limit),
                     $"limit must be between 1 and {MaxTraceEventLimit}.");
+            }
+
+            if (relatedLimit is < 1 or > MaxTraceRelatedLimit)
+            {
+                throw new ArgumentOutOfRangeException(nameof(relatedLimit));
+            }
+            if (eventCursor is not null && relatedCursor is not null)
+            {
+                throw new ArgumentException("Continue one stream at a time.");
+            }
+            if (summaryOnly && (eventCursor is not null || relatedCursor is not null))
+            {
+                throw new ArgumentException("summaryOnly cannot be combined with a continuation cursor.");
             }
 
             string? resolvedEntityPath = ResolveTraceEntityPath(kind, name, topic, subqueue, entityPath);
@@ -75,24 +97,43 @@ internal sealed partial class DiagnosticTools
                     "Provide an entity and sequenceNumber, or at least one of publicationId, messageId, correlationId, or traceId.");
             }
 
+            string key = TraceQueryKey(resolvedEntityPath, parsedSequence, parsedPublicationId,
+                validatedMessageId, validatedCorrelationId, validatedTraceId);
+            TraceCursor? cursor = eventCursor is not null
+                ? ParseTraceCursor(eventCursor, "events", key)
+                : relatedCursor is not null ? ParseTraceCursor(relatedCursor, "related", key) : null;
             var query = new MessageTraceQuery(
-                BrokerInstanceId: null,
+                BrokerInstanceId: cursor?.Broker,
                 EntityPath: resolvedEntityPath,
                 SequenceNumber: parsedSequence,
                 PublicationId: parsedPublicationId,
                 MessageId: validatedMessageId,
                 CorrelationId: validatedCorrelationId,
                 TraceId: validatedTraceId,
-                MaxEvents: limit,
-                MaxRelated: MaxTraceRelatedLimit,
-                MaxCandidates: MaxTraceCandidateLimit);
+                MaxEvents: summaryOnly || relatedCursor is not null ? 0 : limit,
+                MaxRelated: summaryOnly || eventCursor is not null ? 0 : relatedLimit,
+                MaxCandidates: MaxTraceCandidateLimit,
+                SnapshotPosition: cursor?.Snapshot,
+                SnapshotMissingThrough: cursor?.Missing,
+                EventsAfter: eventCursor is not null ? cursor!.After : 0,
+                RelatedAfter: relatedCursor is not null ? cursor!.After : 0);
 
-            MessageTraceResult trace = await Task.Run(() => client.TraceMessage(query), ct).ConfigureAwait(false);
-            return FitTraceResult(trace, ct);
+            MessageTraceResult trace;
+            try
+            {
+                trace = await Task.Run(() => client.TraceMessage(query), ct).ConfigureAwait(false);
+            }
+            catch (ManagementException ex) when (cursor is not null && ex.Error == ManagementError.StaleTarget)
+            {
+                throw new TraceSnapshotExpiredException();
+            }
+            return FitTraceResult(trace, query, key, summaryOnly, eventCursor is null && relatedCursor is null,
+                eventCursor is not null, relatedCursor is not null, ct);
         }, cancellationToken);
     }
 
-    private static object FitTraceResult(MessageTraceResult trace, CancellationToken ct)
+    private static object FitTraceResult(MessageTraceResult trace, MessageTraceQuery query, string key,
+        bool summaryOnly, bool both, bool eventsOnly, bool relatedOnly, CancellationToken ct)
     {
         int eventLimit = trace.BrokerObservedEvents.Count;
         int relatedLimit = trace.RelatedSends.Count;
@@ -108,6 +149,29 @@ internal sealed partial class DiagnosticTools
             bool candidatesTruncated = trace.CandidatesTruncated || candidatesCount < trace.AmbiguousMatches.Count;
             bool relatedEventsTrimmed = trace.RelatedSends.Take(relatedCount)
                 .Any(send => send.EventsTruncated || relatedEventsPerSend < send.Events.Count);
+
+            // Interpret only events actually returned, including any budget trimming.
+            LifecycleObservation lifecycle = LifecycleDiagnostics.Observe(trace with
+            {
+                BrokerObservedEvents = [.. trace.BrokerObservedEvents.Take(eventsCount)],
+                EventsTruncated = eventsTruncated,
+                CandidatesTruncated = candidatesTruncated
+            });
+            if (query.EventsAfter > 0)
+            {
+                lifecycle = lifecycle with
+                {
+                    Incomplete = true,
+                    Explanation = lifecycle.Explanation + " Earlier events are on preceding pages."
+                };
+            }
+            if (query.SnapshotPosition is not null)
+            {
+                lifecycle = lifecycle with
+                {
+                    Explanation = lifecycle.Explanation + " This observation is bounded by the original snapshot; later activity is not included."
+                };
+            }
 
             var gaps = new List<object>(trace.Gaps.Count + 2);
             foreach (TraceGap gap in trace.Gaps)
@@ -149,6 +213,13 @@ internal sealed partial class DiagnosticTools
             return new
             {
                 brokerInstanceId = trace.BrokerInstanceId.ToString(),
+                lifecycle = new
+                {
+                    state = lifecycle.State,
+                    incomplete = lifecycle.Incomplete,
+                    explanation = lifecycle.Explanation,
+                    evidence = lifecycle.Evidence is null ? null : TraceEventItem(lifecycle.Evidence)
+                },
                 resolution = trace.Resolution.ToString(),
                 captureEnabled = trace.CaptureEnabled,
                 latestPosition = trace.LatestPosition.ToString(CultureInfo.InvariantCulture),
@@ -158,6 +229,43 @@ internal sealed partial class DiagnosticTools
                 eventsTruncated,
                 relatedTruncated,
                 candidatesTruncated,
+                retainedEventCount = trace.RetainedEventCount,
+                retainedRelatedCount = trace.RetainedRelatedCount,
+                returnedEventCount = eventsCount,
+                returnedRelatedCount = relatedCount,
+                eventTruncationReason = eventsCount < trace.BrokerObservedEvents.Count
+                    ? "responseBudget"
+                : trace.EventsTruncated
+                    ? (summaryOnly || relatedOnly ? "notRequested" : "pageLimit")
+                : null,
+                relatedTruncationReason = relatedCount < trace.RelatedSends.Count ? "responseBudget"
+                : trace.RelatedTruncated
+                    ? (summaryOnly || eventsOnly ? "notRequested" : "pageLimit")
+                : null,
+                eventCursor = trace.Resolution == MessageTraceResolution.Resolved
+                && (summaryOnly || ((both || eventsOnly) && eventsTruncated))
+                    ? MakeTraceCursor(
+                        "events",
+                        trace,
+                        query,
+                        key,
+                        eventsCount > 0
+                            ? trace.BrokerObservedEvents[eventsCount - 1].Position
+                            : query.EventsAfter
+                    )
+                    : null,
+                relatedCursor = trace.Resolution == MessageTraceResolution.Resolved
+                && (summaryOnly || ((both || relatedOnly) && relatedTruncated))
+                    ? MakeTraceCursor(
+                        "related",
+                        trace,
+                        query,
+                        key,
+                        relatedCount > 0
+                            ? trace.RelatedSends[relatedCount - 1].FirstPosition
+                            : query.RelatedAfter
+                    )
+                    : null,
                 target = trace.Target is null ? null : TraceSummaryItem(trace.Target),
                 brokerObservedEvents = trace.BrokerObservedEvents.Take(eventsCount)
                     .Select(TraceEventItem)
@@ -197,7 +305,111 @@ internal sealed partial class DiagnosticTools
             result = Build(eventLimit, relatedLimit, relatedEventLimit, candidateLimit);
         }
 
+        if (!Fits(result) ||
+            (eventsOnly && trace.BrokerObservedEvents.Count > 0 && eventLimit == 0) ||
+            (relatedOnly && trace.RelatedSends.Count > 0 && relatedLimit == 0))
+        {
+            throw new InvalidOperationException("A trace item cannot fit within the response budget.");
+        }
         return result;
+    }
+
+    private sealed record TraceCursor(Guid Broker, long Snapshot, long Missing, long After);
+
+    private sealed class TraceSnapshotExpiredException : Exception;
+
+    private static string TraceQueryKey(
+        string? entity,
+        long? sequence,
+        Guid? publication,
+        string? message,
+        string? correlation,
+        string? trace
+    ) =>
+        string.Join(
+            "|",
+            new[]
+            {
+                entity,
+                sequence?.ToString(CultureInfo.InvariantCulture),
+                publication?.ToString(),
+                message,
+                correlation,
+                trace,
+            }.Select(value =>
+                value is null ? "-" : Convert.ToBase64String(Encoding.UTF8.GetBytes(value))
+            )
+        );
+
+    private static string MakeTraceCursor(
+        string stream,
+        MessageTraceResult trace,
+        MessageTraceQuery query,
+        string key,
+        long after
+    )
+    {
+        string payload = string.Join(
+            "|",
+            "1",
+            stream,
+            trace.BrokerInstanceId.ToString(),
+            (query.SnapshotPosition ?? trace.LatestPosition).ToString(CultureInfo.InvariantCulture),
+            (query.SnapshotMissingThrough ?? trace.MissingThrough).ToString(
+                CultureInfo.InvariantCulture
+            ),
+            after.ToString(CultureInfo.InvariantCulture),
+            key
+        );
+        return Convert.ToBase64String(Encoding.UTF8.GetBytes(payload));
+    }
+
+    private static TraceCursor ParseTraceCursor(string value, string stream, string key)
+    {
+        if (value.Length > 4096)
+        {
+            throw new ArgumentException("Invalid trace cursor.");
+        }
+        try
+        {
+            string[] parts = Encoding.UTF8.GetString(Convert.FromBase64String(value)).Split('|', 7);
+            if (
+                parts.Length != 7
+                || parts[0] != "1"
+                || parts[1] != stream
+                || parts[6] != key
+                || !Guid.TryParse(parts[2], out Guid broker)
+                || !long.TryParse(
+                    parts[3],
+                    NumberStyles.None,
+                    CultureInfo.InvariantCulture,
+                    out long snapshot
+                )
+                || !long.TryParse(
+                    parts[4],
+                    NumberStyles.None,
+                    CultureInfo.InvariantCulture,
+                    out long missing
+                )
+                || !long.TryParse(
+                    parts[5],
+                    NumberStyles.None,
+                    CultureInfo.InvariantCulture,
+                    out long after
+                )
+                || broker == Guid.Empty
+                || missing > snapshot
+                || after > snapshot
+            )
+            {
+                throw new ArgumentException("Trace cursor does not match the query or stream.");
+            }
+            return new TraceCursor(broker, snapshot, missing, after);
+        }
+        catch (FormatException)
+        {
+            throw new ArgumentException("Invalid trace cursor.");
+        }
     }
 
     private static string? ResolveTraceEntityPath(
@@ -350,7 +562,9 @@ internal sealed partial class DiagnosticTools
         traceId = summary.TraceId,
         traceSource = summary.TraceSource,
         eventCount = summary.EventCount,
-        entities = summary.Entities,
+        entities = summary.Entities.Take(16).ToArray(),
+        retainedEntityCount = summary.Entities.Count,
+        entitiesTruncated = summary.Entities.Count > 16,
         outcomes = summary.Outcomes
     };
 

@@ -612,7 +612,7 @@ public sealed record MessageFlowBaseline(
 /// Bounded, opt-in recording scope attached to one <see cref="ServiceBusLiteHost"/>.
 /// Call <see cref="Stop"/> to finalize recording and build a <see cref="MessageFlowBaseline"/>.
 /// </summary>
-public sealed class MessageFlowRecordingScope : IDisposable, BrokerFlowTracker.IMessageFlowSink
+public sealed partial class MessageFlowRecordingScope : IDisposable, BrokerFlowTracker.IMessageFlowSink
 {
     private const int MaxTrackedDroppedFlowIds = 1_024;
 

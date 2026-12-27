@@ -3,6 +3,7 @@
     <IsTestProject>true</IsTestProject>
   </PropertyGroup>
   <ItemGroup>
+    <AssemblyMetadata Include="NativeBrokerPath" Value="$(MSBuildThisFileDirectory)../../src/ServiceBusLite.Native/bin/$(Configuration)/net11.0/ServiceBusLite.Native.dll" />
     <AssemblyMetadata Include="McpHostPath" Value="$(MSBuildThisFileDirectory)../../src/ServiceBusLite.Mcp/bin/$(Configuration)/net11.0/ServiceBusLite.Mcp.dll" />
   </ItemGroup>
   <ItemGroup>

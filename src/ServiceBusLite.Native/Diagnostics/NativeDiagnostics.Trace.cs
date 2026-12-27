@@ -18,6 +18,12 @@ internal sealed partial class NativeDiagnostics
             throw new ManagementException(ManagementError.StaleTarget, "Broker restarted. Refresh trace.");
         }
 
+        if (query.SnapshotPosition is { } watermark &&
+            (watermark > snapshot.Latest || snapshot.MissingThrough > query.SnapshotMissingThrough))
+        {
+            throw new ManagementException(ManagementError.StaleTarget, "Trace history expired. Restart trace.");
+        }
+
         var gaps = new List<TraceGap>();
         var notes = new List<TraceNote>();
         if (!snapshot.Enabled)
@@ -33,7 +39,9 @@ internal sealed partial class NativeDiagnostics
                 snapshot.MissingThrough));
         }
 
-        List<PublicationGroup> groups = GroupEvents(snapshot.Events);
+        List<PublicationGroup> groups = GroupEvents(query.SnapshotPosition is { } position
+            ? [.. snapshot.Events.Where(item => item.Cursor.Position <= position)]
+            : snapshot.Events);
         List<PublicationGroup> matches = FilterMatches(groups, query, normalizedTraceId);
 
         if (matches.Count == 0)
@@ -113,12 +121,13 @@ internal sealed partial class NativeDiagnostics
                 snapshot.MissingThrough));
         }
 
-        bool eventsTruncated = target.Events.Count > query.MaxEvents;
-        int eventCount = Math.Min(target.Events.Count, query.MaxEvents);
+        var remainingEvents = target.Events.Where(item => item.Cursor.Position > query.EventsAfter).ToList();
+        bool eventsTruncated = remainingEvents.Count > query.MaxEvents;
+        int eventCount = Math.Min(remainingEvents.Count, query.MaxEvents);
         var observedEvents = new List<MessageTraceEvent>(eventCount);
         for (int i = 0; i < eventCount; i++)
         {
-            observedEvents.Add(ToTraceEvent(target.Events[i]));
+            observedEvents.Add(ToTraceEvent(remainingEvents[i]));
         }
 
         if (eventsTruncated)
@@ -146,12 +155,9 @@ internal sealed partial class NativeDiagnostics
         }
 
         relatedMatches.Sort(static (left, right) =>
-        {
-            int byTime = left.Group.FirstObservedUtc.CompareTo(right.Group.FirstObservedUtc);
-            return byTime != 0
-                ? byTime
-                : left.Group.Events[0].Cursor.Position.CompareTo(right.Group.Events[0].Cursor.Position);
-        });
+            left.Group.Events[0].Cursor.Position.CompareTo(right.Group.Events[0].Cursor.Position));
+        int retainedRelatedCount = relatedMatches.Count;
+        relatedMatches = [.. relatedMatches.Where(item => item.Group.Events[0].Cursor.Position > query.RelatedAfter)];
 
         bool relatedTruncated = relatedMatches.Count > query.MaxRelated;
         int relatedCount = Math.Min(relatedMatches.Count, query.MaxRelated);
@@ -172,7 +178,8 @@ internal sealed partial class NativeDiagnostics
                 BuildSummary(group),
                 evidence,
                 sendEvents,
-                sendEventsTruncated));
+                sendEventsTruncated,
+                group.Events[0].Cursor.Position));
         }
 
         if (relatedTruncated)
@@ -224,16 +231,25 @@ internal sealed partial class NativeDiagnostics
             Gaps: gaps,
             Notes: notes,
             EventsTruncated: eventsTruncated,
-            RelatedTruncated: relatedTruncated);
+            RelatedTruncated: relatedTruncated,
+            RetainedEventCount: target.Events.Count,
+            RetainedRelatedCount: retainedRelatedCount);
     }
 
     private static void ValidateTraceQuery(MessageTraceQuery? query, out string? normalizedTraceId)
     {
         normalizedTraceId = null;
         if (query is null ||
-            query.MaxEvents is < 1 or > 256 ||
-            query.MaxRelated is < 1 or > 50 ||
+            query.MaxEvents is < 0 or > 256 ||
+            query.MaxRelated is < 0 or > 50 ||
             query.MaxCandidates is < 1 or > 50 ||
+            query.EventsAfter < 0 || query.RelatedAfter < 0 ||
+            (query.SnapshotPosition is null) != (query.SnapshotMissingThrough is null) ||
+            (query.SnapshotPosition is not null && query.BrokerInstanceId is null) ||
+            query.SnapshotPosition < 0 || query.SnapshotMissingThrough < 0 ||
+            query.SnapshotMissingThrough > query.SnapshotPosition ||
+            query.EventsAfter > (query.SnapshotPosition ?? long.MaxValue) ||
+            query.RelatedAfter > (query.SnapshotPosition ?? long.MaxValue) ||
             query.EntityPath is { Length: > 512 } ||
             query.MessageId is { Length: > 128 } ||
             query.CorrelationId is { Length: > 128 } ||
@@ -540,7 +556,7 @@ internal sealed partial class NativeDiagnostics
         public bool HasRootOrigin =>
             Events.Count > 0 &&
             Events[0].Message.ParentInstanceId is null &&
-            Events[0].Kind is DiagnosticEventKind.Published or DiagnosticEventKind.Scheduled;
+            Events[0].Kind is DiagnosticEventKind.Published or DiagnosticEventKind.Scheduled or DiagnosticEventKind.DuplicateSuppressed;
 
         public void Add(DiagnosticEvent item)
         {

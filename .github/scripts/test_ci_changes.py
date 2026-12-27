@@ -94,6 +94,7 @@ class CiChangesTests(unittest.TestCase):
             "tests/ServiceBusLite.Aspire.Hosting.Azure.Tests/AzureServiceBusLiteTests.cs",
             "tests/ServiceBusLite.Aspire.Hosting.InProcess.Tests/InProcessAspireTests.cs",
             "tests/ServiceBusLite.Conformance/SessionTests.cs",
+            "tests/LifecycleWorker/Program.cs",
             "tests/identity/run.sh",
             "tests/architecture/guard.cs",
         ):

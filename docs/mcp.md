@@ -67,6 +67,42 @@ dotnet tool install ServiceBusLite.Mcp --version 0.1.1-local.1 --tool-path "$wor
 Join-Path $work 'bin\servicebus-lite-mcp.exe'
 ```
 
+## Discover an Aspire host-process broker
+
+This feature requires a broker tool built with Aspire discovery support; the previously
+published `0.2.0-preview.3` broker does not contain it. With a matching-version
+AppHost hosting package, broker tool, and MCP tool, enable
+`WithManagementUi()` on `AddServiceBusLiteTool`. Configure your stdio client with
+separate arguments (do not combine them into a shell command):
+
+```json
+{
+  "command": "/absolute/path/to/servicebus-lite-mcp",
+  "args": ["--apphost", "/absolute/path/to/My AppHost", "--resource", "bus"]
+}
+```
+
+Use the AppHost **directory**, not the solution directory or project file. Paths with
+spaces work as one argument. Use the same spelling as the running AppHost; symbolic
+links and differently cased paths are not resolved to a common identity. The MCP
+process and broker must run as the same OS user in the same named-pipe and local
+application-data namespaces. This applies to `AddServiceBusLiteTool` host processes,
+not container brokers; a host client cannot discover a broker inside a container.
+For containers use the existing `docker exec -i` approach instead.
+
+A missing or stopped broker fails discovery. If two runs of the same AppHost expose
+the same resource, discovery fails rather than choosing one: add `"--instance",
+"<management-instance>"` to the argument array to select that run. The instance is
+shown in the broker's Aspire environment; it changes for a new AppHost run. Do not
+also set `SERVICEBUSLITE_LOCAL_MANAGEMENT_INSTANCE` when using `--apphost`.
+Discovery checks a private per-user identity registration, the matching descriptor,
+and a live authenticated handshake;
+it does not copy the capability into client configuration, logs, or MCP responses.
+A matching descriptor left by an unclean exit is removed under its channel lock and
+reported as stale; retry after restarting the broker. On a broker restart the MCP
+server re-discovers the resource on the next request. An explicit instance remains
+pinned and must be updated if the AppHost run changes.
+
 ## Start the sample broker
 
 In a separate terminal at the repository root, start the broker with
@@ -96,6 +132,10 @@ host client cannot reach a Docker broker through published ports. Omit the insta
 on both sides for the default broker. For multiple brokers, give each pair a distinct
 instance and assign distinct [broker ports](dotnet-tool.md). The instance is fixed at
 process startup. Never pass a connection string or descriptor to a tool.
+
+Alternatively, launch the MCP tool with `--instance billing-dev` instead of setting
+the environment variable. If both are supplied they must match; a conflict fails
+startup. This selects an existing management instance, not an Aspire AppHost by path.
 
 ## Configure your client
 
@@ -254,6 +294,44 @@ Results are bounded to 32 KiB and requests have a five-second deadline.
 Check `headersOmitted` and `reasonOmitted` for unusually large values. For large
 topologies, `rulesTruncated` or `subscriptionsTruncated` means the result is partial.
 An omitted subscription or rule may still match.
+
+### Following a message trace
+
+`trace_message` resolves retained broker activity by publication ID, message ID,
+correlation ID, trace ID, or entity and sequence number. For example, call:
+
+```json
+{"messageId":"parcel-100","summaryOnly":true}
+```
+
+If the result is ambiguous, use a candidate's `publicationId` as the selector
+instead. The summary reports `retainedEventCount` and `retainedRelatedCount`,
+returned counts, truncation reasons, and independent `eventCursor` and
+`relatedCursor` values. Entity lists in summaries are compact: compare
+`retainedEntityCount` and `entitiesTruncated`.
+
+To follow the publication through its final retained settlement, repeatedly call
+`trace_message` with the **same selectors**, for example:
+
+```json
+{"messageId":"parcel-100","eventCursor":"<eventCursor>","limit":50}
+```
+
+Read `brokerObservedEvents` in order and replace `eventCursor` with the returned
+value until it is null. `Completed`, `DeadLettered`, and other outcomes describe
+broker-observed actions, not application causality. To explore separate related
+sends, use `relatedCursor` instead (one cursor per call) and `relatedLimit` from
+1 to 25. Trace a related send's `summary.publicationId` to page its own events.
+Shared correlation or trace IDs do not prove causality.
+
+Each cursor fixes the broker run and the retained snapshot at the first call.
+New activity does not appear in those pages; start a new trace to see it. If the
+broker restarted or any snapshot history expired, the call reports
+`trace_snapshot_expired`; restart from a summary. `missingThrough`, capture
+status and gaps still indicate history already missing at the initial snapshot.
+The 32 KiB budget can reduce a page below its requested limit; its cursor resumes
+after the last returned item. Cursors contain selector data and are not secrets
+or authorization tokens; treat them as potentially sensitive.
 
 ## Troubleshooting and removal
 

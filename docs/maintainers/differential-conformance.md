@@ -2,6 +2,12 @@
 
 The differential suite runs the same tagged `Azure.Messaging.ServiceBus` **7.21.0** scenarios against local in-memory and SQLite brokers in normal CI, with opt-in reference targets for a dedicated empty Microsoft Service Bus Emulator or Azure Service Bus namespace. Normal CI never reads cloud credentials or makes external connections.
 
+The companion [behavioural compatibility matrix](../compatibility-test-coverage.md)
+documents six additional direct local-versus-reference observation comparisons,
+their offline results, the skipped cloud status and cost guidance. Those tests
+use `Category=BehavioralCompatibility` rather than `DifferentialConformance`;
+the same consent and cleanup rules below apply.
+
 ## Scenarios and tags
 
 Every scenario carries `Category=DifferentialConformance`, a `Scenario` tag, and `Target=Local` or `Target=Reference`.
