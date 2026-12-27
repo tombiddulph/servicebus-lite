@@ -28,7 +28,9 @@ internal sealed partial class DiagnosticTools
         "without publishing a message. Returns predicted subscription copies, matched and rejected rules, " +
         "rule actions and property changes. Set recursive=true to follow forwarding hops across chained " +
         "topics and queues using post-action properties, reporting final copy counts plus missing " +
-        "destinations, cycles and exceeded limits. Uses current rules and forwarding settings and cannot " +
+        "destinations, cycles and exceeded limits. Recursive output also reports bounded static rule-path " +
+        "contradictions, empty topics and unknown expressions, separately from the example result. " +
+        "Uses current rules and forwarding settings and cannot " +
         "predict what consumers will publish. Read-only; never sends, schedules or mutates broker state, " +
         "and never returns message bodies, message previews, descriptions or arbitrary application properties.")]
     public Task<CallToolResult> PreviewRoutingAsync(
@@ -121,9 +123,10 @@ internal sealed partial class DiagnosticTools
             IReadOnlyList<RoutingHop> allHops = preview.Hops ?? [];
             IReadOnlyList<RoutingDelivery> allDeliveries = preview.FinalDeliveries ?? [];
             IReadOnlyList<RoutingPreviewIssue> allIssues = preview.Issues ?? [];
+            IReadOnlyList<ForwardingAnalysisFinding> allAnalysis = preview.Analysis ?? [];
 
             object BuildRecursive(int subscriptionCount, int hopCount, int hopSubLimit, int ruleLimit,
-                int deliveryCount, int issueCount)
+                int deliveryCount, int issueCount, int analysisCount)
             {
                 var subscriptions = preview.Subscriptions.Take(subscriptionCount)
                     .Select(subscription => ObservationSubscription(subscription, ruleLimit))
@@ -154,7 +157,8 @@ internal sealed partial class DiagnosticTools
                     recursive = true,
                     note,
                     truncated = preview.Truncated || subscriptionsTruncated || hopsTruncated ||
-                        finalDeliveriesTruncated || issuesTruncated || anyRulesTruncated,
+                        finalDeliveriesTruncated || issuesTruncated || anyRulesTruncated ||
+                        preview.AnalysisTruncated || analysisCount < allAnalysis.Count,
                     subscriptionCount = preview.Subscriptions.Count,
                     subscriptionsTruncated,
                     subscriptions,
@@ -166,7 +170,10 @@ internal sealed partial class DiagnosticTools
                     finalDeliveries,
                     issueCount = allIssues.Count,
                     issuesTruncated,
-                    issues
+                    issues,
+                    analysisCount = allAnalysis.Count,
+                    analysisTruncated = preview.AnalysisTruncated || analysisCount < allAnalysis.Count,
+                    analysis = allAnalysis.Take(analysisCount).ToArray()
                 };
             }
 
@@ -176,10 +183,11 @@ internal sealed partial class DiagnosticTools
             var recRules = Math.Min(100, 200 / Math.Max(1, recSubscriptions + recHops));
             var recDeliveries = Math.Min(100, allDeliveries.Count);
             var recIssues = Math.Min(64, allIssues.Count);
-            var recResult = BuildRecursive(recSubscriptions, recHops, recHopSubs, recRules, recDeliveries, recIssues);
+            var recAnalysis = Math.Min(64, allAnalysis.Count);
+            var recResult = BuildRecursive(recSubscriptions, recHops, recHopSubs, recRules, recDeliveries, recIssues, recAnalysis);
             while (!Fits(recResult) &&
                 (recRules > 0 || recHopSubs > 0 || recHops > 0 || recSubscriptions > 0 ||
-                 recDeliveries > 0 || recIssues > 0))
+                 recDeliveries > 0 || recIssues > 0 || recAnalysis > 0))
             {
                 ct.ThrowIfCancellationRequested();
                 if (recRules > 0)
@@ -202,12 +210,16 @@ internal sealed partial class DiagnosticTools
                 {
                     recDeliveries /= 2;
                 }
-                else
+                else if (recIssues > 0)
                 {
                     recIssues /= 2;
                 }
+                else
+                {
+                    recAnalysis /= 2;
+                }
 
-                recResult = BuildRecursive(recSubscriptions, recHops, recHopSubs, recRules, recDeliveries, recIssues);
+                recResult = BuildRecursive(recSubscriptions, recHops, recHopSubs, recRules, recDeliveries, recIssues, recAnalysis);
             }
 
             return recResult;
