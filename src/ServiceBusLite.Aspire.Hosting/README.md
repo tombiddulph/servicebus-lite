@@ -53,7 +53,11 @@ builder.Build().Run();
   the corresponding local image is `servicebus-lite-explorer:<tag>`.
   On host-process tool resources (`AddServiceBusLiteTool`), `.WithManagementUi(true, explorerPath)`
   scopes an isolated per-broker management channel (`SERVICEBUSLITE_LOCAL_MANAGEMENT_INSTANCE`)
-  and can launch a companion `ServiceBusLite.Explorer.Host` resource. See
+  and can launch a companion `ServiceBusLite.Explorer.Host` resource. Each AppHost run
+  uses a fresh instance identifier, shared only with its own companion. The companion
+  waits up to 30 seconds for that authenticated management channel; messaging health
+  remains independent. If startup fails, check that local management is enabled and
+  the broker and Explorer versions are compatible, then restart the companion. See
   [Aspire hosting](https://github.com/tombiddulph/servicebus-lite/blob/main/docs/aspire.md).
 - Child queues and subscriptions report live Atom counts (`ActiveMessages`,
   `DeadLetterMessages`, `ScheduledMessages`, `Status`) and expose **Pause Receives** /

@@ -9,12 +9,17 @@ trap 'rm -rf "$results"' EXIT
 conformance=tests/ServiceBusLite.Conformance
 differential=ServiceBusLite.Conformance.Differential.
 sessions=ServiceBusLite.Conformance.Session
+packaged=ServiceBusLite.Conformance.PackagedToolTests
 
 suite() {
   local group=$1
   shift
   bash .github/scripts/test-dotnet.sh "$@" --results-directory "$results/$group" --logger trx
 }
+
+status=0
+# Package/install and standalone broker startup need an uncontended runner.
+suite packaged "$conformance" --filter "FullyQualifiedName~$packaged" || status=1
 
 suite differential "$conformance" --filter "FullyQualifiedName~$differential" &
 diff_pid=$!
@@ -24,9 +29,8 @@ bash tests/identity/run.sh docker --no-build &
 identity_pid=$!
 
 # The complement includes new projects and test classes by default.
-status=0
 # Management, Explorer, and conformance tests use isolated local management instances.
-suite remaining --filter "FullyQualifiedName!~$differential&FullyQualifiedName!~$sessions" || status=1
+suite remaining --filter "FullyQualifiedName!~$differential&FullyQualifiedName!~$sessions&FullyQualifiedName!~$packaged" || status=1
 wait "$diff_pid" || status=1
 wait "$sessions_pid" || status=1
 wait "$identity_pid" || status=1

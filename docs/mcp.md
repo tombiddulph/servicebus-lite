@@ -67,6 +67,42 @@ dotnet tool install ServiceBusLite.Mcp --version 0.1.1-local.1 --tool-path "$wor
 Join-Path $work 'bin\servicebus-lite-mcp.exe'
 ```
 
+## Discover an Aspire host-process broker
+
+This feature requires a broker tool built with Aspire discovery support; the previously
+published `0.2.0-preview.3` broker does not contain it. With a matching-version
+AppHost hosting package, broker tool, and MCP tool, enable
+`WithManagementUi()` on `AddServiceBusLiteTool`. Configure your stdio client with
+separate arguments (do not combine them into a shell command):
+
+```json
+{
+  "command": "/absolute/path/to/servicebus-lite-mcp",
+  "args": ["--apphost", "/absolute/path/to/My AppHost", "--resource", "bus"]
+}
+```
+
+Use the AppHost **directory**, not the solution directory or project file. Paths with
+spaces work as one argument. Use the same spelling as the running AppHost; symbolic
+links and differently cased paths are not resolved to a common identity. The MCP
+process and broker must run as the same OS user in the same named-pipe and local
+application-data namespaces. This applies to `AddServiceBusLiteTool` host processes,
+not container brokers; a host client cannot discover a broker inside a container.
+For containers use the existing `docker exec -i` approach instead.
+
+A missing or stopped broker fails discovery. If two runs of the same AppHost expose
+the same resource, discovery fails rather than choosing one: add `"--instance",
+"<management-instance>"` to the argument array to select that run. The instance is
+shown in the broker's Aspire environment; it changes for a new AppHost run. Do not
+also set `SERVICEBUSLITE_LOCAL_MANAGEMENT_INSTANCE` when using `--apphost`.
+Discovery checks a private per-user identity registration, the matching descriptor,
+and a live authenticated handshake;
+it does not copy the capability into client configuration, logs, or MCP responses.
+A matching descriptor left by an unclean exit is removed under its channel lock and
+reported as stale; retry after restarting the broker. On a broker restart the MCP
+server re-discovers the resource on the next request. An explicit instance remains
+pinned and must be updated if the AppHost run changes.
+
 ## Start the sample broker
 
 In a separate terminal at the repository root, start the broker with
@@ -96,6 +132,10 @@ host client cannot reach a Docker broker through published ports. Omit the insta
 on both sides for the default broker. For multiple brokers, give each pair a distinct
 instance and assign distinct [broker ports](dotnet-tool.md). The instance is fixed at
 process startup. Never pass a connection string or descriptor to a tool.
+
+Alternatively, launch the MCP tool with `--instance billing-dev` instead of setting
+the environment variable. If both are supplied they must match; a conflict fails
+startup. This selects an existing management instance, not an Aspire AppHost by path.
 
 ## Configure your client
 

@@ -308,6 +308,7 @@ public static class Program
         {
             Enabled = true,
             Instance = instance,
+            DiscoveryIdentity = Environment.GetEnvironmentVariable(AspireManagementIdentity.IdentityEnvironmentVariable),
             Reader = reader,
             Sender = reader,
             Redrive = reader,

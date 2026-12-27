@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Net.Sockets;
+using System.Runtime.InteropServices;
 using ServiceBusLite.Explorer.Host;
 using ServiceBusLite.Management.Local;
 
@@ -48,16 +49,46 @@ try
         MappedPorts = containerBind,
         HttpsCertificatePath = certificatePath,
         UiOrigin = uiOrigin,
+        ManagementStartupTimeout = containerBind || string.Equals(
+            Environment.GetEnvironmentVariable("SERVICEBUSLITE_EXPLORER_WAIT_FOR_MANAGEMENT"), "true",
+            StringComparison.OrdinalIgnoreCase) ? TimeSpan.FromSeconds(30) : TimeSpan.Zero,
         LocalManagement = managementInstance is null ? null : new LocalManagementClientOptions
         {
             Instance = managementInstance
         }
     };
-    await using var host = await StartHostAsync(options, containerBind);
+    using var startupCancellation = new CancellationTokenSource();
+    ConsoleCancelEventHandler cancelStartup = (_, eventArgs) =>
+    {
+        eventArgs.Cancel = true;
+        startupCancellation.Cancel();
+    };
+    Console.CancelKeyPress += cancelStartup;
+    using var terminate = OperatingSystem.IsWindows() ? null :
+        PosixSignalRegistration.Create(PosixSignal.SIGTERM, context =>
+        {
+            context.Cancel = true;
+            startupCancellation.Cancel();
+        });
+    ExplorerHostServer host;
+    try
+    {
+        host = await ExplorerHostServer.StartAsync(options, startupCancellation.Token);
+    }
+    finally
+    {
+        Console.CancelKeyPress -= cancelStartup;
+        terminate?.Dispose();
+    }
+    await using var ownedHost = host;
     Console.WriteLine($"Explorer ready on {host.Endpoint.GetLeftPart(UriPartial.Authority)}/$explorer/. " +
         $"Local management capabilities: {host.Capabilities}. Use synthetic data only.");
     Console.Out.Flush();
     await host.WaitForShutdownAsync();
+    return 0;
+}
+catch (OperationCanceledException)
+{
     return 0;
 }
 catch (InvalidOperationException ex)
@@ -71,23 +102,6 @@ catch (Exception ex) when (ex.GetBaseException() is SocketException)
 catch (IOException ex)
 {
     return Fail($"Cannot start Explorer: {ex.Message}");
-}
-
-static async Task<ExplorerHostServer> StartHostAsync(ExplorerHostOptions options, bool waitForBroker)
-{
-    var deadline = DateTime.UtcNow.AddSeconds(30);
-    while (true)
-    {
-        try
-        {
-            return await ExplorerHostServer.StartAsync(options);
-        }
-        catch (InvalidOperationException ex) when (waitForBroker && DateTime.UtcNow < deadline &&
-            ex.Message.StartsWith("Cannot connect to the local management endpoint.", StringComparison.Ordinal))
-        {
-            await Task.Delay(500);
-        }
-    }
 }
 
 static int ReadPort(string name, int fallback)
