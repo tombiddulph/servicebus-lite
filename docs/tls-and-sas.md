@@ -1,45 +1,23 @@
 # Local TLS and SAS validation
 
-TLS and SAS policy validation are opt-in and apply to the AMQP listener only.
-When none of the variables below are set, the broker runs its default plaintext
-loopback listener with unvalidated development credentials.
+TLS and SAS policy validation are opt-in and apply to the **AMQP listener only**. By default, the broker listens on plaintext loopback without credential checks.
 
 > [!NOTE]
-> These settings apply to AMQP only. Broker administration (`5300`) and the
-> separate Explorer host (`5301`) default to plaintext HTTP and remain
-> unauthenticated; opt-in transit encryption is configured separately via
-> [HTTPS administration](https.md). See [SECURITY.md](../SECURITY.md) for local
-> safety limits.
+> Broker HTTP administration (`5300`) and the separate Explorer host (`5301`) default to plaintext HTTP and remain unauthenticated. Configure transit encryption separately in [HTTPS administration](https.md).
 
 ## Environment variables
 
 | Variable | Required | Purpose |
-|---|---|---|
-| `SERVICEBUSLITE_TLS_CERT_PATH` | For TLS/SAS | PEM certificate file; switches the listener from `amqp` to `amqps` (TLS 1.2 and 1.3) and rejects plaintext connections. |
-| `SERVICEBUSLITE_TLS_KEY_PATH` | Optional | Separate PEM private key file if the key is not bundled in the certificate file. |
+| --- | --- | --- |
+| `SERVICEBUSLITE_TLS_CERT_PATH` | For TLS/SAS | PEM certificate file; switches AMQP to `amqps` (TLS 1.2/1.3) and rejects plaintext connections. |
+| `SERVICEBUSLITE_TLS_KEY_PATH` | Optional | Separate PEM private key file if not bundled in the certificate file. |
 | `SERVICEBUSLITE_TLS_KEY_PASSWORD` | Optional | Password for an encrypted PEM private key. |
-| `SERVICEBUSLITE_SAS_POLICIES_PATH` | For SAS | JSON file defining local SAS policies. Requires TLS variables and `SERVICEBUSLITE_SAS_NAMESPACE_HOST`. |
+| `SERVICEBUSLITE_SAS_POLICIES_PATH` | For SAS | JSON file defining local SAS policies (requires TLS and `SERVICEBUSLITE_SAS_NAMESPACE_HOST`). |
 | `SERVICEBUSLITE_SAS_NAMESPACE_HOST` | For SAS | Expected local namespace hostname (e.g. `127.0.0.1`, `localhost`, or a container alias) without scheme, port, or path. |
 
-Relative file paths resolve from the process working directory.
+Relative paths resolve from the working directory. Startup fails closed (never falling back to plaintext or unauthenticated AMQP) if any TLS or SAS setting, certificate, or policy file is missing, invalid, or incomplete. Error output names the variable or JSON path without echoing keys or passwords.
 
-## Fail-closed startup rules
-
-Startup fails closed — never falling back to plaintext or unauthenticated AMQP —
-if:
-
-- TLS variables are incomplete, or `SERVICEBUSLITE_SAS_POLICIES_PATH` is set
-  without TLS and `SERVICEBUSLITE_SAS_NAMESPACE_HOST`
-- the certificate or key cannot be loaded, has no private key, or is not
-  currently valid
-- the policy file is missing, malformed, contains unknown properties or
-  duplicate policy names, or defines no policies
-- `SERVICEBUSLITE_SAS_NAMESPACE_HOST` is missing or malformed
-
-Error messages report variable names and JSON paths without echoing keys,
-tokens, or passwords.
-
-## Policy file format and token validation
+## Policy file format
 
 ```json
 {
@@ -53,36 +31,17 @@ tokens, or passwords.
 }
 ```
 
-- `Key` is the `SharedAccessKey` string. Signatures use HMAC-SHA256 over the
-  URL-encoded resource, a newline, and the Unix expiry, matching the official
-  SDK.
-- `Rights` accepts a comma-separated string (`"Send,Listen"`) or an array of
-  `Send`, `Listen`, and `Manage`. No right implies another:
+- `Key` is the `SharedAccessKey` signed with HMAC-SHA256 matching the official SDK.
+- `Rights` accepts a comma-separated string (`"Send,Listen"`) or an array of `Send`, `Listen`, and `Manage` (no right implies another):
   - `Send`: sends, scheduling, and schedule cancellation.
-  - `Listen`: receives, peek, deferred receive, lock renewal, settlement,
-    session enumeration, session lock renewal, and session state read/write
-    (renewal and state require the owning session link).
+  - `Listen`: receives, peek, deferred receive, lock renewal, settlement, session enumeration, and session state.
   - `Manage`: other AMQP management operations.
 
-CBS `put-token` requests (`servicebus.windows.net:sastoken`) must match a
-configured policy name, valid signature, non-expired timestamp, matching
-audience and resource hosts (matching `SERVICEBUSLITE_SAS_NAMESPACE_HOST`
-case-insensitively), and a resource path covering the target entity.
-
-Invalid tokens receive CBS `401 Unauthorized` (surfaced as
-`UnauthorizedAccessException` in the .NET SDK), and unauthenticated connections
-fail closed. Expiry is re-checked at operation time with no clock-skew
-allowance. Outstanding deliveries require a current `Listen` grant at
-settlement and again at transaction commit. A denied disposition closes
-the receiver link. The connection remains available for renewal, and the
-denied queue delivery can stay locked until its original deadline.
+CBS `put-token` requests must match a configured policy, valid signature, non-expired timestamp, `SERVICEBUSLITE_SAS_NAMESPACE_HOST` (case-insensitive), and target entity path. Invalid tokens return CBS `401 Unauthorized` (`UnauthorizedAccessException` in .NET). Expiry is re-checked at operation time with no clock-skew allowance, including at settlement and transaction commit.
 
 ## .NET SDK client example
 
-Omit `UseDevelopmentEmulator=true` on the messaging connection string (that flag
-disables TLS), match `SERVICEBUSLITE_SAS_NAMESPACE_HOST`, set
-`CustomEndpointAddress` when the port is not `5671`, and trust your local
-certificate:
+Omit `UseDevelopmentEmulator=true` on the AMQP connection string (that flag disables TLS), set `CustomEndpointAddress` when not using port `5671`, and trust your local certificate:
 
 ```csharp
 var options = new ServiceBusClientOptions
@@ -97,22 +56,11 @@ await using var client = new ServiceBusClient(
     options);
 ```
 
-Keep `UseDevelopmentEmulator=true` on the separate HTTP administration
-connection string.
+Keep `UseDevelopmentEmulator=true` on the separate HTTP administration connection string.
 
 ## Limitations
 
-- **AMQP only:** broker administration and the separate Explorer host default
-  to plaintext HTTP and remain unauthenticated (opt-in
-  [HTTPS administration](https.md) encrypts each listener separately without
-  adding authentication).
-- **Static local SAS only:** Microsoft Entra ID, JWTs, RBAC, entity-level admin
-  UI, mTLS / client certificates, and hot-reload are not supported. Restart the
-  broker to apply policy changes.
-- **Operation-time enforcement:** an AMQP link may finish attaching before its
-  first operation is rejected. A denied receiver gets no message; the SDK may
-  observe a closed link and return an empty receive before the next call
-  reports the authorisation error.
-- **Local development only:** PEM certificates must be valid at startup, client
-  trust/hostname verification is the caller’s responsibility, and policy keys
-  are stored in plaintext files. Use isolated synthetic credentials only.
+- **AMQP only:** HTTP administration and Explorer remain unauthenticated; enable [HTTPS administration](https.md) separately for transit encryption.
+- **Static local SAS only:** No Entra ID, JWTs, RBAC, mTLS, or hot-reload (restart the broker after editing the policy file).
+- **Operation-time enforcement:** A link may finish attaching before its first operation fails with an authorisation error.
+- **Local use only:** Certificates must be valid at startup, client trust/hostname verification is the caller's responsibility, and policy keys live in plaintext JSON files.

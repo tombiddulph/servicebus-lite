@@ -6,7 +6,7 @@ import { docsSchema } from '@astrojs/starlight/schema';
 function preservePath({ entry }: { entry: string }) {
   return entry
     .replace(/\\/g, '/')
-    .replace(/\.md$/i, '')
+    .replace(/\.mdx?$/i, '')
     .replace(/\/index$/, '');
 }
 
