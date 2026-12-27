@@ -1,4 +1,4 @@
-# SQL evaluation tracing (partial)
+# SQL evaluation tracing
 
 `SqlFilter.Explain` evaluates a filter once and returns its three-valued result
 along with up to 64 comparison observations. Observations contain property
@@ -10,8 +10,9 @@ The logical operators evaluate both operands, as in normal broker routing.
 to decide whether each SQL rule matches, rather than evaluating the filter a
 second time. The default remains an unexplained preview.
 
-This is infrastructure for issue #172, **not a complete user-facing routing
-explanation**. Only comparison operators are observed; other predicates,
-logical structure, action provenance, recursive management previews, Explorer,
-and MCP are not yet covered. A computed operand that cannot be resolved is
-reported as unknown rather than attributing the failure to a missing property.
+Predicate observations are emitted in evaluation order with expression offsets,
+including logical operators and non-comparison predicates. Property reads are
+reported as present, null, or missing, without values. A computed operand that
+cannot be resolved is reported as unknown rather than attributing the failure
+to a missing property. Both operands of AND and OR are evaluated. The recursive
+preview records the upstream actions on the path to each downstream topic.

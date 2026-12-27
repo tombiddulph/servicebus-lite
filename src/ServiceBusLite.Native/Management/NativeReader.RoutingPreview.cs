@@ -99,7 +99,9 @@ internal sealed partial class NativeReader
                             "Preview supports up to 500 rules.");
                     }
 
-                    SubscriptionPreview preview = SubscriptionRouter.Preview(sub, system, application, store.SqlOptions);
+                    SubscriptionPreview preview = SubscriptionRouter.Preview(sub, system, application, store.SqlOptions,
+                        options.Explain
+                    );
                     results.Add(MapSubscription(preview, sub.Properties.ForwardTo));
                 }
 
@@ -110,11 +112,14 @@ internal sealed partial class NativeReader
                 MaxDepth: options.MaxDepth ?? RoutingPreviewLimits.DefaultMaxDepth,
                 MaxHops: options.MaxHops ?? RoutingPreviewLimits.DefaultMaxHops,
                 MaxEvaluatedRules: options.MaxEvaluatedRules ?? RoutingPreviewLimits.DefaultMaxEvaluatedRules,
-                MaxCopies: options.MaxCopies ?? RoutingPreviewLimits.DefaultMaxCopies);
+                MaxCopies: options.MaxCopies ?? RoutingPreviewLimits.DefaultMaxCopies,
+                Explain: options.Explain
+            );
             RecursiveRoutingPreview recursive = RoutingTopologyPreview.PreviewTopic(
                 topology!, rootTopic.Name, system, application, store.SqlOptions, limits, cancellationToken);
 
-            SubscriptionResult[] subscriptions = [.. recursive.Subscriptions.Select(MapSubscriptionNode)];
+            SubscriptionResult[] subscriptions = [.. recursive.Subscriptions.Select(MapSubscriptionNode),
+            ];
             RoutingHop[] hops = [.. recursive.Hops.Select(MapHop)];
             RoutingDelivery[] finalDeliveries = [.. recursive.FinalDeliveries.Select(MapDelivery)];
             RoutingPreviewIssue[] issues = [.. recursive.Issues.Select(MapIssue)];
@@ -148,8 +153,9 @@ internal sealed partial class NativeReader
                     : sub.Properties.ForwardTo;
                 return string.Equals(liveForwardTo, sub.Properties.ForwardTo, StringComparison.Ordinal)
                     ? sub
-                    : sub with { Properties = sub.Properties with { ForwardTo = liveForwardTo } };
-            })
+                    : sub with { Properties = sub.Properties with { ForwardTo = liveForwardTo },
+                    };
+            }),
         ];
         return configuration with { Subscriptions = subscriptions };
     }
@@ -169,9 +175,40 @@ internal sealed partial class NativeReader
                     .. rule.Changes.Select(change => new PropertyChange(
                         change.Name,
                         change.ExistedBefore ? ManagementEnvelope.Property(change.Before) : null,
-                        ManagementEnvelope.Property(change.After)))
+                        ManagementEnvelope.Property(change.After))),
                 ],
-                rule.ActionExpression))
+                rule.ActionExpression,
+                rule.Explanation is null
+                    ? null
+                    : new FilterExplanation(
+                        rule.Explanation.Result,
+                        [
+                            .. rule.Explanation.Comparisons.Select(c => new FilterComparison(
+                                c.LeftProperty,
+                                c.Operator,
+                                c.RightProperty,
+                                c.Result,
+                                c.Reason
+                            )),
+                        ],
+                        rule.Explanation.Truncated,
+                        rule.Explanation.Expression,
+                        [
+                            .. rule.Explanation.Predicates.Select(p => new FilterPredicate(
+                                p.Kind,
+                                p.Start,
+                                p.End,
+                                p.Result,
+                                [
+                                    .. p.Properties.Select(v => new FilterPropertyObservation(
+                                        v.Name,
+                                        v.State
+                                    )),
+                                ]
+                            )),
+                        ]
+                    )
+            )),
         ];
         return new SubscriptionResult(preview.SubscriptionName, preview.CopyCount, rules,
             string.IsNullOrWhiteSpace(forwardTo) ? null : forwardTo);
@@ -186,7 +223,21 @@ internal sealed partial class NativeReader
         MapOutcome(hop.Status),
         hop.ForwardTo,
         hop.Subscriptions is null ? null : [.. hop.Subscriptions.Select(MapSubscriptionNode)],
-        hop.Detail);
+        hop.Detail,
+            hop.ActionOrigins is null
+                ? null
+                :
+                [
+                    .. hop.ActionOrigins.Select(
+                        a => new ServiceBusLite.Management.RoutingActionOrigin(
+                            a.Topic,
+                            a.Subscription,
+                            a.Rule,
+                            a.Action
+                        )
+                    ),
+                ]
+        );
 
     private static RoutingDelivery MapDelivery(RoutingFinalDelivery delivery) =>
         new(MapKind(delivery.Kind), delivery.Name, delivery.Topic, delivery.Copies);
@@ -202,8 +253,8 @@ internal sealed partial class NativeReader
         RoutingNodeKind.Queue => EntityKind.Queue,
         RoutingNodeKind.Topic => EntityKind.Topic,
         RoutingNodeKind.Subscription => EntityKind.Subscription,
-        _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, null)
-    };
+        _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, null),
+        };
 
     private static RoutingHopOutcome MapOutcome(RoutingHopStatus status) => status switch
     {
@@ -214,14 +265,14 @@ internal sealed partial class NativeReader
         RoutingHopStatus.MissingDestination => RoutingHopOutcome.MissingDestination,
         RoutingHopStatus.CycleDetected => RoutingHopOutcome.CycleDetected,
         RoutingHopStatus.LimitExceeded => RoutingHopOutcome.LimitExceeded,
-        _ => throw new ArgumentOutOfRangeException(nameof(status), status, null)
-    };
+        _ => throw new ArgumentOutOfRangeException(nameof(status), status, null),
+        };
 
     private static RoutingPreviewIssueKind MapIssueKind(RoutingIssueKind kind) => kind switch
     {
         RoutingIssueKind.MissingDestination => RoutingPreviewIssueKind.MissingDestination,
         RoutingIssueKind.CycleDetected => RoutingPreviewIssueKind.CycleDetected,
         RoutingIssueKind.LimitExceeded => RoutingPreviewIssueKind.LimitExceeded,
-        _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, null)
-    };
+        _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, null),
+        };
 }

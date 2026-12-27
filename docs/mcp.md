@@ -205,9 +205,18 @@ does not grant the agent a send tool.
 | `peek_messages` | Entity target, optional `subqueue`, `limit`, `cursor` | `{"items":[{"sequenceNumber":"42","state":"Active"}],"nextCursor":null}` |
 | `search_messages` | Same as `peek_messages`, plus optional filters below | `{"items":[{"messageId":"order-97","sequenceNumber":"42"}]}` |
 | `inspect_dead_letters` | Queue or subscription target, optional `limit`, `cursor` | `{"sampledCount":2,"reasons":[{"reason":"MaxDeliveryCountExceeded","count":2}]}` |
-| `preview_routing` | `topic`, optional `properties` object with string values | `{"subscriptions":[{"name":"west","copies":1}]}` |
+| `preview_routing` | `topic`, optional `properties` object with string values, `explain`, `recursive`, `maxDepth` | `{"subscriptions":[{"name":"west","copies":1}]}` |
 | `get_metrics` | `{}` | `{"windowMinutes":1,"samples":[{"gauges":{"active":0}}]}` |
 | `get_activity` | Optional `limit`, `cursor`; newest first | `{"enabled":true,"captureBodies":false,"items":[],"nextCursor":null}` |
+
+Set `explain: true` to include bounded SQL predicate results, property presence
+states and comparison diagnostics for the synthetic input. The expression is
+the configured rule, not a retained message; operand values are not included
+in the explanation. `null` predicate results mean SQL unknown, which does not
+match. AND and OR evaluate both sides. Recursive previews include upstream rule
+actions on downstream topic hops. These are predictions using current rules,
+not a record of an actual delivery. Explanation and overall output limits can
+truncate details.
 
 **Entity target:** `kind` (`Queue`, `Topic` or `Subscription`) and exact `name`.
 Include `topic` only for subscriptions, for example

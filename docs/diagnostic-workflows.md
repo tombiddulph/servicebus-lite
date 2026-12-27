@@ -33,6 +33,13 @@ Simulation evaluates only that rule without saving or publishing. Use bare names
 
 Within a subscription, matches without actions share one copy (attributed to the first match); each matching action adds a copy. Rules may change before publish—especially for scheduled messages, which route at activation. For scripted previews, call `POST /$explorer/api/v1/preview-routing` ([management-api.md](management-api.md#commands)).
 
+Select **Explain SQL rules** before previewing to see each evaluated predicate,
+three-valued result and property presence. Comparisons identify null, missing,
+and incompatible operands without displaying their values. Select **Follow
+forwarding** as well to see downstream evaluations and the upstream actions
+that supplied their inputs. Explanations are bounded; a truncation notice means
+some details are omitted. AND and OR evaluate both operands.
+
 ## Trace a retry
 
 1. In **Entities → orders → Send message**, send `retry sample` with **Correlation ID** `retry-demo`.

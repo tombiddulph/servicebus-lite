@@ -7,8 +7,8 @@ public interface IRoutingPreview
     RoutingPreview Preview(SendRequest request, RoutingPreviewOptions options, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(options);
-        return options.Recursive
-            ? throw new NotSupportedException("Recursive routing preview is not supported.")
+        return options.Recursive || options.Explain
+            ? throw new NotSupportedException("Requested routing preview options are not supported.")
             : Preview(request, cancellationToken);
     }
 }
@@ -18,7 +18,9 @@ public sealed record RoutingPreviewOptions(
     int? MaxDepth = null,
     int? MaxHops = null,
     int? MaxEvaluatedRules = null,
-    int? MaxCopies = null)
+    int? MaxCopies = null,
+    bool Explain = false
+)
 {
     public const int MaxAllowedDepth = 16;
     public const int MaxAllowedHops = 64;
@@ -26,7 +28,9 @@ public sealed record RoutingPreviewOptions(
     public const int MaxAllowedCopies = 256;
 
     internal bool IsDefaultFlat =>
-        !Recursive && MaxDepth is null && MaxHops is null && MaxEvaluatedRules is null && MaxCopies is null;
+        !Recursive
+        && !Explain
+        && MaxDepth is null && MaxHops is null && MaxEvaluatedRules is null && MaxCopies is null;
 }
 
 public sealed record RoutingPreview(
@@ -55,7 +59,35 @@ public sealed record RuleResult(
     bool ImplicitDefault,
     int? CopyIndex,
     IReadOnlyList<PropertyChange> Changes,
-    string? Action = null);
+    string? Action = null,
+    FilterExplanation? Explanation = null
+);
+
+public sealed record FilterExplanation(
+    bool? Result,
+    IReadOnlyList<FilterComparison> Comparisons,
+    bool Truncated,
+    string Expression,
+    IReadOnlyList<FilterPredicate> Predicates
+);
+
+public sealed record FilterPredicate(
+    string Kind,
+    int Start,
+    int End,
+    bool? Result,
+    IReadOnlyList<FilterPropertyObservation> Properties
+);
+
+public sealed record FilterPropertyObservation(string Name, string State);
+
+public sealed record FilterComparison(
+    string? LeftProperty,
+    string Operator,
+    string? RightProperty,
+    bool? Result,
+    string? Reason
+);
 
 public sealed record PropertyChange(string Name, PropertyValue? Before, PropertyValue After);
 
@@ -69,7 +101,7 @@ public enum RoutingHopOutcome
     NoMatch,
     MissingDestination,
     CycleDetected,
-    LimitExceeded
+    LimitExceeded,
 }
 
 public sealed record RoutingHop(
@@ -81,7 +113,16 @@ public sealed record RoutingHop(
     RoutingHopOutcome Outcome,
     string? ForwardTo = null,
     IReadOnlyList<SubscriptionResult>? Subscriptions = null,
-    string? Detail = null);
+    string? Detail = null,
+    IReadOnlyList<RoutingActionOrigin>? ActionOrigins = null
+);
+
+public sealed record RoutingActionOrigin(
+    string Topic,
+    string Subscription,
+    string Rule,
+    string Action
+);
 
 public sealed record RoutingDelivery(
     EntityKind Kind,
@@ -93,7 +134,7 @@ public enum RoutingPreviewIssueKind
 {
     MissingDestination,
     CycleDetected,
-    LimitExceeded
+    LimitExceeded,
 }
 
 public sealed record RoutingPreviewIssue(

@@ -29,8 +29,8 @@ internal static class ManagementCommands
             new JsonStringEnumConverter<RedriveOutcome>(allowIntegerValues: false),
             new JsonStringEnumConverter<RoutingHopOutcome>(allowIntegerValues: false),
             new JsonStringEnumConverter<RoutingPreviewIssueKind>(allowIntegerValues: false),
-            new JsonStringEnumConverter<BrokerClockMode>(allowIntegerValues: false)
-        }
+            new JsonStringEnumConverter<BrokerClockMode>(allowIntegerValues: false),
+        },
     };
     private static readonly ManagementCommandJsonContext JsonContext = new(Json);
 
@@ -56,13 +56,15 @@ internal static class ManagementCommands
         int? MaxDepth = null,
         int? MaxHops = null,
         int? MaxEvaluatedRules = null,
-        int? MaxCopies = null)
+        int? MaxCopies = null,
+        bool Explain = false
+    )
     {
         public SendRequest ToSendRequest() => new(Destination, Body, ApplicationProperties, MessageId,
             CorrelationId, Subject, ContentType, ReplyTo, TimeToLive, ScheduledFor, SessionId,
             ReplyToSessionId, PartitionKey);
 
-        public RoutingPreviewOptions ToOptions() => new(Recursive, MaxDepth, MaxHops, MaxEvaluatedRules, MaxCopies);
+        public RoutingPreviewOptions ToOptions() => new(Recursive, MaxDepth, MaxHops, MaxEvaluatedRules, MaxCopies, Explain);
     }
 
     public static void MapManagementCommands(this IEndpointRouteBuilder routes, LocalManagementCapabilities capabilities)
@@ -85,7 +87,8 @@ internal static class ManagementCommands
                     var routing = context.RequestServices.GetRequiredService<IRoutingPreview>();
                     var sendRequest = request.ToSendRequest();
                     var options = request.ToOptions();
-                    var result = options.Recursive || options.MaxDepth is not null || options.MaxHops is not null ||
+                    var result = options.Recursive || options.Explain
+                            || options.MaxDepth is not null || options.MaxHops is not null ||
                         options.MaxEvaluatedRules is not null || options.MaxCopies is not null
                         ? routing.Preview(sendRequest, options, ct)
                         : routing.Preview(sendRequest, ct);
@@ -371,8 +374,8 @@ internal static class ManagementCommands
             ManagementError.InvalidRequest => 400,
             ManagementError.NotFound => 404,
             ManagementError.StaleTarget => 409,
-            _ => 503
-        }, ex.Error.ToString());
+            _ => 503,
+            }, ex.Error.ToString());
 
     private static IResult Error(int status, string code) =>
         Results.Json(new ErrorResponse(code), JsonContext.ErrorResponse, statusCode: status);

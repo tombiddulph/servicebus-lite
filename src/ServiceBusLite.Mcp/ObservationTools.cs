@@ -39,6 +39,8 @@ internal sealed partial class DiagnosticTools
         bool recursive = false,
         [Description("Optional maximum forwarding hop depth when recursive is true (1 to 16).")]
         int? maxDepth = null,
+        [Description("Include bounded SQL predicate diagnostics for synthetic inputs.")]
+            bool explain = false,
         CancellationToken cancellationToken = default)
     {
         return RunAsync(async (client, ct) =>
@@ -72,8 +74,10 @@ internal sealed partial class DiagnosticTools
                 .ConfigureAwait(false);
             var request = new SendRequest(destination, ReadOnlyMemory<byte>.Empty, synthetic);
             var preview = await Task.Run(
-                () => recursive
-                    ? client.Preview(request, new RoutingPreviewOptions(Recursive: true, MaxDepth: maxDepth), ct)
+                () => recursive || explain
+                                ? client.Preview(request, new RoutingPreviewOptions(Recursive: recursive, MaxDepth: maxDepth,
+                                        Explain: explain
+                                    ), ct)
                     : client.Preview(request, ct),
                 ct).ConfigureAwait(false);
             var observedAt = ObservationUtc(preview.ObservedAt);
@@ -93,8 +97,8 @@ internal sealed partial class DiagnosticTools
                         note,
                         subscriptionCount = preview.Subscriptions.Count,
                         subscriptionsTruncated = subscriptionCount < preview.Subscriptions.Count,
-                        subscriptions
-                    };
+                        subscriptions,
+                        };
                 }
 
                 var flatSubscriptions = Math.Min(100, preview.Subscriptions.Count);
@@ -166,8 +170,8 @@ internal sealed partial class DiagnosticTools
                     finalDeliveries,
                     issueCount = allIssues.Count,
                     issuesTruncated,
-                    issues
-                };
+                    issues,
+                    };
             }
 
             var recSubscriptions = Math.Min(100, preview.Subscriptions.Count);
@@ -230,8 +234,8 @@ internal sealed partial class DiagnosticTools
             {
                 windowMinutes = snapshot.WindowMinutes,
                 sampleAgeSeconds = snapshot.SampleAgeSeconds,
-                samples
-            };
+                samples,
+                };
             if (Fits(result) || snapshot.Samples.Count == 0)
             {
                 return result;
@@ -241,7 +245,8 @@ internal sealed partial class DiagnosticTools
             var latest = snapshot.Samples[^1];
             List<object> entities = latest.Entities is null
                 ? []
-                : [.. latest.Entities.Select(pair => ObservationMetricEntity(pair.Key, pair.Value))];
+                : [.. latest.Entities.Select(pair => ObservationMetricEntity(pair.Key, pair.Value)),
+                    ];
             while (true)
             {
                 var latestSample = new
@@ -250,14 +255,14 @@ internal sealed partial class DiagnosticTools
                     perSecond = ObservationMetricRates(latest.PerSecond),
                     gauges = ObservationMetricGauges(latest.Gauges),
                     entitiesTruncated = true,
-                    entities = entities.ToArray()
-                };
+                    entities = entities.ToArray(),
+                    };
                 result = new
                 {
                     windowMinutes = snapshot.WindowMinutes,
                     sampleAgeSeconds = snapshot.SampleAgeSeconds,
-                    samples = new[] { latestSample }
-                };
+                    samples = new[] { latestSample },
+                    };
                 if (Fits(result) || entities.Count == 0)
                 {
                     return result;
@@ -292,8 +297,8 @@ internal sealed partial class DiagnosticTools
                 instance = Environment.GetEnvironmentVariable(
                     LocalManagementChannel.InstanceEnvironmentVariable) ?? "",
                 brokerInstanceId = status.BrokerInstanceId.ToString(),
-                filters = new { }
-            });
+                filters = new { },
+                    });
             var through = ObservationResumePosition(Resume(scope, cursor), cursor, status.Latest);
             var page = await Task.Run(
                 () => client.ReadActivity(new ActivityQuery(status.BrokerInstanceId, through)), ct)
@@ -318,8 +323,8 @@ internal sealed partial class DiagnosticTools
                     captureBodies = status.CaptureBodies,
                     bodyByteBudget = status.BodyByteBudget,
                     items = rows.Take(count).ToArray(),
-                    nextCursor = nextPosition is null ? null : ObservationCursorPlaceholder
-                };
+                    nextCursor = nextPosition is null ? null : ObservationCursorPlaceholder,
+                    };
                 if (Fits(candidate))
                 {
                     return Final(count);
@@ -343,8 +348,8 @@ internal sealed partial class DiagnosticTools
                     captureBodies = status.CaptureBodies,
                     bodyByteBudget = status.BodyByteBudget,
                     items = rows.Take(included).ToArray(),
-                    nextCursor
-                };
+                    nextCursor,
+                    };
             }
         }, cancellationToken);
     }
@@ -397,8 +402,8 @@ internal sealed partial class DiagnosticTools
         rulesTruncated = subscription.Rules.Count > ruleLimit,
         rules = subscription.Rules.Take(ruleLimit)
             .Select(ObservationRule)
-            .ToArray()
-    };
+            .ToArray(),
+        };
 
     private static object ObservationRule(RuleResult rule) => new
     {
@@ -407,13 +412,14 @@ internal sealed partial class DiagnosticTools
         matched = rule.CopyIndex.HasValue,
         copyIndex = rule.CopyIndex,
         action = rule.Action,
-        changes = rule.Changes.Select(change => new
+            explanation = rule.Explanation,
+            changes = rule.Changes.Select(change => new
         {
             name = change.Name,
             before = ObservationPropertyValue(change.Before),
-            after = ObservationPropertyValue(change.After)
-        }).ToArray()
-    };
+            after = ObservationPropertyValue(change.After),
+                }).ToArray(),
+        };
 
     private static object ObservationHop(RoutingHop hop, int subscriptionLimit, int ruleLimit) => new
     {
@@ -425,34 +431,35 @@ internal sealed partial class DiagnosticTools
         outcome = hop.Outcome.ToString(),
         forwardTo = hop.ForwardTo,
         detail = hop.Detail,
+            actionOrigins = hop.ActionOrigins,
         subscriptionsTruncated = hop.Subscriptions is not null && subscriptionLimit < hop.Subscriptions.Count,
         subscriptions = hop.Subscriptions?.Take(subscriptionLimit)
             .Select(sub => ObservationSubscription(sub, ruleLimit))
-            .ToArray()
-    };
+            .ToArray(),
+        };
 
     private static object ObservationDelivery(RoutingDelivery delivery) => new
     {
         kind = delivery.Kind.ToString(),
         name = delivery.Name,
         topic = delivery.Topic,
-        copies = delivery.Copies
-    };
+        copies = delivery.Copies,
+        };
 
     private static object ObservationIssue(RoutingPreviewIssue issue) => new
     {
         kind = issue.Kind.ToString(),
         source = ObservationEntityRef(issue.Source),
         target = issue.Target,
-        message = issue.Message
-    };
+        message = issue.Message,
+        };
 
     private static object ObservationEntityRef(RoutingEntityRef entity) => new
     {
         kind = entity.Kind.ToString(),
         name = entity.Name,
-        topic = entity.Topic
-    };
+        topic = entity.Topic,
+        };
 
     private static object? ObservationPropertyValue(PropertyValue? value) =>
         value is null ? null : new { type = value.Type, value = value.Value };
@@ -468,8 +475,8 @@ internal sealed partial class DiagnosticTools
         deadLettered = rates.DeadLettered,
         successfulPublishOperations = rates.SuccessfulPublishOperations,
         successfulReceiveOperations = rates.SuccessfulReceiveOperations,
-        successfulSettlementOperations = rates.SuccessfulSettlementOperations
-    };
+        successfulSettlementOperations = rates.SuccessfulSettlementOperations,
+        };
 
     private static object ObservationMetricGauges(MetricGauges gauges) => new
     {
@@ -482,8 +489,8 @@ internal sealed partial class DiagnosticTools
         links = gauges.Links,
         mainDepth = gauges.MainDepth,
         workingSetBytes = gauges.WorkingSetBytes,
-        sqliteBytes = gauges.SqliteBytes
-    };
+        sqliteBytes = gauges.SqliteBytes,
+        };
 
     private static object ObservationMetricEntity(EntityId entity, LocalMetricSample sample) => new
     {
@@ -492,8 +499,8 @@ internal sealed partial class DiagnosticTools
         topic = entity.Topic,
         instanceId = entity.InstanceId.ToString(),
         perSecond = ObservationMetricRates(sample.PerSecond),
-        gauges = ObservationMetricGauges(sample.Gauges)
-    };
+        gauges = ObservationMetricGauges(sample.Gauges),
+        };
 
     private static object ObservationMetricSample(LocalMetricSample sample) => new
     {
@@ -501,8 +508,8 @@ internal sealed partial class DiagnosticTools
         perSecond = ObservationMetricRates(sample.PerSecond),
         gauges = ObservationMetricGauges(sample.Gauges),
         entitiesTruncated = sample.EntitiesTruncated,
-        entities = sample.Entities?.Select(pair => ObservationMetricEntity(pair.Key, pair.Value)).ToArray()
-    };
+        entities = sample.Entities?.Select(pair => ObservationMetricEntity(pair.Key, pair.Value)).ToArray(),
+        };
 
     private static object ObservationActivityItem(ActivityEvent item) => new
     {
@@ -517,8 +524,8 @@ internal sealed partial class DiagnosticTools
         parentInstanceId = item.ParentInstanceId?.ToString(),
         messageId = item.MessageId,
         correlationId = item.CorrelationId,
-        capturedBodyBytes = item.CapturedBodyBytes
-    };
+        capturedBodyBytes = item.CapturedBodyBytes,
+        };
 
     private static string ObservationUtc(DateTimeOffset value) =>
         value.UtcDateTime.ToString("O", CultureInfo.InvariantCulture);
@@ -619,8 +626,8 @@ internal sealed partial class DiagnosticTools
                     receiverTelemetryUnavailable = page.ReceiverTelemetryUnavailable,
                     truncated = page.Truncated || count < allItems.Length,
                     note = WaitingEntitiesOperations.ObservationalNote,
-                    items = allItems.Take(count).ToArray()
-                };
+                    items = allItems.Take(count).ToArray(),
+                    };
                 if (count == 0 || Fits(candidate))
                 {
                     return candidate;
@@ -650,6 +657,6 @@ internal sealed partial class DiagnosticTools
         availableCredit = item.AvailableCredit,
         oldestActiveEnqueuedAt = item.OldestActiveEnqueuedAt is { } oldest ? ObservationUtc(oldest) : null,
         oldestActiveAgeSeconds = OldestActiveAgeSeconds(item.ObservedAt, item.OldestActiveEnqueuedAt),
-        lastSettledAt = item.LastSettledAt is { } settled ? ObservationUtc(settled) : null
-    };
+        lastSettledAt = item.LastSettledAt is { } settled ? ObservationUtc(settled) : null,
+        };
 }
