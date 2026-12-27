@@ -1,4 +1,3 @@
-using System.Text.Json;
 using ServiceBusLite.Broker.Filters;
 using ServiceBusLite.Broker.Routing;
 
@@ -48,17 +47,24 @@ public sealed record RoutingContractComparison(
     bool CandidateTruncated
 )
 {
-    private static readonly JsonSerializerOptions IndentedJson = new() { WriteIndented = true };
+    /// <summary>False when either traversal was cut short by a preview limit.</summary>
+    public bool IsComplete => !BaselineTruncated && !CandidateTruncated;
 
-    public bool HasDifferences =>
+    /// <summary>Whether the evaluated portions contain different routing outcomes.</summary>
+    public bool HasObservedDifferences =>
         Subscriptions.Count != 0
         || MatchedRules.Count != 0
         || Destinations.Count != 0
         || !BaselineHops.SequenceEqual(CandidateHops);
 
+    /// <summary>True for observed differences or an incomplete comparison.</summary>
+    public bool HasDifferences => !IsComplete || HasObservedDifferences;
+
+    /// <summary>True only when both traversals completed and their routing outcomes agree.</summary>
+    public bool IsMatch => !HasDifferences;
+
     /// <summary>Exports routing outcomes, never fixture property values or rule actions.</summary>
-    public string ToJson(bool indented = false) =>
-        JsonSerializer.Serialize(this, indented ? IndentedJson : JsonSerializerOptions.Default);
+    public string ToJson(bool indented = false) => RoutingContractExporter.ToJson(this, indented);
 }
 
 /// <summary>Opt-in, non-publishing comparison using the broker's recursive routing evaluator.</summary>

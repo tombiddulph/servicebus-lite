@@ -114,8 +114,12 @@ The result reports changed subscription copy counts, matched rule counts,
 final destination counts and both ordered forwarding-hop lists. Downstream
 rules see rule-action changes. The two truncation flags signal incomplete
 results; do not interpret a truncated comparison as definitive. Hops and counts
-are predictions, not published messages or proof of live delivery. Exports
-exclude fixture property values, rule actions and message bodies, but entity,
+are predictions, not published messages or proof of live delivery. `IsComplete`
+is false if either traversal is truncated, and `IsMatch` is true only for a
+complete comparison with no observed differences. `HasDifferences` is also
+true for incomplete comparisons; use `HasObservedDifferences` to distinguish
+observed changes from incompleteness. JSON exports carry these same flags.
+Exports exclude fixture property values, rule actions and message bodies, but entity,
 rule and destination names may themselves be sensitive. This local testing API
 does not change the MCP privacy boundary.
 
