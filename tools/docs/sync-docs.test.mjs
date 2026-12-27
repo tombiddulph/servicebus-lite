@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { hasShellTabs, isPublishedDoc, transformMarkdown } from './sync-docs.mjs';
+import { findInlineSpacingIssues } from './check-dist.mjs';
 
 const EDIT = 'https://github.com/tombiddulph/servicebus-lite/edit/main/docs/';
 const REPO = 'https://github.com/tombiddulph/servicebus-lite';
@@ -143,6 +144,13 @@ test('derives fallback titles for release-note files without an H1', () => {
   const output = transformMarkdown('Body only.\n', 'release-notes/0.1.0.github.md');
   assert.match(output, /^---\ntitle: "0\.1\.0 \(GitHub\)"\n/);
   assert.ok(!output.includes('# '));
+});
+
+test('detects missing spaces around inline HTML tags without flagging valid spacing or pre blocks', () => {
+  assert.equal(findInlineSpacingIssues('<p>Follow the <a href="/x">guide</a> today.</p>').length, 0);
+  assert.equal(findInlineSpacingIssues('<pre><code>foo<a>bar</a>baz</code></pre>').length, 0);
+  assert.equal(findInlineSpacingIssues('<p>Follow the<a href="/x">guide</a>for Windows.</p>').length, 2);
+  assert.equal(findInlineSpacingIssues('<p>Trusted machine.<a href="/s">Security</a></p>').length, 1);
 });
 
 test('every published doc is in the Starlight sidebar and vice versa', () => {

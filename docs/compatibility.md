@@ -23,11 +23,14 @@ Endpoint=sb://localhost;SharedAccessKeyName=RootManageSharedAccessKey;SharedAcce
 | Go 1.27.5, `azservicebus` 1.11.0 | Tested: [loopback suite](../tests/go/suite_test.go) (send, peek, settle, deferred, DLQ, SQL routing, `CodeNotFound`) | Partial: passes over [HTTPS (`443` or custom port)](https.md#go-administration-client-trust). Plain HTTP `:5300` is unsupported because the client always dials HTTPS |
 | Rust 1.100.1, `azure_messaging_servicebus` 0.22.0 | Partial: [AMQPS probe](../tests/rust/README.md) on `5671` (body, properties, peek-lock, abandon/redelivery, complete, DLQ inspection; close first connection before opening DLQ receiver) | Unverified (uses startup queue) |
 
+### .NET administration
+
+All 31 async `ServiceBusAdministrationClient` operations are tested. Active counts include locked and deferred messages; reading counts never triggers expiry or delivery. `GetNamespacePropertiesAsync` returns the configured namespace (`local`), `Standard` SKU, and compatibility metadata (`SizeInBytes` and transfer counts are `0`; `DELETE` returns HTTP 200 with an empty body).
+
 ### SDK quirks
 
 - **Java 7.19.2:** Timed sends to a missing entity map to `MESSAGING_ENTITY_NOT_FOUND`; receives terminate with a `RuntimeException` wrapping `AmqpException` (`NOT_FOUND`). Requesting an already-completed deferred sequence surfaces `GENERAL_ERROR` wrapping Reactor `NoSuchElementException`.
 - **Go 1.11.0:** Missing entities map to `*azservicebus.Error` (`CodeNotFound`); deferred retrieval returns `MessageStateDeferred` and completes over the management link.
-- **.NET administration:** Active counts include locked and deferred messages; reading counts never triggers expiry or delivery. `GetNamespacePropertiesAsync` returns the configured namespace (`local`), `Standard` SKU, and compatibility metadata (`SizeInBytes` and transfer counts are `0`; `DELETE` returns HTTP 200 with an empty body).
 - **HTTPS administration:** Verified with .NET 7.21.0, MassTransit 8.5.13, Java 7.19.2 (`:443`), and Go 1.11.0 (`:443` and ephemeral ports). Python HTTPS admin is unverified.
 - **Synthetic managed identity:** Verified on Linux with `Azure.Identity` 1.21.0 and `Azure.Messaging.ServiceBus` 7.21.0 ([details](managed-identity.md)).
 
