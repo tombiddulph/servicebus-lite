@@ -158,6 +158,12 @@ public sealed class McpRecursiveRoutingPreviewTests
         Assert.Equal("depot-bristol", deliveries[0].GetProperty("name").GetString());
         Assert.Equal(1, deliveries[0].GetProperty("copies").GetInt32());
         Assert.Equal(0, recursive.GetProperty("issues").GetArrayLength());
+        Assert.False(recursive.GetProperty("analysisTruncated").GetBoolean());
+        JsonElement contradiction = Assert.Single(recursive.GetProperty("analysis").EnumerateArray(),
+            finding => finding.GetProperty("classification").GetString() == "Contradiction");
+        Assert.Contains("cardiff", contradiction.GetProperty("path").ToString(), StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("route-west", contradiction.GetProperty("rules").ToString(), StringComparison.Ordinal);
+        Assert.Contains("to-cardiff", contradiction.GetProperty("rules").ToString(), StringComparison.Ordinal);
 
         // 3. Explicit maxDepth limit triggers LimitExceeded and truncated=true.
         var limitedCall = await host.CallToolAsync("preview_routing", new Dictionary<string, object?>

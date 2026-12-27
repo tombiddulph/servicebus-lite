@@ -113,6 +113,8 @@ internal sealed partial class NativeReader
                 MaxCopies: options.MaxCopies ?? RoutingPreviewLimits.DefaultMaxCopies);
             RecursiveRoutingPreview recursive = RoutingTopologyPreview.PreviewTopic(
                 topology!, rootTopic.Name, system, application, store.SqlOptions, limits, cancellationToken);
+            ForwardingAnalysisResult analysis = ForwardingAnalysis.Analyze(
+                topology!, rootTopic.Name, limits, cancellationToken);
 
             SubscriptionResult[] subscriptions = [.. recursive.Subscriptions.Select(MapSubscriptionNode)];
             RoutingHop[] hops = [.. recursive.Hops.Select(MapHop)];
@@ -127,7 +129,10 @@ internal sealed partial class NativeReader
                 FinalDeliveries: finalDeliveries,
                 Issues: issues,
                 Truncated: recursive.Truncated,
-                Note: RoutingPreview.DefaultNote);
+                Note: RoutingPreview.DefaultNote,
+                Analysis: [.. analysis.Findings.Select(f => new ForwardingAnalysisFinding(
+                    f.Classification, f.Path, f.Rules, f.Detail))],
+                AnalysisTruncated: analysis.Truncated);
         }
         catch (Exception ex) when (ex is AmqpException or InvalidDataException or ArgumentException or
             InvalidOperationException or InvalidCastException or OverflowException or SqlParseException)

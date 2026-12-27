@@ -62,8 +62,7 @@ public static class ForwardingAnalysis
 
     private sealed class Constraints
     {
-        public Dictionary<string, HashSet<string>> Values { get; } =
-        [with(StringComparer.OrdinalIgnoreCase)];
+        public Dictionary<string, HashSet<string>> Values { get; } = [with(StringComparer.Ordinal)];
         public bool Unknown { get; set; }
 
         public Constraints Clone()
@@ -421,6 +420,16 @@ public static class ForwardingAnalysis
             return false;
         }
 
+        foreach (
+            string key in constraints
+                .Values.Keys.Where(key =>
+                    string.Equals(key, name, StringComparison.OrdinalIgnoreCase)
+                )
+                .ToArray()
+        )
+        {
+            constraints.Values.Remove(key);
+        }
         constraints.Values[name] = [with(StringComparer.Ordinal), value];
         return true;
     }
