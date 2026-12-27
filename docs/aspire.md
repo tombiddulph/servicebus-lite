@@ -1,8 +1,9 @@
 # Aspire hosting
 
-`ServiceBusLite.Aspire.Hosting` runs a local **headless native broker** container in
-an Aspire 17.0.2 AppHost and injects the official SDK connection strings. It is for
-local development and testing only; use synthetic data and see
+`ServiceBusLite.Aspire.Hosting` (`0.2.0`, published on NuGet.org or available
+from a trusted local feed) runs a local **headless native broker** container in
+an Aspire 17.0.2 AppHost and injects the official SDK connection strings. It is
+for local development and testing only; use synthetic data and see
 [SECURITY.md](../SECURITY.md).
 
 ```csharp
@@ -20,7 +21,7 @@ builder.Build().Run();
 ```
 
 `AddServiceBusLite` is run-mode only and rejects publish. By default it pulls
-`ghcr.io/tombiddulph/servicebus-lite:0.1.1` with `ImagePullPolicy.Missing`; chain
+`ghcr.io/tombiddulph/servicebus-lite:0.2.0` with `ImagePullPolicy.Missing`; chain
 `.WithLocalImage()` (or `.WithLocalImage(tag)`) to use a locally built
 `servicebus-lite:local` (`servicebus-lite:<tag>`) image with `ImagePullPolicy.Never`
 instead—replace earlier `.WithImageTag(tag)` calls so Aspire clears the GHCR

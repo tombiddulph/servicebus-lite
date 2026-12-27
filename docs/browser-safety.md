@@ -26,7 +26,7 @@ Use synthetic data only (see [SECURITY.md](../SECURITY.md)).
 | --- | --- | --- |
 | Headless broker (Docker image, .NET tool, `src/ServiceBusLite.Native`, Testing, Aspire) | Always headless | Serves AMQP, `/health`, Atom administration, and optional `/metrics`; `/$explorer` is always `404`; `SERVICEBUSLITE_UI_ENABLED=true` fails startup |
 | Broker local management channel | Off | `SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED=true` opts into the private per-user channel for a separately managed Explorer (`SERVICEBUSLITE_LOCAL_MANAGEMENT_INSTANCE` optionally isolates concurrent same-user instances) |
-| Separate Explorer host (`src/ServiceBusLite.Explorer.Host`) | Not running unless started | Serves Explorer and its JSON API on `127.0.0.1:5301` (`SERVICEBUSLITE_EXPLORER_PORT` changes the port; `SERVICEBUSLITE_LOCAL_MANAGEMENT_INSTANCE` selects a scoped broker instance); fails startup if the broker channel is unavailable; stop the process to remove the UI and API |
+| Separate Explorer host (portable ZIP or `src/ServiceBusLite.Explorer.Host`) | Not running unless started | Serves Explorer and its JSON API on `127.0.0.1:5301` (`SERVICEBUSLITE_EXPLORER_PORT` changes the port; `SERVICEBUSLITE_LOCAL_MANAGEMENT_INSTANCE` selects a scoped broker instance); fails startup if the broker channel is unavailable; stop the process to remove the UI and API |
 | Prometheus `/metrics` scrape (broker) | Off | `SERVICEBUSLITE_PROMETHEUS_ENABLED=true` enables only `/metrics` (same broker authority/origin checks apply) |
 
 Stopping the Explorer host removes the shell, deep links, static assets, JSON

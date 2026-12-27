@@ -1,7 +1,7 @@
 # servicebus-lite
 
-> **[Service Bus Lite 0.1.1](https://github.com/tombiddulph/servicebus-lite/releases/tag/v0.1.1) adds the standalone Apple Silicon macOS broker.**
-> [Download the native broker](docs/native-binaries.md) for Windows, Linux, or Apple Silicon macOS, or read the [release and upgrade notes](docs/release-notes/0.1.1.md).
+> **[Service Bus Lite 0.2.0](https://github.com/tombiddulph/servicebus-lite/releases/tag/v0.2.0) is the current stable release.**
+> [Download the native broker](docs/native-binaries.md) for Windows, Linux, or Apple Silicon macOS, or read the [release and upgrade notes](docs/release-notes/0.2.0.md).
 
 [![Test](https://github.com/tombiddulph/servicebus-lite/actions/workflows/test.yml/badge.svg)](https://github.com/tombiddulph/servicebus-lite/actions/workflows/test.yml)
 [![Docs](https://github.com/tombiddulph/servicebus-lite/actions/workflows/docs.yml/badge.svg)](https://github.com/tombiddulph/servicebus-lite/actions/workflows/docs.yml)
@@ -15,8 +15,8 @@ A lightweight, clean-room Azure Service Bus emulator for local development and t
 - **Drop-in official SDK support:** works over AMQP 1.0 TCP with .NET, Python, JavaScript, Java, Go, and Rust using standard `UseDevelopmentEmulator=true` connection strings.
 - **No artificial quotas:** one local namespace with no fixed caps on queues, topics, subscriptions, filters, or concurrent connections.
 - **Optional persistence:** run in memory for fast resets or point at a SQLite file to keep entities, rules, messages, schedules, and dead letters across restarts.
-- **Separate offline Explorer & API:** browse, send, settle, preview topic routing, and recover dead letters in a managed Blazor host with zero CDN assets.
-- **[Read-only MCP server](docs/mcp.md) (local preview):** let a coding agent inspect queues, explain routing rules and sample dead-letter reasons without consuming messages.
+- **Separate offline Explorer & API:** browse, send, settle, preview topic routing, and recover dead letters in a managed Blazor host with zero CDN assets, distributed as a portable ZIP or optional bundled container image.
+- **[Read-only MCP server](docs/mcp.md):** let a coding agent inspect queues, explain routing rules and sample dead-letter reasons without consuming messages.
 - **Flexible local hosting:** run the headless broker from a [standalone native download](docs/native-binaries.md), a Native AOT [Docker](docs/docker.md) image, a [.NET tool](docs/dotnet-tool.md), or from source via `src/ServiceBusLite.Native` for managed debugging; use [Aspire](src/ServiceBusLite.Aspire.Hosting/README.md) or in-process tests via [ServiceBusLite.Testing](docs/testing.md).
 
 ![Service Bus Lite Explorer showing a synthetic orders queue with a selected JSON message](docs/images/explorer-orders.png)
@@ -25,20 +25,20 @@ A lightweight, clean-room Azure Service Bus emulator for local development and t
 
 ## Quick start
 
-Choose one way to run the `0.1.1` broker. To skip installing Docker or .NET, go straight to the [native downloads](docs/native-binaries.md).
+Choose one way to run the `0.2.0` broker. To skip installing Docker or .NET, go straight to the [native downloads](docs/native-binaries.md).
 
 ### 1. Start the broker
 
 **Option A — .NET tool (NuGet.org, requires the [.NET 11 SDK](global.json)):**
 
 ```sh
-dnx ServiceBusLite@0.1.1
+dnx ServiceBusLite@0.2.0
 ```
 
 Or install globally:
 
 ```sh
-dotnet tool install -g ServiceBusLite --version 0.1.1
+dotnet tool install -g ServiceBusLite --version 0.2.0
 servicebus-lite
 ```
 
@@ -50,22 +50,22 @@ The tool runs the headless broker only; it does not include Explorer or its JSON
 docker run --rm --name servicebus-lite \
   -e SERVICEBUSLITE_CONTAINER_BIND=true \
   -p 127.0.0.1:5672:5672 -p 127.0.0.1:5300:5300 \
-  ghcr.io/tombiddulph/servicebus-lite:0.1.1
+  ghcr.io/tombiddulph/servicebus-lite:0.2.0
 ```
 
-Also mirrored on Docker Hub as `tombiddulph/servicebus-lite:0.1.1`. The image contains the native headless broker, not Explorer, Blazor, a shell, or `dotnet`. The administration port serves `/health` and SDK Atom administration only; see the [Docker guide](docs/docker.md).
+Also mirrored on Docker Hub as `tombiddulph/servicebus-lite:0.2.0`. The image contains the native headless broker, not Explorer, Blazor, a shell, or `dotnet`. The administration port serves `/health` and SDK Atom administration only; see the [Docker guide](docs/docker.md).
 
 **Option C — Native download (no .NET runtime required):**
 
 | Platform | x64 | Arm64 | Run after extraction |
 |---|---|---|---|
-| Windows | [ZIP](https://github.com/tombiddulph/servicebus-lite/releases/download/v0.1.1/servicebus-lite-0.1.1-win-x64.zip) | [ZIP](https://github.com/tombiddulph/servicebus-lite/releases/download/v0.1.1/servicebus-lite-0.1.1-win-arm64.zip) | `.\ServiceBusLite.Native.exe` |
-| Linux | [tar.gz](https://github.com/tombiddulph/servicebus-lite/releases/download/v0.1.1/servicebus-lite-0.1.1-linux-x64.tar.gz) | [tar.gz](https://github.com/tombiddulph/servicebus-lite/releases/download/v0.1.1/servicebus-lite-0.1.1-linux-arm64.tar.gz) | `./ServiceBusLite.Native` |
-| macOS | — | [tar.gz](https://github.com/tombiddulph/servicebus-lite/releases/download/v0.1.1/servicebus-lite-0.1.1-osx-arm64.tar.gz) | `./ServiceBusLite.Native` |
+| Windows | [ZIP](https://github.com/tombiddulph/servicebus-lite/releases/download/v0.2.0/servicebus-lite-0.2.0-win-x64.zip) | [ZIP](https://github.com/tombiddulph/servicebus-lite/releases/download/v0.2.0/servicebus-lite-0.2.0-win-arm64.zip) | `.\ServiceBusLite.Native.exe` |
+| Linux | [tar.gz](https://github.com/tombiddulph/servicebus-lite/releases/download/v0.2.0/servicebus-lite-0.2.0-linux-x64.tar.gz) | [tar.gz](https://github.com/tombiddulph/servicebus-lite/releases/download/v0.2.0/servicebus-lite-0.2.0-linux-arm64.tar.gz) | `./ServiceBusLite.Native` |
+| macOS | — | [tar.gz](https://github.com/tombiddulph/servicebus-lite/releases/download/v0.2.0/servicebus-lite-0.2.0-osx-arm64.tar.gz) | `./ServiceBusLite.Native` |
 
-The macOS archive is Apple Silicon (`arm64`) only; on an Intel Mac use the .NET tool or Docker. Verify the archive against [SHA256SUMS](https://github.com/tombiddulph/servicebus-lite/releases/download/v0.1.1/SHA256SUMS) and extract it into a fresh directory. Keep the SQLite library beside the executable. If macOS quarantines a browser download, allow the broker on first launch. See the [PowerShell and Bash instructions](docs/native-binaries.md).
+The macOS archive is Apple Silicon (`arm64`) only; on an Intel Mac use the .NET tool or Docker. Verify the archive against [SHA256SUMS](https://github.com/tombiddulph/servicebus-lite/releases/download/v0.2.0/SHA256SUMS) and extract it into a fresh directory. Keep the SQLite library beside the executable. If macOS quarantines a browser download, allow the broker on first launch. See the [PowerShell and Bash instructions](docs/native-binaries.md).
 
-**Upgrading from preview.2 or 0.1.0:** Stop the broker and back up the SQLite database with its WAL sidecars. Remove `SERVICEBUSLITE_UI_ENABLED=true`. Install the new archive, update your image tag, or run `dotnet tool update -g ServiceBusLite --version 0.1.1`. For the UI or JSON API, start the matching Explorer separately on port `5301`.
+**Upgrading from 0.1.0, 0.1.1, or a 0.2.0 preview:** Stop clients and the broker, back up the SQLite database with its WAL sidecars, and upgrade the broker, Explorer, MCP and libraries together. Install the new archive, update your image tag, or run `dotnet tool update -g ServiceBusLite --version 0.2.0`. For the UI or JSON API, start the matching Explorer separately on port `5301` or use the bundled Explorer image. Aspire assigns a new management instance on each run; replace saved instance names with `--apphost "/absolute/path/to/AppHost" --resource bus` (or `--instance` for a live run). Remove any legacy setting of `SERVICEBUSLITE_UI_ENABLED=true`.
 
 **Option D — From source for managed debugging:**
 
@@ -85,7 +85,7 @@ curl -fsS http://127.0.0.1:5300/health
 
 Connect an SDK client, or start the separate offline Explorer below. Press `Ctrl+C` to stop (in-memory state is discarded on shutdown).
 
-To use Explorer, set `SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED=true` before starting the loopback broker as your OS user. In another terminal, run `dotnet ServiceBusLite.Explorer.Host.dll` from the extracted [Explorer 0.1.1 ZIP](https://github.com/tombiddulph/servicebus-lite/releases/download/v0.1.1/servicebus-lite-0.1.1-explorer.zip) (requires the ASP.NET Core 11 runtime), or run from the repository root:
+To use Explorer, set `SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED=true` before starting the loopback broker as your OS user. In another terminal, run `dotnet ServiceBusLite.Explorer.Host.dll` from the extracted [Explorer 0.2.0 ZIP](https://github.com/tombiddulph/servicebus-lite/releases/download/v0.2.0/servicebus-lite-0.2.0-explorer.zip) (requires the ASP.NET Core 11 runtime), or run from the repository root:
 
 ```sh
 dotnet run --project src/ServiceBusLite.Explorer.Host
@@ -143,30 +143,30 @@ The same connection string works across all [tested SDKs](docs/compatibility.md#
 
 ## Packages, images, and ways to run
 
-| Mode | Package / image (`0.1.1`) | Best for | Guide |
+| Mode | Package / image (`0.2.0`) | Best for | Guide |
 |---|---|---|---|
-| **.NET tool** | `ServiceBusLite` on NuGet.org (`dnx ServiceBusLite@0.1.1`) | Headless broker without Docker | [.NET tool guide](docs/dotnet-tool.md) |
-| **Docker container** | `ghcr.io/tombiddulph/servicebus-lite:0.1.1` · `tombiddulph/servicebus-lite:0.1.1` | Headless Native AOT broker on Linux AMD64/ARM64 | [Docker guide](docs/docker.md) |
+| **.NET tool** | `ServiceBusLite` on NuGet.org (`dnx ServiceBusLite@0.2.0`) | Headless broker without Docker | [.NET tool guide](docs/dotnet-tool.md) |
+| **Docker container** | `ghcr.io/tombiddulph/servicebus-lite:0.2.0` · `tombiddulph/servicebus-lite:0.2.0` | Headless Native AOT broker on Linux AMD64/ARM64 | [Docker guide](docs/docker.md) |
 | **Native broker** | Windows, Linux, and Apple Silicon macOS archives | Headless broker without Docker or .NET | [Native downloads](docs/native-binaries.md) |
-| **Explorer host** | Portable Explorer ZIP or source | Separate offline Blazor UI over the per-user local management channel | [Explorer guide](docs/management-ui.md) |
-| **MCP server (preview)** | Install the separate `ServiceBusLite.Mcp` .NET 11 tool | Read-only messaging diagnostics for MCP clients over stdio | [MCP guide](docs/mcp.md) |
+| **Explorer host** | `0.2.0` portable Explorer ZIP · `ghcr.io/tombiddulph/servicebus-lite-explorer:0.2.0` bundled image or source | Separate offline Blazor UI over the per-user local management channel | [Explorer guide](docs/management-ui.md) |
+| **MCP server** | `ServiceBusLite.Mcp` .NET 11 tool on NuGet.org (`dotnet tool install -g ServiceBusLite.Mcp --version 0.2.0`) | Read-only messaging diagnostics for MCP clients over stdio | [MCP guide](docs/mcp.md) |
 | **In-process test host** | `ServiceBusLite.Testing` on NuGet.org | Fast, isolated .NET integration tests with dynamic ports and virtual time | [ServiceBusLite.Testing](docs/testing.md) |
 | **Aspire hosting** | `ServiceBusLite.Aspire.Hosting` on NuGet.org | Headless broker in a local Aspire AppHost | [Aspire hosting](src/ServiceBusLite.Aspire.Hosting/README.md) · [Orders sample](samples/Aspire/README.md) |
 
 Checksum manifests (`SHA256SUMS`, `multiarch.json`) are attached to each [GitHub release](https://github.com/tombiddulph/servicebus-lite/releases).
 
-## Diagnose messaging with MCP (local preview)
+## Diagnose messaging with MCP
 
 Ask your agent: *“Would `region=west` and `region=east` reach the same subscriptions
 on `events`? Show me the matching rules and verify that the counts stayed the same.”*
 
-The optional `ServiceBusLite.Mcp` .NET 11 tool exposes ten read-only diagnostics over
+The optional `ServiceBusLite.Mcp` .NET 11 tool exposes fourteen read-only diagnostics over
 stdio. It connects directly to a local broker with `SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED=true`.
 Explorer is optional. Use synthetic data: your client may send metadata to a remote model.
 
-The [MCP guide](docs/mcp.md) walks through installing the preview, connecting
+The [MCP guide](docs/mcp.md) walks through installing the tool, connecting
 Claude Code, VS Code, Cursor or OpenCode, and trying the example with [samples/Config.json](samples/Config.json).
-The preview is separate from the published 0.1.1 downloads.
+Install the MCP server as a separate .NET 11 tool and keep its version aligned with the broker.
 
 ## Offline Explorer (separate managed host)
 

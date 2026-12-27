@@ -25,7 +25,7 @@ docker compose down
 | AMQP messaging | `127.0.0.1:5672` | `Endpoint=sb://127.0.0.1:5672;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;` |
 | HTTP administration | `127.0.0.1:5300` | `Endpoint=sb://127.0.0.1:5300;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;` |
 | Readiness | `http://127.0.0.1:5300/health` | HTTP 200 `{"ready":true}` once AMQP is listening (HTTP 503 before) |
-| Explorer / JSON API | `http://127.0.0.1:5301/$explorer/` | Separate managed host started with `dotnet run --project src/ServiceBusLite.Explorer.Host`; broker must run as the same OS user with `SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED=true`; not served on `5300` and cannot cross container boundaries |
+| Explorer / JSON API | `http://127.0.0.1:5301/$explorer/` | Separate managed host from the portable Explorer ZIP or `dotnet run --project src/ServiceBusLite.Explorer.Host` (or the bundled Explorer container image); broker must run as the same OS user with `SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED=true`; not served on `5300` and cannot cross container boundaries |
 
 Keep AMQP and HTTP endpoints separate: messaging clients use the AMQP port and
 `ServiceBusAdministrationClient` uses the HTTP port. Both require
@@ -35,20 +35,21 @@ broker always returns `404` for `/$explorer` and rejects
 
 ## Ways to run
 
-The examples use [0.1.1](release-notes/0.1.1.md). For a standalone broker on
+The examples use [0.2.0](release-notes/0.2.0.md). For a standalone broker on
 Windows, Linux or Apple Silicon macOS, see [native downloads](native-binaries.md).
-The optional [Explorer](management-ui.md) runs separately.
+The optional [Explorer](management-ui.md) runs separately as a portable ZIP or
+bundled container image.
 
 To run alongside Microsoft’s emulator during migration, override host ports with
 `SERVICEBUSLITE_AMQP_PORT=15672` and `SERVICEBUSLITE_ADMIN_PORT=15300` (or
 Docker port mappings) and wait for `/health` before connecting clients:
 
 - **.NET tool:** run the headless broker directly from NuGet.org with
-  `dnx ServiceBusLite@0.1.1` or install globally via
+  `dnx ServiceBusLite@0.2.0` or install globally via
   [docs/dotnet-tool.md](dotnet-tool.md).
 - **Docker:** pull the headless Native AOT broker image
-  `ghcr.io/tombiddulph/servicebus-lite:0.1.1` (or
-  `tombiddulph/servicebus-lite:0.1.1` on Docker Hub) via
+  `ghcr.io/tombiddulph/servicebus-lite:0.2.0` (or
+  `tombiddulph/servicebus-lite:0.2.0` on Docker Hub) via
   [docs/docker.md](docker.md). Explorer is not in the image.
 - **Aspire 17:** use the `ServiceBusLite.Aspire.Hosting` package
   ([Aspire hosting](../src/ServiceBusLite.Aspire.Hosting/README.md)),
@@ -102,7 +103,7 @@ positive integer.
   [duplicate-detection.md](duplicate-detection.md).
 - **Optional AMQP TLS and SAS:** see [tls-and-sas.md](tls-and-sas.md).
 - **MassTransit 8.5.13:** requires local-only overrides (separate AMQP/HTTP
-  clients, non-`/` separator and stable bus queue name). The preview supports
+  clients, non-`/` separator and stable bus queue name). Service Bus Lite supports
   the default finite subscription `AutoDeleteOnIdle`; see
   [tests/masstransit/README.md](../tests/masstransit/README.md).
 - **Partitioning compatibility:** partitioned entities are not simulated, but

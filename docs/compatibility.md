@@ -17,8 +17,9 @@ Endpoint=sb://localhost;SharedAccessKeyName=RootManageSharedAccessKey;SharedAcce
 - **HTTP administration (`127.0.0.1:5300`):** separate plaintext endpoint using
   `Endpoint=sb://localhost:5300;...;UseDevelopmentEmulator=true;`. The broker is
   headless and never serves Explorer or `/$explorer/api/v1` on this listener.
-- **Explorer (`127.0.0.1:5301` by default):** a separate managed host started
-  with `dotnet run --project src/ServiceBusLite.Explorer.Host` against a
+- **Explorer (`127.0.0.1:5301` by default):** a separate managed host from the
+  portable Explorer ZIP or started with
+  `dotnet run --project src/ServiceBusLite.Explorer.Host` against a
   loopback broker running as the same OS user with
   `SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED=true`; it serves `/$explorer/` and
   `/$explorer/api/v1` and cannot connect across a container boundary. See
@@ -187,7 +188,8 @@ truststore when `SERVICEBUSLITE_AMQP_WEBSOCKETS_ENABLED=true` is exported.
   warning that partitioning is not simulated.
 - Packaging: the headless broker uses Native AOT on Windows, Linux and macOS and `Microsoft.Azure.Amqp`;
   the broker and `.NET` tool ship no AMQPNetLite dependency. Explorer is a
-  separate managed process, not part of the broker image or tool.
+  separate managed process shipped in the portable ZIP and optional bundled
+  Explorer image, not part of the default broker image or `.NET` tool.
 - `Config.json` seeds missing queues and configured topics, subscriptions, and
   rules. By default configured topics, subscriptions, and rules remain read-only
   for Atom/HTTP administration and Explorer (and are exempt from

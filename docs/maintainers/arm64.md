@@ -1,6 +1,6 @@
 # Native ARM64 verification
 
-The `0.1.1` [standalone ARM64 downloads](../native-binaries.md) cover
+The `0.2.0` [standalone ARM64 downloads](../native-binaries.md) cover
 Linux, Windows and macOS on Apple Silicon. Verify the `osx-arm64` archive
 on a trusted native Apple Silicon Mac for each candidate; public `main`
 validation consumes only the verified hybrid upload and has no GitHub-hosted

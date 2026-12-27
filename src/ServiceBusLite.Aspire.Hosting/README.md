@@ -11,12 +11,12 @@ Add the package to your AppHost project only, from NuGet.org (or a trusted
 local feed):
 
 ```sh
-dotnet add package ServiceBusLite.Aspire.Hosting --version 0.1.1
+dotnet add package ServiceBusLite.Aspire.Hosting --version 0.2.0
 ```
 
 Register the broker using the published headless native image
-(`ghcr.io/tombiddulph/servicebus-lite:0.1.1`, or Docker
-Hub as `tombiddulph/servicebus-lite:0.1.1`) and wait for readiness:
+(`ghcr.io/tombiddulph/servicebus-lite:0.2.0`, or Docker
+Hub as `tombiddulph/servicebus-lite:0.2.0`) and wait for readiness:
 
 ```csharp
 using Aspire.Hosting;

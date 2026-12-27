@@ -8,14 +8,16 @@ in another terminal as the same OS user.
 
 ## Install or upgrade
 
-Version `0.1.1` ships Explorer separately. Before upgrading, stop the old
-broker and back up SQLite with its WAL sidecars. If upgrading from preview.2,
+Version `0.2.0` ships Explorer separately as a portable ZIP and in the optional
+bundled `ghcr.io/tombiddulph/servicebus-lite-explorer` image. Before upgrading,
+stop clients and the broker, back up SQLite with its WAL sidecars, and upgrade
+the broker, Explorer, MCP and libraries together. If upgrading from preview.2,
 also remove `SERVICEBUSLITE_UI_ENABLED=true` and move UI bookmarks
 and JSON API clients from the administration port to Explorer (default `5301`).
 
 1. Download the [native broker for Windows, Linux or Apple Silicon macOS](native-binaries.md) and
-   [Explorer ZIP](https://github.com/tombiddulph/servicebus-lite/releases/download/v0.1.1/servicebus-lite-0.1.1-explorer.zip) from the
-   [0.1.1 release](https://github.com/tombiddulph/servicebus-lite/releases/tag/v0.1.1).
+   [Explorer ZIP](https://github.com/tombiddulph/servicebus-lite/releases/download/v0.2.0/servicebus-lite-0.2.0-explorer.zip) from the
+   [0.2.0 release](https://github.com/tombiddulph/servicebus-lite/releases/tag/v0.2.0).
    Compare both SHA-256 digests with `SHA256SUMS` and extract the archives
    into separate fresh directories. Keep the SQLite library beside the broker.
 2. From the broker directory, run `SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED=true ./ServiceBusLite.Native`
@@ -23,7 +25,7 @@ and JSON API clients from the administration port to Explorer (default `5301`).
    and run `.\ServiceBusLite.Native.exe`.
    Alternatively, on any supported platform with the .NET 11 SDK, use the
    [.NET tool](dotnet-tool.md):
-   `SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED=true dnx ServiceBusLite@0.1.1`.
+   `SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED=true dnx ServiceBusLite@0.2.0`.
 3. Install the **ASP.NET Core 11 runtime** for the portable Explorer host.
    From its extracted directory, run `dotnet ServiceBusLite.Explorer.Host.dll`.
    Open `http://127.0.0.1:5301/$explorer/` with WebSockets enabled.
@@ -42,7 +44,7 @@ dotnet run --project src/ServiceBusLite.Explorer.Host
 
 Open `http://127.0.0.1:5301/$explorer/` in a browser with WebSockets enabled.
 The .NET tool can also run the broker side:
-`SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED=true dnx ServiceBusLite@0.1.1`.
+`SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED=true dnx ServiceBusLite@0.2.0`.
 
 ## Local management channel
 
@@ -98,7 +100,7 @@ The default broker image remains headless.
 docker run --rm --name servicebus-lite \
   -p 127.0.0.1:5672:5672 -p 127.0.0.1:5300:5300 \
   -p 127.0.0.1:5301:5301 \
-  ghcr.io/tombiddulph/servicebus-lite-explorer:0.2.0-preview.1
+  ghcr.io/tombiddulph/servicebus-lite-explorer:0.2.0
 ```
 
 Open `http://127.0.0.1:5301/$explorer/`. Publish **all** ports on host

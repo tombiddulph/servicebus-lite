@@ -35,7 +35,8 @@ events.AddSubscription("west");
   project). Outside Aspire, start a host-process broker (the `.NET` tool or
   `dotnet run --project src/ServiceBusLite.Native`) with
   `SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED=true` (and optional matching
-  `SERVICEBUSLITE_LOCAL_MANAGEMENT_INSTANCE`) and run
+  `SERVICEBUSLITE_LOCAL_MANAGEMENT_INSTANCE`) and run the portable Explorer host
+  (`dotnet ServiceBusLite.Explorer.Host.dll`) or
   `dotnet run --project src/ServiceBusLite.Explorer.Host` as the same OS user.
 - `WithExplorerLink()` on queues, topics, and subscriptions remains exported for
   AppHost source compatibility but adds no Explorer link.

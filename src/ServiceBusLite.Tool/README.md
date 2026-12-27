@@ -6,8 +6,8 @@ SQLite storage and supports a separate offline Explorer, with no Azure subscript
 SQL Server required. This independent project is not affiliated with or endorsed
 by Microsoft.
 
-**Version:** [0.1.1 on NuGet.org](https://www.nuget.org/packages/ServiceBusLite/0.1.1).
-For Windows, Linux or Apple Silicon macOS without .NET, see the [native downloads](https://github.com/tombiddulph/servicebus-lite/releases/tag/v0.1.1).
+**Version:** [0.2.0 on NuGet.org](https://www.nuget.org/packages/ServiceBusLite/0.2.0).
+For Windows, Linux or Apple Silicon macOS without .NET, see the [native downloads](https://github.com/tombiddulph/servicebus-lite/releases/tag/v0.2.0).
 
 ## Install and quick start
 
@@ -17,20 +17,20 @@ runtimes).
 Run in one command with `dnx`:
 
 ```sh
-dnx ServiceBusLite@0.1.1
+dnx ServiceBusLite@0.2.0
 ```
 
 Or install globally:
 
 ```sh
-dotnet tool install -g ServiceBusLite --version 0.1.1
+dotnet tool install -g ServiceBusLite --version 0.2.0
 servicebus-lite
 ```
 
 To install into a private local tool directory from an offline feed instead:
 
 ```sh
-dotnet tool install ServiceBusLite --version 0.1.1 \
+dotnet tool install ServiceBusLite --version 0.2.0 \
   --source "/path/to/local feed" --tool-path "./local tools"
 "./local tools/servicebus-lite"
 ```

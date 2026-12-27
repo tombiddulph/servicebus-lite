@@ -10,7 +10,7 @@ Coding agent ── stdio ──► ServiceBusLite.Mcp ──┐
 Browser ── loopback ──► Explorer (optional) ────┘
 ```
 
-Start with [installation](#install-the-preview), choose a [client](#configure-your-client),
+Start with [installation](#install), choose a [client](#configure-your-client),
 then [compare two routing decisions](#reproduce-a-routing-decision) or go to the
 [tool reference](#tool-reference).
 
@@ -21,18 +21,18 @@ The tools omit message bodies, arbitrary message application properties and exce
 descriptions. They cannot receive, settle, send or modify messages, edit rules or enable capture.
 See [SECURITY.md](../SECURITY.md) before connecting an agent.
 
-## Install the preview
+## Install
 
-For releases starting with `0.2.0-preview.2`, install the .NET 11 tool from
-NuGet.org and pin it to the same version as your broker:
+Install the .NET 11 tool from NuGet.org and pin it to the same version as your
+broker:
 
 ```sh
-dotnet tool install --global ServiceBusLite.Mcp --version 0.2.0-preview.2
+dotnet tool install --global ServiceBusLite.Mcp --version 0.2.0
 ```
 
 Configure your MCP client to launch `servicebus-lite-mcp` on your PATH or use
-the absolute path to the installed command. For builds that have not yet been
-published, use the local feed instructions below.
+the absolute path to the installed command. To build the tool from this
+repository instead, use the local feed instructions below.
 
 For a running bundled Explorer container, an MCP client can instead launch
 `docker exec -i servicebus-lite dotnet /app/mcp/ServiceBusLite.Mcp.dll`
@@ -42,17 +42,17 @@ privileged; the MCP server itself remains read-only and opens no listener.
 ## Install from a local build
 
 These commands use the [.NET 11 SDK](../global.json) from the repository root. They
-build a local preview with a fixed version so the client always runs the same package.
-The preview is built from source. Use a private directory that will persist across
-client restarts. If you rebuild the same version, uninstall the previous copy first.
+build a local tool with a fixed version so the client always runs the same package.
+Use a private directory that will persist across client restarts. If you rebuild
+the same version, uninstall the previous copy first.
 
 ### Linux and macOS (Bash)
 
 ```sh
-work="$HOME/.local/share/servicebus-lite/mcp-preview"
+work="$HOME/.local/share/servicebus-lite/mcp-local"
 mkdir -p "$work/feed"
-dotnet pack src/ServiceBusLite.Mcp -c Release -o "$work/feed" -p:Version=0.1.1-local.1
-dotnet tool install ServiceBusLite.Mcp --version 0.1.1-local.1 \
+dotnet pack src/ServiceBusLite.Mcp -c Release -o "$work/feed" -p:Version=0.2.0-local.1
+dotnet tool install ServiceBusLite.Mcp --version 0.2.0-local.1 \
   --tool-path "$work/bin" --source "$work/feed"
 echo "$work/bin/servicebus-lite-mcp"
 ```
@@ -60,20 +60,19 @@ echo "$work/bin/servicebus-lite-mcp"
 ### Windows (PowerShell)
 
 ```powershell
-$work = Join-Path $env:LOCALAPPDATA 'ServiceBusLite\mcp-preview'
+$work = Join-Path $env:LOCALAPPDATA 'ServiceBusLite\mcp-local'
 New-Item -ItemType Directory -Force -Path "$work\feed" | Out-Null
-dotnet pack src/ServiceBusLite.Mcp -c Release -o "$work\feed" -p:Version=0.1.1-local.1
-dotnet tool install ServiceBusLite.Mcp --version 0.1.1-local.1 --tool-path "$work\bin" --source "$work\feed"
+dotnet pack src/ServiceBusLite.Mcp -c Release -o "$work\feed" -p:Version=0.2.0-local.1
+dotnet tool install ServiceBusLite.Mcp --version 0.2.0-local.1 --tool-path "$work\bin" --source "$work\feed"
 Join-Path $work 'bin\servicebus-lite-mcp.exe'
 ```
 
 ## Discover an Aspire host-process broker
 
-This feature requires a broker tool built with Aspire discovery support; the previously
-published `0.2.0-preview.3` broker does not contain it. With a matching-version
-AppHost hosting package, broker tool, and MCP tool, enable
-`WithManagementUi()` on `AddServiceBusLiteTool`. Configure your stdio client with
-separate arguments (do not combine them into a shell command):
+Use a matching-version AppHost hosting package, broker tool, and MCP tool
+(`0.2.0` or later). Enable `WithManagementUi()` on `AddServiceBusLiteTool`.
+Configure your stdio client with separate arguments (do not combine them into a
+shell command):
 
 ```json
 {
@@ -141,7 +140,7 @@ startup. This selects an existing management instance, not an Aspire AppHost by 
 
 Choose one project configuration below. Replace `/absolute/path/to/servicebus-lite-mcp`
 with the executable path printed during installation. In Windows JSON use forward
-slashes, for example `C:/Users/Pat/AppData/Local/ServiceBusLite/mcp-preview/bin/servicebus-lite-mcp.exe`.
+slashes, for example `C:/Users/Pat/AppData/Local/ServiceBusLite/mcp-local/bin/servicebus-lite-mcp.exe`.
 Preserve other servers in existing files. Keep machine-specific paths out of shared commits.
 
 ### Claude Code and Cursor
@@ -238,7 +237,7 @@ does not grant the agent a send tool.
 
 | Tool | Arguments | Example result excerpt |
 | --- | --- | --- |
-| `get_namespace` | `{}` | `{"ready":true,"storageMode":"in-memory","version":"0.1.1","clockMode":"system","brokerUtcNow":"2026-12-26T00:00:00.0000000Z"}` |
+| `get_namespace` | `{}` | `{"ready":true,"storageMode":"in-memory","version":"0.2.0","clockMode":"system","brokerUtcNow":"2026-12-26T00:00:00.0000000Z"}` |
 | `list_entities` | `kind`, `topic` for subscriptions, optional `search` (case-insensitive substring), `limit`, `cursor` | `{"items":[{"id":{"name":"west","topic":"events"}}]}` |
 | `get_entity` | Entity target | `{"ruleCount":1,"rules":[{"name":"western","sqlFilter":"region = 'west'"}]}` |
 | `get_message_counts` | Entity target | `{"active":0,"locked":0,"deferred":0,"scheduled":0,"deadLetter":0}` |
@@ -346,8 +345,9 @@ or authorization tokens; treat them as potentially sensitive.
 - **`deadline` or `busy`:** check broker readiness, reduce concurrent requests
   and try again. The host allows four concurrent reads.
 
-Remove the client entry and stop its child process. In the installation shell,
-run `dotnet tool uninstall ServiceBusLite.Mcp --tool-path "$work/bin"` (Bash)
+Remove the client entry and stop its child process. For a global installation,
+run `dotnet tool uninstall --global ServiceBusLite.Mcp`. For a local build, in
+the installation shell run `dotnet tool uninstall ServiceBusLite.Mcp --tool-path "$work/bin"` (Bash)
 or `dotnet tool uninstall ServiceBusLite.Mcp --tool-path "$work\bin"` (PowerShell).
 Stop the sample broker with Ctrl+C. Close its terminal to discard the sample
 environment variables. Leave the opt-in unset when no local management clients need it.

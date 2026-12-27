@@ -33,7 +33,7 @@ python3 tools/release/private_rehearsal.py gate --staging "$staging" \
 
 ## Release workflow
 
-The `0.1.1` candidate includes six standalone downloads:
+The `0.2.0` candidate includes six standalone downloads:
 
 - `servicebus-lite-{version}-{rid}.zip` for `win-x64` and `win-arm64`.
 - `servicebus-lite-{version}-{rid}.tar.gz` for `linux-x64`, `linux-arm64` and `osx-arm64`.

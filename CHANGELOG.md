@@ -5,6 +5,100 @@ Unreleased entries describe work merged on `main`; published releases follow
 
 ## [Unreleased]
 
+## [0.2.0](https://github.com/tombiddulph/servicebus-lite/releases/tag/v0.2.0)
+
+### Added
+
+- Read-only `ServiceBusLite.Mcp` .NET 11 tool over stdio, with bounded diagnostics
+  for namespace and entity inspection, message peeks and searches, dead-letter
+  delivery attempts, SQL routing explanations and recursive forwarding previews,
+  cross-entity message traces, lifecycle evidence, waiting entities, missing-entity
+  startup diagnostics, metrics and activity.
+- Named process-local snapshots and destructive restore, opt-in fault injection,
+  opt-in `Config.json` hot reload and editing, and standalone opt-in manual broker
+  clock mode for deterministic TTL, schedule and lock testing.
+- Offline `servicebus-lite validate Config.json`, with `--json` diagnostics for CI.
+- Explorer application dependency graph and filters, receiver counts and available
+  credit, waiting entities, dead-letter delivery history, cross-entity traces and
+  lifecycle evidence, SQL predicate explanations in routing previews, session IDs in
+  the composer, and confirmed advances to manual-clock deadlines.
+- Batch message deletion, queue/topic/subscription `AutoDeleteOnIdle`,
+  transactional settlement on session receivers, expanded SQL filters and actions,
+  and accepted and validated partition metadata.
+- Opt-in AMQP over WebSockets at `/$servicebus/websocket` on the administration
+  listener.
+- Bundled Explorer container image for Aspire container `.WithManagementUi()`, MCP
+  discovery of live Aspire tool brokers by AppHost directory and resource, and
+  companion waiting for its own management channel.
+- `ServiceBusLite.Testing` additions: message assertions and inspection, message-flow
+  tracing, scoped flow recording and baseline comparison, opt-in JSON event shape
+  comparison, reusable deterministic fault scenarios, `AssertJourneyAsync`,
+  `RoutingContractComparer`, broker recovery tests and an opt-in SDK compatibility
+  matrix.
+
+### Changed
+
+- Cross-SDK administration, error mapping and settlement compatibility, including
+  Java and Go HTTPS administration on port 443, broader Python and JavaScript
+  administration coverage, and MassTransit provisioning without the
+  `AutoDeleteOnIdle = TimeSpan.MaxValue` override.
+- Aspire defaults `AddServiceBusLite` to
+  `ghcr.io/tombiddulph/servicebus-lite:0.2.0` and `AddServiceBusLiteTool` to
+  `ServiceBusLite@0.2.0`; container `.WithManagementUi()` selects the bundled
+  Explorer image, and each AppHost run gets a fresh tool management instance.
+- Expanded SQL filters and actions and enforced finite `AutoDeleteOnIdle`; partition
+  metadata is accepted and validated without simulating partitioned storage.
+
+### Fixed
+
+- .NET SDK settlement, rule, scheduling and administration conformance; expose
+  active, deferred and scheduled message state and preserve `DeadLetterSource` on
+  dead-letter forwarding; recheck queue deadlines after early timer wake-ups.
+
+### Compatibility
+
+- AMQP over WebSockets is opt-in and WSS requires a trusted certificate. Partitioned
+  entities remain compatibility metadata only. Java HTTPS administration requires
+  port 443 and Go uses HTTPS. See [compatibility](docs/compatibility.md) and
+  [filters](docs/filters.md).
+- Retained trace and dead-letter history is bounded in memory per broker run and
+  trace cursors are invalidated by restarts or eviction. Manual clock mode is
+  in-memory only and rejects SQLite. Snapshots and fault rules are process-local and
+  reset on restart. Configuration watching and editing remain opt-in. MCP is
+  read-only and limited to the same-user local management channel. Azure comparisons
+  are opt-in and Azure Standard/Premium remain unverified.
+
+### Upgrade notes
+
+- Stop clients, Explorer, MCP, AppHosts and brokers. Back up SQLite databases with
+  their WAL sidecars and allow the broker to create its `.lock` file; use fresh
+  storage or a backup across schema changes. Review [SQL filters and actions](docs/filters.md)
+  and validate configurations with `servicebus-lite validate Config.json --json`.
+- Update the broker, Explorer, MCP tool, Aspire and Testing packages, and pinned
+  images together to `0.2.0`; rebuild applications and test projects against
+  `0.2.0`. See the [release notes](docs/release-notes/0.2.0.md) for installation,
+  Aspire, MCP availability and migration, compatibility and rollback guidance.
+- Aspire assigns a new management instance per run, so replace saved instance names
+  with `--apphost "/absolute/path/to/AppHost" --resource <name>` or use
+  `--instance <management-instance>` for a specific live run. Container
+  `.WithManagementUi()` now pulls the separately published
+  `ghcr.io/tombiddulph/servicebus-lite-explorer:0.2.0` image and exposes its loopback
+  UI; pass `false` to stay headless.
+- `ServiceBusLite.Mcp` is now a separately published stable package on NuGet.org.
+  Host brokers require `SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED=true` and the same OS
+  user; the headless broker image does not include MCP. Use the optional bundled
+  Explorer container for container-local MCP via `docker exec`.
+- Configuration watching, editing, fault injection, manual clock mode and AMQP over
+  WebSockets are opt-in and off by default. Snapshot restore is destructive and
+  snapshots are not a backup. If upgrading from 0.1.0 or earlier, apply the
+  [0.1.1 upgrade notes](docs/release-notes/0.1.1.md) first.
+
+### Documentation
+
+- Added configuration validation, manual clock, message journey assertions,
+  dependency graph and local recovery guides; documented MCP, Aspire migration,
+  compatibility and release workflows.
+
 ## [0.2.0-preview.4](https://github.com/tombiddulph/servicebus-lite/releases/tag/v0.2.0-preview.4)
 
 ### Added
