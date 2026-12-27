@@ -135,7 +135,6 @@ internal sealed partial class DiagnosticTools
     private static object FitTraceResult(MessageTraceResult trace, MessageTraceQuery query, string key,
         bool summaryOnly, bool both, bool eventsOnly, bool relatedOnly, CancellationToken ct)
     {
-        LifecycleObservation lifecycle = LifecycleDiagnostics.Observe(trace);
         int eventLimit = trace.BrokerObservedEvents.Count;
         int relatedLimit = trace.RelatedSends.Count;
         int relatedEventLimit = trace.RelatedSends.Count == 0
@@ -150,6 +149,29 @@ internal sealed partial class DiagnosticTools
             bool candidatesTruncated = trace.CandidatesTruncated || candidatesCount < trace.AmbiguousMatches.Count;
             bool relatedEventsTrimmed = trace.RelatedSends.Take(relatedCount)
                 .Any(send => send.EventsTruncated || relatedEventsPerSend < send.Events.Count);
+
+            // Interpret only events actually returned, including any budget trimming.
+            LifecycleObservation lifecycle = LifecycleDiagnostics.Observe(trace with
+            {
+                BrokerObservedEvents = [.. trace.BrokerObservedEvents.Take(eventsCount)],
+                EventsTruncated = eventsTruncated,
+                CandidatesTruncated = candidatesTruncated
+            });
+            if (query.EventsAfter > 0)
+            {
+                lifecycle = lifecycle with
+                {
+                    Incomplete = true,
+                    Explanation = lifecycle.Explanation + " Earlier events are on preceding pages."
+                };
+            }
+            if (query.SnapshotPosition is not null)
+            {
+                lifecycle = lifecycle with
+                {
+                    Explanation = lifecycle.Explanation + " This observation is bounded by the original snapshot; later activity is not included."
+                };
+            }
 
             var gaps = new List<object>(trace.Gaps.Count + 2);
             foreach (TraceGap gap in trace.Gaps)

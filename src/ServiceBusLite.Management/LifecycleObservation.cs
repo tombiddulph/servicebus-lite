@@ -31,10 +31,7 @@ public static class LifecycleDiagnostics
             );
         }
 
-        if (
-            trace.Resolution == MessageTraceResolution.NotFound
-            || trace.BrokerObservedEvents.Count == 0
-        )
+        if (trace.Resolution == MessageTraceResolution.NotFound)
         {
             return new(
                 "Unknown",
@@ -48,6 +45,15 @@ public static class LifecycleDiagnostics
             return new(
                 "Incomplete",
                 "The returned events are truncated, so the latest observation is not available.",
+                null
+            );
+        }
+
+        if (trace.BrokerObservedEvents.Count == 0)
+        {
+            return new(
+                "Unknown",
+                "No matching retained event establishes what happened. An empty queue does not establish completion.",
                 null
             );
         }

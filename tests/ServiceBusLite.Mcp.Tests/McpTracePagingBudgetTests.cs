@@ -52,6 +52,10 @@ public sealed class McpTracePagingBudgetTests
             ["messageId"] = "large-trace", ["summaryOnly"] = true
         }).WaitAsync(Timeout);
         JsonElement summary = McpDiagnostics.AssertSuccess(initialCall);
+        var summaryLifecycle = summary.GetProperty("lifecycle");
+        Assert.Equal("Incomplete", summaryLifecycle.GetProperty("state").GetString());
+        Assert.True(summaryLifecycle.GetProperty("incomplete").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, summaryLifecycle.GetProperty("evidence").ValueKind);
         string eventCursor = summary.GetProperty("eventCursor").GetString()!;
         string originalEventCursor = eventCursor;
         string relatedCursor = summary.GetProperty("relatedCursor").GetString()!;
@@ -76,7 +80,23 @@ public sealed class McpTracePagingBudgetTests
             }).WaitAsync(Timeout);
             Assert.InRange(McpDiagnostics.SerializedLength(call), 1, 32 * 1024);
             JsonElement page = McpDiagnostics.AssertSuccess(call);
-            budgetTrimmed |= page.GetProperty("eventTruncationReason").GetString() == "responseBudget";
+            bool trimmed = page.GetProperty("eventTruncationReason").GetString() == "responseBudget";
+            budgetTrimmed |= trimmed;
+            var lifecycle = page.GetProperty("lifecycle");
+            if (trimmed || page.GetProperty("eventsTruncated").GetBoolean())
+            {
+                Assert.Equal("Incomplete", lifecycle.GetProperty("state").GetString());
+                Assert.True(lifecycle.GetProperty("incomplete").GetBoolean());
+                Assert.Equal(JsonValueKind.Null, lifecycle.GetProperty("evidence").ValueKind);
+            }
+            else
+            {
+                Assert.Equal("Completed", lifecycle.GetProperty("state").GetString());
+                Assert.True(lifecycle.GetProperty("incomplete").GetBoolean());
+                Assert.Equal("Completed", lifecycle.GetProperty("evidence").GetProperty("result").GetString());
+                Assert.Contains("original snapshot", lifecycle.GetProperty("explanation").GetString(), StringComparison.Ordinal);
+                Assert.Contains("preceding pages", lifecycle.GetProperty("explanation").GetString(), StringComparison.Ordinal);
+            }
             positions.AddRange(page.GetProperty("brokerObservedEvents").EnumerateArray().Select(item =>
                 long.Parse(item.GetProperty("position").GetString()!, CultureInfo.InvariantCulture)));
             next = page.GetProperty("eventCursor").GetString();
@@ -97,6 +117,10 @@ public sealed class McpTracePagingBudgetTests
             }).WaitAsync(Timeout);
             Assert.InRange(McpDiagnostics.SerializedLength(call), 1, 32 * 1024);
             JsonElement page = McpDiagnostics.AssertSuccess(call);
+            var lifecycle = page.GetProperty("lifecycle");
+            Assert.Equal("Incomplete", lifecycle.GetProperty("state").GetString());
+            Assert.True(lifecycle.GetProperty("incomplete").GetBoolean());
+            Assert.Equal(JsonValueKind.Null, lifecycle.GetProperty("evidence").ValueKind);
             relatedIds.AddRange(page.GetProperty("relatedSends").EnumerateArray().Select(item =>
                 Guid.Parse(item.GetProperty("summary").GetProperty("publicationId").GetString()!)));
             next = page.GetProperty("relatedCursor").GetString();

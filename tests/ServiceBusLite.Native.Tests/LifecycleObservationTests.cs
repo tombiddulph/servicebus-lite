@@ -76,6 +76,10 @@ public sealed class LifecycleObservationTests
         var first = new DiagnosticMessage("same");
         history.Record(DiagnosticEventKind.Published, first, "orders");
         history.Record(DiagnosticEventKind.Completed, first, "orders");
+        var summary = LifecycleDiagnostics.Observe(diagnostics.TraceMessage(new(MessageId: "same", MaxEvents: 0)));
+        Assert.Equal("Incomplete", summary.State);
+        Assert.True(summary.Incomplete);
+        Assert.Null(summary.Evidence);
         Assert.Equal(
             "Incomplete",
             LifecycleDiagnostics

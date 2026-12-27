@@ -120,3 +120,8 @@ send; select a publication ID to distinguish them. Unmatched means no subscripti
 route matched at publication or scheduled activation, not an external delivery result.
 Capture gaps, including periods before capture was enabled, can hide later events.
 
+For a resolved MCP trace, a summary or a page that omits later events reports an
+incomplete lifecycle observation without evidence. A final event page can identify the last
+retained observation within its fixed snapshot, but remains incomplete when earlier
+events are on preceding pages. Later broker activity is not included; request a
+new trace to observe it.
