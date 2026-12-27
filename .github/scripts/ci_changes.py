@@ -16,6 +16,7 @@ DOTNET_TESTS = {
     "ServiceBusLite.Aspire.Hosting.Azure.Tests",
     "ServiceBusLite.Aspire.Hosting.InProcess.Tests",
     "ServiceBusLite.Conformance",
+    "LifecycleWorker",
     "identity",
     "architecture",
 }
