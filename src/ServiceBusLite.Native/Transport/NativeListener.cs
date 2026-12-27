@@ -300,7 +300,8 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
                             state.Id,
                             state.RemoteEndpoint,
                             state.ContainerIdHash,
-                            state.StartedUtc
+                            state.StartedUtc,
+                            state.DisplayLabel
                         )),
                 ],
                 [
@@ -1639,6 +1640,7 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
         lock (_gate)
         {
             state.ContainerIdHash = containerHash;
+            state.DisplayLabel = ParseDisplayLabel(connection.Settings.RemoteContainerId);
         }
 
         Emit(
@@ -2130,6 +2132,21 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
         }
     }
 
+    private static string? ParseDisplayLabel(string? containerId)
+    {
+        const string prefix = "sbl-display:";
+        if (containerId is null || !containerId.StartsWith(prefix, StringComparison.Ordinal))
+        {
+            return null;
+        }
+        string label = containerId[prefix.Length..];
+        return
+            label.Length is > 0 and <= 32
+            && label.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_')
+            ? label
+            : null;
+    }
+
     private sealed class ConnectionState
     {
         public ConnectionState(
@@ -2150,6 +2167,7 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
         public DateTimeOffset StartedUtc { get; }
         public string? RemoteEndpoint { get; }
         public string? ContainerIdHash { get; set; }
+        public string? DisplayLabel { get; set; }
         public int Opened;
     }
 

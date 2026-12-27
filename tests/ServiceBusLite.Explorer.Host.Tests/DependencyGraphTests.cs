@@ -10,6 +10,28 @@ namespace ServiceBusLite.Explorer.Host.Tests;
 public sealed class DependencyGraphTests
 {
     [Fact]
+    public void Shared_entities_are_one_node_and_same_label_clients_remain_distinct()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var activity = new ConnectionActivity(
+            [new(1, null, now, now, "worker"), new(2, null, now, now, "worker")],
+            2,
+            [
+                new(1, 1, 1, "Receiver", "orders", now, 0),
+                new(2, 2, 2, "Receiver", "orders", now, 0),
+            ],
+            false
+        );
+        var edges = DependencyGraph.Build([], activity, now);
+        var graph = new DependencyLayout(edges);
+        Assert.Equal(3, graph.Nodes.Count);
+        Assert.Single(graph.Nodes, n => n.Name == "orders");
+        Assert.Contains(graph.Nodes, n => n.Name == "worker (client 1)");
+        Assert.Contains(graph.Nodes, n => n.Name == "worker (client 2)");
+        Assert.Same(graph.Links[0].From, graph.Links[1].From);
+    }
+
+    [Fact]
     public void Projection_distinguishes_configured_attached_and_recent_and_keeps_duplicate_clients_distinct()
     {
         var now = DateTimeOffset.UtcNow;

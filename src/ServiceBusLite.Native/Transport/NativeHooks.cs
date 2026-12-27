@@ -287,7 +287,8 @@ internal sealed record NativeConnectionInfo(
     long Id,
     string? RemoteEndpoint,
     string? ContainerIdHash,
-    DateTimeOffset StartedUtc
+    DateTimeOffset StartedUtc,
+    string? DisplayLabel = null
 );
 
 internal sealed record NativeSessionInfo(long Id, long ConnectionId, DateTimeOffset StartedUtc);

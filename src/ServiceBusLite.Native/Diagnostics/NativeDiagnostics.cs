@@ -313,7 +313,8 @@ internal sealed partial class NativeDiagnostics
                         item.StartedUtc,
                         trackedConnections.TryGetValue(item.Id, out var trackedConnection)
                             ? trackedConnection.LastActivityUtc
-                            : item.StartedUtc
+                            : item.StartedUtc,
+                        item.DisplayLabel
                     )),
             ],
             Math.Min(live.Sessions.Count, NativeDiagnosticsLimits.MaxSessions),

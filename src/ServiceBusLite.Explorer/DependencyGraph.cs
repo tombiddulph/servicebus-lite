@@ -49,6 +49,7 @@ public static class DependencyGraph
 
         if (activity is not null)
         {
+            var labels = activity.Connections.ToDictionary(c => c.Id, c => c.DisplayLabel);
             foreach (var link in activity.Links)
             {
                 if (link.EntityPath is not { Length: > 0 } path)
@@ -56,7 +57,9 @@ public static class DependencyGraph
                     continue;
                 }
                 string client = link.ConnectionId is { } id
-                    ? $"Anonymous client {id}"
+                    ? labels.TryGetValue(id, out var label) && label is not null
+                        ? $"{label} (client {id})"
+                        : $"Anonymous client {id}"
                     : $"Anonymous link {link.Id}";
                 bool receiver = string.Equals(
                     link.Role,

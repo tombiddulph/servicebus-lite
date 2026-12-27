@@ -90,7 +90,8 @@ public sealed record ActivityConnection(
     long Id,
     string? ContainerIdHash,
     DateTimeOffset StartedUtc,
-    DateTimeOffset LastActivityUtc
+    DateTimeOffset LastActivityUtc,
+    string? DisplayLabel = null
 );
 
 public sealed record ActivityLink(

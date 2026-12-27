@@ -17,6 +17,81 @@ public sealed class AmqpClientTrackingTests
     private static readonly TimeSpan Wait = TimeSpan.FromSeconds(5);
 
     [Fact]
+    public async Task Only_explicit_safe_labels_are_exposed_and_duplicate_labels_remain_distinct()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var ct = timeout.Token;
+        var port = FreePort();
+        using var host = new AmqpHost(port);
+        host.Start();
+        var connections = new List<Connection>();
+        try
+        {
+            foreach (
+                var label in new[]
+                {
+                    "sbl-display:sorting",
+                    "sbl-display:sorting",
+                    "sbl-display:127.0.0.1",
+                    "ordinary-private-container",
+                }
+            )
+            {
+                var factory = new ConnectionFactory
+                {
+                    SASL = { Profile = SaslProfile.Anonymous },
+                    AMQP = { ContainerId = label },
+                };
+                var connection = await factory.CreateAsync(
+                    new Address($"amqp://127.0.0.1:{port}"),
+                    ct
+                );
+                connections.Add(connection);
+                var session = new Session(connection);
+                _ = new ReceiverLink(session, $"r-{connections.Count}", "orders");
+            }
+            await Until(host, s => s.Links.Count == 4, ct);
+            var activity = (
+                (ServiceBusLite.Management.IActivityReader)host.CreateManagementReader()
+            ).GetConnections();
+            Assert.Equal(2, activity.Connections.Count(c => c.DisplayLabel == "sorting"));
+            Assert.Equal(2, activity.Connections.Count(c => c.DisplayLabel is null));
+            Assert.Equal(4, activity.Connections.Select(c => c.Id).Distinct().Count());
+            var json = JsonSerializer.Serialize(activity);
+            Assert.DoesNotContain("127.0.0.1", json, StringComparison.Ordinal);
+            Assert.DoesNotContain("ordinary-private-container", json, StringComparison.Ordinal);
+            var instance = $"labels-{Guid.NewGuid():N}"[..16];
+            await using var local = await LocalManagementServer.StartAsync(
+                new LocalManagementServerOptions
+                {
+                    Enabled = true,
+                    Instance = instance,
+                    Reader = host.CreateManagementReader(),
+                },
+                ct
+            );
+            await using var client = await LocalManagementClient.ConnectAsync(
+                new LocalManagementClientOptions { Instance = instance },
+                ct
+            );
+            var channel = client.GetConnections();
+            Assert.Equal(2, channel.Connections.Count(c => c.DisplayLabel == "sorting"));
+            Assert.DoesNotContain(
+                "127.0.0.1",
+                JsonSerializer.Serialize(channel),
+                StringComparison.Ordinal
+            );
+        }
+        finally
+        {
+            foreach (var connection in connections)
+            {
+                await connection.CloseAsync(Wait);
+            }
+        }
+    }
+
+    [Fact]
     public async Task Sdk_receivers_are_distinct_and_failed_or_closed_links_are_absent()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
