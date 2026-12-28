@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
+import zipfile
 from unittest import mock
 
 import managed
@@ -47,9 +48,27 @@ RELEASE_PROJECTS = (
     managed.PROJECTS["aspire"],
     managed.PROJECTS["testing"],
     managed.PROJECTS["mcp"],
+    managed.PROJECTS["testcontainers"],
     managed.EXPLORER_HOST_PROJECT,
     managed.NATIVE_PROJECT,
 )
+
+
+class TestcontainersPayloadTests(unittest.TestCase):
+    def test_requires_both_assemblies_and_xml_docs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            package = Path(tmp) / "package.nupkg"
+            required = rehearsal.TESTCONTAINERS_REQUIRED_FILES
+            for omitted in (None, *required):
+                with zipfile.ZipFile(package, "w") as archive:
+                    for name in required:
+                        if name != omitted:
+                            archive.writestr(name, b"fixture")
+                if omitted is None:
+                    managed.verify_testcontainers_payload(package)
+                else:
+                    with self.assertRaisesRegex(managed.ManagedError, "missing payload"):
+                        managed.verify_testcontainers_payload(package)
 
 
 class ManagedVersionTests(unittest.TestCase):
@@ -189,6 +208,11 @@ class ManagedValidationTests(unittest.TestCase):
         with self.assertRaisesRegex(managed.ManagedError, "exactly"):
             managed.validate_managed_dir(src, VERSION)
 
+        src = make_managed_tree(self.root / "missing-testcontainers")
+        (src / "feed" / managed.package_filenames(VERSION)["testcontainers"]).unlink()
+        with self.assertRaisesRegex(managed.ManagedError, "exactly"):
+            managed.validate_managed_dir(src, VERSION)
+
         src = make_managed_tree(self.root / "extra")
         (src / "feed" / "Extra.0.1.1.nupkg").write_bytes(b"extra")
         with self.assertRaisesRegex(managed.ManagedError, "exactly"):
@@ -275,7 +299,8 @@ class ManagedBuildCommandTests(unittest.TestCase):
                     (explorer / "ServiceBusLite.Explorer.Host.dll").write_bytes(b"host")
                 return ""
 
-            with mock.patch.object(managed.mcp_tool, "verify_mcp_package") as verify_mcp, \
+            with mock.patch.object(managed, "verify_testcontainers_payload") as verify_testcontainers, \
+                 mock.patch.object(managed.mcp_tool, "verify_mcp_package") as verify_mcp, \
                  mock.patch.object(managed.mcp_tool, "verify_broker_package_independent") as verify_broker:
                 packages, _ = managed.build_managed(
                     rehearsal.ROOT,
@@ -285,13 +310,14 @@ class ManagedBuildCommandTests(unittest.TestCase):
                     dotnet="/fake/dotnet",
                     run_fn=fake_run,
                 )
+            verify_testcontainers.assert_called_once_with(packages["testcontainers"])
             verify_mcp.assert_called_once_with(packages["mcp"], rehearsal.ROOT.resolve(), version)
             verify_broker.assert_called_once_with(packages["tool"], rehearsal.ROOT.resolve(), version)
 
-            self.assertEqual(len(commands), 10)
+            self.assertEqual(len(commands), 12)
             packs = [c for c in commands if c[1] == "pack"]
             publishes = [c for c in commands if c[1] == "publish"]
-            self.assertEqual(len(packs), 4)
+            self.assertEqual(len(packs), 5)
             self.assertEqual(len(publishes), 1)
             for pack_cmd in packs:
                 self.assertIn("--no-restore", pack_cmd)

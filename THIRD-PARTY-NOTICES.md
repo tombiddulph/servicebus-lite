@@ -3797,7 +3797,8 @@ https://sqlite.org/copyright.html
   Blazor application that talks to the headless broker over the private local
   management channel. None of its packages or web assets are bundled in the five
   Native AOT broker archives, the `ServiceBusLite` or `ServiceBusLite.Mcp` .NET
-  tool packages, `ServiceBusLite.Testing`, `ServiceBusLite.Aspire.Hosting` or
+  tool packages, `ServiceBusLite.Testing`, `ServiceBusLite.Aspire.Hosting`,
+  `ServiceBusLite.Testcontainers` or
   `/app` in the OCI image, and `servicebus-lite-<version>-explorer.zip` contains
   no broker, AMQP, SQLite or OpenTelemetry assemblies. When distributed as
   `servicebus-lite-<version>-explorer.zip`, the archive ships `LICENSE`,
@@ -3861,11 +3862,14 @@ https://sqlite.org/copyright.html
   set above; review them separately for the Aspire package and each AppHost or
   consumer application. The private rehearsal inventories the Aspire dependency
   graph separately.
+- **Testcontainers library:** `src/ServiceBusLite.Testcontainers` is a separate
+  dependency-only NuGet library declaring `Testcontainers` 4.17.0; it is not
+  bundled in the `ServiceBusLite` .NET tool or OCI image.
 - **Optional MCP diagnostics tool package:** `ServiceBusLite.Mcp` is a separate
   .NET tool distribution (`ServiceBusLite.Mcp.<version>.nupkg` / command
   `servicebus-lite-mcp`) for local read-only diagnostics over MCP stdio. It is
-  not part of the release candidate assembly, registry publication jobs or
-  native broker/Explorer bundles; its own package ships `README.md`, `LICENSE`
+  part of release candidate assembly and registry publication, but is not bundled
+  into the broker tool, Explorer or OCI image; its own package ships `README.md`, `LICENSE`
   and this file plus the first-party `ServiceBusLite.Mcp` and
   `ServiceBusLite.Management` assemblies and exactly the 23
   third-party packages above. The existing broker and Explorer package graphs

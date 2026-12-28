@@ -201,6 +201,7 @@ class DirectoryTests(unittest.TestCase):
         assets, notes = g.inspect_directory(root, VERSION)
         self.assertEqual(set(assets), set(g.artifact_names(VERSION)))
         self.assertIn(f"ServiceBusLite.Mcp.{VERSION}.nupkg", assets)
+        self.assertIn(f"ServiceBusLite.Testcontainers.{VERSION}.nupkg", assets)
         self.assertIn("Verified draft", notes)
         self.assertEqual(assets["SHA256SUMS"]["sha256"], digest((root / "SHA256SUMS").read_bytes()))
 
@@ -232,6 +233,11 @@ class DirectoryTests(unittest.TestCase):
 
         root = make_directory(self)
         (root / f"ServiceBusLite.Mcp.{VERSION}.nupkg").unlink()
+        with self.assertRaises(g.release.CheckError):
+            g.inspect_directory(root, VERSION)
+
+        root = make_directory(self)
+        (root / f"ServiceBusLite.Testcontainers.{VERSION}.nupkg").unlink()
         with self.assertRaises(g.release.CheckError):
             g.inspect_directory(root, VERSION)
 

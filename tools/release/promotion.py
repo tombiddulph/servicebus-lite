@@ -57,8 +57,8 @@ def check_ci(commit, version, *, include_integration=True):
     if include_integration:
         required[("integration.yml", "workflow_dispatch")] = {
             f"{job} integration ({arch})"
-            for arch, jobs in (("x64", ("oci", "browser", "aspire", "masstransit")),
-                               ("arm64", ("oci", "browser", "aspire", "conformance")))
+            for arch, jobs in (("x64", ("oci", "browser", "aspire", "testcontainers", "masstransit")),
+                               ("arm64", ("oci", "browser", "aspire", "testcontainers", "conformance")))
             for job in jobs
         }
     for (workflow, event), expected in required.items():

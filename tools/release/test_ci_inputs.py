@@ -141,7 +141,10 @@ class CiInputsTests(unittest.TestCase):
             f"{license_xml}"
             f'<repository type="git" url="{release.REPO_URL}" commit="{repository_commit}" />'
             f"{package_types}"
-            "</metadata></package>"
+            + (('<dependencies>' + ''.join(
+                f'<group targetFramework="{framework}"><dependency id="Testcontainers" version="4.17.0" /></group>'
+                for framework in ("net10.0", "net11.0")) + '</dependencies>') if key == "testcontainers" else '')
+            + "</metadata></package>"
         )
         files: dict[str, bytes] = {
             "README.md": b"# Service Bus Lite\nFixture package.\n",
@@ -161,6 +164,9 @@ class CiInputsTests(unittest.TestCase):
             )
         elif key == "mcp":
             files["tools/net11.0/any/ServiceBusLite.Mcp.dll"] = b"mcp"
+        elif key == "testcontainers":
+            files.update({name: b"fixture" for name in release.TESTCONTAINERS_REQUIRED_FILES})
+            files["README.md"] = (release.ROOT / "src/ServiceBusLite.Testcontainers/README.md").read_bytes()
         elif key == "aspire":
             files.update(
                 {
@@ -555,11 +561,11 @@ class CiInputsTests(unittest.TestCase):
                 )
 
     def test_version_resolution_rejects_mismatches_and_non_public_versions(self):
-        with patch.object(release, "read_versions", return_value=("0.1.1",) * 4 + ("0.1.0",)):
+        with patch.object(release, "read_versions", return_value=("0.1.1",) * 5 + ("0.1.0",)):
             self.assertRaises(ci.CheckError, ci.resolve_version)
-        with patch.object(release, "read_versions", return_value=("1.0.0",) * 5):
+        with patch.object(release, "read_versions", return_value=("1.0.0",) * 6):
             self.assertRaises(ci.CheckError, ci.resolve_version)
-        with patch.object(release, "read_versions", return_value=("0.2.0-preview.1",) * 5):
+        with patch.object(release, "read_versions", return_value=("0.2.0-preview.1",) * 6):
             self.assertEqual(ci.resolve_version(), "0.2.0-preview.1")
 
     def test_existing_output_subdirectories_are_rejected_before_api_calls(self):

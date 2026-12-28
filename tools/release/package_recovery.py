@@ -32,6 +32,7 @@ PACKAGES = (
     "ServiceBusLite.Aspire.Hosting",
     "ServiceBusLite.Testing",
     "ServiceBusLite.Mcp",
+    "ServiceBusLite.Testcontainers",
 )
 
 REGISTRIES = {

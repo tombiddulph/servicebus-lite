@@ -34,10 +34,10 @@ class QualificationTests(unittest.TestCase):
 
     def test_all_requires_both_frameworks_on_x64(self):
         jobs = [{"name": f"{name} integration (x64)", "conclusion": "success"}
-                for name in ("browser", "oci", "aspire", "masstransit", "wolverine", "rust", "identity")]
+                for name in ("browser", "oci", "aspire", "testcontainers", "masstransit", "wolverine", "rust", "identity")]
         with patch("qualify.api", side_effect=[self.run_info, {"jobs": jobs}]):
             self.assertTrue(qualify.finished(self.sha, "all", 123))
-        for name in ("masstransit", "wolverine"):
+        for name in ("masstransit", "wolverine", "testcontainers"):
             remaining = [job for job in jobs if job["name"] != f"{name} integration (x64)"]
             with self.subTest(missing=name), patch("qualify.api", side_effect=[self.run_info, {"jobs": remaining}]):
                 with self.assertRaisesRegex(ValueError, name):

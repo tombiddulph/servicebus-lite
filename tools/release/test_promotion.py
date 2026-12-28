@@ -230,12 +230,13 @@ class PromotionTests(unittest.TestCase):
             sums.write_text(p.checksums(root, VERSION))
             digest = p.release.sha256_file(sums)
             assets, _ = github_release.inspect_directory(root, VERSION)
-            self.assertEqual(len(assets), 15)
+            self.assertEqual(len(assets), 16)
             self.assertNotIn(f"servicebus-lite-{VERSION}-osx-arm64.tar.gz", assets)
             self.assertIn(f"servicebus-lite-{VERSION}-explorer.zip", assets)
             self.assertIn(f"servicebus-lite-{VERSION}-win-arm64.zip", assets)
             self.assertIn(f"ServiceBusLite.Testing.{VERSION}.nupkg", assets)
             self.assertIn(f"ServiceBusLite.Mcp.{VERSION}.nupkg", assets)
+            self.assertIn(f"ServiceBusLite.Testcontainers.{VERSION}.nupkg", assets)
             (root / "extra").touch()
             with self.assertRaisesRegex(p.release.CheckError, "Unexpected"):
                 p.verify(root, VERSION, COMMIT, digest)
@@ -254,15 +255,15 @@ class PromotionTests(unittest.TestCase):
                 if version != "0.1.0":
                     rids.add("osx-arm64")
                 self.assertCountEqual(p.downloads.release_rids(version), rids)
-                self.assertEqual(len(p.filenames(version)), len(rids) + 10)
+                self.assertEqual(len(p.filenames(version)), len(rids) + 11)
                 self.assertEqual(f"servicebus-lite-{version}-osx-arm64.tar.gz" in p.filenames(version),
                                  "osx-arm64" in rids)
 
     def test_ci_requires_every_lane_on_current_commit(self):
         jobs = {
             1: TEST_JOBS.copy(),
-            2: [f"{job} integration (x64)" for job in ["oci", "browser", "aspire", "masstransit"]],
-            3: [f"{job} integration (arm64)" for job in ["oci", "browser", "aspire", "conformance"]],
+            2: [f"{job} integration (x64)" for job in ["oci", "browser", "aspire", "testcontainers", "masstransit"]],
+            3: [f"{job} integration (arm64)" for job in ["oci", "browser", "aspire", "testcontainers", "conformance"]],
             4: [f"Native AOT ({rid})" for rid in ("linux-x64", "linux-arm64", "osx-arm64", "win-x64", "win-arm64")]
                + [p.HYBRID_MACOS_JOB],
         }

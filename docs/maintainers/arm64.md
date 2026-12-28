@@ -53,7 +53,7 @@ Dispatch **Integration → `arm64`** on the candidate revision:
 gh workflow run integration.yml --ref main -f lane=arm64
 ```
 
-Four `ubuntu-24.04-arm` jobs verify native execution before running Release conformance (including the 5-minute session handler), Chromium, executable/tool/OCI checks, and packed Aspire against the same commit.
+Five `ubuntu-24.04-arm` jobs verify native execution before running Release conformance (including the 5-minute session handler), Chromium, executable/tool/OCI checks, packed Aspire, and packed Testcontainers against the same commit.
 
 ## Manual verification checklist
 
@@ -65,6 +65,7 @@ Record commit SHA, `uname -srm`, guard output, commands, and pass/fail/skip coun
 - [ ] Run `dotnet build -c Release -warnaserror` and `dotnet test -c Release` (covering `RestartRecoveryTests`, `TopicSchedulingTests`, and `DurablePublishTests`).
 - [ ] Run `dotnet run --file tests/docker/smoke.cs -c Release` or `dotnet run --file tests/integration.cs -c Release -- oci` (non-root Linux user + Docker).
 - [ ] Run `dotnet run --file tests/integration.cs -c Release -- aspire` where supported; record macOS/Docker Desktop limits separately.
+- [ ] Run `dotnet run --file tests/integration.cs -c Release -- testcontainers` to verify the packed `ServiceBusLite.Testcontainers` package and live ARM64 container consumption.
 - [ ] Optionally run `dotnet run --file tests/integration.cs -c Release -- browser` where native ARM64 Chromium is available.
 - [ ] Run `SERVICEBUSLITE_SESSION_LONG_RUNNING=YES dotnet test tests/ServiceBusLite.Conformance -c Release --filter FullyQualifiedName~Official_sdk_session_processor_completes_after_handler_longer_than_five_minutes` and confirm 1 passed test (not skipped).
 - [ ] Compare against `linux/amd64` results and leave unverified platforms unclaimed.

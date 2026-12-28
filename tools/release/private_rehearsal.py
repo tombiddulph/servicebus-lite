@@ -43,7 +43,8 @@ TOOL_ID = "ServiceBusLite"
 ASPIRE_ID = "ServiceBusLite.Aspire.Hosting"
 TESTING_ID = "ServiceBusLite.Testing"
 MCP_ID = mcp_tool.MCP_ID
-PACKAGE_KEYS = ("tool", "aspire", "testing", "mcp")
+TESTCONTAINERS_ID = "ServiceBusLite.Testcontainers"
+PACKAGE_KEYS = ("tool", "aspire", "testing", "mcp", "testcontainers")
 # Source label expected in the Dockerfile, packages and OCI image for this candidate.
 # Approval record locations are deliberately not hard-coded; see load_approval_record_config.
 REPO_URL = "https://github.com/tombiddulph/servicebus-lite"
@@ -88,6 +89,7 @@ PROJECTS = {
     "aspire": "src/ServiceBusLite.Aspire.Hosting/ServiceBusLite.Aspire.Hosting.csproj",
     "testing": "src/ServiceBusLite.Testing/ServiceBusLite.Testing.csproj",
     "mcp": mcp_tool.MCP_PROJECT,
+    "testcontainers": "src/ServiceBusLite.Testcontainers/ServiceBusLite.Testcontainers.csproj",
 }
 NATIVE_PROJECT = "src/ServiceBusLite.Native/ServiceBusLite.Native.csproj"
 EXPLORER_HOST_PROJECT = "src/ServiceBusLite.Explorer.Host/ServiceBusLite.Explorer.Host.csproj"
@@ -98,6 +100,7 @@ RELEASE_PROJECTS = (
     PROJECTS["aspire"],
     PROJECTS["testing"],
     PROJECTS["mcp"],
+    PROJECTS["testcontainers"],
     NATIVE_PROJECT,
     EXPLORER_HOST_PROJECT,
     ASPIRE_AZURE_PROJECT,
@@ -124,6 +127,10 @@ TESTING_REQUIRED_FILES = (
 ASPIRE_REQUIRED_FILES = (
     f"lib/net10.0/{ASPIRE_ID}.dll",
     f"lib/net11.0/{ASPIRE_ID}.dll",
+)
+TESTCONTAINERS_REQUIRED_FILES = tuple(
+    f"lib/{framework}/{TESTCONTAINERS_ID}.{extension}"
+    for framework in ("net10.0", "net11.0") for extension in ("dll", "xml")
 )
 IMAGE_APP_FILES = frozenset(
     {
@@ -190,6 +197,12 @@ ARTIFACTS = {
         "kind": "dotnet-tool",
         "destination": "nuget-mcp",
         "filename": f"{MCP_ID}.{{version}}.nupkg",
+    },
+    "testcontainers": {
+        "id": TESTCONTAINERS_ID,
+        "kind": "testcontainers-nuget-package",
+        "destination": "nuget-testcontainers",
+        "filename": f"{TESTCONTAINERS_ID}.{{version}}.nupkg",
     },
     "oci": {
         "id": "servicebus-lite",
@@ -360,9 +373,11 @@ def read_versions(repo: Path) -> tuple[str, ...]:
         ("ServiceBusLite.Aspire.Hosting/ServiceBusLiteResourceBuilderExtensions.cs", "DefaultImageTag"),
         ("ServiceBusLite.Aspire.Hosting/ServiceBusLiteToolResourceBuilderExtensions.cs", "Version"),
         ("ServiceBusLite.Aspire.Hosting.Azure/AzureServiceBusLiteExtensions.cs", "DefaultTag"),
+        ("ServiceBusLite.Testcontainers/ServiceBusLiteBuilder.cs", "DefaultImageTag"),
     ):
         text = (repo / "src" / source).read_text(encoding="utf-8")
-        if re.findall(rf'(?m)^\s*private const string {constant} = "([^"]+)";', text) != [version]:
+        visibility = "public" if source.startswith("ServiceBusLite.Testcontainers/") else "private"
+        if re.findall(rf'(?m)^\s*{visibility} const string {constant} = "([^"]+)";', text) != [version]:
             raise CheckError(f"{source}: {constant} must match the tool version")
     versions = [version for _ in PACKAGE_KEYS]
     return (*versions, read_dockerfile(repo)[0])
@@ -381,12 +396,15 @@ def source_inputs(repo: Path) -> dict[str, str]:
         PROJECTS["aspire"],
         PROJECTS["testing"],
         PROJECTS["mcp"],
+        PROJECTS["testcontainers"],
         NATIVE_PROJECT,
         EXPLORER_HOST_PROJECT,
         "docs/testing.md",
         "src/ServiceBusLite.Tool/README.md",
         "src/ServiceBusLite.Aspire.Hosting/README.md",
         mcp_tool.MCP_README,
+        "src/ServiceBusLite.Testcontainers/README.md",
+        "src/ServiceBusLite.Testcontainers/ServiceBusLiteBuilder.cs",
         "tools/release/mcp_tool.py",
         "src/ServiceBusLite.Native/Program.cs",
         "src/ServiceBusLite.Explorer.Host/Program.cs",
@@ -704,6 +722,7 @@ def package_payload_diagnostics(path: Path, artifact: str, names: list[str] | No
         "aspire": ASPIRE_REQUIRED_FILES,
         "testing": TESTING_REQUIRED_FILES,
         "mcp": mcp_tool.REQUIRED_MCP_FILES,
+        "testcontainers": TESTCONTAINERS_REQUIRED_FILES,
     }[artifact]
     for name in required:
         if name not in names:
@@ -757,6 +776,27 @@ def mcp_package_diagnostics(path: Path, repo: Path, version: str) -> list[str]:
     return []
 
 
+def testcontainers_package_diagnostics(path: Path, repo: Path) -> list[str]:
+    """Check the dependency-only package contract and source README."""
+    problems = []
+    with zipfile.ZipFile(path) as archive:
+        names = archive.namelist()
+        nuspec = next(name for name in names if "/" not in name and name.endswith(".nuspec"))
+        root = ET.fromstring(archive.read(nuspec))
+        ns = root.tag.split("}")[0] + "}" if root.tag.startswith("{") else ""
+        deps = root.find(f"{ns}metadata/{ns}dependencies")
+        groups = list(deps) if deps is not None else []
+        if (len(groups) != 2 or {g.get("targetFramework") for g in groups} != {"net10.0", "net11.0"}
+                or any(g.tag != f"{ns}group" or len(g) != 1
+                       or g[0].tag != f"{ns}dependency" or g[0].get("id") != "Testcontainers"
+                       for g in groups)):
+            problems.append(diagnostic("package-invalid", f"{path.name} must declare only Testcontainers in net10.0 and net11.0 dependency groups"))
+        readme = repo / "src/ServiceBusLite.Testcontainers/README.md"
+        if "README.md" not in names or not readme.is_file() or archive.read("README.md") != readme.read_bytes():
+            problems.append(diagnostic("package-invalid", f"{path.name} README.md does not match repository source"))
+    return problems
+
+
 def inspect_package(
     path: Path,
     artifact: str,
@@ -782,6 +822,8 @@ def inspect_package(
     diagnostics.extend(package_payload_diagnostics(path, artifact, names))
     if artifact == "mcp":
         diagnostics.extend(mcp_package_diagnostics(path, repo, expected_version))
+    if artifact == "testcontainers":
+        diagnostics.extend(testcontainers_package_diagnostics(path, repo))
 
     notice_paths = sorted(e["path"] for e in entries if NOTICE_NAME_RE.match(Path(e["path"]).name))
     forbidden = sorted(e["path"] for e in entries if FORBIDDEN_PACKAGE_RE.search(Path(e["path"]).name))
@@ -1405,7 +1447,7 @@ def write_release_notes(
         lines.append(f"  - {item['artifact']}: {status}")
     lines.extend(
         [
-            "- Manual promotion is separate for the broker tool, Aspire, Testing and MCP NuGet packages "
+            "- Manual promotion is separate for the broker tool, Aspire, Testing, MCP and Testcontainers NuGet packages "
             "and the OCI image, and only after `gate` passes with separate owner approvals.",
             "- PR and ordinary push workflows cannot publish release assets. Pages deployment is separate.",
             "",
@@ -1613,6 +1655,9 @@ def prepare(
     build_mcp = staging / "build-mcp"
     restore(PROJECTS["mcp"], build_mcp)
 
+    build_testcontainers = staging / "build-testcontainers"
+    restore(PROJECTS["testcontainers"], build_testcontainers)
+
     # Restore the separate managed Explorer host assets for notice and boundary checks.
     build_explorer = staging / "build-explorer-host"
     explorer_publish = staging / "publish-explorer-host"
@@ -1623,7 +1668,7 @@ def prepare(
         except managed_mod.ManagedError as error:
             raise CheckError(f"invalid-managed: {error}") from error
     else:
-        for key, build in (("tool", build_tool), ("aspire", build_aspire), ("testing", build_testing), ("mcp", build_mcp)):
+        for key, build in (("tool", build_tool), ("aspire", build_aspire), ("testing", build_testing), ("mcp", build_mcp), ("testcontainers", build_testcontainers)):
             managed_mod.pack_project(
                 dotnet,
                 repo,
@@ -1877,7 +1922,7 @@ def verify_staging(staging: Path, repo: Path, expected_commit: str | None = None
 
     artifacts = provenance.get("artifacts", {})
     if set(artifacts) != set(ARTIFACTS):
-        diagnostics.append(diagnostic("provenance-invalid", "provenance must list exactly tool, aspire, testing, mcp and oci artifacts"))
+        diagnostics.append(diagnostic("provenance-invalid", "provenance must list exactly tool, aspire, testing, mcp, testcontainers and oci artifacts"))
     inventories: dict[str, dict] = {}
     for key, spec in ARTIFACTS.items():
         art = artifacts.get(key)
@@ -1935,6 +1980,8 @@ def verify_staging(staging: Path, repo: Path, expected_commit: str | None = None
             diagnostics.extend(package_payload_diagnostics(path, key, names))
             if key == "mcp":
                 diagnostics.extend(mcp_package_diagnostics(path, repo, str(version or "")))
+            if key == "testcontainers":
+                diagnostics.extend(testcontainers_package_diagnostics(path, repo))
             if key == "tool" and "DotnetTool" not in meta["packageTypes"]:
                 diagnostics.append(diagnostic("package-incomplete", f"{path.name} is not a DotnetTool package"))
             if any(d.get("resolved") is not True for d in inventory.get("dependencies", [])):
@@ -1978,7 +2025,7 @@ def verify_staging(staging: Path, repo: Path, expected_commit: str | None = None
         else:
             reported = report.get("artifacts", {})
             if set(reported) != set(ARTIFACTS):
-                diagnostics.append(diagnostic("missing-notice", "notice-report must cover tool, aspire, testing, mcp and oci"))
+                diagnostics.append(diagnostic("missing-notice", "notice-report must cover tool, aspire, testing, mcp, testcontainers and oci"))
             for key, inventory in inventories.items():
                 item = reported.get(key, {})
                 artifact = inventory["artifact"]
@@ -2028,9 +2075,9 @@ PROTECTED_WORKFLOW_SHA256 = {
     "artifact-retention.yml": "a3505043934bfc478444e5226d01c125b7beba6156e89d33590e5b1813229ebd",
     "docs.yml": "78d99d4fbceb2002aac411031c471025d3fa5a39879a5e4986d767592bd36966",
     "explorer-image.yml": "567737609b5566e2787ac3781563cd0e0b01d1d59bec1e27bfb4bbb647e7ad3c",
-    "integration.yml": "0ddeaeb67c770aecf60e11e1d86fb582e9eb47804c6e72519415cd7c52a2563f",
+    "integration.yml": "72472f4d9d404fc07334210086b3e8714a36b32772e7dfd2f97ddc852ede1749",
     "native-aot.yml": "9ae5d3f67ae13633d2356fa91f4fdd895e647c0764ac7bd96d4261d3d1a1950d",
-    "nuget.yml": "4da5974f2ea10583141c6e06d6f309e899e7b0c51e596599f8c79e854897c55d",
+    "nuget.yml": "c657dd9711e804af1733e30c7f5dccf162a6230012ae58a037d4b472979a8931",
     "preview.yml": "28e608ff89ca0928f08d5674520f15da01ace88b7814309b96c0f5d2a5293061",
     "registries.yml": "fc3c94ca63d920c5010aaa6a7fddca5f36e024ca8505e4ece55be19c36035e28",
 }

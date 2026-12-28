@@ -10,8 +10,8 @@ REPO = "tombiddulph/servicebus-lite"
 REPO_ID = 1507281708
 WORKFLOW = "integration.yml"
 LANES = {
-    "all": ("x64", ("browser", "oci", "aspire", "masstransit", "wolverine", "rust", "identity")),
-    "arm64": ("arm64", ("conformance", "browser", "oci", "aspire")),
+    "all": ("x64", ("browser", "oci", "aspire", "testcontainers", "masstransit", "wolverine", "rust", "identity")),
+    "arm64": ("arm64", ("conformance", "browser", "oci", "aspire", "testcontainers")),
 }
 
 
