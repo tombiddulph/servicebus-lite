@@ -26,12 +26,14 @@ VERSION_SOURCE_CONSTANTS = (
     ("ServiceBusLite.Aspire.Hosting/ServiceBusLiteResourceBuilderExtensions.cs", "DefaultImageTag"),
     ("ServiceBusLite.Aspire.Hosting/ServiceBusLiteToolResourceBuilderExtensions.cs", "Version"),
     ("ServiceBusLite.Aspire.Hosting.Azure/AzureServiceBusLiteExtensions.cs", "DefaultTag"),
+    ("ServiceBusLite.Testcontainers/ServiceBusLiteBuilder.cs", "DefaultImageTag"),
 )
 RELEASE_PROJECTS = (
     rehearsal.PROJECTS["tool"],
     rehearsal.PROJECTS["aspire"],
     rehearsal.PROJECTS["testing"],
     rehearsal.PROJECTS["mcp"],
+    rehearsal.PROJECTS["testcontainers"],
     rehearsal.NATIVE_PROJECT,
     rehearsal.EXPLORER_HOST_PROJECT,
     "src/ServiceBusLite.Aspire.Hosting.Azure/ServiceBusLite.Aspire.Hosting.Azure.csproj",
@@ -54,7 +56,7 @@ def make_version_repo(root: Path, version: str = "0.1.1", dockerfile_version: st
     for source, constant in VERSION_SOURCE_CONSTANTS:
         path = root / "src" / source
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(f'private const string {constant} = "{version}";\n', encoding="utf-8")
+        path.write_text(f'{"public" if source.startswith("ServiceBusLite.Testcontainers/") else "private"} const string {constant} = "{version}";\n', encoding="utf-8")
     image_version = dockerfile_version if dockerfile_version is not None else version
     (root / "Dockerfile").write_text(
         f'LABEL org.opencontainers.image.version="{image_version}"\n'
@@ -70,14 +72,14 @@ class DirectoryBuildVersionTests(unittest.TestCase):
             repo = make_version_repo(Path(tmp), "0.1.1")
             self.assertEqual(
                 rehearsal.read_versions(repo),
-                ("0.1.1", "0.1.1", "0.1.1", "0.1.1", "0.1.1"),
+                ("0.1.1", "0.1.1", "0.1.1", "0.1.1", "0.1.1", "0.1.1"),
             )
 
         with tempfile.TemporaryDirectory() as tmp:
             repo = make_version_repo(Path(tmp), "0.1.1", dockerfile_version="0.1.0")
             self.assertEqual(
                 rehearsal.read_versions(repo),
-                ("0.1.1", "0.1.1", "0.1.1", "0.1.1", "0.1.0"),
+                ("0.1.1", "0.1.1", "0.1.1", "0.1.1", "0.1.1", "0.1.0"),
             )
 
     def test_missing_invalid_or_ambiguous_central_version_fails(self) -> None:
@@ -128,7 +130,7 @@ class AspireVersionTests(unittest.TestCase):
         version = rehearsal.read_versions(repo)[0]
         read = Path.read_text
         for name in ("ServiceBusLiteResourceBuilderExtensions.cs", "ServiceBusLiteToolResourceBuilderExtensions.cs",
-                     "AzureServiceBusLiteExtensions.cs"):
+                     "AzureServiceBusLiteExtensions.cs", "ServiceBusLiteBuilder.cs"):
             def changed(path, *args, **kwargs):
                 text = read(path, *args, **kwargs)
                 return text.replace(f'"{version}"', '"9.9.9"') if path.name == name else text
@@ -214,6 +216,7 @@ TRUSTED_URLS = {
     "nuget-aspire": f"{TRUSTED}/aspire",
     "nuget-testing": f"{TRUSTED}/testing",
     "nuget-mcp": f"{TRUSTED}/mcp",
+    "nuget-testcontainers": f"{TRUSTED}/testcontainers",
     "oci-image": f"{TRUSTED}/oci",
 }
 
@@ -411,6 +414,9 @@ class PackageVerificationTests(unittest.TestCase):
         readme = self.repo / rehearsal.mcp_tool.MCP_README
         readme.parent.mkdir(parents=True, exist_ok=True)
         readme.write_text("# Service Bus Lite\nPopulated package readme.\n")
+        tc_readme = self.repo / "src/ServiceBusLite.Testcontainers/README.md"
+        tc_readme.parent.mkdir(parents=True, exist_ok=True)
+        tc_readme.write_text("# Service Bus Lite\nPopulated package readme.\n")
         self.assets = self.root / "project.assets.json"
         self.assets.write_text(
             json.dumps(
@@ -449,6 +455,9 @@ class PackageVerificationTests(unittest.TestCase):
                 '<DotNetCliTool><Commands><Command Name="servicebus-lite-mcp" '
                 'EntryPoint="ServiceBusLite.Mcp.dll" Runner="dotnet" /></Commands></DotNetCliTool>'
             )
+        elif artifact == "testcontainers":
+            for name in rehearsal.TESTCONTAINERS_REQUIRED_FILES:
+                files[name] = b"fixture"
         elif artifact == "testing":
             for name in ("ServiceBusLite.Testing", "ServiceBusLite.Native",
                          "ServiceBusLite.Broker", "ServiceBusLite.Management"):
@@ -495,6 +504,10 @@ class PackageVerificationTests(unittest.TestCase):
         if repository_xml is not None:
             metadata.append(repository_xml)
         metadata.append(package_types)
+        if artifact == "testcontainers" and not extra_metadata:
+            extra_metadata = ('<dependencies>' + ''.join(
+                f'<group targetFramework="{framework}"><dependency id="Testcontainers" version="4.17.0" /></group>'
+                for framework in ("net10.0", "net11.0")) + '</dependencies>')
         metadata.append(extra_metadata)
         nuspec = (
             '<?xml version="1.0" encoding="utf-8"?>'
@@ -519,6 +532,25 @@ class PackageVerificationTests(unittest.TestCase):
             package, artifact, VERSION, self.assets, COMMIT, self.repo
         )
         return diagnostics
+
+    def test_testcontainers_requires_payload_dependencies_and_matching_readme(self):
+        artifact = "testcontainers"
+        self.assertEqual([], self.inspect(self.write_package(artifact=artifact), artifact))
+        for missing in rehearsal.TESTCONTAINERS_REQUIRED_FILES:
+            files = self.base_files(artifact)
+            del files[missing]
+            with self.subTest(missing=missing):
+                self.assertTrue(rehearsal.has_diagnostic(self.inspect(self.write_package(artifact=artifact, files=files), artifact), "package-incomplete"))
+        for dependencies in (
+            '<dependencies><group targetFramework="net10.0"><dependency id="xunit" /></group><group targetFramework="net11.0"><dependency id="Testcontainers" /></group></dependencies>',
+            '<dependencies><group targetFramework="net10.0" /><group targetFramework="net11.0"><dependency id="Testcontainers" /></group></dependencies>',
+            '<dependencies><group targetFramework="net10.0"><dependency id="Testcontainers" /></group></dependencies>',
+        ):
+            with self.subTest(dependencies=dependencies):
+                self.assertTrue(rehearsal.has_diagnostic(self.inspect(self.write_package(artifact=artifact, extra_metadata=dependencies), artifact), "package-invalid"))
+        files = self.base_files(artifact)
+        files["README.md"] = "different"
+        self.assertTrue(rehearsal.has_diagnostic(self.inspect(self.write_package(artifact=artifact, files=files), artifact), "package-invalid"))
 
     def test_testing_package_needs_embedded_native_host(self):
         files = self.base_files("testing")
@@ -1259,7 +1291,7 @@ class ManagedReusePrepareTests(unittest.TestCase):
         commands = self._run_prepare(staging, managed_dir)
 
         verbs = [cmd[1] for cmd in commands if cmd[0] == "/fake/dotnet"]
-        self.assertEqual(verbs.count("restore"), 6)
+        self.assertEqual(verbs.count("restore"), 7)
         self.assertEqual(verbs.count("pack"), 0)
         self.assertEqual(verbs.count("publish"), 0)
         self.assertTrue(any(cmd[0] == "/fake/docker" and cmd[1] == "build" and "--pull=false" in cmd for cmd in commands))
@@ -1290,8 +1322,8 @@ class ManagedReusePrepareTests(unittest.TestCase):
         commands = self._run_prepare(staging, None)
 
         verbs = [cmd[1] for cmd in commands if cmd[0] == "/fake/dotnet"]
-        self.assertEqual(verbs.count("restore"), 6)
-        self.assertEqual(verbs.count("pack"), 4)
+        self.assertEqual(verbs.count("restore"), 7)
+        self.assertEqual(verbs.count("pack"), 5)
         self.assertEqual(verbs.count("publish"), 1)
         self.assertEqual(
             (staging / "artifacts" / rehearsal.format_version("tool", self.version)).read_bytes(),
@@ -1312,6 +1344,16 @@ class ManagedReusePrepareTests(unittest.TestCase):
         ):
             with self.assertRaisesRegex(rehearsal.CheckError, "invalid-managed"):
                 rehearsal.prepare(staging, self.repo, expected_commit=self.commit, managed=self.root / "missing")
+        self.assertFalse(staging.exists())
+
+    def test_prepare_rejects_managed_feed_missing_testcontainers(self):
+        managed_dir = self.make_managed_dir()
+        (managed_dir / "feed" / rehearsal.format_version("testcontainers", self.version)).unlink()
+        staging = self.root / "staging-missing-testcontainers"
+        with (mock.patch.object(rehearsal, "configure_network_isolation"),
+              mock.patch.object(rehearsal, "repo_state", return_value=(self.commit, self.tree, True))):
+            with self.assertRaisesRegex(rehearsal.CheckError, "invalid-managed"):
+                rehearsal.prepare(staging, self.repo, expected_commit=self.commit, managed=managed_dir)
         self.assertFalse(staging.exists())
 
     def test_prepare_rejects_managed_feed_missing_mcp(self) -> None:

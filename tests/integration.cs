@@ -10,10 +10,10 @@ using System.Xml.Linq;
 using static System.Environment;
 
 var lane = args.Length == 0 ? GetEnvironmentVariable("LANE") : args.Single();
-if (lane is not ("browser" or "oci" or "aspire" or "masstransit" or "wolverine" or "frameworks"))
+if (lane is not ("browser" or "oci" or "aspire" or "testcontainers" or "masstransit" or "wolverine" or "frameworks"))
 {
     Console.Error.WriteLine(
-        "Usage: dotnet run --file tests/integration.cs -c Release -- browser|oci|aspire|masstransit|wolverine|frameworks"
+        "Usage: dotnet run --file tests/integration.cs -c Release -- browser|oci|aspire|testcontainers|masstransit|wolverine|frameworks"
     );
     return 2;
 }
@@ -21,15 +21,16 @@ if (lane is not ("browser" or "oci" or "aspire" or "masstransit" or "wolverine" 
 var prebuiltValue = GetEnvironmentVariable("SERVICEBUSLITE_CI_INPUTS");
 var prebuiltRoot = string.IsNullOrWhiteSpace(prebuiltValue) ? null : Path.GetFullPath(prebuiltValue);
 var reuse = prebuiltRoot is not null;
-if (reuse && lane is not ("oci" or "aspire"))
+if (reuse && lane is not ("oci" or "aspire" or "testcontainers"))
 {
-    Console.Error.WriteLine("SERVICEBUSLITE_CI_INPUTS is only supported for the oci and aspire lanes.");
+    Console.Error.WriteLine("SERVICEBUSLITE_CI_INPUTS is only supported for the oci, aspire and testcontainers lanes.");
     return 2;
 }
 
 const string tool = "ServiceBusLite";
 const string hosting = "ServiceBusLite.Aspire.Hosting";
 const string testing = "ServiceBusLite.Testing";
+const string testcontainers = "ServiceBusLite.Testcontainers";
 var ci = GetEnvironmentVariable("GITHUB_ACTIONS") == "true";
 var work = Directory.CreateTempSubdirectory("sbl-").FullName;
 var build = Path.Combine(work, "build");
@@ -116,7 +117,7 @@ try
         Run("Node.js", "node", "--version");
         Run("npm", "npm", "--version");
     }
-    else
+    else if (lane is "browser" or "oci")
     {
         stage = "Chromium installation";
         if (Microsoft.Playwright.Program.Main(ci ? ["install", "--with-deps", "--only-shell", "chromium"]
@@ -134,16 +135,18 @@ try
     var version = PackageVersion(tool);
     var hostingVersion = PackageVersion(hosting);
     var testingVersion = PackageVersion(testing);
+    var testcontainersVersion = PackageVersion(testcontainers);
     stage = "package versions";
-    if (!Compatible(version, hostingVersion, testingVersion, version))
+    if (!Compatible(version, hostingVersion, testingVersion, testcontainersVersion, version))
     {
         throw new InvalidDataException("Missing or incompatible package version.");
     }
 
     foreach (var bad in new[] { "", version + ".1" })
     {
-        if (Compatible(bad, version, version, version) || Compatible(version, bad, version, version) ||
-            Compatible(version, version, bad, version) || Compatible(version, version, version, bad))
+        if (Compatible(bad, version, version, version, version) || Compatible(version, bad, version, version, version) ||
+            Compatible(version, version, bad, version, version) || Compatible(version, version, version, bad, version) ||
+            Compatible(version, version, version, version, bad))
         {
             throw new InvalidOperationException("Accepted a missing or mismatched version.");
         }
@@ -176,6 +179,12 @@ try
         Run("embedded package consumer", "bash", "tests/embedded/run.sh", feed, version);
         Report("Embedded package consumer: OK");
     }
+    else if (lane == "testcontainers")
+    {
+        if (reuse) { StagePackage(testcontainers, version, feed); }
+        else { Pack(testcontainers, feed, build); }
+        Inspect(testcontainers, version);
+    }
     else
     {
         File.Copy("samples/Aspire/NuGet.Config", Path.Combine(work, "NuGet.Config"));
@@ -202,7 +211,7 @@ try
     {
         var label = Run("image version", "docker", "image", "inspect", "-f",
             """{{index .Config.Labels "org.opencontainers.image.version"}}""", image);
-        if (!Compatible(version, hostingVersion, testingVersion, label))
+        if (!Compatible(version, hostingVersion, testingVersion, testcontainersVersion, label))
         {
             throw new InvalidDataException("Missing or incompatible OCI version.");
         }
@@ -219,6 +228,26 @@ try
 
             Report("Docker smoke: OK");
             Artifacts(version);
+        }
+        else if (lane == "testcontainers")
+        {
+            SetEnvironmentVariable("SERVICEBUSLITE_TEST_IMAGE", image);
+            var config = new XDocument(new XElement("configuration",
+                new XElement("packageSources", new XElement("clear"),
+                    new XElement("add", new XAttribute("key", "local"), new XAttribute("value", feed)),
+                    new XElement("add", new XAttribute("key", "nuget.org"), new XAttribute("value", "https://api.nuget.org/v3/index.json"))),
+                new XElement("packageSourceMapping", new XElement("clear"),
+                    new XElement("packageSource", new XAttribute("key", "local"), new XElement("package", new XAttribute("pattern", testcontainers))),
+                    new XElement("packageSource", new XAttribute("key", "nuget.org"), new XElement("package", new XAttribute("pattern", "*"))))));
+            config.Save(Path.Combine(work, "NuGet.Config"));
+            Test("testcontainers/ServiceBusLite.Testcontainers.IntegrationTests.csproj", $"-p:TestcontainersPackageVersion={version}",
+                $"-p:RestoreConfigFile={work}/NuGet.Config", $"-p:RestorePackagesPath={work}/packages");
+            var packed = Run("packed Testcontainers consumer", "bash", "tests/testcontainers/run-packed.sh", feed, version);
+            if (!packed.EndsWith("Packed Testcontainers consumer passed.", StringComparison.Ordinal))
+            {
+                throw new InvalidDataException("Unexpected packed Testcontainers consumer output.");
+            }
+            Report("Testcontainers smoke: OK");
         }
         else
         {
@@ -274,13 +303,13 @@ string Project(string id) => id == tool
 string PackageVersion(string id) =>
     Run($"{id} version", "dotnet", "msbuild", Project(id), "-getProperty:PackageVersion");
 
-static bool Compatible(string version, string hostingVersion, string testingVersion, string label) =>
+static bool Compatible(string version, string hostingVersion, string testingVersion, string testcontainersVersion, string label) =>
     Regex.IsMatch(version, @"^\d+\.\d+\.\d+(-[A-Za-z0-9.-]+)?\z") &&
-    hostingVersion == version && testingVersion == version && label == version;
+    hostingVersion == version && testingVersion == version && testcontainersVersion == version && label == version;
 
 void Pack(string id, string output, string artifacts) =>
     Run($"pack {id}", "dotnet", "pack", Project(id), "-c", "Release", "-warnaserror", "--disable-build-servers",
-        "--artifacts-path", artifacts, "-o", output, "-p:DebugType=None");
+        "--artifacts-path", artifacts, "-o", output, "-p:DebugType=None", "-p:RestoreSources=https://api.nuget.org/v3/index.json");
 
 void StagePackage(string id, string version, string output)
 {
@@ -382,6 +411,29 @@ void Test(string project, params string[] options)
         throw new InvalidDataException("No passing tests reported.");
     }
 
+    if (lane == "testcontainers")
+    {
+        if (tests.Length != 6 || tests.Any(t => (string?)t.Attribute("outcome") != "Passed"))
+        {
+            throw new InvalidDataException("Expected six passing Testcontainers integration tests without skips.");
+        }
+        string[] expected = [
+            "Startup_binds_loopback_ports_and_supports_messaging_and_administration",
+            "Readiness_health_endpoint_requires_loopback_host_header_and_supports_opt_in_non_loopback_host",
+            "File_configuration_applies_and_routes_sql_filter_with_action",
+            "Inline_configuration_creates_queue_and_last_config_wins",
+            "Data_persists_across_containers",
+            "Containers_are_isolated"
+        ];
+        foreach (var name in expected)
+        {
+            if (!tests.Any(t => ((string?)t.Attribute("testName"))?.EndsWith("." + name, StringComparison.Ordinal) == true))
+            {
+                throw new InvalidDataException($"Missing test: {name}");
+            }
+        }
+        return;
+    }
     if (lane != "aspire")
     {
         return;
@@ -591,6 +643,14 @@ void Inspect(string id, string version)
             "lib/net11.0/ServiceBusLite.Management.dll",
         ];
     }
+    else if (id == testcontainers)
+    {
+        requiredFiles =
+        [
+            $"lib/net11.0/{id}.dll", $"lib/net10.0/{id}.dll",
+            $"lib/net11.0/{id}.xml", $"lib/net10.0/{id}.xml",
+        ];
+    }
     else
     {
         requiredFiles =
@@ -619,7 +679,7 @@ void Inspect(string id, string version)
     if (!File.Exists(assetsPath))
     {
         Run($"restore {id} assets", "dotnet", "restore", Project(id), "-warnaserror", "--disable-build-servers",
-            "--artifacts-path", build);
+            "--artifacts-path", build, "--source", "https://api.nuget.org/v3/index.json");
     }
 
     using var assets = JsonDocument.Parse(File.ReadAllBytes(assetsPath));

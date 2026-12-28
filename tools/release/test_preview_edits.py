@@ -48,6 +48,12 @@ class CandidateEditsTests(unittest.TestCase):
                 f"docs/release-notes/{version}.github.md",
             })
             self.assertEqual(before, {p: (self.repo / p).read_bytes() for p in before})
+            self.assertIn(f'DefaultImageTag = "{version}"', edits["src/ServiceBusLite.Testcontainers/ServiceBusLiteBuilder.cs"].decode())
+            self.assertIn(f"dotnet add package ServiceBusLite.Testcontainers --version {version}", edits[f"docs/release-notes/{version}.md"].decode())
+            readme = edits["src/ServiceBusLite.Testcontainers/README.md"].decode()
+            self.assertEqual(readme.count(f"servicebus-lite:{version}"), 3)
+            self.assertIn(f"ServiceBusLite.Testcontainers --version {version}", readme)
+            self.assertIn("Azure.Messaging.ServiceBus --version 7.21.0", readme)
             self.apply(edits)
             self.assertTrue(all(v == version for v in release.read_versions(self.repo)))
             self.assertEqual((self.repo / "CHANGELOG.md").read_text().count("## [Unreleased]"), 1)
@@ -96,7 +102,7 @@ class CandidateEditsTests(unittest.TestCase):
             preview_edits.candidate_edits(self.repo, "0.2.0-preview.1")
 
     def test_docker_and_constant_drift(self):
-        for path in ("Dockerfile", "src/ServiceBusLite.Aspire.Hosting/ServiceBusLiteToolResourceBuilderExtensions.cs"):
+        for path in ("Dockerfile", "src/ServiceBusLite.Aspire.Hosting/ServiceBusLiteToolResourceBuilderExtensions.cs", "src/ServiceBusLite.Testcontainers/ServiceBusLiteBuilder.cs", "src/ServiceBusLite.Testcontainers/README.md"):
             target = self.repo / path
             original = target.read_text()
             target.write_text(original.replace("0.1.1", "0.1.0"))

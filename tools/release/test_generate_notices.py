@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import gzip
 import json
+import platform
 from pathlib import Path
 import re
 import shutil
@@ -537,6 +538,8 @@ class GenerateNoticesTests(unittest.TestCase):
             gn.verify_editor_bundle(lockfile_path=bad_lock)
 
     def test_live_offline_dotnet_restore_for_linux_and_explorer(self) -> None:
+        if platform.system() != "Linux" or platform.machine() not in ("x86_64", "amd64"):
+            self.skipTest("linux-x64 restore graph requires a linux-x64 SDK host")
         dotnet = shutil.which("dotnet")
         home_packages = Path.home() / ".nuget" / "packages"
         if not dotnet or not (home_packages / "microsoft.aspnetcore.app.internal.assets/11.0.1").is_dir():

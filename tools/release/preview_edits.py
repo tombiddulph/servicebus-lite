@@ -18,6 +18,10 @@ _FILES = {
         (r'(?m)^\s*private const string Version = "([^"]+)";', 1),
     "src/ServiceBusLite.Aspire.Hosting.Azure/AzureServiceBusLiteExtensions.cs":
         (r'(?m)^\s*private const string DefaultTag = "([^"]+)";', 1),
+    "src/ServiceBusLite.Testcontainers/README.md":
+        (r"(?:ghcr\.io/tombiddulph/servicebus-lite:|(?<![/.])tombiddulph/servicebus-lite:|ServiceBusLite\.Testcontainers --version )([^`\s]+)", 4),
+    "src/ServiceBusLite.Testcontainers/ServiceBusLiteBuilder.cs":
+        (r'(?m)^\s*public const string DefaultImageTag = "([^"]+)";', 1),
     "tests/ServiceBusLite.Aspire.Hosting.Tests/ServiceBusLiteResourceTests.cs":
         (r'ghcr\.io/tombiddulph/servicebus-lite:([^"]+)', 1),
     "tests/ServiceBusLite.Aspire.Hosting.Azure.Tests/AzureServiceBusLiteTests.cs":
@@ -53,6 +57,7 @@ dnx ServiceBusLite@{version}
 dotnet tool install --global ServiceBusLite.Mcp --version {version}
 dotnet add package ServiceBusLite.Aspire.Hosting --version {version}
 dotnet add package ServiceBusLite.Testing --version {version}
+dotnet add package ServiceBusLite.Testcontainers --version {version}
 docker pull ghcr.io/tombiddulph/servicebus-lite:{version}
 ```
 

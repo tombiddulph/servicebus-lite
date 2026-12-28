@@ -186,7 +186,7 @@ class PackageRecoveryUnitTests(unittest.TestCase):
                 return 200, json.dumps({"versions": ["0.1.0-preview.2"]}).encode(), {"Content-Type": "application/json"}
             if url.endswith("/servicebuslite.testing.1.0.0-preview.1.nupkg"):
                 return 404, b"BlobNotFound", {"Content-Type": "application/xml"}
-            if "/servicebuslite.mcp/" in url:
+            if "/servicebuslite.mcp/" in url or "/servicebuslite.testcontainers/" in url:
                 return 404, b"Not Found", {"Content-Type": "application/json"}
             raise AssertionError(f"Unexpected URL: {url}")
 
@@ -199,6 +199,7 @@ class PackageRecoveryUnitTests(unittest.TestCase):
             ("skip", "ServiceBusLite.Aspire.Hosting"),
             ("push", "ServiceBusLite.Testing"),
             ("push", "ServiceBusLite.Mcp"),
+            ("push", "ServiceBusLite.Testcontainers"),
         ])
 
     def test_nuget_rejects_any_non_signature_entry_difference_or_invalid_zip(self):
@@ -283,6 +284,7 @@ class PackageRecoveryUnitTests(unittest.TestCase):
             ("push", "ServiceBusLite.Aspire.Hosting"),
             ("push", "ServiceBusLite.Testing"),
             ("push", "ServiceBusLite.Mcp"),
+            ("push", "ServiceBusLite.Testcontainers"),
         ])
         blob_requests = [hdrs for url, hdrs in opener.requests if url == blob_url]
         self.assertEqual(len(blob_requests), 1)
@@ -741,7 +743,7 @@ class PushPackagesRecoveryShellTests(unittest.TestCase):
         calls = self.root / "calls"
         return calls.read_text().splitlines() if calls.exists() else []
 
-    def test_fresh_default_modes_do_not_query_registries_and_push_all_four(self):
+    def test_fresh_default_modes_do_not_query_registries_and_push_all_five(self):
         for recovery_value in (None, "", "false"):
             with self.subTest(recovery=recovery_value):
                 self.recorded_requests.clear()
@@ -798,6 +800,8 @@ class PushPackagesRecoveryShellTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.pushed_calls(), [
             f"nuget push assets/ServiceBusLite.Aspire.Hosting.{VERSION}.nupkg "
+            f"--source https://api.nuget.org/v3/index.json --api-key {KEY} --no-symbols",
+            f"nuget push assets/ServiceBusLite.Testcontainers.{VERSION}.nupkg "
             f"--source https://api.nuget.org/v3/index.json --api-key {KEY} --no-symbols"
         ])
         self.assertIn("Skipping ServiceBusLite ", result.stdout)
@@ -913,7 +917,8 @@ class PushPackagesRecoveryShellTests(unittest.TestCase):
             "",
             "skip ServiceBusLite\nskip ServiceBusLite.Aspire.Hosting",
             "skip ServiceBusLite\nskip ServiceBusLite.Aspire.Hosting\nskip ServiceBusLite.Testing",
-            "skip ServiceBusLite\nskip ServiceBusLite.Aspire.Hosting\nskip ServiceBusLite.Testing\nskip ServiceBusLite.Mcp\nextra",
+            "skip ServiceBusLite\nskip ServiceBusLite.Aspire.Hosting\nskip ServiceBusLite.Testing\nskip ServiceBusLite.Mcp",
+            "skip ServiceBusLite\nskip ServiceBusLite.Aspire.Hosting\nskip ServiceBusLite.Testing\nskip ServiceBusLite.Mcp\nskip ServiceBusLite.Testcontainers\nextra",
             "skip ServiceBusLite\nskip ServiceBusLite.Aspire.Hosting\nskip ServiceBusLite.Testing\nextra",
             "skip ServiceBusLite.Testing\nskip ServiceBusLite.Aspire.Hosting\nskip ServiceBusLite",
             "ignore ServiceBusLite\nskip ServiceBusLite.Aspire.Hosting\nskip ServiceBusLite.Testing",

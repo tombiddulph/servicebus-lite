@@ -29,7 +29,7 @@ case "$registry" in
     ;;
 esac
 
-packages=(ServiceBusLite ServiceBusLite.Aspire.Hosting ServiceBusLite.Testing ServiceBusLite.Mcp)
+packages=(ServiceBusLite ServiceBusLite.Aspire.Hosting ServiceBusLite.Testing ServiceBusLite.Mcp ServiceBusLite.Testcontainers)
 case "${RECOVERY:-false}" in
   false)
     to_push=("${packages[@]}")
@@ -69,7 +69,7 @@ case "${RECOVERY:-false}" in
     ;;
 esac
 
-for package in "${to_push[@]}"; do
+for package in ${to_push[@]+"${to_push[@]}"}; do
   echo "Publishing $package $VERSION to $registry"
   dotnet nuget push "assets/$package.$VERSION.nupkg" --source "$source" --api-key "$KEY" --no-symbols
 done

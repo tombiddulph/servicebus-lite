@@ -7,9 +7,9 @@ on:
         description: Integration checks (all runs on x64; arm64 runs the native verification suite)
         required: true
         type: choice
-        options: [browser, oci, aspire, masstransit, wolverine, frameworks, rust, identity, all, arm64]
+        options: [browser, oci, aspire, testcontainers, masstransit, wolverine, frameworks, rust, identity, all, arm64]
       reuse:
-        description: Reuse verified prebuilt managed candidate inputs from trusted main (oci and aspire lanes)
+        description: Reuse verified prebuilt managed candidate inputs from trusted main (oci, aspire and testcontainers lanes)
         type: boolean
         default: false
 
@@ -27,9 +27,9 @@ jobs:
       matrix:
         lane: >-
           ${{ fromJSON(
-              inputs.lane == 'arm64' && '["conformance","browser","oci","aspire"]' ||
+              inputs.lane == 'arm64' && '["conformance","browser","oci","aspire","testcontainers"]' ||
               inputs.lane == 'frameworks' && '["masstransit","wolverine"]' ||
-              inputs.lane == 'all' && '["browser","oci","aspire","masstransit","wolverine","rust","identity"]' ||
+              inputs.lane == 'all' && '["browser","oci","aspire","testcontainers","masstransit","wolverine","rust","identity"]' ||
               format('[{0}]', toJSON(inputs.lane))) }}
     runs-on: ${{ inputs.lane == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 30
@@ -40,7 +40,7 @@ jobs:
           persist-credentials: false
       - name: Reject reused inputs outside trusted main
         if: >-
-          inputs.reuse && (matrix.lane == 'oci' || matrix.lane == 'aspire') &&
+          inputs.reuse && (matrix.lane == 'oci' || matrix.lane == 'aspire' || matrix.lane == 'testcontainers') &&
           (github.ref != 'refs/heads/main' || github.repository_id != '1507281708')
         run: |
           echo "::error::Reused candidate inputs require a trusted main dispatch."
@@ -48,7 +48,7 @@ jobs:
       - name: Fetch verified managed candidate inputs
         if: >-
           inputs.reuse && github.ref == 'refs/heads/main' && github.repository_id == '1507281708' &&
-          (matrix.lane == 'oci' || matrix.lane == 'aspire')
+          (matrix.lane == 'oci' || matrix.lane == 'aspire' || matrix.lane == 'testcontainers')
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 tools/release/ci_inputs.py --output "$RUNNER_TEMP/inputs" --managed-only
@@ -113,5 +113,5 @@ jobs:
           NUGET_PACKAGES: ${{ runner.temp }}/packages
           NUGET_HTTP_CACHE_PATH: ${{ runner.temp }}/http-cache
           PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/browsers
-          SERVICEBUSLITE_CI_INPUTS: ${{ inputs.reuse && (matrix.lane == 'oci' || matrix.lane == 'aspire') && format('{0}/inputs', runner.temp) || '' }}
+          SERVICEBUSLITE_CI_INPUTS: ${{ inputs.reuse && (matrix.lane == 'oci' || matrix.lane == 'aspire' || matrix.lane == 'testcontainers') && format('{0}/inputs', runner.temp) || '' }}
         run: dotnet run --file tests/integration.cs -c Release

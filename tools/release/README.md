@@ -7,7 +7,7 @@ Tools for offline candidate verification (`private_rehearsal.py`), multi-arch co
 
 ## Local rehearsal (`private_rehearsal.py`)
 
-Builds and verifies the four NuGet packages and headless image locally; never publishes, uploads, creates releases, or edits workflows.
+Builds and verifies the five NuGet packages and headless image locally; never publishes, uploads, creates releases, or edits workflows.
 
 **Prerequisites:** Clean git tree, .NET 11 SDK, Docker, and local NuGet cache (`~/.nuget/packages` or `SBL_OFFLINE_NUGET_SOURCE`). Direct .NET builds run offline (`unshare -n` on Linux where available). The OCI archive builds the strict Native AOT broker from the root `Dockerfile` using `docker build --pull=false` (failing closed if cached base images are absent; dependency restore allowed), saves a tar, and removes only its temporary tag. Rehearsal also publishes the separate managed Explorer host to verify its offline assets and broker boundary. Rehearsal does not replace Test/Integration lanes, container smoke tests, or manual accessibility checks.
 
@@ -46,8 +46,8 @@ to collect the managed output and native archives from trusted `main` pushes.
 `prepare` runs `qualify.py` to dispatch and follow both Integration suites in
 parallel with candidate assembly. After candidate approval, the seven-day
 release artifact is publicly downloadable. `publish` consumes that prepared
-artifact. `rehearse` remains a dry run. `SHA256SUMS` covers all 15 other
-assets (16 total with MCP). See the [runbook](../../docs/maintainers/release-runbook.md)
+artifact. `rehearse` remains a dry run. `SHA256SUMS` covers all 16 other
+assets (17 total with MCP and Testcontainers). See the [runbook](../../docs/maintainers/release-runbook.md)
 for approval and expiry rules.
 
 `downloads.release_rids(version)` controls the required Native AOT jobs and archive inventory. For `0.1.0` only, the four Linux and Windows jobs must pass in a single `main` push at the candidate SHA; the macOS CI job can remain queued. Other versions require all five platforms, including the successful `Retrieve hybrid macOS archive` job and verified `native-osx-arm64` artifact.
@@ -62,7 +62,7 @@ integration lane and in the default offline command above.
 
 ## Local staging layout
 
-- `artifacts/` — `ServiceBusLite.<version>.nupkg`, `ServiceBusLite.Aspire.Hosting.<version>.nupkg`, `ServiceBusLite.Testing.<version>.nupkg`, `ServiceBusLite.Mcp.<version>.nupkg`, `servicebus-lite-<version>.oci.tar`
+- `artifacts/` — `ServiceBusLite.<version>.nupkg`, `ServiceBusLite.Aspire.Hosting.<version>.nupkg`, `ServiceBusLite.Testing.<version>.nupkg`, `ServiceBusLite.Mcp.<version>.nupkg`, `ServiceBusLite.Testcontainers.<version>.nupkg`, `servicebus-lite-<version>.oci.tar`
 - `inventories/` — package/archive entries, metadata, dependency licences, OCI labels/layers
 - `notices/` — `*.NOTICE.txt` files and `notice-report.json`
 - `provenance.json`, `release-notes.md`, `checksums.sha256` — commit/artefact manifest (`publicationAuthorized: false`) and SHA-256 index
@@ -102,6 +102,31 @@ can invoke the stable no-argument macOS arm64 wrapper
 `.github/scripts/mcp-macos-smoke.sh` to run the same steps alongside Native AOT.
 No hosted macOS runner is used.
 
+## Testcontainers package
+
+`ServiceBusLite.Testcontainers` is the fifth lockstep-versioned NuGet package
+published to NuGet.org and GitHub Packages alongside `ServiceBusLite`,
+`ServiceBusLite.Aspire.Hosting`, `ServiceBusLite.Testing`, and
+`ServiceBusLite.Mcp`, and attached as
+`ServiceBusLite.Testcontainers.<version>.nupkg` on GitHub Releases (covered by
+`SHA256SUMS`).
+
+It targets `net11.0;net10.0`, depends only on `Testcontainers` (`4.17.0`), and
+pins `DefaultImageTag` in
+`src/ServiceBusLite.Testcontainers/ServiceBusLiteBuilder.cs`. `preview_edits.py`
+bumps `DefaultImageTag` automatically when preparing a preview, and
+`private_rehearsal.py` verifies it matches the candidate version alongside the
+package metadata, `lib/net10.0` and `lib/net11.0` assemblies, root notices, and
+licence inventory.
+
+The `testcontainers` Integration lane
+(`dotnet run --file tests/integration.cs -c Release -- testcontainers`) packs or
+stages the package (supporting `reuse` via `SERVICEBUSLITE_CI_INPUTS`), inspects
+the `.nupkg`, builds the local broker OCI image, runs
+`tests/testcontainers/ServiceBusLite.Testcontainers.IntegrationTests.csproj`
+against the packed `.nupkg`, and executes `tests/testcontainers/run-packed.sh`.
+It runs in both `all` (`x64`) and `arm64` qualification lanes.
+
 ## Offline approval and test evidence schemas
 
 Supply the trusted URL map outside both checkout and staging via `--approval-record-config` or `SBL_APPROVAL_RECORD_CONFIG` (missing/malformed fails closed):
@@ -113,14 +138,16 @@ Supply the trusted URL map outside both checkout and staging via `--approval-rec
     "nuget-tool": "https://tracker.example/private-records/123",
     "nuget-aspire": "https://tracker.example/private-records/123",
     "nuget-testing": "https://tracker.example/private-records/123",
+    "nuget-mcp": "https://tracker.example/private-records/123",
+    "nuget-testcontainers": "https://tracker.example/private-records/123",
     "oci-image": "https://tracker.example/private-records/123"
   }
 }
 ```
 
-All four destinations require exact HTTPS URLs without credentials or whitespace.
+All six destinations require exact HTTPS URLs without credentials or whitespace.
 
-- **Approval files (`approvals/*.json`):** One per destination (`nuget-tool`, `nuget-aspire`, `nuget-testing`, `oci-image`) with `format: "servicebus-lite-release-approval/v1"`, `destination`, `artifact` (exact filename), `version`, `commit`, `artifact_sha256`, `owner`, `decision: "approved"`, `record_url` (exact match to configured URL), and ISO `approved_at`.
+- **Approval files (`approvals/*.json`):** One per destination (`nuget-tool`, `nuget-aspire`, `nuget-testing`, `nuget-mcp`, `nuget-testcontainers`, `oci-image`) with `format: "servicebus-lite-release-approval/v1"`, `destination`, `artifact` (exact filename), `version`, `commit`, `artifact_sha256`, `owner`, `decision: "approved"`, `record_url` (exact match to configured URL), and ISO `approved_at`.
 - **Test evidence (`evidence/tests.json`):** `format: "servicebus-lite-test-evidence/v1"`, `commit`, `status: "passed"`, `exit_code: 0`, positive integer `passed`, `failed: 0`, `command`, and `recorded_at`.
 
 ## Multi-platform image build and copy

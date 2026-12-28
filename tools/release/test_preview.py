@@ -89,6 +89,27 @@ class PreviewTests(unittest.TestCase):
         with self.assertRaisesRegex(preview.DiscoveryError, "github:ServiceBusLite.Mcp"):
             self.discover()
 
+    def test_unpublished_testcontainers_allows_404_on_both_registries(self):
+        self.versions = {"0.2.0"}
+        original_http, original_gh = self.http, self.gh
+        def http(url):
+            if "/servicebuslite.testcontainers/" in url.lower():
+                raise preview.NotFound("HTTP 404")
+            return original_http(url)
+        def gh(endpoint):
+            if "/servicebuslite.testcontainers/" in endpoint.lower():
+                raise preview.NotFound("HTTP 404")
+            return original_gh(endpoint)
+        self.http, self.gh = http, gh
+        self.assertEqual(self.discover("0.3.0")[1], "0.3.0-preview.1")
+        self.versions.add("0.3.0-preview.1")
+        self.tags = "sha\trefs/tags/v0.3.0-preview.1"
+        with self.assertRaisesRegex(preview.DiscoveryError, "Partial release.*ServiceBusLite.Testcontainers"):
+            self.discover("0.3.0")
+        self.http = original_http
+        with self.assertRaisesRegex(preview.DiscoveryError, "github:ServiceBusLite.Testcontainers"):
+            self.discover("0.3.0")
+
     def test_github_package_403_is_not_a_new_package(self):
         for status, missing in ((403, False), (404, True)):
             failure = preview.subprocess.CalledProcessError(1, "gh", stderr=f"gh: Error (HTTP {status})")

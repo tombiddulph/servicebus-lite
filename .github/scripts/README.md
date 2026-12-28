@@ -1,11 +1,12 @@
 # CI entry points
 
-**Test** runs automatically on PRs and pushes to `main` across fresh `ubuntu-24.04` VMs. On PRs, `ci_changes.py` compares the tested merge tree with the base commit. Ordinary documentation and pure `tools/docs` site changes (covered by **Docs**) run only change detection and its tests. `docs/testing.md` and `CHANGELOG.md` also run the .NET checks. SDK test changes select the affected SDKs, and isolated .NET test changes (`ServiceBusLite.Tests`, `ServiceBusLite.Native.Tests`, `ServiceBusLite.Management.Tests`, `ServiceBusLite.Explorer.Host.Tests`, `ServiceBusLite.Aspire.Hosting.Tests`, `ServiceBusLite.Aspire.Hosting.Azure.Tests`, `ServiceBusLite.Aspire.Hosting.InProcess.Tests`, `ServiceBusLite.Conformance`, `identity` and `architecture`) select the Release build, solution tests and isolated Docker identity probe. Shared or unknown paths and every push to `main` run all checks.
+**Test** runs automatically on PRs and pushes to `main` across fresh `ubuntu-24.04` VMs. On PRs, `ci_changes.py` compares the tested merge tree with the base commit. Ordinary documentation and pure `tools/docs` site changes (covered by **Docs**) run only change detection and its tests. `docs/testing.md` and `CHANGELOG.md` also run the .NET checks. SDK test changes select the affected SDKs, and isolated .NET test changes (`ServiceBusLite.Tests`, `ServiceBusLite.Native.Tests`, `ServiceBusLite.Management.Tests`, `ServiceBusLite.Mcp.Tests`, `ServiceBusLite.Explorer.Host.Tests`, `ServiceBusLite.Aspire.Hosting.Tests`, `ServiceBusLite.Aspire.Hosting.Azure.Tests`, `ServiceBusLite.Aspire.Hosting.InProcess.Tests`, `ServiceBusLite.Testcontainers.Tests`, `ServiceBusLite.Conformance`, `identity` and `architecture`) select the Release build, solution tests and isolated Docker identity probe. Shared or unknown paths and every push to `main` run all checks.
 
 `pack` shares the tool package across SDK jobs. PRs keep the tool for one day.
-On `main`, `managed` contains the three release packages in `feed/` and the
-published Explorer in `explorer/`. Integration can use these files with
-`reuse` enabled. Java, Python, JavaScript and Go use ports `5672`/`5300`; Rust
+On `main`, `managed` contains the five release packages in `feed/` and the
+published Explorer in `explorer/`. Integration (`oci`, `aspire`, and
+`testcontainers`) can use these files with `reuse` enabled. Java, Python,
+JavaScript and Go use ports `5672`/`5300`; Rust
 uses `5671`/`15302`. Same-repository runs cache Maven and Cargo dependencies
 and Rust build outputs.
 
@@ -40,6 +41,7 @@ The job summary shows test totals, failures and the 20 slowest tests. Only the s
 | `browser` | `dotnet run --file tests/integration.cs -c Release -- browser` | [Playwright Explorer suite](../../tests/ServiceBusLite.UI.Tests/README.md) with test discovery required. |
 | `oci` | `dotnet run --file tests/integration.cs -c Release -- oci` | Docker persistence, packaging, version coherence, and offline Explorer on/off checks. |
 | `aspire` | `dotnet run --file tests/integration.cs -c Release -- aspire` | Packed Aspire library, isolated AppHosts, tool, Azure adapter and in-process suites (no skips), generated TypeScript exports and a live Node client. Requires Node.js 24 and npm. |
+| `testcontainers` | `dotnet run --file tests/integration.cs -c Release -- testcontainers` | Packs/stages `ServiceBusLite.Testcontainers`, inspects the `.nupkg` (metadata, `lib/net10.0` + `lib/net11.0`, `README.md`, `LICENSE`, `THIRD-PARTY-NOTICES.md`, licence inventory), builds the local broker OCI image, runs [`tests/testcontainers/`](../../tests/testcontainers/README.md) against the packed `.nupkg`, and executes `tests/testcontainers/run-packed.sh`. Included in `all` (`x64`) and `arm64`; supports `reuse` (`SERVICEBUSLITE_CI_INPUTS`). |
 | `masstransit` | `dotnet run --file tests/integration.cs -c Release -- masstransit` | [Topology and hosted order scenarios](../../docs/integrations/masstransit.md). |
 | `wolverine` | `dotnet run --file tests/integration.cs -c Release -- wolverine` | [Wolverine order flow and provisioning](../../docs/integrations/wolverine.md). |
 | `frameworks` | `dotnet run --file tests/integration.cs -c Release -- frameworks` | Both suites, sequentially locally or in separate Actions jobs. Also included in `all` on x64. [NServiceBus](../../docs/integrations/nservicebus.md) is excluded pending licence review. |

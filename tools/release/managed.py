@@ -6,6 +6,7 @@ The artifact layout is rooted at:
   feed/ServiceBusLite.Aspire.Hosting.<version>.nupkg
   feed/ServiceBusLite.Testing.<version>.nupkg
   feed/ServiceBusLite.Mcp.<version>.nupkg
+  feed/ServiceBusLite.Testcontainers.<version>.nupkg
   explorer/<raw ServiceBusLite.Explorer.Host publish tree>
 
 Used by both the Test workflow on main pushes and private_rehearsal.py so
@@ -31,18 +32,21 @@ TOOL_ID = "ServiceBusLite"
 ASPIRE_ID = "ServiceBusLite.Aspire.Hosting"
 TESTING_ID = "ServiceBusLite.Testing"
 MCP_ID = "ServiceBusLite.Mcp"
-PACKAGE_KEYS = ("tool", "aspire", "testing", "mcp")
+TESTCONTAINERS_ID = "ServiceBusLite.Testcontainers"
+PACKAGE_KEYS = ("tool", "aspire", "testing", "mcp", "testcontainers")
 PACKAGE_IDS = {
     "tool": TOOL_ID,
     "aspire": ASPIRE_ID,
     "testing": TESTING_ID,
     "mcp": MCP_ID,
+    "testcontainers": TESTCONTAINERS_ID,
 }
 PROJECTS = {
     "tool": "src/ServiceBusLite.Tool/ServiceBusLite.Tool.csproj",
     "aspire": "src/ServiceBusLite.Aspire.Hosting/ServiceBusLite.Aspire.Hosting.csproj",
     "testing": "src/ServiceBusLite.Testing/ServiceBusLite.Testing.csproj",
     "mcp": "src/ServiceBusLite.Mcp/ServiceBusLite.Mcp.csproj",
+    "testcontainers": "src/ServiceBusLite.Testcontainers/ServiceBusLite.Testcontainers.csproj",
 }
 NATIVE_PROJECT = "src/ServiceBusLite.Native/ServiceBusLite.Native.csproj"
 EXPLORER_HOST_PROJECT = "src/ServiceBusLite.Explorer.Host/ServiceBusLite.Explorer.Host.csproj"
@@ -353,6 +357,15 @@ def publish_explorer_host(
     (run_fn or _default_run)(cmd, repo, env)
 
 
+def verify_testcontainers_payload(path: Path) -> None:
+    required = {f"lib/{framework}/{TESTCONTAINERS_ID}.{extension}"
+                for framework in ("net10.0", "net11.0") for extension in ("dll", "xml")}
+    with zipfile.ZipFile(path) as archive:
+        missing = required - set(archive.namelist())
+    if missing:
+        raise ManagedError(f"Testcontainers package missing payload: {sorted(missing)}")
+
+
 def build_managed(
     repo: Path,
     output_dir: Path,
@@ -364,7 +377,7 @@ def build_managed(
     env: dict[str, str] | None = None,
     run_fn: Runner | None = None,
 ) -> tuple[dict[str, Path], Path]:
-    """Build all four release-quality NuGet packages and Explorer publish into output_dir."""
+    """Build all five release-quality NuGet packages and Explorer publish into output_dir."""
     repo = repo.resolve()
     resolved_version = read_managed_version(repo, version)
     output_root = Path(os.path.abspath(str(output_dir)))
@@ -425,6 +438,7 @@ def build_managed(
     )
     packages, explorer = validate_managed_dir(output_root, resolved_version)
     try:
+        verify_testcontainers_payload(packages["testcontainers"])
         mcp_tool.verify_mcp_package(packages["mcp"], repo, resolved_version)
         mcp_tool.verify_broker_package_independent(packages["tool"], repo, resolved_version)
     except (mcp_tool.McpPackageError, OSError, ValueError, zipfile.BadZipFile) as error:

@@ -36,7 +36,7 @@ fi
                 self.assertEqual(calls.read_text().splitlines(), [
                     f"nuget push assets/{name}.1.0.0-preview.1.nupkg --source {source} --api-key test-key --no-symbols"
                     for name in ("ServiceBusLite", "ServiceBusLite.Aspire.Hosting", "ServiceBusLite.Testing",
-                                 "ServiceBusLite.Mcp")
+                                 "ServiceBusLite.Mcp", "ServiceBusLite.Testcontainers")
                 ])
                 calls.unlink()
         config = (self.root / "NuGet.Config").read_text()

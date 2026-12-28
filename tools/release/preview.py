@@ -115,7 +115,7 @@ def discover(repo, base):
         try:
             data = http_json(f"https://api.nuget.org/v3-flatcontainer/{package.lower()}/index.json")
         except NotFound:
-            if package != managed.MCP_ID:
+            if package not in (managed.MCP_ID, managed.TESTCONTAINERS_ID):
                 raise
             data = {"versions": []}
         if (not isinstance(data, dict) or not isinstance(data.get("versions"), list)
@@ -126,7 +126,7 @@ def discover(repo, base):
         try:
             versions = gh_pages(f"users/{OWNER}/packages/nuget/{package}/versions?per_page=100")
         except NotFound:
-            if package != managed.MCP_ID:
+            if package not in (managed.MCP_ID, managed.TESTCONTAINERS_ID):
                 raise
             versions = []
         if any(not isinstance(v, dict) or not isinstance(v.get("name"), str) for v in versions):
