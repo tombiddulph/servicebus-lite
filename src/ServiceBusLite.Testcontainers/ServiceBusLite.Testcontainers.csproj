@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework />
+    <TargetFrameworks>net11.0;net10.0</TargetFrameworks>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <IsPackable>true</IsPackable>
+    <Description>Run a local Service Bus Lite container with Testcontainers for .NET.</Description>
+    <PackageTags>testcontainers servicebus azure-service-bus emulator amqp testing integration-testing docker</PackageTags>
+    <PackageProjectUrl>$(RepositoryUrl)/blob/main/docs/testcontainers.md</PackageProjectUrl>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="ServiceBusLite.Testcontainers.Tests" />
+    <PackageReference Include="Testcontainers" />
+    <None Include="README.md" Pack="true" PackagePath="/" />
+  </ItemGroup>
+</Project>

@@ -8,6 +8,7 @@ SDKS = ("java", "python", "javascript", "go", "rust")
 ALL = ("dotnet", *SDKS)
 DOTNET_TESTS = {
     "ServiceBusLite.Tests",
+    "ServiceBusLite.Testcontainers.Tests",
     "ServiceBusLite.Native.Tests",
     "ServiceBusLite.Management.Tests",
     "ServiceBusLite.Mcp.Tests",
