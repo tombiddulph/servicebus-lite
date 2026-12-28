@@ -80,7 +80,7 @@ const features = [
     icon: 'rocket',
     title: 'Host it your way',
     description:
-      'Download the native broker, use the container, install the .NET tool, wire it into Aspire, or run isolated in-process brokers with ServiceBusLite.Testing.',
+      'Download the native broker, use the container, install the .NET tool, wire it into Aspire, test against Docker with ServiceBusLite.Testcontainers, or run isolated in-process brokers with ServiceBusLite.Testing.',
     linkLabel: 'Testing & hosting',
     href: 'testing/',
   },
@@ -93,6 +93,7 @@ const moreGuides = [
   { label: 'Local JSON API', href: 'management-api/' },
   { label: 'Telemetry', href: 'telemetry/' },
   { label: '.NET tool', href: 'dotnet-tool/' },
+  { label: 'Testcontainers', href: 'testcontainers/' },
   { label: 'Aspire hosting', href: 'aspire/' },
   { label: 'Azure Functions', href: 'functions/' },
 ] as const;
@@ -276,13 +277,15 @@ const moreGuides = [
                 </div>
               </dl>
               <p class="aside-note">
-                Related packages: <code>ServiceBusLite.Testing</code> for in-process .NET tests
-                and <code>ServiceBusLite.Aspire.Hosting</code> for Aspire AppHosts.
+                Related packages: <code>ServiceBusLite.Testcontainers</code> for Docker-based .NET
+                tests, <code>ServiceBusLite.Testing</code> for in-process .NET tests, and{' '}
+                <code>ServiceBusLite.Aspire.Hosting</code> for Aspire AppHosts.
               </p>
               <div class="aside-links">
                 <a href={href('getting-started/')}>Getting started <Icon name="right-arrow" /></a>
                 <a href={href('dotnet-tool/')}>.NET tool <Icon name="right-arrow" /></a>
                 <a href={href('docker/')}>Docker guide <Icon name="right-arrow" /></a>
+                <a href={href('testcontainers/')}>Testcontainers <Icon name="right-arrow" /></a>
                 <a href={href('testing/')}>In-process testing <Icon name="right-arrow" /></a>
               </div>
             </aside>

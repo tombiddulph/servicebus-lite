@@ -16,7 +16,7 @@ A lightweight, clean-room Azure Service Bus emulator for local development and t
 - **In-memory or SQLite:** Instant resets in memory, or point at a SQLite file to keep entities, rules, messages, schedules, and dead letters across restarts.
 - **Offline Explorer & JSON API:** Separate Blazor UI to browse, send, settle, preview routing, inspect [dependencies](docs/dependencies.md), and recover dead letters with zero CDN assets.
 - **Read-only [MCP server](docs/mcp.md):** Let a coding agent inspect queues, explain SQL routing rules, and diagnose dead letters without consuming messages.
-- **Flexible hosting:** [Native downloads](docs/native-binaries.md), [Docker](docs/docker.md), [.NET tool](docs/dotnet-tool.md), [Aspire](docs/aspire.md), or in-process tests with [ServiceBusLite.Testing](docs/testing.md).
+- **Flexible hosting:** [Native downloads](docs/native-binaries.md), [Docker](docs/docker.md), [.NET tool](docs/dotnet-tool.md), [Aspire](docs/aspire.md), [Testcontainers](docs/testcontainers.md), or in-process tests with [ServiceBusLite.Testing](docs/testing.md).
 
 ![Service Bus Lite Explorer showing a synthetic orders queue with a selected JSON message](docs/images/explorer-orders.png)
 
@@ -111,6 +111,7 @@ See [Getting started](docs/index.md) for the full walkthrough, starting [Explore
 | **Explorer** | Portable Explorer ZIP · `ghcr.io/tombiddulph/servicebus-lite-explorer:0.2.0` | [Explorer guide](docs/management-ui.md) |
 | **MCP server** | `ServiceBusLite.Mcp` on NuGet.org | [MCP guide](docs/mcp.md) |
 | **In-process tests** | `ServiceBusLite.Testing` on NuGet.org | [Testing guide](docs/testing.md) |
+| **Testcontainers** | `ServiceBusLite.Testcontainers` (next release; pack from source until published) | [Testcontainers guide](docs/testcontainers.md) |
 | **Aspire** | `ServiceBusLite.Aspire.Hosting` on NuGet.org | [Aspire guide](docs/aspire.md) |
 
 ## Documentation
@@ -122,7 +123,7 @@ Browse the hosted site at [tombiddulph.github.io/servicebus-lite](https://tombid
 | **Setup & config** | [Getting started](docs/index.md) · [Configuration](docs/configuration.md) · [Migration & troubleshooting](docs/migration.md) · [Scope](docs/scope.md) · [Roadmap](docs/roadmap.md) |
 | **Explorer, MCP & API** | [Explorer guide](docs/management-ui.md) · [Dependencies](docs/dependencies.md) · [Diagnostic workflows](docs/diagnostic-workflows.md) · [Local JSON API](docs/management-api.md) · [MCP server](docs/mcp.md) · [Browser safety](docs/browser-safety.md) |
 | **Broker features** | [Filters & SQL rules](docs/filters.md) · [Duplicate detection](docs/duplicate-detection.md) · [Config validation](docs/config-validation.md) · [Manual clock](docs/manual-clock.md) · [Local TLS & SAS](docs/tls-and-sas.md) · [HTTPS admin](docs/https.md) · [Synthetic managed identity](docs/managed-identity.md) · [Telemetry](docs/telemetry.md) · [Local recovery](docs/local-recovery.md) |
-| **Hosting & testing** | [Native downloads](docs/native-binaries.md) · [.NET tool](docs/dotnet-tool.md) · [Docker](docs/docker.md) · [In-process testing](docs/testing.md) · [Aspire](docs/aspire.md) · [Azure Functions](docs/functions.md) |
+| **Hosting & testing** | [Native downloads](docs/native-binaries.md) · [.NET tool](docs/dotnet-tool.md) · [Docker](docs/docker.md) · [Testcontainers](docs/testcontainers.md) · [In-process testing](docs/testing.md) · [Aspire](docs/aspire.md) · [Azure Functions](docs/functions.md) |
 | **Compatibility** | [SDK compatibility](docs/compatibility.md) · [.NET messaging frameworks](docs/integrations/index.md) ([MassTransit](docs/integrations/masstransit.md), [Wolverine](docs/integrations/wolverine.md), [NServiceBus](docs/integrations/nservicebus.md)) |
 
 ## Contributing, security, and licence

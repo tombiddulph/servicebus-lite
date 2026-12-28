@@ -42,7 +42,7 @@ All 31 async `ServiceBusAdministrationClient` operations are tested. Active coun
 | [Aspire 17.0.2](aspire.md) | Headless container, `.NET` tool (`AddServiceBusLiteTool`), bundled Explorer, live dashboard counts/commands, plus source-only Azure and InProcess adapters. |
 | [.NET messaging frameworks](integrations/index.md) | Verified scenarios for [MassTransit](integrations/masstransit.md) and [Wolverine](integrations/wolverine.md); prerequisites for [NServiceBus](integrations/nservicebus.md). |
 | [Azure Functions](functions.md) | .NET 10 isolated worker (`ServiceBusTrigger`) verified over Docker bridge with Azurite (`linux/amd64`). |
-| .NET Testcontainers 4.17.0 | Verified in [tests/testcontainers/README.md](../tests/testcontainers/README.md). |
+| [Testcontainers 4.17.0](testcontainers.md) | `ServiceBusLite.Testcontainers` package for `.NET 10` and `.NET 11`; live suite in [tests/testcontainers/README.md](../tests/testcontainers/README.md). |
 | Linux / Windows / Apple Silicon macOS | Native AOT binaries for Windows x64/Arm64, Linux x64/Arm64, and macOS Arm64 ([downloads](native-binaries.md)). Docker images are Linux AMD64/ARM64. Intel macOS uses the .NET tool or Docker. |
 
 ## AMQP over WebSockets

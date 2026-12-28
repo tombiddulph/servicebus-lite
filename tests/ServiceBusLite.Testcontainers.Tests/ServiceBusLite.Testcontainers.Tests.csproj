@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><IsTestProject>true</IsTestProject></PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/ServiceBusLite.Testcontainers/ServiceBusLite.Testcontainers.csproj" />
+  </ItemGroup>
+</Project>

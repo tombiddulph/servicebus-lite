@@ -30,6 +30,7 @@ export default defineConfig({
             { label: 'Native downloads', slug: 'native-binaries' },
             { label: '.NET tool', slug: 'dotnet-tool' },
             { label: 'Docker', slug: 'docker' },
+            { label: 'Testcontainers', slug: 'testcontainers' },
             { label: 'In-process testing', slug: 'testing' },
             { label: 'Message journey assertions', slug: 'message-journey-assertions' },
             { label: 'Azure Functions', slug: 'functions' },
