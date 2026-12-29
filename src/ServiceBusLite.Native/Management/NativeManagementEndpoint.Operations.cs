@@ -448,9 +448,9 @@ internal sealed partial class NativeManagementEndpoint
 
     private static AmqpMap Schedule(MessageQueue queue, AmqpMap body, bool scheduleOnly)
     {
-        if (!string.IsNullOrEmpty(queue.Options.ForwardTo))
+        if (QueueSendValidation.SchedulingError(queue) is { } schedulingError)
         {
-            throw new ArgumentException("Scheduling messages on a forwarding queue is not supported.");
+            throw new ArgumentException(schedulingError);
         }
 
         List<object?> items = ReadCollection(body, "messages");

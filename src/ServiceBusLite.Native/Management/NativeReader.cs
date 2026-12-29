@@ -370,10 +370,9 @@ internal sealed partial class NativeReader(
         }
 
         if (destination.Kind == EntityKind.Queue && scheduledFor is not null &&
-            !string.IsNullOrEmpty(queue.Options.ForwardTo))
+            QueueSendValidation.SchedulingError(queue) is { } schedulingError)
         {
-            throw new ManagementException(ManagementError.InvalidRequest,
-                "Scheduling messages on a forwarding queue is not supported.");
+            throw new ManagementException(ManagementError.InvalidRequest, schedulingError);
         }
         if (destination.Kind == EntityKind.Queue && queue.RequiresSession &&
             string.IsNullOrWhiteSpace(message.SessionId))

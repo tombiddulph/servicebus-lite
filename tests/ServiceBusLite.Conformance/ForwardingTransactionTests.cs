@@ -16,6 +16,110 @@ public sealed class ForwardingTransactionTests
     };
 
     [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task Converging_subscriptions_preserve_each_action_and_shared_hops(bool sqlite, bool reverse)
+    {
+        static string Subscription(string name, string target) => $$$"""
+            {"Name":"{{{name}}}","Properties":{"ForwardTo":"{{{target}}}"},"Rules":[
+              {"Name":"tag","Properties":{"FilterType":"Sql","SqlFilter":{"SqlExpression":"1=1"},
+                "Action":{"SqlExpression":"SET route = '{{{name}}}'"} }}
+            ]}
+            """;
+
+        string[] names = reverse ? ["shipping", "billing"] : ["billing", "shipping"];
+        foreach (var target in new[] { "sink", "middle" })
+        {
+            var subscriptions = string.Join(",", names.Select(name => Subscription(name, target)));
+            await using var broker = await Broker.StartAsync(sqlite, $$$"""
+                {"UserConfig":{"Namespaces":[{"Name":"local",
+                  "Queues":[{"Name":"inbox","Properties":{"ForwardTo":"events"}},
+                    {"Name":"middle","Properties":{"ForwardTo":"sink"}},{"Name":"sink"}],
+                  "Topics":[{"Name":"events","Subscriptions":[{{{subscriptions}}}]}]}]}}
+                """);
+            await using var client = broker.CreateClient(crossEntity: true);
+            await using var sink = client.CreateReceiver("sink");
+            foreach (var source in new[] { "events", "inbox" })
+            {
+                await using var sender = client.CreateSender(source);
+                await sender.SendMessageAsync(new ServiceBusMessage("body-" + source) { MessageId = source });
+                var copies = await sink.PeekMessagesAsync(3, fromSequenceNumber: 0);
+                Assert.Equal(2, copies.Count);
+                Assert.Equal(names.Order(),
+                    copies.Select(copy => (string)copy.ApplicationProperties["route"]).Order());
+                foreach (var copy in copies)
+                {
+                    Assert.Equal(source, copy.MessageId);
+                    Assert.Equal("body-" + source, copy.Body.ToString());
+                    var received = await sink.ReceiveMessageAsync(TimeSpan.FromSeconds(5));
+                    Assert.NotNull(received);
+                    await sink.CompleteMessageAsync(received);
+                }
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task Forwarding_validates_the_whole_schedule_batch_before_delivery(bool sqlite, bool transactional)
+    {
+        await using var broker = await Broker.StartAsync(sqlite, """
+            {"UserConfig":{"Namespaces":[{"Name":"local","Queues":[
+              {"Name":"source","Properties":{"ForwardTo":"sink","RequiresDuplicateDetection":true,
+                "DuplicateDetectionHistoryTimeWindow":"PT5M"}},
+              {"Name":"sink","Properties":{"RequiresDuplicateDetection":true,
+                "DuplicateDetectionHistoryTimeWindow":"PT5M"}},
+              {"Name":"regular"}
+            ]}]}}
+            """);
+        await using var client = broker.CreateClient(crossEntity: true);
+        await using var sender = client.CreateSender("source");
+        await using var sink = client.CreateReceiver("sink");
+        await using var regular = client.CreateSender("regular");
+        await using var scheduled = client.CreateReceiver("regular");
+        var future = DateTimeOffset.UtcNow.AddHours(1);
+        Task SendAsync(Func<Task> send) => transactional ? CompleteScopeAsync(send) : send();
+        ServiceBusMessage Later() => new("later") { MessageId = "second", ScheduledEnqueueTime = future };
+
+        var rejected = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            SendAsync(() => sender.SendMessageAsync(Later())));
+        Assert.Contains("Scheduling messages on a forwarding queue is not supported.", rejected.Message);
+        await SendAsync(async () =>
+        {
+            // Complete even after the rejected transfer to expose any partially staged prefix.
+            var batchError = await Assert.ThrowsAsync<InvalidOperationException>(() => sender.SendMessagesAsync([
+                new ServiceBusMessage("invalid prefix") { MessageId = "first" }, Later()]));
+            Assert.Contains("Scheduling messages on a forwarding queue is not supported.", batchError.Message);
+        });
+        Assert.Empty(await sink.PeekMessagesAsync(10, fromSequenceNumber: 0));
+
+        Task SendValidAsync() => sender.SendMessagesAsync([
+            new ServiceBusMessage("immediate") { MessageId = "first" },
+            new ServiceBusMessage("default") { MessageId = "second", ScheduledEnqueueTime = default },
+            new ServiceBusMessage("past") { MessageId = "third", ScheduledEnqueueTime = DateTimeOffset.UtcNow.AddHours(-1) }
+        ]);
+        if (transactional)
+        {
+            await RollbackScopeAsync(SendValidAsync);
+            Assert.Empty(await sink.PeekMessagesAsync(10, fromSequenceNumber: 0));
+        }
+
+        await SendAsync(SendValidAsync);
+        var messages = await sink.PeekMessagesAsync(10, fromSequenceNumber: 0);
+        Assert.Equal(["immediate", "default", "past"], messages.Select(item => item.Body.ToString()));
+        Assert.All(messages, item => Assert.Equal(ServiceBusMessageState.Active, item.State));
+        await SendAsync(() => regular.SendMessageAsync(Later()));
+        var pending = Assert.Single(await scheduled.PeekMessagesAsync(10, fromSequenceNumber: 0));
+        Assert.Equal(ServiceBusMessageState.Scheduled, pending.State);
+        Assert.Equal("later", pending.Body.ToString());
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task Transactional_forwarding_send_rolls_back_and_commits_with_duplicate_checks(bool sqlite)
@@ -71,6 +175,7 @@ public sealed class ForwardingTransactionTests
                   "RequiresDuplicateDetection":true,"DuplicateDetectionHistoryTimeWindow":"PT5M"},
                  "Subscriptions":[
                    {"Name":"plain"},
+                   {"Name":"also-forwarded","Properties":{"ForwardTo":"sink"}},
                    {"Name":"forwarded","Properties":{"ForwardTo":"sink"}}
                  ]}
               ]}]}}
@@ -95,6 +200,7 @@ public sealed class ForwardingTransactionTests
         Assert.Equal("accepted", sinkMessage.Body.ToString());
         await plain.CompleteMessageAsync(plainMessage);
         await sink.CompleteMessageAsync(sinkMessage);
+        Assert.Empty(await sink.PeekMessagesAsync(10, fromSequenceNumber: 0));
 
         await CompleteScopeAsync(() =>
             sender.SendMessageAsync(new ServiceBusMessage("duplicate") { MessageId = "topic-tx" }));
