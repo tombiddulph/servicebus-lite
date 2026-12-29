@@ -27,6 +27,252 @@ public sealed class MessageQueueIndexTests : IDisposable
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public void Empty_queue_discards_settled_deadlines_for_each_ttl(bool durable)
+    {
+        foreach (var ttl in new TimeSpan?[] { null, TimeSpan.FromDays(1), TimeSpan.MaxValue })
+        {
+            var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
+            using var queue = NewQueue(clock, durable: durable);
+            for (int i = 0; i < 100; i++)
+            {
+                queue.Enqueue(MessageHelpers.New("item", ttl));
+                var locked = queue.Receive(ReceiveMode.PeekLock)!;
+                Assert.Equal(ttl.HasValue ? 2 : 1, queue.DeadlineCounts.General);
+                Assert.Equal(SettlementResult.Success, queue.Complete(locked.LockToken!));
+                Assert.Equal((0, 0), queue.DeadlineCounts);
+            }
+            clock.Advance(TimeSpan.FromDays(2));
+            Assert.Equal(0, queue.Inspect(maxMessages: 0).Counts.Total);
+            Assert.Equal((0, 0), queue.DeadlineCounts);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Settling_a_backlog_keeps_live_locks_and_expiries(bool durable)
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
+        using var queue = NewQueue(clock, durable: durable);
+        queue.Enqueue(MessageHelpers.New("locked", TimeSpan.FromDays(1)));
+        var locked = queue.Receive(ReceiveMode.PeekLock)!;
+        for (int i = 0; i < 200; i++)
+        {
+            queue.Enqueue(MessageHelpers.New("settle", TimeSpan.MaxValue));
+        }
+        queue.Enqueue(MessageHelpers.New("expires", TimeSpan.FromSeconds(10)));
+        for (int i = 0; i < 200; i++)
+        {
+            var delivery = queue.Receive(ReceiveMode.PeekLock)!;
+            Assert.Equal(SettlementResult.Success, queue.Complete(delivery.LockToken!));
+        }
+        Assert.InRange(queue.DeadlineCounts.General, 3, 70);
+        Assert.Equal(new QueueCounts(1, 1, 0, 0), queue.Inspect(maxMessages: 0).Counts);
+        clock.Advance(TimeSpan.FromSeconds(10));
+        Assert.Equal(0, queue.Count);
+        clock.Advance(TimeSpan.FromSeconds(50));
+        Assert.Equal(locked.SequenceNumber, queue.Receive(ReceiveMode.ReceiveAndDelete)!.SequenceNumber);
+        Assert.Equal((0, 0), queue.DeadlineCounts);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Renewal_and_cancellation_preserve_live_deadlines(bool durable)
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
+        using var queue = NewQueue(
+            clock,
+            new QueueOptions
+            {
+                LockDuration = TimeSpan.FromMinutes(1),
+                DeadLetterOnExpiration = true,
+            },
+            durable
+        );
+        queue.Enqueue(MessageHelpers.New("locked", TimeSpan.FromSeconds(30)));
+        var delivery = queue.Receive(ReceiveMode.PeekLock)!;
+        var at = clock.GetUtcNow().AddSeconds(10);
+        queue.Schedule(MessageHelpers.New("first"), at);
+        queue.Schedule(MessageHelpers.New("second"), at);
+        for (int i = 0; i < 200; i++)
+        {
+            clock.Advance(TimeSpan.FromMilliseconds(10));
+            Assert.NotNull(queue.RenewLock(delivery.LockToken!));
+            Assert.True(
+                queue.CancelScheduled(queue.Schedule(MessageHelpers.New(), at.AddHours(1)))
+            );
+        }
+        Assert.InRange(queue.DeadlineCounts.General, 2, 72);
+        Assert.InRange(queue.DeadlineCounts.Scheduled, 2, 68);
+        Assert.Equal((true, at), queue.GetScheduledState());
+        clock.Advance(at - clock.GetUtcNow());
+        Assert.Equal(["first", "second"], queue.Peek().Select(m => m.MessageId));
+        clock.Advance(TimeSpan.FromSeconds(50));
+        Assert.Equal(1, queue.Inspect(maxMessages: 0).Counts.Locked);
+        clock.Advance(TimeSpan.FromSeconds(2));
+        Assert.Equal("locked", Assert.Single(queue.DeadLetterQueue.Peek()).MessageId);
+    }
+
+    [Fact]
+    public void Compaction_during_routing_retries_only_unpublished_schedules_in_order()
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
+        using var source = NewQueue(clock);
+        using var target = new MessageQueue("target", timeProvider: clock);
+        var now = clock.GetUtcNow();
+        var later = now.AddHours(1);
+        foreach (var id in new[] { "first", "second", "third" })
+        {
+            source.Schedule(MessageHelpers.New(id), now);
+        }
+        source.Schedule(MessageHelpers.New("later"), later);
+        var failure = new InvalidOperationException("Routing failed");
+        var error = Assert.Throws<InvalidOperationException>(() => source.PublishDue(message =>
+        {
+            if (message.MessageId == "second")
+            {
+                // The first publication committed. Both remaining due records are claimed
+                // outside the lock. Force both heaps to compact behind the future schedule.
+                for (int i = 0; i < 100; i++)
+                {
+                    var sequence = source.Schedule(MessageHelpers.New(ttl: TimeSpan.FromDays(1)), now.AddHours(2));
+                    Assert.True(source.CancelScheduled(sequence));
+                }
+                Assert.InRange(source.DeadlineCounts.General, 0, 70);
+                Assert.InRange(source.DeadlineCounts.Scheduled, 1, 70);
+                Assert.Equal((true, later), source.GetScheduledState());
+                throw failure;
+            }
+            return [(target, message, null)];
+        }));
+        Assert.Same(failure, error);
+        Assert.Equal("first", Assert.Single(target.Peek()).MessageId);
+        Assert.Equal((true, now), source.GetScheduledState());
+        source.PublishDue(message => [(target, message, null)]);
+        Assert.Equal(["first", "second", "third"], target.Peek().Select(m => m.MessageId));
+        Assert.Equal((true, later), source.GetScheduledState());
+        clock.Advance(later - now);
+        source.PublishDue(message => [(target, message, null)]);
+        Assert.Equal(["first", "second", "third", "later"], target.Peek().Select(m => m.MessageId));
+        Assert.Equal((0, 0), source.DeadlineCounts);
+        Assert.Equal(0, source.Inspect(maxMessages: 0).Counts.Total);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Expiring_last_messages_reclaims_only_unowned_stateless_sessions(bool durable)
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
+        using var queue = NewQueue(clock, new QueueOptions { RequiresSession = true }, durable);
+        var ttl = TimeSpan.FromSeconds(1);
+        queue.Enqueue(SessionMessage("leased", "remaining", ttl));
+        Assert.NotNull(queue.TryAcquireSession("remaining", "owner"));
+        queue.Enqueue(SessionMessage("saved", "stateful", ttl));
+        Assert.NotNull(queue.TryAcquireSession("stateful", "owner"));
+        Assert.True(queue.TrySetSessionState("stateful", "owner", [42]));
+        Assert.True(queue.ReleaseSessionLock("stateful", "owner"));
+        for (int i = 0; i < 4096; i++)
+        {
+            var id = $"s{i}";
+            queue.Enqueue(SessionMessage(id, id, ttl));
+            Assert.NotNull(queue.TryAcquireSession(id, "owner"));
+            Assert.True(queue.ReleaseSessionLock(id, "owner"));
+        }
+
+        clock.Advance(ttl);
+        Assert.Equal(0, queue.Count);
+        Assert.Equal(2, queue.CaptureSnapshot().Sessions.Count);
+        Assert.NotNull(queue.TryAcquireSession("stateful", "next"));
+        Assert.True(queue.TryGetSessionState("stateful", "next", out var state));
+        Assert.Equal(new byte[] { 42 }, state);
+        Assert.True(queue.TrySetSessionState("stateful", "next", null));
+        Assert.True(queue.ReleaseSessionLock("stateful", "next"));
+        AssertBoundedRenewals(queue, clock);
+    }
+
+    [Fact]
+    public void Rollback_restores_scheduled_session_after_last_message_cleanup()
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
+        using var queue = NewQueue(clock, new QueueOptions { RequiresSession = true });
+        var sequence = queue.Schedule(SessionMessage("item", "A"), clock.GetUtcNow().AddSeconds(1));
+        Assert.NotNull(queue.TryAcquireSession("A", "owner"));
+        Assert.True(queue.ReleaseSessionLock("A", "owner"));
+        var checkpoint = queue.CaptureTransactionCheckpoint();
+        Assert.True(queue.CancelScheduled(sequence));
+        Assert.Empty(queue.CaptureSnapshot().Sessions);
+        queue.RestoreTransactionCheckpoint(checkpoint);
+        clock.Advance(TimeSpan.FromSeconds(1));
+        Assert.Equal("A", queue.AcquireNextSession("next")?.SessionId);
+        Assert.True(
+            queue.TryReceiveSession("A", "next", ReceiveMode.ReceiveAndDelete, out var message)
+        );
+        Assert.Equal(sequence, message!.SequenceNumber);
+        Assert.True(queue.ReleaseSessionLock("A", "next"));
+        Assert.Empty(queue.CaptureSnapshot().Sessions);
+    }
+
+    [Fact]
+    public void Renewals_after_session_churn_have_bounded_session_storage()
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
+        using var queue = NewQueue(clock, new QueueOptions { RequiresSession = true });
+        Assert.NotNull(queue.TryAcquireSession("remaining", "owner"));
+        for (int i = 0; i < 4096; i++)
+        {
+            Assert.NotNull(queue.TryAcquireSession($"s{i}", "owner"));
+        }
+        for (int i = 0; i < 4096; i++)
+        {
+            Assert.True(queue.ReleaseSessionLock($"s{i}", "owner"));
+        }
+        AssertBoundedRenewals(queue, clock);
+    }
+
+    private static void AssertBoundedRenewals(MessageQueue queue, FakeTimeProvider clock)
+    {
+        // Bound the slots visited by each rebuild without relying on wall-clock timings.
+        var sessions = typeof(MessageQueue).GetField("_sessions", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .GetValue(queue)!;
+        var capacity = (int)sessions.GetType().GetProperty("Capacity")!.GetValue(sessions)!;
+        Assert.InRange(capacity, 1, 256);
+        for (int i = 0; i < 200; i++)
+        {
+            Assert.NotNull(queue.RenewSessionLock("remaining", "owner"));
+        }
+        Assert.InRange(queue.DeadlineCounts.General, 1, 66);
+        clock.Advance(TimeSpan.FromMinutes(1));
+        Assert.False(queue.ValidateSessionLock("remaining", "owner"));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Empty_queue_retains_renewed_session_lease_until_expiry(bool durable)
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
+        using var queue = NewQueue(clock, new QueueOptions { RequiresSession = true }, durable);
+        queue.Enqueue(SessionMessage("item", "A"));
+        Assert.NotNull(queue.TryAcquireSession("A", "owner"));
+        Assert.True(queue.TryReceiveSession("A", "owner", ReceiveMode.PeekLock, out var delivery));
+        Assert.Equal(SettlementResult.Success, queue.Complete(delivery!.LockToken!));
+        for (int i = 0; i < 200; i++)
+        {
+            clock.Advance(TimeSpan.FromMilliseconds(10));
+            Assert.NotNull(queue.RenewSessionLock("A", "owner"));
+        }
+        Assert.InRange(queue.DeadlineCounts.General, 1, 66);
+        clock.Advance(TimeSpan.FromSeconds(58));
+        Assert.Null(queue.TryAcquireSession("A", "next"));
+        clock.Advance(TimeSpan.FromSeconds(2));
+        Assert.NotNull(queue.TryAcquireSession("A", "next"));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public void Settlement_updates_lock_and_active_indexes_when_states_are_mixed(bool durable)
     {
         var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);

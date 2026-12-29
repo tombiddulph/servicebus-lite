@@ -10,6 +10,51 @@ If the baseline is missing, the report shows current values alone. Hosted
 runner load varies; investigate repeated increases before treating a single
 delta as a regression. These measurements do not block release.
 
+## In-memory duplicate history and deadline indexes
+
+Run from the repository root. For a baseline, copy just `queue-indexes.cs`
+to the same relative path in a checkout of `972adf9` and repeat.
+
+```sh
+DOTNET_PROCESSOR_COUNT=2 DOTNET_TieredCompilation=0 dotnet run --file tests/benchmarks/queue-indexes.cs -c Release
+```
+
+Each row reports the median elapsed run of three after a 1,000-pair warm-up.
+Inputs and backlog setup are outside the timed loop. Bytes per pair measure
+managed allocation on the calling thread. The clock stays fixed except in
+`reuse`, which advances one detection window every 2,000 IDs. `unique`,
+`disabled` and `reuse` use receive-and-delete. The other rows use PeekLock
+and complete, with absent, one-day or explicit `TimeSpan.MaxValue` TTL.
+`mixed` keeps 5,000 active and 5,000 locked messages with one-day TTL.
+The final columns count lock and expiry records before completion (peak),
+after the loop, and after processing two minutes then two more days of
+simulated time. Counts exclude heap capacity. Compare the disabled control
+across runs to gauge host contention.
+
+### Local index comparison (Linux x64, SDK 11.0.101)
+
+Values show `972adf9` → indexed expiry and deadline compaction. The
+disabled control varied substantially on this shared host, so the timings
+indicate scaling only. The extra expiry index costs about 40 allocated bytes
+per unique pair when every ID remains live.
+
+| Detection | Pairs | Elapsed ms | Bytes/pair |
+| --- | ---: | ---: | ---: |
+| Disabled | 25k | 175 → 94 | 1240 → 1240 |
+| Unique | 25k | 661 → 230 | 1447 → 1487 |
+| Disabled | 50k | 474 → 286 | 1240 → 1240 |
+| Unique | 50k | 2610 → 391 | 1452 → 1492 |
+| Disabled | 100k | 385 → 496 | 1240 → 1240 |
+| Unique | 100k | 7790 → 515 | 1457 → 1497 |
+| Reuse | 100k | 1034 → 408 | 1341 → 1285 |
+
+| PeekLock, 100k pairs | Pairs/s | Peak records | Post-settlement | +2 min | +2 days |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Absent TTL | 45819 → 92080 | 100000 → 1 | 100000 → 0 | 0 → 0 | 0 → 0 |
+| One day | 33782 → 114507 | 200000 → 2 | 200000 → 0 | 100000 → 0 | 0 → 0 |
+| MaxValue | 49288 → 126256 | 200000 → 2 | 200000 → 0 | 100000 → 0 | 100000 → 0 |
+| Mixed | 35784 → 53174 | 215000 → 30066 | 215000 → 19142 | 115000 → 17071 | 0 → 0 |
+
 ## Sustained broker profiling (Linux, opt-in)
 
 `profile.cs` runs a separate broker on disposable loopback ports. A single

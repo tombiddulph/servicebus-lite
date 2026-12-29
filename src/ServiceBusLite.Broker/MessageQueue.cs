@@ -1922,6 +1922,7 @@ public sealed partial class MessageQueue : IDisposable
             session.LockedUntil = null;
             ReleaseSessionMessages(sessionId, abandoned: true);
             CleanupSession(sessionId);
+            CompactDeadlines();
             Pulse();
             // Detach has already removed the registration. An idle write failure
             // must not leave a lease behind that no link can release.
@@ -1959,6 +1960,7 @@ public sealed partial class MessageQueue : IDisposable
                 _deadlines.Enqueue(Deadline.ForEntry(DeadlineKind.MessageLock, entry.SequenceNumber), until);
                 Record(entry, LockRenewed);
             }
+            CompactDeadlines();
             NotifyDeadLetterWaiters();
             return until;
         }
@@ -2767,6 +2769,7 @@ public sealed partial class MessageQueue : IDisposable
                         CleanupSession(session.SessionId);
                     }
                 }
+                CompactDeadlines();
             }
         }
         catch
@@ -2838,6 +2841,12 @@ public sealed partial class MessageQueue : IDisposable
         }
 
         _sessions.Remove(sessionId);
+        // Deadline rebuilds enumerate session slots, including holes left by removals.
+        // Shrink geometrically on removal so repeated renewals only scan O(live sessions + 256).
+        if (_sessions.Capacity > 256 && _sessions.Count < _sessions.Capacity / 4)
+        {
+            _sessions.TrimExcess();
+        }
     }
 
     private QueueCounts Counts() =>
@@ -2869,8 +2878,9 @@ public sealed partial class MessageQueue : IDisposable
         var wasScheduled = entry.State == MessageState.Scheduled;
         _orderedMessages.Remove(entry);
         RemoveStateIndex(entry);
-        DecrementSessionCount(entry);
         _stateCounts[(int)entry.State]--;
+        DecrementSessionCount(entry);
+        CompactDeadlines();
         if (wasScheduled)
         {
             RefreshScheduledSnapshotLocked();
@@ -2901,6 +2911,7 @@ public sealed partial class MessageQueue : IDisposable
         {
             _deadlines.Enqueue(Deadline.ForEntry(DeadlineKind.MessageExpiry, entry.SequenceNumber), expiresAt);
         }
+        CompactDeadlines();
         NotifyDeadLetterWaiters();
         if (wasScheduled || state == MessageState.Scheduled)
         {
@@ -3020,6 +3031,7 @@ public sealed partial class MessageQueue : IDisposable
 
     private void RefreshScheduledSnapshotLocked()
     {
+        CompactScheduledDeadlines();
         while (_scheduledDeadlines.TryPeek(out var sequence, out var scheduledFor) &&
                (!_messages.TryGetValue(sequence, out var entry) ||
                 entry.State != MessageState.Scheduled ||
@@ -3211,6 +3223,7 @@ public sealed partial class MessageQueue : IDisposable
         if (count <= 1)
         {
             _sessionMessageCounts.Remove(sessionId);
+            CleanupSession(sessionId);
         }
         else
         {
@@ -3218,7 +3231,7 @@ public sealed partial class MessageQueue : IDisposable
         }
     }
 
-    private void EnqueueDeadlines(Entry entry)
+    private void EnqueueDeadlines(Entry entry, bool includeScheduled = true)
     {
         var hasDeadline = false;
         if (entry.ExpiresAt is { } expiresAt)
@@ -3231,7 +3244,7 @@ public sealed partial class MessageQueue : IDisposable
             _deadlines.Enqueue(Deadline.ForEntry(DeadlineKind.MessageLock, entry.SequenceNumber), lockedUntil);
             hasDeadline = true;
         }
-        if (entry.ScheduledFor is { } scheduledFor)
+        if (includeScheduled && entry.State == MessageState.Scheduled && entry.ScheduledFor is { } scheduledFor)
         {
             _scheduledDeadlines.Enqueue(entry.SequenceNumber, scheduledFor);
             hasDeadline = true;
@@ -3242,13 +3255,16 @@ public sealed partial class MessageQueue : IDisposable
         }
     }
 
-    private void RebuildDeadlines()
+    private void RebuildDeadlines(bool includeScheduled = true)
     {
         _deadlines.Clear();
-        _scheduledDeadlines.Clear();
+        if (includeScheduled)
+        {
+            _scheduledDeadlines.Clear();
+        }
         foreach (var entry in _orderedMessages)
         {
-            EnqueueDeadlines(entry);
+            EnqueueDeadlines(entry, includeScheduled);
         }
         foreach (var session in _sessions.Values)
         {
@@ -3257,7 +3273,10 @@ public sealed partial class MessageQueue : IDisposable
                 _deadlines.Enqueue(Deadline.ForSession(session), until);
             }
         }
-        RefreshScheduledSnapshotLocked();
+        if (includeScheduled)
+        {
+            RefreshScheduledSnapshotLocked();
+        }
     }
 
     private bool IsLiveEntry(Entry entry) =>
