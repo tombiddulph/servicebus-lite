@@ -21,6 +21,47 @@ public sealed partial class QueueMetadataStore
             nodes.Add(new(topic.Name, ReadSubscriptionForwardLinks(topic)));
         }
 
+        ValidateForwardingNodes(nodes);
+    }
+
+    private void ValidateNewQueueForwarding(QueueMetadata queue)
+    {
+        // Adding a distinct name can only introduce missing targets or cycles reachable from it.
+        // A sink needs no existing descriptions. For a forwarder, follow both kinds of links,
+        // including subscriptions and any persisted references back to the new name.
+        var links = ReadQueueForwardLinks(queue);
+        if (links.Count == 0)
+        {
+            return;
+        }
+
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { queue.Name };
+        var nodes = new List<ForwardingNode> { new(queue.Name, links) };
+        for (var index = 0; index < nodes.Count; index++)
+        {
+            foreach (var link in nodes[index].Links)
+            {
+                if (!seen.Add(link.Target))
+                {
+                    continue;
+                }
+
+                if (_topics.TryGetValue(link.Target, out var topic))
+                {
+                    nodes.Add(new(topic.Name, ReadSubscriptionForwardLinks(topic)));
+                }
+                else if (Get(link.Target) is { } target)
+                {
+                    nodes.Add(new(target.Name, ReadQueueForwardLinks(target)));
+                }
+                // Leave missing nodes absent so the shared validator reports the source and property.
+            }
+        }
+        ValidateForwardingNodes(nodes);
+    }
+
+    private static void ValidateForwardingNodes(List<ForwardingNode> nodes)
+    {
         if (ForwardingValidator.FindProblem(nodes) is { } problem)
         {
             if (problem.IsCycle)
@@ -57,11 +98,31 @@ public sealed partial class QueueMetadataStore
         ValidateForwardingTopology(queues, topics);
     }
 
-    internal bool HasInboundForwarding(string target)
+    internal HashSet<string> GetForwardingTargets()
     {
         lock (_gate)
         {
-            return HasInboundForwardingCore(GetAll(), _topics.Values, target);
+            var targets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var queue in GetAll())
+            {
+                AddTargets(queue.Name, ReadQueueForwardLinks(queue));
+            }
+            foreach (var topic in _topics.Values)
+            {
+                AddTargets(topic.Name, ReadSubscriptionForwardLinks(topic));
+            }
+            return targets;
+
+            void AddTargets(string source, List<ForwardingLink> links)
+            {
+                foreach (var link in links)
+                {
+                    if (!NameEquals(source, link.Target))
+                    {
+                        targets.Add(link.Target);
+                    }
+                }
+            }
         }
     }
 
