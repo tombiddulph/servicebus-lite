@@ -14,6 +14,101 @@ public sealed class NativeRoutingPreviewTests
         """<QueueDescription xmlns="http://schemas.microsoft.com/netservices/2010/10/servicebus/connect"></QueueDescription>""";
 
     [Fact]
+    public async Task Preview_and_delivery_agree_on_sdk_scalars_and_preserve_opaque_values()
+    {
+        using var store = new QueueMetadataStore();
+        var topic = new TopicConfiguration(
+            "prices",
+            new TopicProperties(null, null, null),
+            [
+                new SubscriptionConfiguration(
+                    "offers",
+                    new(false, null, null, null, null, null, null),
+                    [
+                        new RuleConfiguration(
+                            "match",
+                            new SqlRuleFilter(
+                                "Price > 10 AND StartTime = SameTime AND EXISTS(Wide) AND Wide IS NOT NULL "
+                                    + "AND EXISTS(Blank) AND Blank IS NULL AND NOT EXISTS(Absent)"
+                            ),
+                            "SET Price = Price * 2; SET Stamp = StartTime"
+                        ),
+                        new RuleConfiguration(
+                            "skip",
+                            new SqlRuleFilter(
+                                "Price < 10 OR StartTime > SameTime OR Wide = 1 OR Special = 0 OR Tiny = 1"
+                            ),
+                            null
+                        ),
+                    ]
+                ),
+            ]
+        );
+        Assert.Equal(
+            TopicMutationResult.Success,
+            store.TryAddTopic(TopicMetadataOptionsMapper.FromConfiguration(topic))
+        );
+        using var host = new AmqpHost(FreePort(), store);
+        host.Start();
+        var reader = new NativeReader(host, store, TimeProvider.System, null);
+        var id = (await reader.ListEntitiesAsync(new(EntityKind.Topic), default)).Items.Single().Id;
+        var sub = (await reader.ListEntitiesAsync(new(EntityKind.Subscription, id), default))
+            .Items.Single()
+            .Id;
+        static PropertyValue Raw(string hex) =>
+            new("decimal128", Convert.ToBase64String(Convert.FromHexString(hex)));
+        var properties = new Dictionary<string, PropertyValue>
+        {
+            ["Price"] = Raw("303c00000000000000000000000004d2"), // 1234 at scale 2
+            ["Unchanged"] = Raw("303c00000000000000000000000004d2"),
+            ["StartTime"] = new(
+                "com.microsoft:datetime-offset",
+                "2026-01-01T12:00:00.0000001+05:00"
+            ),
+            ["SameTime"] = new(
+                "com.microsoft:datetime-offset",
+                "2026-01-01T03:00:00.0000001-04:00"
+            ),
+            ["Blank"] = new("null", null),
+            ["Wide"] = Raw("30400001000000000000000000000001"), // coefficient 2^96 + 1
+            ["Special"] = Raw("7c000000000000000000000000000000"),
+            ["Tiny"] = Raw("2e400000000000000000000000000001"), // scale 256 must not wrap to 0
+        };
+        var draft = new SendRequest(id, "price"u8.ToArray(), properties);
+        var stamp = new PropertyValue(
+            "com.microsoft:datetime-offset",
+            "2026-01-01T07:00:00.0000001+00:00"
+        );
+        foreach (bool recursive in new[] { false, true })
+        {
+            var preview = reader.Preview(
+                draft,
+                new RoutingPreviewOptions(Recursive: recursive, Explain: true),
+                default
+            );
+            var result = Assert.Single(preview.Subscriptions);
+            Assert.Equal(1, result.Copies);
+            var match = result.Rules.Single(rule => rule.Name == "match");
+            Assert.True(match.Explanation!.Result);
+            Assert.Null(result.Rules.Single(rule => rule.Name == "skip").CopyIndex);
+            var price = match.Changes.Single(change => change.Name == "Price");
+            Assert.Equal(new PropertyValue("decimal", "12.34"), price.Before);
+            Assert.Equal(new PropertyValue("decimal", "24.68"), price.After);
+            Assert.Equal(stamp, match.Changes.Single(change => change.Name == "Stamp").After);
+        }
+
+        await reader.SendAsync(draft, default);
+        var row = Assert.Single((await reader.ListMessagesAsync(new(sub), default)).Items);
+        var delivered = (await reader.GetMessageAsync(row.Key, default)).ApplicationProperties;
+        Assert.Equal(Raw("0c3c00000000000000000000000009a4"), delivered["Price"]);
+        Assert.Equal(stamp, delivered["Stamp"]);
+        foreach (string key in new[] { "Wide", "Special", "Tiny", "Blank", "Unchanged" })
+        {
+            Assert.Equal(properties[key], delivered[key]);
+        }
+    }
+
+    [Fact]
     public async Task Recursive_preview_evaluates_post_action_depot_and_leaves_queues_and_activity_unchanged()
     {
         using var store = new QueueMetadataStore();

@@ -256,10 +256,12 @@ internal static class ManagementEnvelope
         byte[] bytes => new("binary", Convert.ToBase64String(bytes)),
         Guid id => new("uuid", id.ToString("D")),
         DateTime time => new("timestamp", time.ToString("O", CultureInfo.InvariantCulture)),
+        DateTimeOffset time => new("com.microsoft:datetime-offset", time.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture)),
+        decimal number => new("decimal", number.ToString(CultureInfo.InvariantCulture)),
         AmqpDecimal number => new($"decimal{number.Width}", Convert.ToBase64String(number.Bytes.Span)),
         DescribedType { Descriptor: AmqpSymbol descriptor, Value: long ticks }
-            when descriptor.Value == "com.microsoft:datetime-offset" =>
-            new("com.microsoft:datetime-offset", new DateTimeOffset(ticks, TimeSpan.Zero).ToString("O", CultureInfo.InvariantCulture)),
+            when descriptor.Value == "com.microsoft:datetime-offset" && ticks >= 0 && ticks <= DateTimeOffset.MaxValue.Ticks =>
+            Property(new DateTimeOffset(ticks, TimeSpan.Zero)),
         DescribedType described => new(
             described.Descriptor is AmqpSymbol symbol
                 ? symbol.Value ?? string.Empty

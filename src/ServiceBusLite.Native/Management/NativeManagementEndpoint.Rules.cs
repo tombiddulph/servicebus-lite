@@ -443,11 +443,17 @@ internal sealed partial class NativeManagementEndpoint
 
     private static decimal DecodeAmqpDecimal(AmqpDecimal value)
     {
+        if (value.Width == 128)
+        {
+            return value.TryGetSdkDecimal(out decimal number)
+                ? number
+                : throw new ArgumentException("Unsupported decimal128 value.");
+        }
+
         byte formatCode = value.Width switch
         {
             32 => 0x74,
             64 => 0x84,
-            128 => 0x94,
             _ => throw new ArgumentException("Unsupported decimal width."),
         };
         byte[] bytes = new byte[value.Bytes.Length + 1];

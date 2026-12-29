@@ -1,4 +1,5 @@
 using Microsoft.Azure.Amqp;
+using Microsoft.Azure.Amqp.Encoding;
 using Microsoft.Azure.Amqp.Framing;
 using ServiceBusLite.Broker;
 using ServiceBusLite.Broker.Configuration;
@@ -454,19 +455,21 @@ internal sealed class NativeTopicPublisher
                     ? TimeSpanProperty(routed.SystemProperties, "TimeToLive")
                     : timeToLive;
 
+                var wireProperties = CloneProperties(
+                    routed.ApplicationProperties, applicationProperties, envelope.ApplicationProperties);
                 ReadOnlyMemory<byte> payload = encoded;
                 if (routed.SystemPropertiesModified)
                 {
                     payload = AmqpMessageCodec.RewriteMessage(
                         encoded,
-                        routed.ApplicationProperties,
+                        wireProperties,
                         routed.SystemProperties);
                 }
                 else if (routed.HasAction)
                 {
                     payload = AmqpMessageCodec.RewriteApplicationProperties(
                         encoded,
-                        routed.ApplicationProperties);
+                        wireProperties);
                 }
 
                 prepared.Add((queue, new Broker.Message
@@ -484,7 +487,7 @@ internal sealed class NativeTopicPublisher
                     SessionId = sessionId,
                     TimeToLive = copyTimeToLive,
                     DuplicateChecks = checks,
-                    UserProperties = CloneProperties(routed.ApplicationProperties),
+                    UserProperties = wireProperties,
                     FlowId = flowId,
                     FlowStarted = true,
                     BranchId = branchId ?? parentBranchId ?? flowId
@@ -573,7 +576,22 @@ internal sealed class NativeTopicPublisher
         {
             foreach (KeyValuePair<string, object?> property in map)
             {
-                application.Add(property.Key, property.Value);
+                // Project only lossless SDK scalars into the shared preview/delivery
+                // evaluation map. Keep unsupported values present and opaque.
+                application.Add(
+                    property.Key,
+                    property.Value switch
+                    {
+                        AmqpDecimal number when number.TryGetSdkDecimal(out decimal exact) => exact,
+                        DescribedType
+                        {
+                            Descriptor: AmqpSymbol { Value: AmqpConstants.DateTimeOffsetName },
+                            Value: long ticks
+                        } when ticks >= 0 && ticks <= DateTimeOffset.MaxValue.Ticks =>
+                            new DateTimeOffset(ticks, TimeSpan.Zero),
+                        _ => property.Value,
+                    }
+                );
             }
         }
 
@@ -603,12 +621,24 @@ internal sealed class NativeTopicPublisher
     private static TimeSpan? TimeSpanProperty(Dictionary<string, object?> properties, string name) =>
         properties.TryGetValue(name, out object? value) && value is TimeSpan ts && ts > TimeSpan.Zero ? ts : null;
 
-    private static Dictionary<string, object?> CloneProperties(Dictionary<string, object?> properties)
+    private static Dictionary<string, object?> CloneProperties(
+        Dictionary<string, object?> properties,
+        Dictionary<string, object?> evaluated,
+        IReadOnlyDictionary<string, object?>? original)
     {
         var result = new Dictionary<string, object?>(properties.Count, StringComparer.Ordinal);
         foreach (KeyValuePair<string, object?> pair in properties)
         {
-            result.Add(pair.Key, pair.Value is byte[] bytes ? bytes.ToArray() : pair.Value);
+            // The router shallow-copies boxed scalars. Preserve the original wire
+            // representation when an action left a normalized property untouched.
+            object? value = pair.Value;
+            if (value is decimal or DateTimeOffset && original is not null &&
+                evaluated.TryGetValue(pair.Key, out object? before) && ReferenceEquals(before, value))
+            {
+                value = original[pair.Key];
+            }
+
+            result.Add(pair.Key, value is byte[] bytes ? bytes.ToArray() : value);
         }
 
         return result;
