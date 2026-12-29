@@ -74,6 +74,7 @@ For `wss://`, omit `UseDevelopmentEmulator=true` and trust the local CA. Probes 
 Session-enabled queues and subscriptions (`RequiresSession`) support ordered delivery per `SessionId`:
 
 - **Receivers & locks:** Exclusive session locks (`SessionCannotBeLocked` on contention), `AcceptSessionAsync`, `AcceptNextSessionAsync`, `ServiceBusSessionProcessor` renewal, expiry (`SessionLockLost`), and lease release on close.
+- **SQLite restart:** Session leases end on restart. Outstanding deliveries lose their tokens and return in sequence order before the next owner receives, subject to TTL and maximum delivery count. Ordinary non-session PeekLocks retain their original deadlines and tokens.
 - **State, deferred, and peek:** Session state get/set, session listing, SQLite persistence, and deferred/peek operations bound to the active owning session lock. Individual message lock renewal via management is rejected on session entities.
 - **Transactions & forwarding:** Transactional `complete`, `abandon`, `defer`, and `dead-letter` validate the session lock at staging and commit. `SessionId` is preserved through forwarding; forwarding without a `SessionId` to a session queue is rejected. Duplicate detection is entity-wide across sessions.
 
