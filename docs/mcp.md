@@ -176,12 +176,31 @@ Expected preview results (with both subscriptions remaining empty):
 | `preview_routing` | `topic`, optional `properties` (string map), `explain`, `recursive`, `maxDepth` | `{"subscriptions":[{"name":"west","copies":1}]}` |
 | `get_metrics` | `{}` | `{"windowMinutes":1,"samples":[{"gauges":{"active":0}}]}` |
 | `get_activity` | Optional `limit`, `cursor` (newest first) | `{"enabled":true,"captureBodies":false,"items":[],"nextCursor":null}` |
+| `get_missing_entities` | Optional `includeResolved` (default `true`), `limit` (default `50`), `cursor` | `{"totalCount":0,"unresolvedCount":0,"capacity":128,"historyTruncated":false,"isTruncated":false,"items":[],"nextCursor":null}` |
 | `trace_message` | Selector (`publicationId`, `messageId`, `correlationId`, `traceId`, or entity + sequence), optional `summaryOnly`, `eventCursor`, `relatedCursor`, `limit`, `relatedLimit` | Retained lifecycle summary or paged events |
 
 - **Entity target:** `kind` (`Queue`, `Topic`, or `Subscription`) and exact `name` (plus `topic` for subscriptions). `subqueue` defaults to `Main`; topics expose scheduled messages on `Main` only.
 - **Search filters:** Combine exact, case-sensitive `messageId`, `correlationId`, `subject`, `contentType`, and `deadLetterReason` with decimal string `sequence`, integer `deliveryCount`, or UTC ISO 8601 `enqueuedFrom` (inclusive) / `enqueuedBefore` (exclusive).
 - **Routing explanations:** Set `explain: true` on `preview_routing` for per-predicate SQL diagnostics (without exposing operand values); set `recursive: true` to follow forwarding hops.
-- **Paging & limits:** Paged tools default to 10 items (`limit` `1–50`), cap responses at 32 KiB, and enforce a 5-second deadline (4 concurrent reads max). Pass `nextCursor` as `cursor` with identical arguments. Check `headersOmitted`, `reasonOmitted`, `rulesTruncated`, and `subscriptionsTruncated` for partial results.
+- **Paging & limits:** Paged tools default to 10 items unless specified (`limit` `1–50`), cap responses at 32 KiB, and enforce a 5-second deadline (4 concurrent reads max). Pass `nextCursor` as `cursor`. Keep the other arguments unchanged unless the tool explicitly allows a change. Check `headersOmitted`, `reasonOmitted`, `rulesTruncated`, and `subscriptionsTruncated` for partial results.
+
+### Paging through missing entities
+
+`get_missing_entities` groups failed lookups and attachments by operation, entity type and sanitised target. It excludes authorisation failures and never creates entities. The broker lists unresolved groups first, then resolved groups, most recently seen first within each group of results. Ties follow broker order (target, then operation).
+
+For three unresolved targets, request two, then pass the returned `nextCursor` to read the last one:
+
+```json
+{"includeResolved":false,"limit":2}
+```
+
+```json
+{"includeResolved":false,"limit":2,"cursor":"<nextCursor from page one>"}
+```
+
+- `totalCount` counts retained groups matching the filter across all pages. `unresolvedCount` counts all retained unresolved groups. Each item's `count` counts observed failures.
+- `capacity` is the broker's retention limit. `historyTruncated` means the broker evicted older entries. `isTruncated` is true if history was evicted or more matches remain. Follow `nextCursor` until `null`, even when the byte cap shortens a page.
+- Keep `includeResolved` unchanged. You can change `limit`. Any change to the retained snapshot, including a repeated failure, resolution or eviction, invalidates the cursor. On `stale_cursor` after a change, reconnect or cursor cache eviction, restart without `cursor`.
 
 ### Following a message trace
 

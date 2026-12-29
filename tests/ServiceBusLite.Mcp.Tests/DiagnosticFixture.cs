@@ -376,6 +376,15 @@ internal sealed class DiagnosticFixture : IAsyncDisposable
         return message ?? throw new InvalidOperationException("Fixture message was not received.");
     }
 
+    public async Task RestartManagementAsync()
+    {
+        var management = _management ?? throw new InvalidOperationException("Management is not running.");
+        await management.DisposeAsync().ConfigureAwait(false);
+        var reader = _wrapReader?.Invoke(Reader) ?? Reader;
+        _management = await LocalManagementServer.StartAsync(BuildManagementOptions(reader))
+            .ConfigureAwait(false);
+    }
+
     public async Task RestartAsync()
     {
         await StopCoreAsync().ConfigureAwait(false);
