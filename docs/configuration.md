@@ -49,6 +49,7 @@ The separate [Explorer host](management-ui.md) reads its own environment variabl
 [Explorer](management-ui.md) and [MCP](mcp.md) talk to the broker over a private per-user named pipe rather than HTTP:
 
 - **Opt-in:** Disabled by default. Set `SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED=true` on the broker.
+- **Timeouts and cancellation:** A running handler counts against its connection’s concurrency limit until it finishes. New requests can return `Busy` in the meantime. If a write times out with an [uncertain outcome](management-api.md), inspect broker state before retrying.
 - **Same OS user and namespace:** Uses `ServiceBusLite.Broker.Management.v1` (`PipeOptions.CurrentUserOnly`) and a per-user descriptor at `ServiceBusLite/local/management-v1.json` under the OS local application-data directory (or a user-specific temp fallback).
 - **Multiple instances:** Set a matching `SERVICEBUSLITE_LOCAL_MANAGEMENT_INSTANCE` on the broker and its clients, plus distinct AMQP, admin, and Explorer ports. That scopes the pipe to `sbl.mgmt.v1.<instance>` and the descriptor to `management-v1.<instance>.json`. Each instance holds an exclusive lock so only one broker can claim it at a time.
 - **Containers:** Named pipes cannot cross container boundaries — a host-side Explorer or MCP process cannot connect to a broker inside Docker via published ports. For containerised Explorer or MCP, use the [bundled Explorer image](docker.md#run-the-bundled-explorer-image) or run the broker as a host process.

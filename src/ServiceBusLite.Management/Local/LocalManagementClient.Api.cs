@@ -50,19 +50,27 @@ public sealed partial class LocalManagementClient : IMessageSender, IRedrive, IR
     }
 
     public LocalMetricSnapshot GetMetrics(int windowMinutes = 1) =>
-        InvokeSync(LocalOperation.GetMetrics,
+        GetMetricsAsync(windowMinutes, CancellationToken.None).GetAwaiter().GetResult();
+
+    public Task<LocalMetricSnapshot> GetMetricsAsync(int windowMinutes, CancellationToken cancellationToken) =>
+        InvokeAsync(LocalOperation.GetMetrics,
             LocalPayload.Encode(new LocalMetricsRequest(windowMinutes),
                 LocalManagementJsonContext.Default.LocalMetricsRequest),
-            LocalManagementJsonContext.Default.LocalMetricSnapshot).GetAwaiter().GetResult();
+            LocalManagementJsonContext.Default.LocalMetricSnapshot, cancellationToken);
 
     public ActivityStatus GetActivityStatus() =>
-        InvokeSync(LocalOperation.GetActivityStatus, null, LocalManagementJsonContext.Default.ActivityStatus)
-            .GetAwaiter().GetResult();
+        GetActivityStatusAsync(CancellationToken.None).GetAwaiter().GetResult();
+
+    public Task<ActivityStatus> GetActivityStatusAsync(CancellationToken cancellationToken) =>
+        InvokeAsync(LocalOperation.GetActivityStatus, null, LocalManagementJsonContext.Default.ActivityStatus, cancellationToken);
 
     public ActivityPage ReadActivity(ActivityQuery query) =>
-        InvokeSync(LocalOperation.ReadActivity,
+        ReadActivityAsync(query, CancellationToken.None).GetAwaiter().GetResult();
+
+    public Task<ActivityPage> ReadActivityAsync(ActivityQuery query, CancellationToken cancellationToken) =>
+        InvokeAsync(LocalOperation.ReadActivity,
             LocalPayload.Encode(query, LocalManagementJsonContext.Default.ActivityQuery),
-            LocalManagementJsonContext.Default.ActivityPage).GetAwaiter().GetResult();
+            LocalManagementJsonContext.Default.ActivityPage, cancellationToken);
 
     public ConnectionActivity GetConnections() =>
         InvokeSync(LocalOperation.GetConnections, null, LocalManagementJsonContext.Default.ConnectionActivity)

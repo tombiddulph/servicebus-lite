@@ -240,7 +240,7 @@ internal sealed partial class DiagnosticTools
     {
         return RunAsync(async (client, ct) =>
         {
-            var snapshot = await Task.Run(() => client.GetMetrics(1), ct).ConfigureAwait(false);
+            var snapshot = await client.GetMetricsAsync(1, ct).ConfigureAwait(false);
             var samples = snapshot.Samples.Select(ObservationMetricSample).ToArray();
             object result = new
             {
@@ -302,7 +302,7 @@ internal sealed partial class DiagnosticTools
         {
             var pageSize = PageSize(limit);
             ValidateObservationCursor(cursor);
-            var status = await Task.Run(() => client.GetActivityStatus(), ct).ConfigureAwait(false);
+            var status = await client.GetActivityStatusAsync(ct).ConfigureAwait(false);
             var scope = JsonSerializer.Serialize(new
             {
                 tool = "get_activity",
@@ -312,8 +312,7 @@ internal sealed partial class DiagnosticTools
                 filters = new { },
                     });
             var through = ObservationResumePosition(Resume(scope, cursor), cursor, status.Latest);
-            var page = await Task.Run(
-                () => client.ReadActivity(new ActivityQuery(status.BrokerInstanceId, through)), ct)
+            var page = await client.ReadActivityAsync(new ActivityQuery(status.BrokerInstanceId, through), ct)
                 .ConfigureAwait(false);
             var rows = page.Events.Select(ObservationActivityItem).ToArray();
             var count = Math.Min(pageSize, rows.Length);

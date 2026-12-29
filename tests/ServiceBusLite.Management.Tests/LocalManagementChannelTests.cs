@@ -1,3 +1,5 @@
+using System.IO.Pipes;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using ServiceBusLite.Fixtures;
 using ServiceBusLite.Management;
@@ -430,28 +432,223 @@ public sealed class LocalManagementChannelTests
         Assert.True((await client.GetBrokerAsync(default)).Ready);
     }
 
-    [Fact]
-    public async Task Synchronous_operations_are_bounded_by_the_request_timeout()
+    [Theory]
+    [InlineData("server")]
+    [InlineData("client")]
+    [InlineData("peer")]
+    public async Task Synchronous_metrics_handlers_remain_bounded_after_read_timeout_or_cancellation(string cause)
     {
         var instance = NewInstance();
-        var services = new LocalTestServices();
         using var gate = new ManualResetEventSlim(false);
-        services.MetricsGate = gate;
-        await using var server = await StartAsync(services, instance, requestTimeout: TimeSpan.FromMilliseconds(150));
-        await using var client = await ConnectAsync(instance, requestTimeout: TimeSpan.FromSeconds(5));
-
+        var services = new LocalTestServices { MetricsGate = gate };
+        var guard = TimeSpan.FromSeconds(8);
+        await using var server = await LocalManagementServer.StartAsync(new LocalManagementServerOptions
+        {
+            Enabled = true, Instance = instance, Reader = services, MaxConcurrentRequests = 1,
+            RequestTimeout = TimeSpan.FromSeconds(cause == "server" ? 1 : 30)
+        });
+        await using var client = await ConnectAsync(instance, TimeSpan.FromSeconds(cause == "client" ? 1 : 30));
+        using var cancellation = new CancellationTokenSource();
         try
         {
-            var timeout = Assert.Throws<TimeoutException>(() => ((IMetricReader)client).GetMetrics(1));
-            Assert.NotNull(timeout);
-            await services.MetricsEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var read = cause == "server"
+                ? Task.Run(() => ((IMetricReader)client).GetMetrics(1))
+                : client.GetMetricsAsync(1, cancellation.Token);
+            await services.MetricsEntered.Task.WaitAsync(guard);
+            if (cause == "peer")
+            {
+                cancellation.Cancel();
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => read).WaitAsync(guard);
+            }
+            else
+            {
+                await Assert.ThrowsAsync<TimeoutException>(() => read).WaitAsync(guard);
+            }
+
+            var busy = await Assert.ThrowsAsync<ManagementException>(() => client.GetBrokerAsync(default))
+                .WaitAsync(guard);
+            Assert.Equal(ManagementError.Busy, busy.Error);
         }
         finally
         {
             gate.Set();
         }
 
-        Assert.True((await client.GetBrokerAsync(default)).Ready);
+        await services.MetricsExited.Task.WaitAsync(guard);
+        await AssertRecoveredAsync(client);
+    }
+
+    [Theory]
+    [InlineData("client", false)]
+    [InlineData("server", true)]
+    [InlineData("peer", false)]
+    [InlineData("peer", true)]
+    [InlineData("disconnect", true)]
+    public async Task Cancelled_dispatch_holds_capacity_until_the_handler_exits(string cause, bool failLate)
+    {
+        var instance = NewInstance();
+        var deadline = TimeSpan.FromSeconds(1);
+        var guard = TimeSpan.FromSeconds(8);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var exited = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int active = 0, peak = 0;
+        var services = new LocalTestServices
+        {
+            BeforeAcknowledgement = async () =>
+            {
+                var count = Interlocked.Increment(ref active);
+                Interlocked.Exchange(ref peak, Math.Max(count, Volatile.Read(ref peak)));
+                try
+                {
+                    // A second admission must be observable immediately, even on a broken server.
+                    if (count == 1)
+                    {
+                        await release.Task;
+                        if (failLate)
+                        {
+                            throw new InvalidOperationException("Late handler failure");
+                        }
+                    }
+                }
+                finally
+                {
+                    Interlocked.Decrement(ref active);
+                    exited.TrySetResult();
+                }
+            }
+        };
+        await using var server = await LocalManagementServer.StartAsync(new LocalManagementServerOptions
+        {
+            Enabled = true, Instance = instance, Reader = services, MaxConcurrentRequests = 1,
+            RequestTimeout = cause == "server" ? deadline : TimeSpan.FromSeconds(30)
+        });
+        await using var client = await ConnectAsync(instance, cause == "client" ? deadline : TimeSpan.FromSeconds(30));
+        using var cancellation = new CancellationTokenSource();
+        var request = new SendRequest(Orders, "one"u8.ToArray());
+        try
+        {
+            var send = client.SendAsync(request, cancellation.Token);
+            await services.SendEntered.Task.WaitAsync(guard);
+            if (cause == "disconnect")
+            {
+                await client.DisposeAsync().AsTask().WaitAsync(guard);
+                var disconnected = await Assert.ThrowsAsync<ManagementException>(() => send);
+                Assert.Equal(ManagementError.Uncertain, disconnected.Error);
+                await server.DisposeAsync().AsTask().WaitAsync(guard);
+            }
+            else if (cause == "peer")
+            {
+                cancellation.Cancel();
+                var cancelled = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => send).WaitAsync(guard);
+                Assert.Equal(cancellation.Token, cancelled.CancellationToken);
+            }
+            else
+            {
+                var error = await Assert.ThrowsAsync<ManagementException>(() => send).WaitAsync(guard);
+                Assert.Equal(ManagementError.Uncertain, error.Error);
+            }
+
+            await services.SendCancelled.Task.WaitAsync(guard);
+            if (cause != "disconnect")
+            {
+                for (var i = 0; i < 2; i++)
+                {
+                    var busy = await Assert.ThrowsAsync<ManagementException>(() => client.SendAsync(request, default))
+                        .WaitAsync(guard);
+                    Assert.Equal(ManagementError.Busy, busy.Error);
+                }
+            }
+
+            Assert.Equal(1, Volatile.Read(ref active));
+            Assert.Equal(1, Volatile.Read(ref peak));
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+
+        await exited.Task.WaitAsync(guard);
+        Assert.Single(services.Sends);
+        if (cause != "disconnect")
+        {
+            await AssertRecoveredAsync(client);
+        }
+    }
+
+    private static async Task AssertRecoveredAsync(LocalManagementClient client)
+    {
+        // Handler exit precedes dispatch serialization and removal from the admission table.
+        using var recovery = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        while (true)
+        {
+            try
+            {
+                Assert.True((await client.GetBrokerAsync(recovery.Token)).Ready);
+                return;
+            }
+            catch (ManagementException ex) when (ex.Error == ManagementError.Busy)
+            {
+                await Task.Delay(10, recovery.Token);
+            }
+        }
+    }
+
+    [UnsafeAccessor(UnsafeAccessorKind.Constructor)]
+    private static extern LocalManagementClient CreateConnectedClient(NamedPipeClientStream pipe,
+        LocalManagementClientOptions options, LocalManagementCapabilities capabilities,
+        int maxRequestBytes, int maxResponseBytes, int maxConcurrentRequests);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_writeLock")]
+    private static extern ref SemaphoreSlim WriteLock(LocalManagementClient client);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_readLoop")]
+    private static extern ref Task ReadLoop(LocalManagementClient client);
+
+    [Fact]
+    public async Task Fault_while_queued_prevents_transmission_even_when_pipe_remains_writable()
+    {
+        using var guard = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var name = LocalManagementChannel.GetPipeName(NewInstance());
+        const PipeOptions options = PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly;
+        await using var peer = new NamedPipeServerStream(name, PipeDirection.InOut, 1,
+            PipeTransmissionMode.Byte, options);
+        await using var pipe = new NamedPipeClientStream(".", name, PipeDirection.InOut, options);
+        var accept = peer.WaitForConnectionAsync(guard.Token);
+        await pipe.ConnectAsync(guard.Token);
+        await accept;
+
+        // Bypass only the handshake so the peer can inject a malformed response and
+        // inspect every byte sent afterwards, without racing a server dispatch task.
+        await using var client = CreateConnectedClient(pipe, new LocalManagementClientOptions(),
+            LocalManagementCapabilities.Sender, 65536, 65536, 2);
+        var writer = WriteLock(client);
+        await writer.WaitAsync(guard.Token);
+        Task<SendResult> queued;
+        try
+        {
+            var request = new SendRequest(Orders, "queued"u8.ToArray());
+            using var caller = new CancellationTokenSource();
+            var cancelled = client.SendAsync(request, caller.Token);
+            caller.Cancel();
+            var error = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => cancelled).WaitAsync(guard.Token);
+            Assert.Equal(caller.Token, error.CancellationToken);
+            Assert.True(client.IsConnected);
+
+            queued = client.SendAsync(request, default);
+            Assert.False(queued.IsCompleted);
+            await peer.WriteAsync(new byte[4], guard.Token); // Invalid zero-length response.
+            await ReadLoop(client).WaitAsync(guard.Token);
+            Assert.False(client.IsConnected);
+        }
+        finally
+        {
+            writer.Release();
+        }
+
+        var unavailable = await Assert.ThrowsAsync<ManagementException>(() => queued).WaitAsync(guard.Token);
+        Assert.Equal(ManagementError.Unavailable, unavailable.Error);
+        await client.DisposeAsync();
+        Assert.Equal(0, await peer.ReadAsync(new byte[1], guard.Token));
     }
 
     [Fact]

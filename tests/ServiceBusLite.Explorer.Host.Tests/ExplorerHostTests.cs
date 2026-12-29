@@ -42,6 +42,43 @@ public sealed class ExplorerHostTests
     public void Only_literal_loopback_origins_can_be_pinned(string origin, bool valid) =>
         Assert.Equal(valid, ExplorerHosting.ValidOrigin(origin));
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Batch_stops_on_uncertain_local_send_and_identifies_the_message(bool clientFirst)
+    {
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var services = new LocalTestServices { BeforeAcknowledgement = () => release.Task };
+        var instance = $"batch-{Guid.NewGuid():N}"[..16];
+        await using var server = await LocalManagementServer.StartAsync(new LocalManagementServerOptions
+        {
+            Enabled = true, Reader = services, Instance = instance,
+            RequestTimeout = TimeSpan.FromSeconds(clientFirst ? 30 : 1)
+        });
+        await using var client = new ScopedManagementClient(new LocalManagementClientOptions
+        {
+            Instance = instance, RequestTimeout = TimeSpan.FromSeconds(clientFirst ? 1 : 30)
+        });
+        var draft = new MessageDraft(null) { Count = 3, Body = "one" };
+        var first = draft.Prepare(ManagementExamples.Orders, ManagementExamples.Now);
+        try
+        {
+            var batch = MessageBatch.SendAsync(client, draft, first, TimeProvider.System, _ => { }, default, default);
+            await services.SendEntered.Task.WaitAsync(TimeSpan.FromSeconds(8));
+            var result = await batch.WaitAsync(TimeSpan.FromSeconds(8));
+            Assert.True(result.Unknown);
+            Assert.Equal(0, result.Confirmed);
+            Assert.Equal(0, result.Failed);
+            Assert.Equal(first.MessageId, Assert.Single(services.Sends).MessageId);
+            Assert.Contains($"ID {first.MessageId}.", result.Error);
+            Assert.Contains("Check the destination before sending again", result.Error);
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+    }
+
     [Fact]
     public async Task Host_serves_offline_shell_assets_and_reads_over_ipc()
     {
