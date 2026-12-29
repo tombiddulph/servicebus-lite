@@ -58,6 +58,7 @@ Use `host.ConnectionString` and `host.AdministrationConnectionString` to wire yo
 
 - **Virtual time (`InitialTime`):** Omit for the system clock. When set, broker UTC stays frozen until you call `host.AdvanceTime(delta)` (non-negative), which processes due schedules, TTLs, lock deadlines, and duplicate-detection windows. SDK timeouts, automatic renewals, and application code still run on wall time — advance between awaited operations. For standalone brokers, see [Manual broker clock](manual-clock.md).
 - **Topology (`ConfigurationPath`):** Seed from a `Config.json` file. Call `ReloadConfigurationAsync()` to reload deterministically (or set `WatchConfiguration = true` for debounced watching; check `ConfigurationWarnings` on invalid files). Configured topics, subscriptions, and rules are read-only unless `AllowConfigurationEdits = true` (which records runtime divergence in SQLite).
+  - Check `Applied` and `Warnings` on the result. Validation and SQLite failures return `Applied = false`; you can retry on the same host. Cancellation still propagates. When `Applied = true`, check `Retained` for entities that could not be removed safely.
 - **Persistence (`DatabasePath`):** Point at a private SQLite file to retain state across host disposal. Open one host at a time and pass `InitialTime` explicitly on restart if using manual time.
 
 ## Compare synthetic routing contracts

@@ -120,8 +120,16 @@ internal sealed class MessageFlowTracker
 
     internal static Guid NewFlowId() => Guid.NewGuid();
 
-    internal void Record(MessageFlowRecord record)
+    internal void Record(MessageFlowRecord record) => Record(record, null);
+
+    internal void Record(MessageFlowRecord record, List<Action>? notifications)
     {
+        if (DiagnosticBatch.Current is { } batch)
+        {
+            batch.Add(this, record);
+            return;
+        }
+
         lock (_sync)
         {
             if (!_byId.TryGetValue(record.FlowId, out TraceState? state))
@@ -190,7 +198,14 @@ internal sealed class MessageFlowTracker
             {
                 foreach (IMessageFlowSink sink in _sinks)
                 {
-                    sink.OnStep(step);
+                    if (notifications is null)
+                    {
+                        sink.OnStep(step);
+                    }
+                    else
+                    {
+                        DeferStep(notifications, sink, step);
+                    }
                 }
             }
 
@@ -206,6 +221,9 @@ internal sealed class MessageFlowTracker
             }
         }
     }
+
+    private static void DeferStep(List<Action> notifications, IMessageFlowSink sink, FlowStep step) =>
+        notifications.Add(() => sink.OnStep(step));
 
     internal bool TryGetTrace(string messageId, out FlowTrace trace)
     {

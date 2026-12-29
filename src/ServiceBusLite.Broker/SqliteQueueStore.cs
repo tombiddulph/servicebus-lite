@@ -524,6 +524,12 @@ internal sealed class SqliteQueueStore : IDisposable
     public void RunInTransaction(Action action)
     {
         ArgumentNullException.ThrowIfNull(action);
+        RunInTransaction(_ => action());
+    }
+
+    // Reload metadata commands must use the same connection and commit as backlog moves.
+    internal void RunInTransaction(Action<SqliteTransaction> action)
+    {
         lock (_gate)
         {
             if (_transaction is not null)
@@ -535,7 +541,7 @@ internal sealed class SqliteQueueStore : IDisposable
             _transaction = transaction;
             try
             {
-                action();
+                action(transaction);
                 transaction.Commit();
             }
             catch

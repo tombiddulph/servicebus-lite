@@ -576,30 +576,7 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
 
             if (topic is not null)
             {
-                IReadOnlyList<(MessageQueue Queue, BrokerMessage Message, DateTimeOffset? ScheduledFor)> prepared =
-                    topic.Publisher.PrepareTransactionalSend(decoded);
-                var routeBatch = new NativeTransactionSend[prepared.Count];
-                var sourceQueues = new List<MessageQueue>();
-                var seenQueues = new HashSet<MessageQueue>(ReferenceEqualityComparer.Instance);
-                for (int index = 0; index < prepared.Count; index++)
-                {
-                    var item = prepared[index];
-                    routeBatch[index] = new NativeTransactionSend(item.Queue, item.Message, item.ScheduledFor);
-                    if (seenQueues.Add(item.Queue))
-                    {
-                        sourceQueues.Add(item.Queue);
-                    }
-                }
-
-                string topicName = topic.Name;
-                transactions.StagePreparedSend(
-                    link,
-                    txnId,
-                    new NativeTransactionRoute(
-                        routeBatch,
-                        sourceQueues,
-                        entity.Address,
-                        ValidateAtCommit: () => routing!.ValidateTransactionalSend(topicName)));
+                transactions.StageTopicSend(link, txnId, entity.Address, routing!, topic, decoded);
             }
             else
             {

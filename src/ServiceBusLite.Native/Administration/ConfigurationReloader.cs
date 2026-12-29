@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using System.Xml;
+using Microsoft.Data.Sqlite;
 using ServiceBusLite.Broker.Configuration;
 
 namespace ServiceBusLite.Administration;
@@ -66,11 +67,12 @@ public static class ConfigurationReloader
     private static bool IsRecoverable(Exception exception) =>
         exception is ConfigurationParseException or FormatException or ArgumentException or InvalidOperationException
             or IOException or UnauthorizedAccessException or DecoderFallbackException or NotSupportedException
-            or OverflowException or XmlException or JsonException;
+            or OverflowException or XmlException or JsonException or SqliteException;
 
     private static string Describe(Exception exception) => exception switch
     {
         ConfigurationParseException parse => DescribeParse(parse),
+        SqliteException => "The broker could not save the configuration to SQLite.",
         FileNotFoundException or DirectoryNotFoundException => "The file was not found.",
         IOException or UnauthorizedAccessException => "The file could not be read.",
         ArgumentException or InvalidOperationException => exception.Message,

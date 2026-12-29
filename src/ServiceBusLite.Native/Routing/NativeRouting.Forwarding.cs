@@ -429,10 +429,18 @@ internal sealed partial class NativeRouting
         {
             HashSet<MessageQueue> preview = CollectForwardingClosure(rootList);
             QueueLockScope scope = MessageQueue.AcquireLocks(preview);
-            HashSet<MessageQueue> verified = CollectForwardingClosure(rootList);
-            if (verified.All(scope.Contains))
+            try
             {
-                return scope;
+                HashSet<MessageQueue> verified = CollectForwardingClosure(rootList);
+                if (verified.All(scope.Contains))
+                {
+                    return scope;
+                }
+            }
+            catch
+            {
+                scope.Dispose();
+                throw;
             }
 
             scope.Dispose();

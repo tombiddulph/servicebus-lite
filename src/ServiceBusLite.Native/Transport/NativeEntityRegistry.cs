@@ -58,6 +58,43 @@ internal sealed class NativeEntityRegistry
 
     internal event Action<NativeEntityChange>? Changed;
 
+    private List<NativeEntityChange>? _pendingChanges;
+
+    // Called with the existing queue locks held. Keep staged bindings private and
+    // never call link handlers while holding the registry gate.
+    internal void BeginReload()
+    {
+        Monitor.Enter(_gate);
+        _pendingChanges = [];
+    }
+
+    internal List<NativeEntityChange> EndReload()
+    {
+        var changes = _pendingChanges!;
+        _pendingChanges = null;
+        Monitor.Exit(_gate);
+        return changes;
+    }
+
+    internal void PublishReload(List<NativeEntityChange> changes)
+    {
+        foreach (var change in changes)
+        {
+            Changed?.Invoke(change);
+        }
+    }
+
+    private void Notify(NativeEntityChange change)
+    {
+        if (Monitor.IsEntered(_gate) && _pendingChanges is { } changes)
+        {
+            changes.Add(change);
+            return;
+        }
+
+        Changed?.Invoke(change);
+    }
+
     internal int Count
     {
         get
@@ -118,7 +155,7 @@ internal sealed class NativeEntityRegistry
                 queue.Options.Status);
         }
 
-        Changed?.Invoke(change);
+        Notify(change);
         return change.Current!;
     }
 
@@ -160,12 +197,12 @@ internal sealed class NativeEntityRegistry
                 currentStatus);
         }
 
-        Changed?.Invoke(change);
+        Notify(change);
         return change.Current!;
     }
 
     internal void NotifyUpdated(NativeEntityBinding binding, MessagingStatus previous) =>
-        Changed?.Invoke(new NativeEntityChange(NativeEntityChangeKind.Updated, binding.EntityName,
+        Notify(new NativeEntityChange(NativeEntityChangeKind.Updated, binding.EntityName,
             binding.Generation, binding, binding, previous, binding.RootQueue.Options.Status));
 
     internal bool Delete(string name, long? expectedGeneration = null)
@@ -199,7 +236,7 @@ internal sealed class NativeEntityRegistry
                 null);
         }
 
-        Changed?.Invoke(change);
+        Notify(change);
         return true;
     }
 

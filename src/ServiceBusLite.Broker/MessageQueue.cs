@@ -699,8 +699,12 @@ public sealed partial class MessageQueue : IDisposable
     internal void LinkOpened()
     {
         var target = _parent ?? this;
-        Interlocked.Increment(ref target._activeLinks);
-        target.RecordActivity();
+        // Serialize new links with the final emptiness check and entity deletion.
+        lock (target._sync)
+        {
+            Interlocked.Increment(ref target._activeLinks);
+            target.RecordActivity();
+        }
     }
 
     internal void LinkClosed()
@@ -1088,10 +1092,20 @@ public sealed partial class MessageQueue : IDisposable
             }
 
             var scope = AcquireLocks(queues);
-            var expanded = ExpandForwarding(batch);
-            if (expanded.All(item => scope.Contains(item.Queue)))
+            try
             {
-                return (scope, expanded);
+                // A route may have changed after the preview. Verification can
+                // reject the message as well as discover a new destination.
+                var expanded = ExpandForwarding(batch);
+                if (expanded.All(item => scope.Contains(item.Queue)))
+                {
+                    return (scope, expanded);
+                }
+            }
+            catch
+            {
+                scope.Dispose();
+                throw;
             }
 
             scope.Dispose();

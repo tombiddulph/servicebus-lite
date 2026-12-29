@@ -378,8 +378,27 @@ internal sealed class NativeQueues : IDisposable
         return earliest;
     }
 
+    private void RescheduleAfterCommit()
+    {
+        try
+        {
+            RescheduleAutoDeleteTimer();
+        }
+        catch (Microsoft.Data.Sqlite.SqliteException)
+        {
+            // A failed activity scan cannot undo a committed reload.
+            SetAutoDeleteTimer(BlockedAutoDeleteRetryDelay);
+        }
+    }
+
     private void RescheduleAutoDeleteTimer()
     {
+        if (Routing.ActiveReload is { } reload)
+        {
+            reload.Reschedule = RescheduleAfterCommit;
+            return;
+        }
+
         if (!_autoDeleteStarted || _disposed)
         {
             return;
