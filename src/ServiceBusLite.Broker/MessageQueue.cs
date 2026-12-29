@@ -645,7 +645,7 @@ public sealed partial class MessageQueue : IDisposable
             {
                 foreach (var loaded in _store.Load(_storageKey))
                 {
-                    TrackAdd(FromPersisted(loaded));
+                    TrackRestoredMessage(FromPersisted(loaded));
                 }
 
                 _sequence = _store.GetLastSequence(_storageKey);
@@ -2780,6 +2780,21 @@ public sealed partial class MessageQueue : IDisposable
             RefreshScheduledSnapshotLocked();
         }
         Pulse();
+    }
+
+    private void TrackRestoredMessage(Entry entry)
+    {
+        // Session state survives restart, but the exclusive lease never does. Invalidate
+        // its tokens before indexing and let ProcessDue persist the normal lock-expiry
+        // transition before acquisition, renewal or settlement (with forwarding configured).
+        if (RequiresSession && entry.State == MessageState.Locked &&
+            !string.IsNullOrWhiteSpace(entry.Message.SessionId))
+        {
+            entry.LockToken = null;
+            entry.LockedUntil = DateTimeOffset.MinValue;
+        }
+
+        TrackAdd(entry);
     }
 
     private bool HasSessionLock(string sessionId, string owner) =>

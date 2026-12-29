@@ -95,6 +95,17 @@ internal sealed partial class NativeRouting
             var closure = _routing.CollectForwardingClosure(
                 _backlogs.Select(q => (q, (QueueOptions?)null))
             );
+            // Expiring a source lock can move a delivery to its local DLQ.
+            // Forwarded dead letters are already covered by the routing closure.
+            var families = new HashSet<MessageQueue>();
+            foreach (var source in _backlogs)
+            {
+                if (source.MetricDepth().States.Locked != 0)
+                {
+                    source.CollectTransactionTargets(families);
+                }
+            }
+            closure.UnionWith(families);
             foreach (var queue in closure)
             {
                 var checkpoint = queue.CaptureTransactionCheckpoint();
@@ -113,6 +124,12 @@ internal sealed partial class NativeRouting
         {
             foreach (var queue in _backlogs)
             {
+                // Restored session deliveries have an expired lock until first use.
+                // Reconcile them inside the checkpoint, diagnostic and SQLite scopes.
+                if (queue.MetricDepth().States.Locked != 0)
+                {
+                    queue.PrepareTransaction();
+                }
                 if (queue.MetricDepth().States.Locked != 0)
                 {
                     throw new InvalidOperationException(
