@@ -211,45 +211,68 @@ public sealed class BuilderTests
     }
 
     [Theory]
+    [InlineData(null, null, false, "127.0.0.1")]
     [InlineData("unix:///var/run/docker.sock", null, false, "127.0.0.1")]
     [InlineData("npipe://./pipe/docker_engine", null, false, "127.0.0.1")]
     [InlineData("tcp://127.0.0.1:2375", null, false, "127.0.0.1")]
+    [InlineData("tcp://localhost:2375", " ", false, "127.0.0.1")]
+    [InlineData("tcp://docker:2375", " LOCALHOST ", false, "127.0.0.1")]
     [InlineData("tcp://localhost:2375", "127.0.0.1", false, "127.0.0.1")]
     [InlineData("tcp://[::1]:2375", null, false, "::1")]
     [InlineData("unix:///var/run/docker.sock", "::1", false, "::1")]
     [InlineData("unix:///var/run/docker.sock", "[::1]", false, "::1")]
     [InlineData("tcp://docker:2375", null, false, null)]
+    [InlineData("tcp://192.0.2.1:2376", null, false, null)]
     [InlineData("unix:///var/run/docker.sock", "host.docker.internal", false, null)]
+    [InlineData("tcp://localhost:2375", "192.0.2.1", false, null)]
     [InlineData("unix:///var/run/docker.sock", null, true, null)]
-    public void Loopback_binding_resolves_address_family_for_local_docker_hosts_only(
-        string endpoint,
+    [InlineData("tcp://localhost:2375", "127.0.0.1", true, null)]
+    [InlineData("npipe://./pipe/docker_engine", "[::1]", true, null)]
+    public void Host_binding_policy_applies_to_both_ports_and_preserves_explicit_addresses(
+        string? endpoint,
         string? hostOverride,
         bool runningInContainer,
         string? expected)
     {
-        Assert.Equal(expected, ServiceBusLiteBuilder.ResolveLoopbackHostIp(new Uri(endpoint), hostOverride, runningInContainer));
-    }
+        var address = ServiceBusLiteBuilder.ResolveLoopbackHostIp(
+            endpoint is null ? null : new Uri(endpoint),
+            hostOverride,
+            runningInContainer);
+        Assert.Equal(expected, address);
 
-    [Fact]
-    public void Loopback_modifier_binds_empty_host_ips_without_overwriting_explicit_bindings_or_failing_on_null()
-    {
         var parameters = new CreateContainerParameters
         {
             HostConfig = new HostConfig
             {
                 PortBindings = new Dictionary<string, IList<PortBinding>>
                 {
-                    ["5672/tcp"] = [new PortBinding { HostPort = string.Empty }],
-                    ["5300/tcp"] = [new PortBinding { HostIP = "0.0.0.0", HostPort = string.Empty }],
-                    ["5301/tcp"] = null!
-                }
-            }
+                    ["5672/tcp"] =
+                    [
+                        new PortBinding { HostIP = null!, HostPort = string.Empty },
+                        new PortBinding { HostIP = "127.0.0.2" },
+                    ],
+                    ["5300/tcp"] =
+                    [
+                        new PortBinding { HostIP = "", HostPort = string.Empty },
+                        new PortBinding { HostIP = "0.0.0.0" },
+                    ],
+                    ["5301/tcp"] = null!,
+                },
+            },
         };
 
-        ServiceBusLiteBuilder.BindUnsetHostIpsToLoopback(parameters, "127.0.0.1");
+        if (address is not null)
+        {
+            ServiceBusLiteBuilder.BindUnsetHostIpsToLoopback(parameters, address);
+        }
 
-        Assert.Equal("127.0.0.1", parameters.HostConfig.PortBindings["5672/tcp"][0].HostIP);
-        Assert.Equal("0.0.0.0", parameters.HostConfig.PortBindings["5300/tcp"][0].HostIP);
+        var bindings = parameters.HostConfig.PortBindings;
+        Assert.Equal(expected, bindings["5672/tcp"][0].HostIP);
+        Assert.Equal(expected ?? "", bindings["5300/tcp"][0].HostIP);
+        Assert.Equal("127.0.0.2", bindings["5672/tcp"][1].HostIP);
+        Assert.Equal("0.0.0.0", bindings["5300/tcp"][1].HostIP);
+        Assert.Equal(string.Empty, bindings["5672/tcp"][0].HostPort);
+        Assert.Equal(string.Empty, bindings["5300/tcp"][0].HostPort);
     }
 
     [Theory]

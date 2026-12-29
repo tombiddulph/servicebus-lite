@@ -64,30 +64,59 @@ public sealed class ContainerIntegrationTests
         return document.RootElement[0].Clone();
     }
 
+    private static void AssertPublishedPorts(ServiceBusLiteContainer container)
+    {
+        Assert.NotEqual((ushort)0, container.GetAmqpPort());
+        Assert.NotEqual((ushort)0, container.GetAdministrationPort());
+        Assert.NotEqual(container.GetAmqpPort(), container.GetAdministrationPort());
+
+        var inspect = InspectContainer(container.Id);
+        var requested = inspect.GetProperty("HostConfig").GetProperty("PortBindings");
+        var published = inspect.GetProperty("NetworkSettings").GetProperty("Ports");
+        var daemonAddresses = Environment.GetEnvironmentVariable(
+            "SERVICEBUSLITE_TEST_DAEMON_HOST_IPS"
+        );
+        var loopback = container.Hostname is "::1" or "[::1]" ? "::1" : "127.0.0.1";
+        var expected = (daemonAddresses ?? loopback).Split(',', StringSplitOptions.TrimEntries);
+
+        AssertMapping("5672/tcp", container.GetAmqpPort());
+        AssertMapping("5300/tcp", container.GetAdministrationPort());
+
+        void AssertMapping(string port, ushort mappedPort)
+        {
+            var hostIp = Assert
+                .Single(requested.GetProperty(port).EnumerateArray())
+                .GetProperty("HostIp")
+                .GetString();
+            if (File.Exists("/.dockerenv") || daemonAddresses is not null)
+            {
+                Assert.True(string.IsNullOrEmpty(hostIp));
+            }
+            else
+            {
+                Assert.Equal(loopback, hostIp);
+            }
+
+            var mappings = published.GetProperty(port).EnumerateArray().ToArray();
+            Assert.Equal(
+                expected.Order(),
+                mappings.Select(mapping => mapping.GetProperty("HostIp").GetString()).Order()
+            );
+            Assert.All(mappings, mapping =>
+                Assert.Equal($"{mappedPort}", mapping.GetProperty("HostPort").GetString())
+            );
+        }
+    }
+
     [Fact]
     public async Task Startup_binds_loopback_ports_and_supports_messaging_and_administration()
     {
         await using var container = Builder().Build();
         await container.StartAsync();
 
-        Assert.NotEqual((ushort)0, container.GetAmqpPort());
-        Assert.NotEqual((ushort)0, container.GetAdministrationPort());
-        Assert.NotEqual(container.GetAmqpPort(), container.GetAdministrationPort());
+        AssertPublishedPorts(container);
         Assert.Contains($":{container.GetAmqpPort()};", container.GetConnectionString());
         Assert.Contains($":{container.GetAdministrationPort()};", container.GetAdministrationConnectionString());
-
-        if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("DOCKER_HOST")) &&
-            string.IsNullOrWhiteSpace(TestcontainersSettings.DockerHostOverride) &&
-            string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("TESTCONTAINERS_HOST_OVERRIDE")) &&
-            !File.Exists("/.dockerenv"))
-        {
-            var inspect = InspectContainer(container.Id);
-            var portBindings = inspect.GetProperty("HostConfig").GetProperty("PortBindings");
-            Assert.Equal("127.0.0.1", Assert.Single(portBindings.GetProperty("5672/tcp").EnumerateArray())
-                .GetProperty("HostIp").GetString());
-            Assert.Equal("127.0.0.1", Assert.Single(portBindings.GetProperty("5300/tcp").EnumerateArray())
-                .GetProperty("HostIp").GetString());
-        }
 
         await SendAsync(container, "orders", "hello");
         Assert.Equal("hello", await ReceiveAsync(container, "orders"));
@@ -118,6 +147,7 @@ public sealed class ContainerIntegrationTests
         {
             await using var container = Builder().Build();
             await container.StartAsync();
+            AssertPublishedPorts(container);
 
             if (!string.IsNullOrWhiteSpace(optInHost))
             {
