@@ -214,7 +214,7 @@ internal sealed partial class NativeReader(
 
     public Task<MessagePage> ListMessagesAsync(MessageQuery query, CancellationToken cancellationToken)
     {
-        if (query is null || query.Limit is < 1 or > 100 || query.FromSequence < 0 ||
+        if (query is null || !query.HasValidPropertyNames() || query.Limit is < 1 or > 100 || query.FromSequence < 0 ||
             (query.State.HasValue && !Enum.IsDefined(query.State.Value)))
         {
             throw Invalid();
@@ -226,7 +226,10 @@ internal sealed partial class NativeReader(
             using var queueScope = LockForwardingClosure(queue);
             try
             {
-                return queue.Inspect((MessageState?)query.State, query.FromSequence, query.Limit, includePayload: false);
+                return queue.InspectCore((MessageState?)query.State, query.FromSequence, query.Limit,
+                    includePayload: false, project: query.PropertyNames is { } names
+                        ? message => ManagementEnvelope.Project(message, names, cancellationToken)
+                        : null);
             }
             catch (ObjectDisposedException)
             {
@@ -265,7 +268,10 @@ internal sealed partial class NativeReader(
     private static MessageSummary Summary(MessageKey key, MessageSnapshot row) =>
         new(key, (DeliveryState)row.State, row.EnqueuedTime, row.DeliveryCount, row.PayloadSize,
             row.MessageId, row.CorrelationId, row.Subject, row.ContentType,
-            row.ExpiresAt, row.LockedUntil, row.ScheduledFor, row.DeadLetterReason);
+            row.ExpiresAt, row.LockedUntil, row.ScheduledFor, row.DeadLetterReason)
+        {
+            PropertyValues = row.PropertyValues
+        };
 
     public Task<SendResult> SendAsync(SendRequest request, CancellationToken cancellationToken)
     {

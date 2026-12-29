@@ -17,6 +17,18 @@ public sealed class ManagementConversionEnvelopeTests
         new(new(EntityKind.Queue, "orders", Guid.NewGuid()), Subqueue.Main, 42),
         DeliveryState.Active, Enqueued, 0, 100);
 
+    [Theory]
+    [InlineData(0x75)] // data
+    [InlineData(0x76)] // sequence
+    [InlineData(0x77)] // value
+    public void Projection_stops_at_the_body_descriptor_even_when_there_are_no_application_properties(int descriptor)
+    {
+        // Deliberately end the prefix before the body constructor. Any attempt to decode it would fail.
+        byte[] prefix = [0x00, 0x53, 0x70, 0x45, 0x00, 0x53, (byte)descriptor];
+        Assert.Null(AmqpMessageParser.ReadApplicationProperties(prefix));
+        Assert.Throws<InvalidDataException>(() => AmqpMessageParser.Parse(prefix));
+    }
+
     [Fact]
     public void Preserves_data_boundaries_and_typed_values_and_fills_missing_summary_fields()
     {

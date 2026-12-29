@@ -141,7 +141,7 @@
                             }
                             @foreach (var name in properties)
                             {
-                                <td data-column="Property: @name">@propertyValues.GetValueOrDefault((row.Key, name), "Unavailable")</td>
+                                <td data-column="Property: @name">@Cell(row, name)</td>
                             }
                         </tr>
                     }
@@ -316,11 +316,8 @@
         status = "Loading messages…";
         try
         {
-            var result = await Reader.ListMessagesAsync(request, operation.Token);
+            var result = await ReadPageAsync(request, operation.Token);
             operation.Token.ThrowIfCancellationRequested();
-            var values = await ReadPropertiesAsync(result, operation.Token);
-            operation.Token.ThrowIfCancellationRequested();
-            propertyValues = values;
             page = result;
             status = page.Items.Count == 0 ? "No messages found." : $"Rows on this page: {page.Items.Count}.";
             if (exact is not null)

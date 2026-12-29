@@ -55,7 +55,7 @@ internal static class LocalValidation
 
     public static void Validate(MessageQuery? query)
     {
-        if (query is null || query.Limit is < 1 or > 100 || query.FromSequence < 0 ||
+        if (query is null || !query.HasValidPropertyNames() || query.Limit is < 1 or > 100 || query.FromSequence < 0 ||
             !Enum.IsDefined(query.Subqueue) || (query.State is { } state && !Enum.IsDefined(state)))
         {
             throw Invalid();

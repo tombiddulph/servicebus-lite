@@ -22,4 +22,5 @@ public sealed record MessageSnapshot(
 {
     internal Guid? PublicationId { get; init; }
     internal Guid? DiagnosticInstanceId { get; init; }
+    internal IReadOnlyDictionary<string, string?>? PropertyValues { get; init; }
 }

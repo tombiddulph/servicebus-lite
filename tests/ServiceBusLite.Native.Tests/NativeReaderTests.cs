@@ -3,6 +3,7 @@ using ServiceBusLite.Administration;
 using ServiceBusLite.Broker.Configuration;
 using ServiceBusLite.Broker.Filters;
 using ServiceBusLite.Management;
+using ServiceBusLite.Management.Local;
 using Xunit;
 
 namespace ServiceBusLite.Native.Tests;
@@ -399,6 +400,97 @@ public sealed class NativeReaderTests
         reader.SetCapture(false);
         reader.SetBodyCapture(false);
         reader.ClearHistory();
+    }
+
+    [Fact]
+    public async Task Property_projection_uses_the_encoded_timestamp_precision_after_a_sql_action()
+    {
+        using var store = new QueueMetadataStore();
+        const string action = "SET sys.ScheduledEnqueueTimeUtc = '2026-01-02T03:04:05.1234567Z'; " +
+            "SET user.copied = sys.ScheduledEnqueueTimeUtc";
+        var topic = new TopicConfiguration("events", new TopicProperties(null, null, null),
+        [
+            new SubscriptionConfiguration("acted",
+                new SubscriptionProperties(false, null, null, null, null, null, null),
+                [new RuleConfiguration("copy", new SqlRuleFilter("1=1"), action)], CreateDefaultRuleWhenEmpty: false)
+        ]);
+        Assert.Equal(TopicMutationResult.Success, store.TryAddTopic(TopicMetadataOptionsMapper.FromConfiguration(topic)));
+        using var host = new AmqpHost(FreePort(), store);
+        host.Start();
+        var reader = new NativeReader(host, store, TimeProvider.System, null);
+        var target = Assert.Single((await reader.ListEntitiesAsync(new(EntityKind.Topic), default)).Items).Id;
+        var sub = Assert.Single((await reader.ListEntitiesAsync(new(EntityKind.Subscription, target), default)).Items).Id;
+        await reader.SendAsync(new(target, "body"u8.ToArray()), default);
+        var page = await reader.ListMessagesAsync(new(sub) { PropertyNames = ["copied"] }, default);
+        var row = Assert.Single(page.Items);
+        var detail = await reader.GetMessageAsync(row.Key, default);
+        Assert.Equal("2026-01-02T03:04:05.1230000Z", detail.ApplicationProperties["copied"].Value);
+        Assert.Equal(detail.ApplicationProperties["copied"].Value, row.PropertyValues!["copied"]);
+    }
+
+    [Fact]
+    public async Task Property_projection_round_trips_only_requested_cells_on_main_and_dead_letter_pages()
+    {
+        using var store = new QueueMetadataStore();
+        Assert.True(store.TryAdd(new QueueMetadata("orders", QueueXml)));
+        using var host = new AmqpHost(FreePort(), store);
+        host.Start();
+        var reader = new NativeReader(host, store, TimeProvider.System, null);
+        var orders = Assert.Single((await reader.ListEntitiesAsync(new(EntityKind.Queue), default)).Items).Id;
+        var instance = $"grid-{Guid.NewGuid():N}"[..16];
+        await using var server = await LocalManagementServer.StartAsync(new LocalManagementServerOptions
+        {
+            Enabled = true, Instance = instance, Reader = reader
+        });
+        await using var client = await LocalManagementClient.ConnectAsync(new LocalManagementClientOptions
+        {
+            Instance = instance, Capability = server.Capability
+        });
+        var body = new byte[128 * 1024];
+        var properties = new Dictionary<string, PropertyValue>
+        {
+            ["note"] = new("string", new string('x', 300)),
+            ["empty"] = new("null", null),
+            ["private"] = new("string", "not-for-grid")
+        };
+        var query = new MessageQuery(orders) { PropertyNames = ["note", "empty", "missing"] };
+        await reader.SendAsync(new(orders, body, properties), default);
+        await reader.SendAsync(new(orders, body), default);
+        var page = await client.ListMessagesAsync(query with { Limit = 1 }, default);
+        var row = Assert.Single(page.Items);
+        Assert.NotNull(page.NextSequence);
+        Assert.NotNull(row.PropertyValues);
+        Assert.Equal(2, row.PropertyValues.Count);
+        Assert.Null(row.PropertyValues["empty"]);
+        Assert.Equal(new string('x', 256) + "…", row.PropertyValues["note"]);
+        var plain = (await client.ListMessagesAsync(new(orders), default)).Items[0];
+        Assert.Null(plain.PropertyValues);
+        Assert.Equal(plain.Key, row.Key);
+        var detail = await client.GetMessageAsync(row.Key, default);
+        Assert.Equal(body, detail.Body.ToArray());
+        Assert.Equal(properties["private"], detail.ApplicationProperties["private"]);
+        Assert.Equal(properties["note"], detail.ApplicationProperties["note"]);
+
+        await DeadLetterOneAsync(reader, orders);
+        var remaining = Assert.Single((await client.ListMessagesAsync(query, default)).Items);
+        Assert.Equal(page.NextSequence, remaining.Key.SequenceNumber);
+        Assert.Empty(remaining.PropertyValues!);
+        var dead = Assert.Single((await client.ListMessagesAsync(query with
+        {
+            Subqueue = Subqueue.DeadLetter, PropertyNames = ["DeadLetterReason", "empty"]
+        }, default)).Items);
+        Assert.Equal(row.Key with { Subqueue = Subqueue.DeadLetter }, dead.Key);
+        Assert.Equal("Test", dead.PropertyValues!["DeadLetterReason"]);
+        Assert.Null(dead.PropertyValues["empty"]);
+        var stale = await Assert.ThrowsAsync<ManagementException>(() => client.ListMessagesAsync(
+            query with { Entity = orders with { InstanceId = Guid.NewGuid() } }, default));
+        Assert.Equal(ManagementError.StaleTarget, stale.Error);
+        foreach (var names in new string[][] { ["a", "b", "c", "d"], ["a", "a"], [new string('a', 120), "b"], [" "] })
+        {
+            var invalid = await Assert.ThrowsAsync<ManagementException>(() => client.ListMessagesAsync(
+                query with { PropertyNames = names }, default));
+            Assert.Equal(ManagementError.InvalidRequest, invalid.Error);
+        }
     }
 
     private static async Task DeadLetterOneAsync(NativeReader reader, EntityId entity)

@@ -1,5 +1,6 @@
 using Azure.Messaging.ServiceBus;
 using Microsoft.Playwright;
+using ServiceBusLite.Management;
 using Xunit;
 using Xunit.Abstractions;
 using static Microsoft.Playwright.Assertions;
@@ -8,6 +9,72 @@ namespace ServiceBusLite.UI.Tests;
 
 public sealed class MessageGridTests(ITestOutputHelper output)
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task FullPageReadsOnceWithoutDetailsAndSupportsOlderBrokers(bool legacy)
+    {
+        var reader = new CountingReader(legacy);
+        return BrowserBroker.RunWithReaderAsync(output, reader, async (page, _) =>
+        {
+            await page.OpenExplorerAsync("/$explorer/entities");
+            await page.GetByRole(AriaRole.Link, new() { Name = "orders" }).ClickAsync();
+            var grid = page.GetByRole(AriaRole.Region, new() { Name = "Peek messages" });
+            await Expect(grid.GetByRole(AriaRole.Button, new() { Name = "Inspect 100" }))
+                .ToHaveCountAsync(1);
+            Assert.Equal(1, reader.Pages);
+            await grid.GetByText("Columns and saved views").ClickAsync();
+            await grid.GetByLabel("Application properties").FillAsync("priority");
+            await grid.GetByLabel("View name").ClickAsync();
+            await Expect(grid.Locator("td[data-column='Property: priority']").Last)
+                .ToHaveTextAsync(legacy ? "Unavailable" : "level-100");
+            await Expect(grid.GetByRole(AriaRole.Button, new() { Name = "Refresh", Exact = true }))
+                .ToBeEnabledAsync();
+            Assert.Equal(legacy ? 3 : 2, reader.Pages);
+            Assert.Equal(0, reader.Details);
+        });
+    }
+
+    private sealed class CountingReader(bool legacy) : IManagementReader
+    {
+        private readonly EntityId orders = new(EntityKind.Queue, "orders", Guid.NewGuid());
+        public int Pages, Details;
+
+        public Task<BrokerSummary> GetBrokerAsync(CancellationToken token) =>
+            Task.FromResult(new BrokerSummary(true, "test", "memory", DateTimeOffset.UtcNow));
+
+        public Task<EntityPage> ListEntitiesAsync(EntityQuery query, CancellationToken token) =>
+            Task.FromResult(
+                new EntityPage(
+                    query.Kind == EntityKind.Queue ? [new(orders, false, false, true, true)] : []
+                )
+            );
+
+        public Task<MessageCounts> GetCountsAsync(EntityId entity, CancellationToken token) =>
+            Task.FromResult(new MessageCounts(100, 0, 0, 0, 0, DateTimeOffset.UtcNow));
+
+        public Task<MessagePage> ListMessagesAsync(MessageQuery query, CancellationToken token)
+        {
+            Pages++;
+            if (legacy && query.PropertyNames is not null)
+            {
+                throw new ManagementException(ManagementError.InvalidRequest, "Unknown field.");
+            }
+            return Task.FromResult(new MessagePage([.. Enumerable.Range(1, query.Limit).Select(i =>
+                new MessageSummary(new(orders, query.Subqueue, i), DeliveryState.Active, DateTimeOffset.UnixEpoch, 0, 42)
+                {
+                    PropertyValues = query.PropertyNames is ["priority"]
+                        ? new Dictionary<string, string?> { ["priority"] = $"level-{i}" } : null
+                })]));
+        }
+
+        public Task<MessageDetail> GetMessageAsync(MessageKey key, CancellationToken token)
+        {
+            Details++;
+            throw new ManagementException(ManagementError.NotFound, "Unexpected inspection.");
+        }
+    }
+
     [Fact]
     public Task PeekPagesAcrossGapsAndClearsMissingSelection() =>
         BrowserBroker.RunAsync(output, sqlite: false, async broker =>
@@ -111,7 +178,7 @@ public sealed class MessageGridTests(ITestOutputHelper output)
             await sender.SendMessagesAsync(Enumerable.Range(1, 30).Select(i => new ServiceBusMessage($"body-{i}")
             {
                 CorrelationId = $"batch-{i}",
-                ApplicationProperties = { ["priority"] = $"level-{i}" }
+                ApplicationProperties = { ["priority"] = $"level-{i}", ["note"] = new string('x', 255) + "😀" }
             }));
             var page = broker.Page;
             await page.SetViewportSizeAsync(480, 600);
@@ -122,7 +189,7 @@ public sealed class MessageGridTests(ITestOutputHelper output)
             ILocator Button(string name) => grid.GetByRole(AriaRole.Button, new() { Name = name, Exact = true });
             await grid.GetByText("Columns and saved views").PressAsync("Enter");
             await Button("Correlation ID").PressAsync("Space");
-            await grid.GetByLabel("Application properties").FillAsync("priority");
+            await grid.GetByLabel("Application properties").FillAsync("priority,note,missing");
             await grid.GetByLabel("View name").FillAsync("Tracing");
             await Expect(grid.GetByRole(AriaRole.Cell, new() { Name = "level-25" })).ToBeVisibleAsync();
             await Expect(Button("Save view")).ToBeEnabledAsync();
@@ -135,6 +202,9 @@ public sealed class MessageGridTests(ITestOutputHelper output)
             await Expect(page.GetByRole(AriaRole.Button, new() { Name = "Skip to content" })).ToBeEnabledAsync();
             await grid.GetByText("Columns and saved views").PressAsync("Enter");
             await Button("Use Tracing").ClickAsync();
+            await Expect(grid.GetByLabel("Application properties")).ToHaveValueAsync("priority,note,missing");
+            await Expect(grid.Locator("td[data-column='Property: note']").First).ToHaveTextAsync(new string('x', 255) + "…");
+            await Expect(grid.Locator("td[data-column='Property: missing']").First).ToHaveTextAsync("—");
             await Expect(grid.GetByRole(AriaRole.Cell, new() { Name = "level-25" })).ToBeVisibleAsync();
             await Expect(grid.GetByRole(AriaRole.Cell, new() { Name = "batch-25" })).ToBeVisibleAsync();
             await Button("Inspect 25").ClickAsync();
@@ -145,6 +215,7 @@ public sealed class MessageGridTests(ITestOutputHelper output)
             await sender.SendMessageAsync(new("new arrival"));
             await Button("Refresh").ClickAsync();
             await Expect(Button("Inspect 31")).ToHaveCountAsync(1);
+            await Expect(grid.Locator("td[data-column='Property: priority']").Last).ToHaveTextAsync("—");
             await Expect(Button("Inspect 25")).ToHaveAttributeAsync("aria-pressed", "true");
             Assert.Equal(top, await rows.EvaluateAsync<double>("el => el.scrollTop"));
         });

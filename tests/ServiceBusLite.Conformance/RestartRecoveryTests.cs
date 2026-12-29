@@ -3,6 +3,7 @@ using System.Net.Sockets;
 using Azure.Messaging.ServiceBus;
 using Azure.Messaging.ServiceBus.Administration;
 using ServiceBusLite.Administration;
+using ServiceBusLite.Management;
 using Xunit;
 
 namespace ServiceBusLite.Conformance;
@@ -250,6 +251,70 @@ public sealed class RestartRecoveryTests
                 Assert.Null(
                     await receiver.ReceiveMessageAsync(TimeSpan.FromSeconds(1), timeout.Token)
                 );
+            }
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task Projected_sdk_properties_match_detail_after_sqlite_restart_on_main_and_dead_letter_pages()
+    {
+        var directory = CreateTempDirectory();
+        var path = Path.Combine(directory, "queues.db");
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var token = timeout.Token;
+        try
+        {
+            var port = GetFreeLoopbackPort();
+            using (var store = new QueueMetadataStore(path))
+            {
+                Assert.True(store.TryAdd(new QueueMetadata("orders", AmqpHost.DefaultQueueXml)));
+                using var host = new AmqpHost(port, store);
+                host.Start();
+                await using var client = NewClient(port);
+                await using var sender = client.CreateSender("orders");
+                await using var receiver = client.CreateReceiver("orders");
+                for (var i = 1; i <= 2; i++)
+                {
+                    await sender.SendMessageAsync(new ServiceBusMessage("body")
+                    {
+                        ApplicationProperties =
+                        {
+                            ["amount"] = i + 0.25m,
+                            ["when"] = new DateTimeOffset(2026, 12, i, 12, 0, 0, TimeSpan.FromHours(2)).AddTicks(1234)
+                        }
+                    }, token);
+                }
+                var first = await receiver.ReceiveMessageAsync(ReceiveTimeout, token);
+                Assert.NotNull(first);
+                await receiver.DeadLetterMessageAsync(first, "invalid", "test reason", token);
+            }
+
+            using var reopened = new QueueMetadataStore(path);
+            using var restarted = new AmqpHost(port, reopened);
+            restarted.Start();
+            var reader = restarted.CreateManagementReader();
+            var orders = Assert.Single((await reader.ListEntitiesAsync(new(EntityKind.Queue), token)).Items).Id;
+            foreach (var subqueue in new[] { Subqueue.Main, Subqueue.DeadLetter })
+            {
+                var page = await reader.ListMessagesAsync(new(orders, subqueue)
+                {
+                    PropertyNames = ["amount", "when", "DeadLetterReason"]
+                }, token);
+                var row = Assert.Single(page.Items);
+                var detail = await reader.GetMessageAsync(row.Key, token);
+                Assert.Equal("decimal128", detail.ApplicationProperties["amount"].Type);
+                Assert.Equal("com.microsoft:datetime-offset", detail.ApplicationProperties["when"].Type);
+                Assert.NotNull(row.PropertyValues);
+                foreach (var name in new[] { "amount", "when" })
+                {
+                    Assert.Equal(detail.ApplicationProperties[name].Value, row.PropertyValues[name]);
+                }
+                Assert.Equal(subqueue == Subqueue.DeadLetter ? "invalid" : null,
+                    row.PropertyValues.GetValueOrDefault("DeadLetterReason"));
             }
         }
         finally

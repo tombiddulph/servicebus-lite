@@ -16,10 +16,12 @@ public sealed class ManagementContractTests
         var json = JsonSerializer.SerializeToElement(page, JsonSerializerOptions.Web);
         Assert.Equal("9007199254740993", json.GetProperty("items")[0].GetProperty("key").GetProperty("sequenceNumber").GetString());
         Assert.Equal("9223372036854775807", json.GetProperty("nextSequence").GetString());
+        Assert.False(json.GetProperty("items")[0].TryGetProperty("propertyValues", out _));
         Assert.Equal(summary, Assert.Single(json.Deserialize<MessagePage>(JsonSerializerOptions.Web)!.Items));
         var query = new MessageQuery(Orders, FromSequence: sequence);
         var request = JsonSerializer.SerializeToElement(query, JsonSerializerOptions.Web);
         Assert.Equal("9007199254740993", request.GetProperty("fromSequence").GetString());
+        Assert.False(request.TryGetProperty("propertyNames", out _));
         Assert.Equal(query, request.Deserialize<MessageQuery>(JsonSerializerOptions.Web));
     }
 
