@@ -20,6 +20,7 @@ public sealed partial class QueueMetadataStore : IDisposable
     internal Broker.SqliteSynchronousMode SqliteSynchronous { get; }
     internal string? DatabasePath { get; }
     internal Lock QueueSync { get; } = new();
+    internal bool IsMetadataLockHeld => _gate.IsHeldByCurrentThread;
     internal TimeProvider Clock { get; set; } = TimeProvider.System;
     internal Action<string, string?, DateTimeOffset>? EntityTouched { get; set; }
     internal Action<Management.MissingEntityOperation, Management.MissingEntityType, string>? MissingEntityObserved { get; set; }
@@ -176,7 +177,7 @@ public sealed partial class QueueMetadataStore : IDisposable
 
             if (validateForwarding)
             {
-                ValidateForwardingWith(queue: queue);
+                ValidateNewQueueForwarding(queue);
             }
 
             using var command = _connection.CreateCommand();

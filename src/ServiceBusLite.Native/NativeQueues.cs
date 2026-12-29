@@ -141,6 +141,7 @@ internal sealed class NativeQueues : IDisposable
             lock (_metadata.QueueSync)
             {
                 FlushActivityLocked();
+                HashSet<string>? targets = null;
                 var deletedAny = true;
                 while (deletedAny)
                 {
@@ -181,18 +182,20 @@ internal sealed class NativeQueues : IDisposable
                         }
                     }
 
+                    // Removals can only shrink membership. Rebuild on the next pass for cascades.
+                    targets = null;
                     foreach (var binding in _queues.Values.ToArray())
                     {
                         var queue = binding.RootQueue;
                         var window = queue.Options.AutoDeleteOnIdle;
                         if (!AutoDeleteOnIdlePolicy.IsEnabled(window) ||
-                            queue.HasActiveLinks ||
-                            _metadata.HasInboundForwarding(queue.Name))
+                            queue.HasActiveLinks)
                         {
                             continue;
                         }
 
-                        if (now - queue.LastActivityUtc >= window)
+                        if (now - queue.LastActivityUtc >= window &&
+                            !(targets ??= _metadata.GetForwardingTargets()).Contains(queue.Name))
                         {
                             try
                             {
@@ -215,14 +218,14 @@ internal sealed class NativeQueues : IDisposable
                             !AutoDeleteOnIdlePolicy.IsEnabled(window) ||
                             !Routing.TryGetTopic(topic.Name, out var runtime) ||
                             runtime.Scheduled.HasActiveLinks ||
-                            runtime.Subscriptions.Values.Any(sub => sub.HasActiveLinks) ||
-                            _metadata.HasInboundForwarding(topic.Name))
+                            runtime.Subscriptions.Values.Any(sub => sub.HasActiveLinks))
                         {
                             continue;
                         }
 
                         var effectiveLastActivity = EffectiveTopicLastActivity(runtime);
-                        if (now - effectiveLastActivity >= window!.Value)
+                        if (now - effectiveLastActivity >= window!.Value &&
+                            !(targets ??= _metadata.GetForwardingTargets()).Contains(topic.Name))
                         {
                             try
                             {
@@ -239,7 +242,7 @@ internal sealed class NativeQueues : IDisposable
                     }
                 }
 
-                nextDelay = ComputeNextAutoDeleteDelayLocked(_clock.GetUtcNow());
+                nextDelay = ComputeNextAutoDeleteDelayLocked(_clock.GetUtcNow(), targets);
             }
 
             return true;
@@ -300,10 +303,10 @@ internal sealed class NativeQueues : IDisposable
         return latest;
     }
 
-    private TimeSpan? ComputeNextAutoDeleteDelayLocked(DateTimeOffset now)
+    private TimeSpan? ComputeNextAutoDeleteDelayLocked(DateTimeOffset now, HashSet<string>? targets = null)
     {
         TimeSpan? earliest = null;
-        void Consider(DateTimeOffset lastActivity, TimeSpan window, bool blocked)
+        void Consider(DateTimeOffset lastActivity, TimeSpan window, bool blocked, string? target = null)
         {
             if (!AutoDeleteOnIdlePolicy.IsEnabled(window))
             {
@@ -321,6 +324,8 @@ internal sealed class NativeQueues : IDisposable
             }
             if (remaining <= TimeSpan.Zero)
             {
+                // Only expired queues and topics need the inbound check. Subscriptions cannot be targets.
+                blocked = blocked || (target is not null && (targets ??= _metadata.GetForwardingTargets()).Contains(target));
                 remaining = blocked ? BlockedAutoDeleteRetryDelay : TimeSpan.Zero;
             }
             else if (remaining > MaxAutoDeleteTimerDelay)
@@ -337,8 +342,11 @@ internal sealed class NativeQueues : IDisposable
         foreach (var binding in _queues.Values)
         {
             var queue = binding.RootQueue;
-            var blocked = queue.HasActiveLinks || _metadata.HasInboundForwarding(queue.Name);
-            Consider(queue.LastActivityUtc, queue.Options.AutoDeleteOnIdle, blocked);
+            var window = queue.Options.AutoDeleteOnIdle;
+            if (AutoDeleteOnIdlePolicy.IsEnabled(window))
+            {
+                Consider(queue.LastActivityUtc, window, queue.HasActiveLinks, queue.Name);
+            }
         }
 
         foreach (var topic in _metadata.GetTopics())
@@ -348,12 +356,13 @@ internal sealed class NativeQueues : IDisposable
                 continue;
             }
 
-            var topicBlocked = runtime.Scheduled.HasActiveLinks ||
-                runtime.Subscriptions.Values.Any(sub => sub.HasActiveLinks) ||
-                _metadata.HasInboundForwarding(topic.Name);
-            Consider(EffectiveTopicLastActivity(runtime),
-                topic.Configuration.Properties.AutoDeleteOnIdle ?? TimeSpan.MaxValue,
-                topicBlocked);
+            var window = topic.Configuration.Properties.AutoDeleteOnIdle;
+            if (AutoDeleteOnIdlePolicy.IsEnabled(window))
+            {
+                var topicBlocked = runtime.Scheduled.HasActiveLinks ||
+                    runtime.Subscriptions.Values.Any(sub => sub.HasActiveLinks);
+                Consider(EffectiveTopicLastActivity(runtime), window!.Value, topicBlocked, topic.Name);
+            }
 
             foreach (var subscription in topic.Configuration.Subscriptions)
             {
@@ -376,16 +385,14 @@ internal sealed class NativeQueues : IDisposable
             return;
         }
 
-        TimeSpan? nextDelay;
-        lock (_metadata.QueueSync)
+        // Match mutation and sweep order, including the topic lookup when queues have no idle policy.
+        var nextDelay = _metadata.WithMetadataLock(() =>
         {
-            if (_disposed)
+            lock (_metadata.QueueSync)
             {
-                return;
+                return _disposed ? null : ComputeNextAutoDeleteDelayLocked(_clock.GetUtcNow());
             }
-
-            nextDelay = ComputeNextAutoDeleteDelayLocked(_clock.GetUtcNow());
-        }
+        });
 
         SetAutoDeleteTimer(nextDelay ?? Timeout.InfiniteTimeSpan);
     }

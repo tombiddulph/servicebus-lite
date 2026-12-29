@@ -252,6 +252,57 @@ public sealed class AutoDeleteOnIdleConformanceTests
     }
 
     [Fact]
+    public async Task Subscription_expires_independently_and_releases_last_dead_letter_reference()
+    {
+        await using var host = await ServiceBusLiteHost.StartAsync(o => o.InitialTime = Start);
+        var admin = host.Administration;
+        await admin.CreateTopicAsync("permanent");
+        await admin.CreateQueueAsync(new CreateQueueOptions("target") { AutoDeleteOnIdle = FiveMinutes });
+        await admin.CreateSubscriptionAsync(new CreateSubscriptionOptions("permanent", "temporary")
+        {
+            AutoDeleteOnIdle = TimeSpan.FromMinutes(10),
+            ForwardDeadLetteredMessagesTo = "target"
+        });
+
+        host.AdvanceTime(FiveMinutes);
+        Assert.Contains("target", await ListQueuesAsync(admin));
+        host.AdvanceTime(FiveMinutes);
+        Assert.Empty(await ListSubscriptionsAsync(admin, "permanent"));
+        Assert.DoesNotContain("target", await ListQueuesAsync(admin));
+    }
+
+    [Fact]
+    public async Task Topic_get_refreshes_idle_deadline()
+    {
+        await using var host = await ServiceBusLiteHost.StartAsync(o => o.InitialTime = Start);
+        var admin = host.Administration;
+        await admin.CreateTopicAsync(new CreateTopicOptions("events") { AutoDeleteOnIdle = FiveMinutes });
+        host.AdvanceTime(TimeSpan.FromMinutes(4));
+        await admin.GetTopicAsync("events");
+        host.AdvanceTime(TimeSpan.FromMinutes(4));
+        Assert.Contains("events", await ListTopicsAsync(admin));
+        host.AdvanceTime(TimeSpan.FromMinutes(1));
+        Assert.DoesNotContain("events", await ListTopicsAsync(admin));
+    }
+
+    [Fact]
+    public async Task Restore_reinstates_forwarding_protection_until_the_last_source_is_removed()
+    {
+        await using var host = await ServiceBusLiteHost.StartAsync(o => o.InitialTime = Start);
+        var admin = host.Administration;
+        await admin.CreateQueueAsync(new CreateQueueOptions("target") { AutoDeleteOnIdle = FiveMinutes });
+        await admin.CreateQueueAsync(new CreateQueueOptions("source") { ForwardTo = "target" });
+        await host.SnapshotAsync("linked");
+        await admin.DeleteQueueAsync("source");
+        await host.RestoreAsync("linked");
+        host.AdvanceTime(FiveMinutes);
+        Assert.Contains("target", await ListQueuesAsync(admin));
+        await admin.DeleteQueueAsync("source");
+        host.AdvanceTime(TimeSpan.FromSeconds(1));
+        Assert.DoesNotContain("target", await ListQueuesAsync(admin));
+    }
+
+    [Fact]
     public async Task Configured_topic_and_subscription_are_exempt_from_auto_delete()
     {
         var directory = Directory.CreateTempSubdirectory("sbl-autodelete-cfg-");
