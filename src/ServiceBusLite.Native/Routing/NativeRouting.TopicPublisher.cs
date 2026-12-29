@@ -70,6 +70,12 @@ internal sealed class NativeTopicPublisher
 
     internal Lock SyncRoot => _sync;
 
+    internal Action CaptureConfiguration()
+    {
+        var previous = _state;
+        return () => _state = previous;
+    }
+
     private static (bool Required, TimeSpan Window) DuplicateSettings(TopicConfiguration configuration)
     {
         TimeSpan window = configuration.Properties.DuplicateDetectionHistoryTimeWindow ?? TimeSpan.FromMinutes(10);

@@ -5,6 +5,7 @@ using Microsoft.Data.Sqlite;
 using ServiceBusLite.Broker.Configuration;
 using ServiceBusLite.Broker.Filters;
 using ServiceBusLite.Broker.Routing;
+using ServiceBusLite.Native.Routing;
 
 namespace ServiceBusLite.Administration;
 
@@ -14,6 +15,8 @@ public sealed partial class QueueMetadataStore
 
     internal bool AllowConfigurationEdits { get; set; }
     internal Func<string, EntityRuntimeState>? ReadRuntimeState { get; set; }
+
+    internal Func<NativeRouting.ReloadScope>? BeginReload { get; set; }
 
     private readonly HashSet<string> _divergedTopics = [with(StringComparer.Ordinal)];
     private readonly HashSet<string> _divergedSubscriptions = [with(StringComparer.Ordinal)];
@@ -583,7 +586,8 @@ public sealed partial class QueueMetadataStore
         return true;
     }
 
-    private bool IsSafeToRemoveEntity(string runtimePath, IReadOnlyList<string> storageKeys)
+    private bool IsSafeToRemoveEntity(string runtimePath, IReadOnlyList<string> storageKeys,
+        SqliteTransaction? transaction = null)
     {
         if (ReadRuntimeState is { } read)
         {
@@ -594,17 +598,18 @@ public sealed partial class QueueMetadataStore
             }
         }
 
-        return DatabasePath is null || !HasPersistedMessages(storageKeys);
+        return DatabasePath is null || !HasPersistedMessages(storageKeys, transaction);
     }
 
-    private bool HasPersistedMessages(IReadOnlyList<string> storageKeys)
+    private bool HasPersistedMessages(IReadOnlyList<string> storageKeys, SqliteTransaction? transaction)
     {
         if (storageKeys.Count == 0)
         {
             return false;
         }
 
-        using var command = _connection.CreateCommand();
+        using var command = (transaction?.Connection ?? _connection).CreateCommand();
+        command.Transaction = transaction;
         var names = new string[storageKeys.Count];
         for (var index = 0; index < storageKeys.Count; index++)
         {
@@ -654,6 +659,7 @@ public sealed partial class QueueMetadataStore
         var removed = new List<string>();
         var retained = new List<string>();
         var warnings = new List<string>();
+        Action? publish = null;
 
         lock (_gate)
         lock (QueueSync)
@@ -708,6 +714,12 @@ public sealed partial class QueueMetadataStore
                 if (_appliedQueueDescriptions.TryGetValue(existing.Name, out string? lastApplied) &&
                     string.Equals(existing.DescriptionXml, lastApplied, StringComparison.Ordinal))
                 {
+                    if (QueueMetadataOptionsMapper.IsPartitioned(existing.DescriptionXml) !=
+                        QueueMetadataOptionsMapper.IsPartitioned(queue.DescriptionXml))
+                    {
+                        throw new InvalidOperationException("EnablePartitioning cannot be changed after the entity is created.");
+                    }
+
                     queueUpdates.Add(queue);
                     updated.Add($"queue {queue.Name}");
                 }
@@ -727,6 +739,8 @@ public sealed partial class QueueMetadataStore
                 }
             }
 
+            // Protect subscription removal decisions made during merge through publication.
+            using var reload = BeginReload?.Invoke();
             var topicAdds = new List<TopicMetadata>();
             var topicUpdates = new List<TopicMetadata>();
             var topicRemovalCandidates = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -756,6 +770,12 @@ public sealed partial class QueueMetadataStore
 
                 TopicMetadata merged = MergeConfiguredTopic(existing, desired, runtimeReload: true, warnings,
                     added, updated, removed, retained);
+                if ((existing.Configuration.Properties.EnablePartitioning ?? false) !=
+                    (merged.Configuration.Properties.EnablePartitioning ?? false))
+                {
+                    throw new InvalidOperationException("EnablePartitioning cannot be changed after the entity is created.");
+                }
+
                 if (!ConfigurationEquals(existing.Configuration, merged.Configuration) ||
                     !string.Equals(existing.DescriptionXml, merged.DescriptionXml, StringComparison.Ordinal))
                 {
@@ -786,120 +806,203 @@ public sealed partial class QueueMetadataStore
                 topicRemovalCandidates.Add(existing.Name);
             }
 
-            foreach (string name in queueRemovalCandidates.ToArray())
+            void CheckRemovals(SqliteTransaction? transaction)
             {
-                if (!IsSafeToRemoveEntity(name, QueueStorageKeys(name)))
-                {
-                    queueRemovalCandidates.Remove(name);
-                    retained.Add($"queue {name}");
-                    warnings.Add($"Config.json removal of queue '{name}' was skipped because it still holds messages or active links.");
-                }
-            }
-
-            foreach (string name in topicRemovalCandidates.ToArray())
-            {
-                TopicMetadata existing = existingTopicsByName[name];
-                if (!IsSafeToRemoveEntity(name, TopicStorageKeys(existing)))
-                {
-                    topicRemovalCandidates.Remove(name);
-                    retained.Add($"topic {name}");
-                    warnings.Add($"Config.json removal of topic '{name}' was skipped because it still holds messages or active links.");
-                }
-            }
-
-            bool changed;
-            do
-            {
-                changed = false;
-                (List<QueueMetadata> finalQueues, List<TopicMetadata> finalTopics) = BuildProposedTopology(
-                    existingQueues, existingTopics, queueAdds, queueUpdates, topicAdds, topicUpdates,
-                    queueRemovalCandidates, topicRemovalCandidates);
                 foreach (string name in queueRemovalCandidates.ToArray())
                 {
-                    if (HasInboundForwardingCore(finalQueues, finalTopics, name))
+                    if (!IsSafeToRemoveEntity(name, QueueStorageKeys(name), transaction))
                     {
                         queueRemovalCandidates.Remove(name);
                         retained.Add($"queue {name}");
-                        warnings.Add($"Config.json removal of queue '{name}' was skipped because another entity forwards to it.");
-                        changed = true;
+                        warnings.Add($"Config.json removal of queue '{name}' was skipped because it still holds messages or active links.");
                     }
                 }
 
                 foreach (string name in topicRemovalCandidates.ToArray())
                 {
-                    if (HasInboundForwardingCore(finalQueues, finalTopics, name))
+                    TopicMetadata existing = existingTopicsByName[name];
+                    if (!IsSafeToRemoveEntity(name, TopicStorageKeys(existing), transaction))
                     {
                         topicRemovalCandidates.Remove(name);
                         retained.Add($"topic {name}");
-                        warnings.Add($"Config.json removal of topic '{name}' was skipped because another entity forwards to it.");
-                        changed = true;
+                        warnings.Add($"Config.json removal of topic '{name}' was skipped because it still holds messages or active links.");
                     }
                 }
-            } while (changed);
 
-            (List<QueueMetadata> proposedQueues, List<TopicMetadata> proposedTopics) = BuildProposedTopology(
-                existingQueues, existingTopics, queueAdds, queueUpdates, topicAdds, topicUpdates,
-                queueRemovalCandidates, topicRemovalCandidates);
-            ValidateForwardingTopology(proposedQueues, proposedTopics);
+                bool changed;
+                do
+                {
+                    changed = false;
+                    (List<QueueMetadata> finalQueues, List<TopicMetadata> finalTopics) = BuildProposedTopology(
+                        existingQueues, existingTopics, queueAdds, queueUpdates, topicAdds, topicUpdates,
+                        queueRemovalCandidates, topicRemovalCandidates);
+                    foreach (string name in queueRemovalCandidates.ToArray())
+                    {
+                        if (HasInboundForwardingCore(finalQueues, finalTopics, name))
+                        {
+                            queueRemovalCandidates.Remove(name);
+                            retained.Add($"queue {name}");
+                            warnings.Add($"Config.json removal of queue '{name}' was skipped because another entity forwards to it.");
+                            changed = true;
+                        }
+                    }
+
+                    foreach (string name in topicRemovalCandidates.ToArray())
+                    {
+                        if (HasInboundForwardingCore(finalQueues, finalTopics, name))
+                        {
+                            topicRemovalCandidates.Remove(name);
+                            retained.Add($"topic {name}");
+                            warnings.Add($"Config.json removal of topic '{name}' was skipped because another entity forwards to it.");
+                            changed = true;
+                        }
+                    }
+                } while (changed);
+
+                (List<QueueMetadata> proposedQueues, List<TopicMetadata> proposedTopics) = BuildProposedTopology(
+                    existingQueues, existingTopics, queueAdds, queueUpdates, topicAdds, topicUpdates,
+                    queueRemovalCandidates, topicRemovalCandidates);
+                ValidateForwardingTopology(proposedQueues, proposedTopics);
+            }
+
+            CheckRemovals(null);
 
             foreach (QueueMetadata queue in queueAdds)
             {
-                if (!AddQueueForConfiguration(queue))
-                {
-                    throw new InvalidOperationException($"Queue '{queue.Name}' could not be added during configuration reload.");
-                }
+                Added?.Invoke(queue);
+                reload?.Undo.Add(() => RemoveLiveQueue?.Invoke(queue.Name, static () => true));
             }
 
             foreach (TopicMetadata topic in topicAdds)
             {
-                if (TryAddTopic(topic, validateForwarding: false) != TopicMutationResult.Success)
-                {
-                    throw new InvalidOperationException($"Topic '{topic.Name}' could not be added during configuration reload.");
-                }
+                TopicAdded?.Invoke(topic);
             }
 
             foreach (QueueMetadata queue in queueUpdates)
             {
-                if (!UpdateQueue(queue, validateForwarding: false))
-                {
-                    throw new InvalidOperationException($"Queue '{queue.Name}' could not be updated during configuration reload.");
-                }
+                Updated?.Invoke(queue);
             }
 
             foreach (TopicMetadata topic in topicUpdates)
             {
-                TopicMutationResult result = MutateAdminTopic(topic.Name,
-                    _ => (TopicMutationResult.Success, topic.Configuration), topic.DescriptionXml,
-                    touchTopicActivity: false, configurationApply: true);
-                if (result != TopicMutationResult.Success)
+                UpdateLiveTopic?.Invoke(topic, static () => { });
+            }
+
+            void Persist(SqliteTransaction transaction)
+            {
+                var now = Clock.GetUtcNow().UtcTicks;
+                foreach (QueueMetadata queue in queueAdds.Concat(queueUpdates))
                 {
-                    throw new InvalidOperationException($"Topic '{topic.Name}' could not be updated during configuration reload.");
+                    using var command = transaction.Connection!.CreateCommand();
+                    command.Transaction = transaction;
+                    command.CommandText = existingQueuesByName.ContainsKey(queue.Name)
+                        ? "UPDATE queue_metadata SET name=$name, description_xml=$description, last_activity_at=$activity WHERE normalized_name=$key;"
+                        : "INSERT INTO queue_metadata (normalized_name, name, description_xml, last_activity_at) VALUES ($key, $name, $description, $activity);";
+                    AddParameters(command, queue);
+                    command.Parameters.AddWithValue("$activity", now);
+                    if (command.ExecuteNonQuery() != 1)
+                    {
+                        throw new InvalidOperationException(
+                            $"Queue '{queue.Name}' could not be saved during configuration reload."
+                        );
+                    }
                 }
+
+                if (DatabasePath is not null)
+                {
+                    foreach (var topic in topicUpdates)
+                    {
+                        if (HasAnyDivergence(topic.Name))
+                        {
+                            SaveTopology(transaction, topic, now, touchTopicActivity: false);
+                        }
+
+                        DeleteChangedSubscriptionRows(transaction, existingTopicsByName[topic.Name], topic);
+                    }
+                }
+
+                reload?.DrainBacklogs();
+                // Evaluate inbound edges only from survivors, including any sources
+                // just retained. Never delete through the single-entity admin path.
+                CheckRemovals(transaction);
+                if (DatabasePath is not null)
+                {
+                    foreach (string name in topicRemovalCandidates)
+                    {
+                        DeleteTopology(transaction, existingTopicsByName[name]);
+                    }
+                }
+
+                foreach (string name in queueRemovalCandidates)
+                {
+                    using var command = transaction.Connection!.CreateCommand();
+                    command.Transaction = transaction;
+                    command.CommandText =
+                        "DELETE FROM queue_metadata WHERE normalized_name = $key;";
+                    var key = Normalize(name);
+                    command.Parameters.AddWithValue("$key", key);
+                    if (command.ExecuteNonQuery() != 1)
+                    {
+                        throw new InvalidOperationException(
+                            $"Queue '{name}' could not be removed during configuration reload."
+                        );
+                    }
+
+                    if (DatabasePath is not null)
+                    {
+                        Broker.SqliteQueueStore.DeleteAll(transaction, key, key + "/$DEADLETTERQUEUE");
+                    }
+                }
+            }
+
+            if (reload?.Storage is { } storage)
+            {
+                storage.RunInTransaction(Persist);
+            }
+            else
+            {
+                using var transaction = _connection.BeginTransaction();
+                Persist(transaction);
+                transaction.Commit();
+            }
+
+            // Only irreversible operations remain. Keep existing generations, locks
+            // and subscriptions intact until the shared transaction has committed.
+            reload?.Commit();
+            foreach (var topic in topicAdds.Concat(topicUpdates))
+            {
+                _topics[topic.Name] = topic;
+                _versions.Remove(topic.Name);
+            }
+
+            foreach (var queue in queueUpdates)
+            {
+                _versions.Remove(queue.Name);
             }
 
             foreach (string name in topicRemovalCandidates)
             {
-                TopicMutationResult result = RemoveTopicCore(name, configurationRemoval: true);
-                if (result != TopicMutationResult.Success)
-                {
-                    throw new InvalidOperationException($"Topic '{name}' could not be removed during configuration reload.");
-                }
-
+                RemoveLiveTopic?.Invoke(name, static () => true);
+                _topics.Remove(name);
+                _versions.Remove(name);
+                TopicRemoved?.Invoke(name);
                 removed.Add($"topic {name}");
             }
 
             foreach (string name in queueRemovalCandidates)
             {
-                if (!TryRemove(name))
-                {
-                    throw new InvalidOperationException($"Queue '{name}' could not be removed during configuration reload.");
-                }
-
+                RemoveLiveQueue?.Invoke(name, static () => true);
+                _versions.Remove(name);
+                Removed?.Invoke(name);
                 removed.Add($"queue {name}");
             }
 
             NamespaceName = config.NamespaceName;
-            _appliedQueueDescriptions.Clear();
+            foreach (string name in queueRemovalCandidates)
+            {
+                _appliedQueueDescriptions.Remove(name);
+            }
+
             foreach (QueueMetadata queue in desiredQueues)
             {
                 _appliedQueueDescriptions[queue.Name] = queue.DescriptionXml;
@@ -911,13 +1014,19 @@ public sealed partial class QueueMetadataStore
                 _appliedTopicNames.Add(topic.Name);
             }
 
-            foreach (string message in warnings)
+            if (reload is not null)
             {
-                warn?.Invoke(message);
+                publish = reload.Publish;
             }
-
-            return new ConfigurationReloadResult(true, added, updated, removed, retained, warnings);
         }
+
+        publish?.Invoke();
+        foreach (string message in warnings)
+        {
+            warn?.Invoke(message);
+        }
+
+        return new ConfigurationReloadResult(true, added, updated, removed, retained, warnings);
     }
 
     private static (List<QueueMetadata> Queues, List<TopicMetadata> Topics) BuildProposedTopology(

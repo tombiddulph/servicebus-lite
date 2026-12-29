@@ -134,6 +134,13 @@ public sealed class DiagnosticHistory
         long? sequenceNumber = null, int? deliveryAttempt = null, string? ruleName = null, byte[]? body = null,
         string? faultType = null, string? faultRuleId = null, string? sourceEntityPath = null)
     {
+        if (DiagnosticBatch.Current is { } batch)
+        {
+            batch.Add(this, kind, message, entityPath, sequenceNumber, deliveryAttempt, ruleName,
+                CaptureBodies ? body : null, faultType, faultRuleId, sourceEntityPath);
+            return;
+        }
+
         lock (_sync)
         {
             if (!_enabled)

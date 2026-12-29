@@ -66,11 +66,26 @@ internal sealed partial class NativeTransactions
         }
     }
 
-    /// <summary>
-    /// Stages a pre-routed send. Future topic support supplies subscription
-    /// copies and topic markers in <see cref="NativeTransactionRoute.Batch"/>.
-    /// </summary>
-    internal void StagePreparedSend(NativeLinkHandle link, byte[]? txnId, NativeTransactionRoute route)
+    internal void StageTopicSend(NativeLinkHandle link, byte[] txnId, string address,
+        NativeRouting routing, NativeTopicRuntime topic, IReadOnlyList<BrokerMessage> messages)
+    {
+        // Match discharge lock order: coordinator, publisher, then ordered queues.
+        // Keep the publisher state used for fan-out stable through route expansion.
+        lock (_gate)
+        lock (topic.Publisher.SyncRoot)
+        {
+            var prepared = topic.Publisher.PrepareTransactionalSend(messages);
+            NativeTransactionSend[] batch = [.. prepared.Select(item =>
+                new NativeTransactionSend(item.Queue, item.Message, item.ScheduledFor))];
+            string topicName = topic.Name;
+            StagePreparedSend(link, txnId, new NativeTransactionRoute(batch,
+                [.. batch.Select(item => item.Queue).Distinct()], address,
+                ValidateAtCommit: () => routing.ValidateTransactionalSend(topicName)), routing);
+        }
+    }
+
+    internal void StagePreparedSend(NativeLinkHandle link, byte[]? txnId, NativeTransactionRoute route,
+        NativeRouting? routing = null)
     {
         ArgumentNullException.ThrowIfNull(link);
         ArgumentNullException.ThrowIfNull(route);
@@ -81,6 +96,10 @@ internal sealed partial class NativeTransactions
             TransactionState transaction = GetTransactionLocked(link, txnId);
             ThrowIfTransactionFailed(transaction);
             RequireWithinLimits(transaction, 1, 0, 0);
+            var roots = route.SourceQueues.Concat(route.Batch.Select(item => item.Queue)).Distinct();
+            using var scope = routing is null
+                ? MessageQueue.AcquireLocks(roots)
+                : routing.LockForwardingClosure(roots.Select(queue => (queue, (QueueOptions?)null)));
             List<NativeTransactionSend> expanded = ExpandForwarding(route.Batch);
             long bytes = StagedBytes(expanded);
             RequireWithinLimits(transaction, 1, expanded.Count, bytes);
