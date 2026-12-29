@@ -481,27 +481,24 @@ internal sealed partial class NativeManagementEndpoint
                 throw new ArgumentException("Invalid scheduled message payload.");
             }
 
-            Broker.Message ensured = AmqpMessageCodec.DecodeSend(payload, AmqpMessageCodec.MessageFormat)[0];
-            byte[] storedPayload = ensured.Payload;
-            AmqpEnvelope decoded = AmqpMessageCodec.DecodeEnvelope(storedPayload);
-            if (PartitionKeyValidation.Exception(decoded.PartitionKey, decoded.SessionId, requireSessionMatch: true) is { } partitionError)
+            // ReadBytes returns owned binary data from the decoded management request.
+            Broker.Message ensured = AmqpMessageCodec.DecodeOwnedScheduledSend(payload, out var annotations);
+            if (PartitionKeyValidation.Exception(ensured.PartitionKey, ensured.SessionId, requireSessionMatch: true) is { } partitionError)
             {
                 throw partitionError;
             }
 
-            if (queue.RequiresSession && string.IsNullOrWhiteSpace(decoded.Properties?.GroupId))
+            if (queue.RequiresSession && string.IsNullOrWhiteSpace(ensured.SessionId))
             {
                 throw new ArgumentException("SessionId is required when scheduling to a session-enabled entity.");
             }
 
-            DateTimeOffset scheduledFor = ReadScheduledEnqueueTime(decoded) ??
+            DateTimeOffset scheduledFor = ReadScheduledEnqueueTime(annotations) ??
                 throw new ArgumentException("Scheduled message is missing x-opt-scheduled-enqueue-time.");
-            TimeSpan? ttl = !scheduleOnly && decoded.Header is { Ttl: > 0 and < uint.MaxValue } header
-                ? TimeSpan.FromMilliseconds(header.Ttl.Value)
-                : null;
+            TimeSpan? ttl = scheduleOnly ? null : ensured.TimeToLive;
             var stored = new Broker.Message
             {
-                PayloadMemory = storedPayload,
+                PayloadMemory = ensured.PayloadMemory,
                 TimeToLive = ttl,
                 MessageId = ensured.MessageId,
                 CorrelationId = ensured.CorrelationId,
@@ -519,9 +516,9 @@ internal sealed partial class NativeManagementEndpoint
         return MapOf(new KeyValuePair<string, object?>("sequence-numbers", TypedArray(LongFormatCode, sequences)));
     }
 
-    private static DateTimeOffset? ReadScheduledEnqueueTime(AmqpEnvelope envelope)
+    private static DateTimeOffset? ReadScheduledEnqueueTime(AmqpAnnotationCollection? annotations)
     {
-        if (envelope.MessageAnnotations is not { } annotations ||
+        if (annotations is null ||
             !annotations.TryGetValue(ScheduledEnqueueTimeKey, out object? value))
         {
             return null;

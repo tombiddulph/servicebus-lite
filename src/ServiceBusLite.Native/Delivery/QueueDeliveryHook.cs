@@ -551,7 +551,7 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
 
         byte[] encoded = ReadEncodedMessage(message);
         uint format = message.MessageFormat ?? AmqpMessageCodec.MessageFormat;
-        IReadOnlyList<BrokerMessage> decoded = AmqpMessageCodec.DecodeSend(encoded, format);
+        IReadOnlyList<BrokerMessage> decoded = AmqpMessageCodec.DecodeOwnedSend(encoded, format);
         if (queue.History is { CaptureBodies: true })
         {
             decoded = [.. decoded.Select(item => NativeReader.StoredQueueMessage(queue, item))];
@@ -1118,14 +1118,15 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
             try
             {
                 stream.Position = 0;
-                using var copy = new MemoryStream();
-                stream.CopyTo(copy);
-                if (copy.Length > AmqpMessageCodec.MaxMessageSize)
+                long length = stream.Length;
+                if (length > AmqpMessageCodec.MaxMessageSize)
                 {
                     throw new AmqpException(AmqpErrorCode.MessageSizeExceeded, "Encoded message exceeds 256 KiB.");
                 }
 
-                return copy.ToArray();
+                var owned = new byte[(int)length];
+                stream.ReadExactly(owned, 0, owned.Length);
+                return owned;
             }
             finally
             {

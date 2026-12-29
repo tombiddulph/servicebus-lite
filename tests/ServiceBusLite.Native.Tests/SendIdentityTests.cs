@@ -8,6 +8,81 @@ namespace ServiceBusLite.Native.Tests;
 public sealed class SendIdentityTests
 {
     [Fact]
+    public void Send_and_delivery_own_their_bytes_and_preserve_noncanonical_data_and_footer()
+    {
+        // Long-form binary length for a one-byte section, another data section and an empty footer.
+        byte[] tail =
+        [
+            0, 0x53, 0x75, 0xb0, 0, 0, 0, 1, 42,
+            0, 0x53, 0x75, 0xa0, 1, 43,
+            0, 0x53, 0x78, 0xc1, 1, 0,
+        ];
+        byte[] prefix = AmqpMessageCodec.Encode(new AmqpMessageContent
+        {
+            Properties = new AmqpProperties { MessageId = 42ul, FieldMask = 1 },
+        });
+        byte[] wire = [.. prefix, .. tail];
+        Message sent = Assert.Single(AmqpMessageCodec.DecodeSend(wire, 0));
+        byte[] expected = [.. wire];
+        Array.Clear(wire);
+        Array.Clear(sent.Payload);
+        Assert.Equal(expected, sent.Payload);
+
+        using var queue = new MessageQueue("orders");
+        queue.Enqueue(sent);
+        ReceivedMessage received = queue.Receive(ReceiveMode.PeekLock)!;
+        using var delivery = AmqpMessageCodec.CreateDelivery(
+            received, false, received.State, includeLockTokenAnnotation: true);
+        byte[] delivered = AmqpMessageCodec.Encode(delivery);
+        Assert.True(delivered.AsSpan().EndsWith(tail));
+        AmqpEnvelope view = AmqpMessageCodec.DecodeEnvelope(delivered);
+        Assert.Equal(42ul, view.MessageId);
+        Assert.Equal(new Guid(Convert.FromHexString(received.LockToken!)), view.DeliveryAnnotations!["x-opt-lock-token"]);
+        Assert.Equal(expected, received.Payload);
+    }
+
+    [Fact]
+    public void Send_rejects_invalid_data_even_when_only_metadata_is_needed()
+    {
+        byte[][] malformed =
+        [
+            [0, 0x53, 0x75, 0xa0, 2, 1],
+            [0, 0x53, 0x75, 0xb0, 0xff, 0xff, 0xff, 0xff],
+            [0, 0x53, 0x75, 0xa1, 1, 65],
+            [0, 0x53, 0x75, 0xa0, 0, 0, 0x53, 0x77, 0x40],
+            [0, 0x53, 0x75, 0xa0, 0, 0, 0x53, 0x78, 0xc1, 2, 0],
+        ];
+        foreach (byte[] wire in malformed)
+        {
+            Assert.Throws<InvalidDataException>(() => AmqpMessageCodec.DecodeSend(wire, 0));
+            Assert.Throws<InvalidDataException>(() =>
+                AmqpMessageCodec.DecodeSend(BuildBatch(wire), AmqpMessageCodec.BatchedMessageFormat));
+        }
+    }
+
+    [Fact]
+    public void Batch_schedule_follows_each_inner_message_and_invalid_types_still_fail_queue_validation()
+    {
+        var due = DateTimeOffset.FromUnixTimeMilliseconds(1_800_000_000_000);
+        static byte[] Scheduled(object value) => AmqpMessageCodec.Encode(new AmqpMessageContent
+        {
+            MessageAnnotations = new AmqpAnnotationCollection(
+                [new(new AmqpSymbol("x-opt-scheduled-enqueue-time"), value)]),
+            Body = AmqpBody.FromData([[1, 2]]),
+        });
+
+        byte[] batch = BuildBatch(Scheduled(due.UtcDateTime), MessageWithBody(3, "now"), Scheduled(42L));
+        var messages = AmqpMessageCodec.DecodeSend(batch, AmqpMessageCodec.BatchedMessageFormat);
+        Array.Clear(batch);
+        Assert.Equal(due, AmqpMessageCodec.ScheduledEnqueueTime(messages[0]));
+        Assert.Null(AmqpMessageCodec.ScheduledEnqueueTime(messages[1]));
+        Assert.Throws<InvalidDataException>(() => AmqpMessageCodec.ScheduledEnqueueTime(messages[2]));
+        // A message reconstructed from canonical bytes has no transient ingress metadata.
+        Assert.Equal(due, AmqpMessageCodec.ScheduledEnqueueTime(new Message { Payload = messages[0].Payload }));
+        Assert.Equal("now", AmqpMessageCodec.DecodeEnvelope(messages[1].Payload).MessageId);
+    }
+
+    [Fact]
     public void Decode_keeps_canonical_bytes_and_missing_id_while_DecodeSend_assigns_stable_id()
     {
         byte[] wire = AmqpMessageCodec.Encode(new AmqpMessageContent
@@ -168,6 +243,42 @@ public sealed class SendIdentityTests
         Assert.Equal("one"u8.ToArray(), AmqpMessageCodec.DecodeEnvelope(sent[0].Payload).Body.DataBytes.ToArray());
         Assert.Equal("three"u8.ToArray(), AmqpMessageCodec.DecodeEnvelope(sent[2].Payload).Body.DataBytes.ToArray());
         Assert.Equal(1, sent[0].UserProperties["index"]);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void Generated_id_respects_the_canonical_zero_width_budget(bool batch, bool groupSequence)
+    {
+        // Full-width zero becomes ulong0 (correlation-id) or uint0 (group-sequence).
+        // The AMQP value array has one zero-width true per element.
+        byte[] properties = groupSequence
+            ? [0, 0x53, 0x73, 0xc0, 17, 12, 0x40, 0x40, 0x40, 0x40, 0x40, 0x40,
+                0x40, 0x40, 0x40, 0x40, 0x40, 0x70, 0, 0, 0, 0]
+            : [0, 0x53, 0x73, 0xc0, 15, 6, 0x40, 0x40, 0x40, 0x40, 0x40,
+                0x80, 0, 0, 0, 0, 0, 0, 0, 0];
+        byte[] Wire(int count) =>
+        [
+            .. properties, 0, 0x53, 0x77, 0xf0, 0, 0, 0, 5,
+            0, (byte)(count >> 16), (byte)(count >> 8), (byte)count, 0x41,
+        ];
+        IReadOnlyList<Message> Send(byte[] wire) => batch
+            ? AmqpMessageCodec.DecodeSend(BuildBatch(MessageWithBody(1, "first"), wire),
+                AmqpMessageCodec.BatchedMessageFormat)
+            : AmqpMessageCodec.DecodeSend(wire, AmqpMessageCodec.MessageFormat);
+
+        byte[] atLimit = Wire(65536);
+        AmqpEnvelope original = AmqpMessageCodec.DecodeEnvelope(atLimit);
+        Assert.Throws<InvalidDataException>(() => Send(atLimit));
+
+        Message accepted = Send(Wire(65535))[^1];
+        AmqpEnvelope canonical = AmqpMessageCodec.DecodeEnvelope(accepted.Payload);
+        Assert.NotNull(accepted.MessageId);
+        Assert.Equal(accepted.MessageId, canonical.MessageId);
+        Assert.Equal(original.CorrelationId, canonical.CorrelationId);
+        Assert.Equal(original.Properties!.GroupSequence, canonical.Properties!.GroupSequence);
     }
 
     [Fact]

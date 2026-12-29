@@ -34,16 +34,23 @@ there is no reflection-based contract serialization and no AMQPNetLite reference
 
 ## Buffer ownership and cloning boundary
 
-`Decode` copies the input payload (and each batch inner message) into owned
-arrays. The source transfer buffer may be reused or disposed immediately after
-the call. `Broker.Message.PayloadMemory` holds those canonical bytes; `Decode`
+Public `Decode` and `DecodeSend` copy each canonical message into an owned
+array. The batch wrapper is only read during decoding. The source transfer
+buffer may be reused or disposed immediately after the call.
+`Broker.Message.PayloadMemory` holds those canonical bytes; `Decode`
 never reserializes or rewrites untouched sections. The public
 `Broker.Message.Payload` accessor is a defensive mutable copy boundary, and
 `MessageQueue` cloning continues to isolate queued entries from caller arrays.
 
-`CreateDelivery` never mutates stored payload bytes: it copies them, derives a
-new delivery payload, and returns an `AmqpMessage` whose lifetime is independent
-of the broker message. Disposing that delivery does not invalidate the stored
+Internal ingress transfers its freshly read array to the codec. Callers must
+never mutate or pool that array after transfer. Metadata parsing validates
+binary data section lengths and records section spans without materializing
+the data. Full envelope decoding still returns independently mutable data.
+
+`CreateDelivery` never mutates stored payload bytes: it copies the original
+body and footer directly into the final delivery array and returns an
+`AmqpMessage` whose lifetime is independent of the broker message.
+Disposing that delivery does not invalidate the stored
 message or the input `ReceivedMessage`. The caller owns the returned
 `AmqpMessage` and must dispose it after sending. Modified/action messages also
 get new owned byte arrays; original and sibling messages keep their own bytes.

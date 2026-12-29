@@ -57,6 +57,11 @@ public sealed class Message
 {
     private ReadOnlyMemory<byte> _payloadMemory;
 
+    // Ingress only. A null cache means the canonical payload must be checked.
+    // Payload rewrites and storage clones deliberately do not inherit this hint.
+    internal sealed record SendSchedule(DateTimeOffset? Time);
+    internal SendSchedule? ParsedSchedule { get; init; }
+
     public Message()
     {
     }
