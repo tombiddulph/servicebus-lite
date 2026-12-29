@@ -33,27 +33,8 @@ public static class AmqpMessageCodec
     /// (<see cref="BatchedMessageFormat"/>) into broker messages backed by
     /// owned canonical bytes. Malformed input throws <see cref="InvalidDataException"/>.
     /// </summary>
-    public static IReadOnlyList<Message> Decode(ReadOnlyMemory<byte> payload, uint messageFormat)
-    {
-        if (payload.Length > MaxMessageSize)
-        {
-            throw new InvalidDataException("Encoded AMQP message exceeds 256 KiB.");
-        }
-
-        if (messageFormat == MessageFormat)
-        {
-            byte[] owned = payload.ToArray();
-            AmqpEnvelope envelope = Parse(owned);
-            return [ToBrokerMessage(envelope, owned)];
-        }
-
-        if (messageFormat != BatchedMessageFormat)
-        {
-            throw new InvalidDataException($"Unsupported AMQP message format 0x{messageFormat:X8}.");
-        }
-
-        return DecodeBatchPayload(payload);
-    }
+    public static IReadOnlyList<Message> Decode(ReadOnlyMemory<byte> payload, uint messageFormat) =>
+        DecodeCore(payload, messageFormat, assignId: false, takeOwnership: false);
 
     /// <summary>
     /// Decodes an ingress message or batch and assigns a stable string message-id
@@ -61,30 +42,27 @@ public static class AmqpMessageCodec
     /// Messages that already carry any typed message-id keep their exact canonical
     /// bytes; only messages missing an id have their properties section rewritten.
     /// </summary>
-    public static IReadOnlyList<Message> DecodeSend(ReadOnlyMemory<byte> payload, uint messageFormat)
+    public static IReadOnlyList<Message> DecodeSend(ReadOnlyMemory<byte> payload, uint messageFormat) =>
+        DecodeCore(payload, messageFormat, assignId: true, takeOwnership: false);
+
+    // The caller relinquishes this freshly allocated array; never pass pooled transfer storage.
+    internal static IReadOnlyList<Message> DecodeOwnedSend(byte[] payload, uint messageFormat) =>
+        DecodeCore(payload, messageFormat, assignId: true, takeOwnership: true);
+
+    private static List<Message> DecodeCore(
+        ReadOnlyMemory<byte> payload, uint messageFormat, bool assignId, bool takeOwnership)
     {
-        IReadOnlyList<Message> decoded = Decode(payload, messageFormat);
-        var result = new List<Message>(decoded.Count);
-        foreach (Message message in decoded)
+        if (payload.Length > MaxMessageSize)
         {
-            AmqpEnvelope envelope = Parse(message.PayloadMemory);
-            if (envelope.Properties?.MessageId is not null)
-            {
-                result.Add(message);
-                continue;
-            }
-
-            string messageId = Guid.NewGuid().ToString("N");
-            byte[] rewritten = AddMessageId(envelope, message.PayloadMemory, messageId);
-            if (rewritten.Length > MaxMessageSize)
-            {
-                throw new InvalidDataException("Encoded AMQP message exceeds 256 KiB.");
-            }
-
-            result.Add(ToBrokerMessage(Parse(rewritten), rewritten));
+            throw new InvalidDataException("Encoded AMQP message exceeds 256 KiB.");
         }
 
-        return result;
+        return messageFormat switch
+        {
+            MessageFormat => [DecodeMessage(takeOwnership ? payload : payload.ToArray(), assignId)],
+            BatchedMessageFormat => DecodeBatchPayload(payload, assignId),
+            _ => throw new InvalidDataException($"Unsupported AMQP message format 0x{messageFormat:X8}."),
+        };
     }
 
     public static Message DecodeSingle(ReadOnlyMemory<byte> payload, uint messageFormat = MessageFormat)
@@ -186,7 +164,7 @@ public static class AmqpMessageCodec
         }
 
         byte[] payload = WithModifiedProperties(message.PayloadMemory, propertiesToModify);
-        AmqpEnvelope rewritten = Parse(payload);
+        AmqpEnvelope rewritten = Parse(payload, materializeData: false);
         return message.WithPayload(payload, rewritten.ApplicationProperties is null
             ? []
             : CloneUserProperties(rewritten.ApplicationProperties));
@@ -196,7 +174,7 @@ public static class AmqpMessageCodec
         ReadOnlyMemory<byte> storedPayload,
         IReadOnlyDictionary<string, object?> propertiesToModify)
     {
-        AmqpEnvelope envelope = Parse(storedPayload);
+        AmqpEnvelope envelope = Parse(storedPayload, materializeData: false);
         var merged = new Dictionary<string, object?>(StringComparer.Ordinal);
         if (envelope.ApplicationProperties is { } existing)
         {
@@ -240,7 +218,7 @@ public static class AmqpMessageCodec
             throw new InvalidDataException("Encoded AMQP message exceeds 256 KiB.");
         }
 
-        AmqpEnvelope envelope = Parse(payload);
+        AmqpEnvelope envelope = Parse(payload, materializeData: false);
 
         // 1. Header (rank 0) — rewrite only if TimeToLive changed.
         byte[]? encodedHeader = null;
@@ -573,7 +551,7 @@ public static class AmqpMessageCodec
             throw new InvalidDataException("Encoded AMQP message exceeds 256 KiB.");
         }
 
-        AmqpEnvelope envelope = Parse(payload);
+        AmqpEnvelope envelope = Parse(payload, materializeData: false);
         byte[]? encodedProperties = null;
         if (applicationProperties.Count > 0)
         {
@@ -634,7 +612,7 @@ public static class AmqpMessageCodec
             throw new InvalidDataException("Encoded AMQP message exceeds 256 KiB.");
         }
 
-        AmqpEnvelope envelope = Parse(payload);
+        AmqpEnvelope envelope = Parse(payload, materializeData: false);
         var annotations = new List<KeyValuePair<object?, object?>>();
         bool replaced = false;
         if (envelope.MessageAnnotations is { } existingAnnotations)
@@ -717,32 +695,24 @@ public static class AmqpMessageCodec
         };
         byte[] encodedProperties = EncodePropertiesOrNull(properties)!;
 
-        var output = new ArrayBufferWriter<byte>(payload.Length + encodedProperties.Length + 8);
-        bool wroteProperties = false;
+        int offset = payload.Length;
+        int replaced = 0;
         foreach (AmqpSectionSpan section in envelope.Sections)
         {
-            if (section.Kind == AmqpSectionKind.Properties)
+            if (Rank(section.Kind) >= 3)
             {
-                WriteBytes(output, encodedProperties);
-                wroteProperties = true;
-                continue;
+                offset = section.Offset;
+                replaced = section.Kind == AmqpSectionKind.Properties ? section.Length : 0;
+                break;
             }
-
-            if (!wroteProperties && Rank(section.Kind) > 3)
-            {
-                WriteBytes(output, encodedProperties);
-                wroteProperties = true;
-            }
-
-            WriteBytes(output, payload.Span.Slice(section.Offset, section.Length));
         }
 
-        if (!wroteProperties)
+        if (payload.Length - replaced + encodedProperties.Length > MaxMessageSize)
         {
-            WriteBytes(output, encodedProperties);
+            throw new InvalidDataException("Encoded AMQP message exceeds 256 KiB.");
         }
 
-        return output.WrittenSpan.ToArray();
+        return [.. payload.Span[..offset], .. encodedProperties, .. payload.Span[(offset + replaced)..]];
     }
 
     /// <summary>
@@ -797,7 +767,7 @@ public static class AmqpMessageCodec
         ArgumentNullException.ThrowIfNull(received);
         int wireState = WireMessageState(state);
         ReadOnlyMemory<byte> stored = received.PayloadMemory;
-        AmqpEnvelope envelope = Parse(stored);
+        AmqpEnvelope envelope = Parse(stored, materializeData: false);
 
         AmqpHeader header = new()
         {
@@ -925,52 +895,41 @@ public static class AmqpMessageCodec
 
         AmqpSectionSpan? propertiesSpan = FindSection(envelope, AmqpSectionKind.Properties);
         AmqpSectionSpan? applicationPropertiesSpan = FindSection(envelope, AmqpSectionKind.ApplicationProperties);
-        AmqpSectionSpan? footerSpan = FindSection(envelope, AmqpSectionKind.Footer);
-
-        var output = new ArrayBufferWriter<byte>(stored.Length + 256);
-        WriteBytes(output, headerBytes);
-        if (deliveryAnnotationBytes is not null)
-        {
-            WriteBytes(output, deliveryAnnotationBytes);
-        }
-        else if (deliveryAnnotationsSpan is { } delivery)
-        {
-            WriteBytes(output, stored.Span.Slice(delivery.Offset, delivery.Length));
-        }
-
-        WriteBytes(output, annotationBytes);
-        if (propertiesBytes is not null)
-        {
-            WriteBytes(output, propertiesBytes);
-        }
-        else if (propertiesSpan is { } originalProperties)
-        {
-            WriteBytes(output, stored.Span.Slice(originalProperties.Offset, originalProperties.Length));
-        }
-
-        if (applicationPropertyBytes is not null)
-        {
-            WriteBytes(output, applicationPropertyBytes);
-        }
-        else if (applicationPropertiesSpan is { } originalApplicationProperties)
-        {
-            WriteBytes(output, stored.Span.Slice(originalApplicationProperties.Offset, originalApplicationProperties.Length));
-        }
-
+        // Section order is validated. All body sections and the optional footer form
+        // one unchanged suffix. Copy it directly into the delivery's private array.
+        int suffix = stored.Length;
         foreach (AmqpSectionSpan section in envelope.Sections)
         {
-            if (section.Kind is AmqpSectionKind.Data or AmqpSectionKind.AmqpSequence or AmqpSectionKind.AmqpValue)
+            if (Rank(section.Kind) >= 5)
             {
-                WriteBytes(output, stored.Span.Slice(section.Offset, section.Length));
+                suffix = section.Offset;
+                break;
             }
         }
 
-        if (footerSpan is { } footer)
+        ReadOnlySpan<byte> Section(byte[]? replacement, AmqpSectionSpan? original) =>
+            replacement is not null ? replacement : original is { } span
+                ? stored.Span.Slice(span.Offset, span.Length) : default;
+
+        ReadOnlySpan<byte> deliveryAnnotationsSection = Section(deliveryAnnotationBytes, deliveryAnnotationsSpan);
+        ReadOnlySpan<byte> propertiesSection = Section(propertiesBytes, propertiesSpan);
+        ReadOnlySpan<byte> applicationSection = Section(applicationPropertyBytes, applicationPropertiesSpan);
+        ReadOnlySpan<byte> tail = stored.Span[suffix..];
+        byte[] deliveryBytes = new byte[headerBytes.Length + deliveryAnnotationsSection.Length + annotationBytes.Length +
+            propertiesSection.Length + applicationSection.Length + tail.Length];
+        int offset = 0;
+        void Append(ReadOnlySpan<byte> bytes)
         {
-            WriteBytes(output, stored.Span.Slice(footer.Offset, footer.Length));
+            bytes.CopyTo(deliveryBytes.AsSpan(offset));
+            offset += bytes.Length;
         }
 
-        byte[] deliveryBytes = output.WrittenSpan.ToArray();
+        Append(headerBytes);
+        Append(deliveryAnnotationsSection);
+        Append(annotationBytes);
+        Append(propertiesSection);
+        Append(applicationSection);
+        Append(tail);
         var stream = new BufferListStream([new ArraySegment<byte>(deliveryBytes)]);
         var deliveryMessage = AmqpMessage.CreateAmqpStreamMessage(stream, payloadInitialized: true);
         deliveryMessage.DeliveryTag = DeliveryTag(received.LockToken);
@@ -987,10 +946,11 @@ public static class AmqpMessageCodec
         _ => value.ToString(),
     };
 
-    private static List<Message> DecodeBatchPayload(ReadOnlyMemory<byte> payload)
+    private static List<Message> DecodeBatchPayload(ReadOnlyMemory<byte> payload, bool assignId)
     {
-        byte[] owned = payload.ToArray();
-        AmqpEnvelope batch = Parse(owned);
+        // The wrapper never escapes. Its binary values are newly allocated arrays,
+        // each of which becomes the owned canonical buffer for one inner message.
+        AmqpEnvelope batch = Parse(payload);
         if (batch.Body.Kind != AmqpBodyKind.Data)
         {
             throw new InvalidDataException("The AMQP batch body must contain data sections.");
@@ -1021,8 +981,7 @@ public static class AmqpMessageCodec
 
             try
             {
-                AmqpEnvelope envelope = Parse(section);
-                messages.Add(ToBrokerMessage(envelope, section));
+                messages.Add(DecodeMessage(section, assignId));
             }
             catch (Exception exception) when (exception is not (OutOfMemoryException or OperationCanceledException))
             {
@@ -1033,11 +992,11 @@ public static class AmqpMessageCodec
         return messages;
     }
 
-    private static AmqpEnvelope Parse(ReadOnlyMemory<byte> owned)
+    private static AmqpEnvelope Parse(ReadOnlyMemory<byte> owned, bool materializeData = true)
     {
         try
         {
-            return AmqpMessageParser.Parse(owned);
+            return AmqpMessageParser.Parse(owned, materializeData);
         }
         catch (InvalidDataException)
         {
@@ -1049,13 +1008,60 @@ public static class AmqpMessageCodec
         }
     }
 
-    private static Message ToBrokerMessage(AmqpEnvelope envelope, ReadOnlyMemory<byte> payload)
+    private static readonly Message.SendSchedule NoSchedule = new(Time: null);
+
+    private static Message.SendSchedule? ParseSchedule(AmqpAnnotationCollection? annotations)
     {
+        if (annotations is null || !annotations.TryGetValue("x-opt-scheduled-enqueue-time", out object? value))
+        {
+            return NoSchedule;
+        }
+
+        // Leave unsupported values uncached. Queue validation must reject them at
+        // the usual point; management also accepts a described DateTimeOffset.
+        return value switch
+        {
+            null => NoSchedule,
+            DateTime dateTime => new(new DateTimeOffset(dateTime)),
+            DateTimeOffset dateTimeOffset => new(dateTimeOffset),
+            _ => null,
+        };
+    }
+
+    internal static DateTimeOffset? ScheduledEnqueueTime(Message message) =>
+        (message.ParsedSchedule ?? ParseSchedule(Parse(message.PayloadMemory, materializeData: false).MessageAnnotations)
+            ?? throw new InvalidDataException("Invalid scheduled enqueue time.")).Time;
+
+    private static Message DecodeMessage(ReadOnlyMemory<byte> payload, bool assignId) =>
+        DecodeMessage(payload, assignId, out _);
+
+    internal static Message DecodeOwnedScheduledSend(byte[] payload, out AmqpAnnotationCollection? annotations) =>
+        DecodeMessage(payload, assignId: true, out annotations);
+
+    private static Message DecodeMessage(ReadOnlyMemory<byte> payload, bool assignId, out AmqpAnnotationCollection? annotations)
+    {
+        AmqpEnvelope envelope = Parse(payload, materializeData: false);
+        annotations = envelope.MessageAnnotations;
+        string? messageId = StringIdentifier(envelope.MessageId);
+        if (assignId && envelope.MessageId is null)
+        {
+            messageId = Guid.NewGuid().ToString("N");
+            payload = AddMessageId(envelope, payload, messageId);
+            // Only these properties can gain a zero-width constructor (ulong0 or
+            // uint0) during re-encoding. Recheck the message-wide budget in that
+            // case without materializing data sections.
+            if (envelope.Properties is { CorrelationId: 0UL } or { GroupSequence: 0 })
+            {
+                envelope = Parse(payload, materializeData: false);
+            }
+        }
+
         IReadOnlyDictionary<string, object?>? applicationProperties = envelope.ApplicationProperties;
         return new Message
         {
             PayloadMemory = payload,
-            MessageId = StringIdentifier(envelope.Properties?.MessageId),
+            ParsedSchedule = ParseSchedule(annotations),
+            MessageId = messageId,
             ContentType = envelope.Properties?.ContentType?.Value,
             CorrelationId = StringIdentifier(envelope.Properties?.CorrelationId),
             Subject = envelope.Properties?.Subject,

@@ -313,6 +313,7 @@ internal sealed partial class NativeReader(
         byte[]? diagnosticBody = null) => new()
         {
             PayloadMemory = message.PayloadMemory,
+            ParsedSchedule = message.ParsedSchedule,
             MessageId = messageId ?? message.MessageId,
             CorrelationId = message.CorrelationId,
             Subject = message.Subject,

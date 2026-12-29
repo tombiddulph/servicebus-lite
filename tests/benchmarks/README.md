@@ -267,3 +267,31 @@ Setup runs were excluded; each measured launch reopens the same database and com
 - **Platform collectors**: Windows and macOS lack `/proc`, so `processRssBytes`/`processPeakRssBytes` may be `null`.
 - **Idle database footprint**: Reflects schema/metadata at idle, not message-backlog growth.
 - **Third-party comparisons**: Comparing against Microsoft's Service Bus Emulator and SQL Server is manual and opt-in only—obtain approved local images and accept Microsoft's licence terms independently, run on identical hardware and idle settings, and report SQL Server container memory and database sizes separately (see `tools/TraceReference.cs` for functional probing).
+
+## AMQP codec allocations
+
+```sh
+DOTNET_PROCESSOR_COUNT=2 DOTNET_TieredCompilation=0 dotnet run --file tests/benchmarks/codec-allocations.cs -c Release
+```
+
+Run the same file on each revision. For 256-byte and 250-KiB data bodies the
+harness reports KiB per operation after warmup: 500 synchronous calls measured
+on the current thread, then 100 loopback SDK send/peek-lock receive/complete
+cycles measured process-wide (including broker, SDK and background work).
+Capture is disabled. Compare repeated runs on the same host. `DecodeEnvelope`
+is the public, fully materialized reference operation; don't sum these rows to
+estimate an SDK round trip.
+
+### Local codec comparison (Linux x64, Release)
+
+Copy `codec-allocations.cs` into `tests/benchmarks` on `972adf9` for the
+baseline. Values are KiB allocated per operation; SDK rows include background
+work and can vary with host load.
+
+| Operation | Body | `972adf9` | With owned ingress buffers |
+| --- | ---: | ---: | ---: |
+| `DecodeSend` | 250 KiB | 752.61 | 251.47 |
+| `DecodeSend` with generated ID | 250 KiB | 1,504.42 | 502.74 |
+| `CreateDelivery` | 250 KiB | 754.52 | 253.84 |
+| SDK round trip | 250 KiB | 3,188.14 | 1,052.76 |
+| SDK round trip | 256 B | 29.79 | 25.36 |

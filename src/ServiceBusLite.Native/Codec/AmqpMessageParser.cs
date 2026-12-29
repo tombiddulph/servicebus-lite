@@ -33,7 +33,7 @@ internal static class AmqpMessageParser
         [0x78] = AmqpSectionKind.Footer,
     };
 
-    public static AmqpEnvelope Parse(ReadOnlyMemory<byte> ownedBytes)
+    public static AmqpEnvelope Parse(ReadOnlyMemory<byte> ownedBytes, bool materializeData = true)
     {
         if (ownedBytes.Length > AmqpMessageCodec.MaxMessageSize)
         {
@@ -74,6 +74,13 @@ internal static class AmqpMessageParser
             };
 
             ValidateSectionOrder(kind, ref rank, ref bodyKind);
+            if (!materializeData && kind == AmqpSectionKind.Data)
+            {
+                decoder.SkipData();
+                sections.Add(new AmqpSectionSpan(kind, start, decoder.Position - start));
+                continue;
+            }
+
             object? value = decoder.ReadValue(1);
             int end = decoder.Position;
             sections.Add(new AmqpSectionSpan(kind, start, end - start));

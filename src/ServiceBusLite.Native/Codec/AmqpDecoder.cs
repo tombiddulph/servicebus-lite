@@ -81,6 +81,20 @@ internal ref struct AmqpDecoder
         return _data[_position++];
     }
 
+    // Metadata-only consumers still validate the constructor and declared length.
+    public void SkipData()
+    {
+        int length = ReadFormatCode() switch
+        {
+            Null => 0,
+            Binary8 => ReadByte(),
+            Binary32 => ReadLength32(),
+            _ => throw new InvalidDataException("AMQP data section must contain binary."),
+        };
+        Require(length);
+        _position += length;
+    }
+
     public object? ReadValue() => ReadValue(0);
 
     public object? ReadValue(int depth)

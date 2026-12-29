@@ -14,8 +14,7 @@ internal static class QueueSendValidation
 
     internal static DateTimeOffset? EffectiveSchedule(MessageQueue queue, Broker.Message message)
     {
-        var envelope = AmqpMessageCodec.DecodeEnvelope(message.PayloadMemory);
-        var requested = NativeTopicPublisher.ScheduledEnqueueTime(envelope);
+        var requested = AmqpMessageCodec.ScheduledEnqueueTime(message);
         var due = MessageQueue.EffectiveSchedule(requested, queue.Clock.GetUtcNow());
         if (due.HasValue && SchedulingError(queue) is { } error)
         {
