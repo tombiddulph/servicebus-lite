@@ -222,10 +222,7 @@ public static class Program
             var config = configPath is not null
                 ? ConfigJsonParser.Parse(await File.ReadAllTextAsync(configPath).ConfigureAwait(false), sql)
                 : null;
-            // Keep a stable inode across restarts: unlinking on close could let two
-            // writers take different locks for the same database.
-            using var writerLease = path is null or ":memory:" ? null : AcquireWriterLease(path);
-            using var store = new QueueMetadataStore(path, sql, durability);
+            using var store = QueueMetadataStore.OpenForHost(path, sql, durability);
             store.Clock = clock;
             store.AllowConfigurationEdits = editableConfig;
             if (config is not null)
@@ -290,19 +287,6 @@ public static class Program
             ArgumentException or NotSupportedException or System.Net.Sockets.SocketException or Microsoft.Azure.Amqp.AmqpException)
         {
             return Fail("Failed to start the broker. Check listener ports, configuration, certificates and file access.", 1);
-        }
-    }
-
-    private static FileStream AcquireWriterLease(string path)
-    {
-        try
-        {
-            return new FileStream(path + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            throw new InvalidOperationException(
-                "SQLite error: cannot acquire exclusive storage access. Check SERVICEBUSLITE_METADATA_PATH permissions and other running brokers.", ex);
         }
     }
 

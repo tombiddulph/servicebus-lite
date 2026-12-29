@@ -122,15 +122,54 @@ public sealed class EmbeddedHostTests
             await using (var host = await ServiceBusLiteHost.StartAsync(Configure))
             {
                 Assert.Throws<InvalidOperationException>(() => host.AdvanceTime(Wait));
+                var collision = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                    ServiceBusLiteHost.StartAsync(Configure));
+                Assert.Contains("exclusive storage access", collision.Message, StringComparison.Ordinal);
+                Assert.Contains("DatabasePath", collision.Message, StringComparison.Ordinal);
+                await using var other = await ServiceBusLiteHost.StartAsync(o =>
+                    o.DatabasePath = Path.Combine(directory.FullName, "independent.db"));
+                await other.Administration.CreateQueueAsync("orders");
                 await host.Administration.CreateQueueAsync("orders");
                 await using var client = host.CreateClient();
                 await using var sender = client.CreateSender("orders");
                 await sender.SendMessageAsync(new ServiceBusMessage("persisted"));
             }
+            Assert.True(File.Exists(Path.Combine(directory.FullName, "broker.db.lock")));
             await using var restarted = await ServiceBusLiteHost.StartAsync(Configure);
             await using var reader = restarted.CreateClient();
             await using var receiver = reader.CreateReceiver("orders");
             Assert.Equal("persisted", (await receiver.ReceiveMessageAsync(Wait)).Body.ToString());
+        }
+        finally
+        {
+            directory.Delete(true);
+        }
+    }
+
+    [Fact]
+    public async Task FailedAndCancelledStartupReleaseTheSqliteWriterLease()
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        var path = Path.Combine(directory.FullName, "broker.db");
+        try
+        {
+            await Assert.ThrowsAsync<FileNotFoundException>(() =>
+                ServiceBusLiteHost.StartAsync(o =>
+                {
+                    o.DatabasePath = path;
+                    o.ConfigurationPath = Path.Combine(directory.FullName, "missing.json");
+                }));
+
+            using var cancellation = new CancellationTokenSource();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                ServiceBusLiteHost.StartAsync(o =>
+                {
+                    o.DatabasePath = path;
+                    cancellation.Cancel();
+                }, cancellation.Token));
+
+            await using var host = await ServiceBusLiteHost.StartAsync(o => o.DatabasePath = path);
+            await host.Administration.CreateQueueAsync("orders");
         }
         finally
         {

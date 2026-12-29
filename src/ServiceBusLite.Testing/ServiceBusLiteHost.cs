@@ -114,13 +114,11 @@ public sealed class ServiceBusLiteHost : IAsyncDisposable
             }
             : null;
         TimeProvider clock = options.InitialTime is { } start ? new ManualBrokerClock(start) : TimeProvider.System;
-        var store = new QueueMetadataStore(options.DatabasePath)
-        {
-            Clock = clock,
-            AllowConfigurationEdits = options.AllowConfigurationEdits
-        };
+        var store = QueueMetadataStore.OpenForHost(options.DatabasePath);
         try
         {
+            store.Clock = clock;
+            store.AllowConfigurationEdits = options.AllowConfigurationEdits;
             if (options.ConfigurationPath is { } path)
             {
                 var config = ConfigJsonParser.Parse(await File.ReadAllTextAsync(path, cancellationToken));
