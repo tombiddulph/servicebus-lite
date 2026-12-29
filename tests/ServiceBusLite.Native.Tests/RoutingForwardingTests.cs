@@ -289,6 +289,43 @@ public sealed class RoutingForwardingTests
         Assert.Equal("session-body"u8.ToArray(), AmqpMessageCodec.DecodeEnvelope(received.Payload).Body.DataBytes.ToArray());
     }
 
+    [Theory]
+    [InlineData("inbox")]
+    [InlineData("events")]
+    [InlineData("missing")]
+    [InlineData("disabled")]
+    public void Invalid_sibling_rejects_the_entire_forwarded_publication(string target)
+    {
+        using var fixture = new RoutingFixture("""
+            {"UserConfig":{"Namespaces":[{"Name":"local",
+              "Queues":[{"Name":"inbox","Properties":{"ForwardTo":"events"}},
+                {"Name":"sink"},{"Name":"disabled","Properties":{"Status":"Disabled"}}],
+              "Topics":[{"Name":"entry","Subscriptions":[{"Name":"relay","Properties":{"ForwardTo":"inbox"}}]},
+                {"Name":"events","Subscriptions":[
+                {"Name":"first","Properties":{"ForwardTo":"sink"}},{"Name":"second"}
+              ]}]}]}}
+            """);
+        var topic = fixture.Routing.GetTopic("events");
+        // Inject a bad route after topology validation to exercise runtime cycle detection.
+        topic.Subscriptions["second"].UpdateOptions(new QueueOptions { ForwardTo = target });
+        void Send() => fixture.Routing.Publish("entry", RoutingMessages.Encode(messageId: "rejected"));
+
+        if (target == "disabled")
+        {
+            var error = Assert.Throws<AmqpException>(Send);
+            Assert.Equal(NativeRouting.EntityDisabledCondition, error.Error.Condition.ToString());
+        }
+        else
+        {
+            var error = Assert.Throws<InvalidOperationException>(Send);
+            Assert.Contains(target == "missing" ? "not found" : "cycle", error.Message, StringComparison.OrdinalIgnoreCase);
+        }
+
+        Assert.Equal(0, fixture.Queue("sink").Count);
+        Assert.Equal(0, fixture.Queue("inbox").Count);
+        Assert.All(topic.Subscriptions.Values, queue => Assert.Equal(0, queue.Count));
+    }
+
     [Fact]
     public void Forwarding_helpers_detect_cycles_missing_targets_and_disabled_targets()
     {

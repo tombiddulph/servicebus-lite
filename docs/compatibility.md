@@ -97,9 +97,11 @@ Exceeding bounds rejects with `amqp:resource-limit-exceeded` (`QuotaExceeded`), 
 `ForwardTo` and `ForwardDeadLetteredMessagesTo` route atomically from queues and subscriptions to local queues or topics (bare names or loopback URIs).
 
 - Topic rules and SQL actions run before forwarding to a target topic.
+- Matching subscriptions can forward through the same queues or topics. Each copy keeps its rule actions, and downstream duplicate detection still applies.
 - Dead-letter forwarding preserves `DeadLetterReason` and `DeadLetterErrorDescription`; if the target is missing, disabled, or matches zero subscriptions, the message stays in the source DLQ.
 - Enabling `ForwardTo` on an existing entity drains its backlog in order before later sends.
-- Missing targets, self-references, forwarding cycles, remote URIs, subscription targets, deleting referenced entities, and scheduling on a forwarding queue are rejected.
+- Missing targets, self-references, forwarding cycles, remote URIs, subscription targets, and deleting referenced entities are rejected.
+- Forwarding queues reject scheduling, including future `ScheduledEnqueueTime` values in local transactions. Ordinary and transactional sends with a default or already-due time forward immediately.
 
 ## Entity suspension
 

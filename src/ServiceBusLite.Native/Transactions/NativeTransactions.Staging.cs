@@ -4,7 +4,6 @@ using Microsoft.Azure.Amqp.Encoding;
 using Microsoft.Azure.Amqp.Framing;
 using Microsoft.Azure.Amqp.Transaction;
 using ServiceBusLite.Broker;
-using ServiceBusLite.Native.Codec;
 using ServiceBusLite.Native.Routing;
 using ServiceBusLite.Native.Transport;
 using BrokerMessage = ServiceBusLite.Broker.Message;
@@ -13,7 +12,6 @@ namespace ServiceBusLite.Native.Transactions;
 
 internal sealed partial class NativeTransactions
 {
-    private const string ScheduledEnqueueTimeKey = "x-opt-scheduled-enqueue-time";
     private const string DeadLetterReasonProperty = "DeadLetterReason";
     private const string DeadLetterErrorDescriptionProperty = "DeadLetterErrorDescription";
 
@@ -54,7 +52,7 @@ internal sealed partial class NativeTransactions
                 }
 
                 pending.Add(new NativeTransactionSend(queue, message,
-                    MessageQueue.EffectiveSchedule(ScheduledEnqueueTime(message), queue.Clock.GetUtcNow())));
+                    QueueSendValidation.EffectiveSchedule(queue, message)));
             }
 
             RequireWithinLimits(transaction, 1, pending.Count, StagedBytes(pending));
@@ -299,24 +297,6 @@ internal sealed partial class NativeTransactions
         Encoding.UTF8.GetByteCount(reason ?? string.Empty) +
         Encoding.UTF8.GetByteCount(description ?? string.Empty) +
         Encoding.UTF8.GetByteCount(sessionId ?? string.Empty);
-
-    private static DateTimeOffset? ScheduledEnqueueTime(BrokerMessage message)
-    {
-        AmqpEnvelope envelope = AmqpMessageCodec.DecodeEnvelope(message.PayloadMemory);
-        if (envelope.MessageAnnotations is not { } annotations ||
-            !annotations.TryGetValue(ScheduledEnqueueTimeKey, out object? value) ||
-            value is null)
-        {
-            return null;
-        }
-
-        return value switch
-        {
-            DateTime dateTime => new DateTimeOffset(dateTime),
-            DateTimeOffset dateTimeOffset => dateTimeOffset,
-            _ => throw new InvalidDataException("Invalid scheduled enqueue time."),
-        };
-    }
 
     private static Outcome UnwrapOutcome(DeliveryState? state)
     {

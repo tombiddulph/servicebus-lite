@@ -283,7 +283,9 @@ internal sealed partial class NativeRouting
 
                 if (!string.IsNullOrEmpty(item.Queue.Options.ForwardTo))
                 {
-                    if (!path.Add("queue:" + item.Queue.Name))
+                    // Siblings inherit the same ancestors but may visit the same downstream entities.
+                    var branch = new HashSet<string>(path, path.Comparer);
+                    if (!branch.Add("queue:" + item.Queue.Name))
                     {
                         throw new InvalidOperationException($"Forwarding cycle detected at '{item.Queue.Name}'.");
                     }
@@ -294,7 +296,7 @@ internal sealed partial class NativeRouting
                             $"Queue '{item.Queue.Name}' has forwarding enabled but no local router is available.");
                     }
 
-                    result.AddRange(forwarder(item.Queue, item.Message, item.ScheduledFor, path));
+                    result.AddRange(forwarder(item.Queue, item.Message, item.ScheduledFor, branch));
                 }
                 else
                 {

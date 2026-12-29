@@ -29,7 +29,6 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
 {
     private const string LockLostCondition = "com.microsoft:message-lock-lost";
     private const string ServerBusyCondition = "com.microsoft:server-busy";
-    private const string ScheduledEnqueueTimeKey = "x-opt-scheduled-enqueue-time";
     private const string DeadLetterReasonName = "DeadLetterReason";
     private const string DeadLetterDescriptionName = "DeadLetterErrorDescription";
 
@@ -636,17 +635,7 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
                 }));
             }
 
-            DateTimeOffset? scheduledFor = MessageQueue.EffectiveSchedule(ScheduledEnqueueTime(item), queue.Clock.GetUtcNow());
-            if (scheduledFor.HasValue && !string.IsNullOrEmpty(queue.Options.ForwardTo))
-            {
-                return NativeInboundResult.Reject(new AmqpException(new Error
-                {
-                    Condition = AmqpErrorCode.NotAllowed,
-                    Description = "Scheduling messages on a forwarding queue is not supported.",
-                }));
-            }
-
-            batch.Add((queue, item, scheduledFor));
+            batch.Add((queue, item, QueueSendValidation.EffectiveSchedule(queue, item)));
         }
 
         MessageQueue.EnqueueBatch(batch);
@@ -1177,24 +1166,6 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
                 throw new AmqpException(AmqpErrorCode.MessageSizeExceeded, "Encoded message exceeds 256 KiB.");
             }
         }
-    }
-
-    private static DateTimeOffset? ScheduledEnqueueTime(BrokerMessage message)
-    {
-        AmqpEnvelope envelope = AmqpMessageCodec.DecodeEnvelope(message.PayloadMemory);
-        if (envelope.MessageAnnotations is not { } annotations ||
-            !annotations.TryGetValue(ScheduledEnqueueTimeKey, out object? value) ||
-            value is null)
-        {
-            return null;
-        }
-
-        return value switch
-        {
-            DateTime dateTime => new DateTimeOffset(dateTime),
-            DateTimeOffset dateTimeOffset => dateTimeOffset,
-            _ => throw new InvalidDataException("Invalid scheduled enqueue time."),
-        };
     }
 
     private static string? DeadLetterInfo(Rejected rejected, string name)

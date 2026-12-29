@@ -261,6 +261,11 @@ public sealed class NativeReaderTests
         Assert.Equal(ManagementError.NotFound, missing.Error);
 
         var incoming = Assert.Single((await reader.ListEntitiesAsync(new(EntityKind.Queue), default)).Items).Id;
+        var rejected = await Assert.ThrowsAsync<ManagementException>(() => reader.SendAsync(
+            new(incoming, "later"u8.ToArray(), ScheduledFor: due), default));
+        Assert.Equal(ManagementError.InvalidRequest, rejected.Error);
+        Assert.Equal("Scheduling messages on a forwarding queue is not supported.", rejected.Message);
+        Assert.Equal(0, (await reader.GetCountsAsync(topicId, default)).Scheduled);
         var forwarded = await reader.SendAsync(
             new(incoming, "forward"u8.ToArray(), properties, MessageId: "f1"), default);
         Assert.Equal("f1", forwarded.MessageId);
