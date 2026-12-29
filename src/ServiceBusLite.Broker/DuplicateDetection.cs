@@ -3,28 +3,38 @@ namespace ServiceBusLite.Broker;
 /// <summary>Process-local duplicate history used by in-memory queues and standalone topics.</summary>
 internal sealed class DuplicateHistory
 {
+    // Drain faster than we insert, but bound lock hold time after a burst expires together.
+    private const int ExpiryBudget = 16;
     private readonly Lock _sync = new();
     private readonly Dictionary<(string Key, string MessageId), DateTimeOffset> _entries = [];
-    private int _writes;
+    private readonly PriorityQueue<(string Key, string MessageId), DateTimeOffset> _expiries = new();
 
     public bool TryAccept(string key, string messageId, DateTimeOffset now, DateTimeOffset expiresAt)
     {
         lock (_sync)
         {
-            var entryKey = (key, messageId);
-            if (_entries.TryGetValue(entryKey, out var existing) && existing > now)
+            for (int i = 0; i < ExpiryBudget && _expiries.TryPeek(out var expired, out var due) && due <= now; i++)
             {
-                return false;
-            }
-
-            _entries[entryKey] = expiresAt;
-            if (_entries.Count > 1024 && (++_writes & 63) == 0)
-            {
-                foreach (var expired in _entries.Where(pair => pair.Value <= now).Select(pair => pair.Key).ToArray())
+                _expiries.Dequeue();
+                if (_entries.TryGetValue(expired, out var current) && current == due)
                 {
                     _entries.Remove(expired);
                 }
             }
+
+            var entryKey = (key, messageId);
+            if (!_entries.TryAdd(entryKey, expiresAt))
+            {
+                // This key may be beyond the current eviction budget. Its old heap record
+                // cannot remove the replacement because eviction checks the exact deadline.
+                if (_entries[entryKey] > now)
+                {
+                    return false;
+                }
+                _entries[entryKey] = expiresAt;
+            }
+
+            _expiries.Enqueue(entryKey, expiresAt);
             return true;
         }
     }
@@ -34,10 +44,11 @@ internal sealed class DuplicateHistory
         lock (_sync)
         {
             _entries.Clear();
+            _expiries.Clear();
         }
     }
 
-    internal sealed record Snapshot(Dictionary<(string Key, string MessageId), DateTimeOffset> Entries, int Writes);
+    internal sealed record Snapshot(Dictionary<(string Key, string MessageId), DateTimeOffset> Entries);
 
     internal Snapshot Capture()
     {
@@ -48,7 +59,7 @@ internal sealed class DuplicateHistory
             {
                 entries.Add(pair.Key, pair.Value);
             }
-            return new(entries, _writes);
+            return new(entries);
         }
     }
 
@@ -57,12 +68,12 @@ internal sealed class DuplicateHistory
         lock (_sync)
         {
             _entries.Clear();
+            _expiries.Clear();
             foreach (var pair in snapshot.Entries)
             {
                 _entries.Add(pair.Key, pair.Value);
+                _expiries.Enqueue(pair.Key, pair.Value);
             }
-
-            _writes = snapshot.Writes;
         }
     }
 }
