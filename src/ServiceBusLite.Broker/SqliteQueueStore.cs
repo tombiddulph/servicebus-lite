@@ -126,6 +126,7 @@ internal sealed class SqliteQueueStore : IDisposable
     private readonly SqliteCommand _deleteSession;
     private readonly SqliteCommand _getLastSequence;
     private SqliteTransaction? _transaction;
+    private List<QueueActivity>? _pendingActivity;
     private int _duplicateHistoryWrites;
 
     public SqliteQueueStore(string databasePath, SqliteSynchronousMode synchronous = SqliteSynchronousMode.Normal)
@@ -147,12 +148,7 @@ internal sealed class SqliteQueueStore : IDisposable
         {
             _connection.Open();
             using var command = _connection.CreateCommand();
-            command.CommandText = "PRAGMA journal_mode=WAL;";
-            command.ExecuteNonQuery();
-            command.CommandText = synchronous == SqliteSynchronousMode.Full
-                ? "PRAGMA synchronous=FULL;"
-                : "PRAGMA synchronous=NORMAL;";
-            command.ExecuteNonQuery();
+            ConfigureWal(command, synchronous);
             EnsureSchema(_connection);
             _allocateSequence = PrepareCommand("""
                 INSERT INTO queue_sequences(queue_name, last_value)
@@ -331,6 +327,17 @@ internal sealed class SqliteQueueStore : IDisposable
             _connection.Dispose();
             throw;
         }
+    }
+
+    internal static void ConfigureWal(SqliteCommand command, SqliteSynchronousMode synchronous)
+    {
+        command.CommandText = "PRAGMA journal_mode=WAL;";
+        command.ExecuteNonQuery();
+        command.CommandText =
+            synchronous == SqliteSynchronousMode.Full
+                ? "PRAGMA synchronous=FULL;"
+                : "PRAGMA synchronous=NORMAL;";
+        command.ExecuteNonQuery();
     }
 
     internal static void EnsureSchema(SqliteConnection connection)
@@ -543,6 +550,13 @@ internal sealed class SqliteQueueStore : IDisposable
             {
                 action(transaction);
                 transaction.Commit();
+                if (_pendingActivity is not null)
+                {
+                    foreach (var activity in _pendingActivity)
+                    {
+                        activity.Publish();
+                    }
+                }
             }
             catch
             {
@@ -558,6 +572,7 @@ internal sealed class SqliteQueueStore : IDisposable
             finally
             {
                 _transaction = null;
+                _pendingActivity = null;
             }
         }
     }
@@ -575,13 +590,46 @@ internal sealed class SqliteQueueStore : IDisposable
         return result;
     }
 
-    /// <summary>Inserts a new row, allocating the next sequence number. Returns zero when a duplicate probe rejects it.</summary>
-    public long Insert(string queueName, PersistedMessage message, DuplicateProbe? duplicate = null)
+    // Publish only after commit: a rolled-back transaction must not suppress a retry
+    // at the same broker time. Publish only advances an atomic counter, never a queue lock.
+    private void Committed(QueueActivity activity)
+    {
+        if (_transaction is null)
+        {
+            activity.Publish();
+        }
+        else
+        {
+            (_pendingActivity ??= []).Add(activity);
+        }
+    }
+
+    internal void PersistActivity(QueueActivity activity)
     {
         lock (_gate)
         {
-            return WithTransaction(transaction =>
+            WithTransaction(transaction =>
             {
+                activity.Write(transaction);
+                return true;
+            });
+            Committed(activity);
+        }
+    }
+
+    /// <summary>Inserts a new row, allocating the next sequence number. Returns zero when a duplicate probe rejects it.</summary>
+    public long Insert(
+        string queueName,
+        PersistedMessage message,
+        DuplicateProbe? duplicate = null,
+        QueueActivity? activity = null
+    )
+    {
+        lock (_gate)
+        {
+            var result = WithTransaction(transaction =>
+            {
+                activity?.Write(transaction);
                 if (duplicate is not null && !AcceptProbe(duplicate, transaction))
                 {
                     return 0;
@@ -591,6 +639,11 @@ internal sealed class SqliteQueueStore : IDisposable
                 InsertRow(transaction, queueName, sequence, message);
                 return sequence;
             });
+            if (activity is { } update)
+            {
+                Committed(update);
+            }
+            return result;
         }
     }
 
@@ -750,17 +803,24 @@ internal sealed class SqliteQueueStore : IDisposable
     }
 
     /// <summary>Atomically removes the source row and inserts a dead-lettered copy, returning its new sequence.</summary>
-    public long MoveToDeadLetter(string sourceQueue, long sourceSequence, string dlqQueue, PersistedMessage message)
+    public long MoveToDeadLetter(string sourceQueue, long sourceSequence, string dlqQueue, PersistedMessage message,
+        QueueActivity? activity = null)
     {
         lock (_gate)
         {
-            return WithTransaction(transaction =>
+            var result = WithTransaction(transaction =>
             {
                 var sequence = AllocateSequence(dlqQueue, transaction);
                 DeleteExistingRow(transaction, sourceQueue, sourceSequence);
                 InsertRow(transaction, dlqQueue, sequence, message);
+                activity?.Write(transaction);
                 return sequence;
             });
+            if (activity is { } update)
+            {
+                Committed(update);
+            }
+            return result;
         }
     }
 
@@ -778,7 +838,8 @@ internal sealed class SqliteQueueStore : IDisposable
     }
 
     public StoreBatchResult InsertBatch(IReadOnlyList<DuplicateProbe> probes, IReadOnlyList<StoreBatchInsert> messages,
-        (string Queue, long Sequence)? consumed = null, bool keepConsumedWhenNoMessages = false)
+        (string Queue, long Sequence)? consumed = null, bool keepConsumedWhenNoMessages = false,
+        Dictionary<MessageQueue, QueueActivity>? activity = null)
     {
         lock (_gate)
         {
@@ -840,12 +901,26 @@ internal sealed class SqliteQueueStore : IDisposable
                     DeleteConsumed(transaction, keptSource);
                     consumedRemoved = true;
                 }
+                if (activity is not null)
+                {
+                    foreach (var update in activity.Values)
+                    {
+                        update.Write(transaction);
+                    }
+                }
                 if (savepoint is not null)
                 {
                     ExecuteSql(transaction, $"RELEASE SAVEPOINT {savepoint};");
                 }
 
                 owned?.Commit();
+                if (activity is not null)
+                {
+                    foreach (var update in activity.Values)
+                    {
+                        Committed(update);
+                    }
+                }
                 return new StoreBatchResult(sequences, accepted, consumedRemoved);
             }
             catch

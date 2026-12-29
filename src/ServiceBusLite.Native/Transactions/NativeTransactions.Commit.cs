@@ -47,6 +47,10 @@ internal sealed partial class NativeTransactions
             foreach (NativeTransactionSend item in send.Batch)
             {
                 item.Queue.CollectTransactionTargets(roots);
+                for (var hop = item.Message.ForwardedThrough; hop is not null; hop = hop.Previous)
+                {
+                    hop.Queue.CollectTransactionTargets(roots);
+                }
             }
         }
 

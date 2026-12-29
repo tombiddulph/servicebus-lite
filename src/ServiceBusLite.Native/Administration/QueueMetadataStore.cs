@@ -93,8 +93,7 @@ public sealed partial class QueueMetadataStore : IDisposable
             using var command = _connection.CreateCommand();
             if (DatabasePath is not null)
             {
-                command.CommandText = "PRAGMA journal_mode=WAL;";
-                command.ExecuteNonQuery();
+                Broker.SqliteQueueStore.ConfigureWal(command, sqliteSynchronous);
             }
             command.CommandText = "PRAGMA busy_timeout=5000;";
             command.ExecuteNonQuery();
@@ -655,7 +654,8 @@ public sealed partial class QueueMetadataStore : IDisposable
             using var command = _connection.CreateCommand();
             var now = Clock.GetUtcNow();
             command.CommandText = """
-                UPDATE queue_metadata SET name = $name, description_xml = $description, last_activity_at = $activity
+                UPDATE queue_metadata SET name = $name, description_xml = $description,
+                    last_activity_at = MAX(COALESCE(last_activity_at, 0), $activity)
                 WHERE normalized_name = $key;
                 """;
             AddParameters(command, queue);
@@ -936,7 +936,7 @@ public sealed partial class QueueMetadataStore : IDisposable
                     ON CONFLICT(normalized_name) DO UPDATE SET
                         name = excluded.name,
                         description_xml = excluded.description_xml,
-                        last_activity_at = excluded.last_activity_at;
+                        last_activity_at = MAX(COALESCE(last_activity_at, 0), excluded.last_activity_at);
                     """
                 : """
                     INSERT INTO admin_topic_metadata (normalized_name, name, description_xml, last_activity_at)
@@ -971,7 +971,7 @@ public sealed partial class QueueMetadataStore : IDisposable
             long activityTicks;
             if (touchedKey is not null && string.Equals(subscriptionKey, touchedKey, StringComparison.Ordinal))
             {
-                activityTicks = nowTicks;
+                activityTicks = Math.Max(nowTicks, existingSubscriptionActivity.GetValueOrDefault(subscriptionKey) ?? 0);
             }
             else if (existingSubscriptionActivity.TryGetValue(subscriptionKey, out var existing) && existing.HasValue)
             {
@@ -1204,18 +1204,45 @@ public sealed partial class QueueMetadataStore : IDisposable
         }
     }
 
+    private const string QueueActivitySql = """
+        UPDATE queue_metadata SET last_activity_at = $activity
+        WHERE normalized_name = $key AND (last_activity_at IS NULL OR last_activity_at < $activity);
+        """;
+    private const string TopicActivitySql = """
+        UPDATE admin_topic_metadata SET last_activity_at = $activity
+        WHERE normalized_name = $key AND (last_activity_at IS NULL OR last_activity_at < $activity);
+        """;
+    private const string SubscriptionActivitySql = """
+        UPDATE admin_subscription_metadata SET last_activity_at = $activity
+        WHERE topic_key = $key AND normalized_name = $subscription
+          AND (last_activity_at IS NULL OR last_activity_at < $activity);
+        """;
+
+    // Administration takes metadata -> topology -> queue -> store locks. A queue
+    // must only use the message transaction here, never acquire the metadata gate.
+    internal void ConfigureActivity(Broker.MessageQueue queue, string name, bool topic = false,
+        string? subscription = null, TimeSpan? topicIdle = null, bool exempt = false)
+    {
+        var own = AutoDeleteOnIdlePolicy.IsEnabled(queue.Options.AutoDeleteOnIdle);
+        var parent = subscription is not null && AutoDeleteOnIdlePolicy.IsEnabled(topicIdle);
+        if (DatabasePath is null || exempt || (!own && !parent))
+        {
+            queue.ActivityWriter = null;
+            return;
+        }
+        var key = Normalize(name);
+        var child = subscription is null ? null : Normalize(subscription);
+        var sql = child is null ? (topic ? TopicActivitySql : QueueActivitySql)
+            : (own ? SubscriptionActivitySql : "") + (parent ? TopicActivitySql : "");
+        queue.ActivityWriter = (transaction, ticks) => ExecuteMonotonicTimestampUpdate(
+            transaction.Connection!, transaction, sql, ticks, key, own ? child : null);
+    }
+
     internal void SetQueueLastActivity(string name, DateTimeOffset timestamp)
     {
         lock (_gate)
         {
-            ExecuteMonotonicTimestampUpdate(
-                """
-                UPDATE queue_metadata
-                SET last_activity_at = $activity
-                WHERE normalized_name = $key AND (last_activity_at IS NULL OR last_activity_at < $activity);
-                """,
-                timestamp.ToUniversalTime().UtcTicks,
-                ("$key", Normalize(name)));
+            ExecuteMonotonicTimestampUpdate(_connection, null, QueueActivitySql, timestamp.UtcTicks, Normalize(name));
         }
     }
 
@@ -1223,14 +1250,7 @@ public sealed partial class QueueMetadataStore : IDisposable
     {
         lock (_gate)
         {
-            ExecuteMonotonicTimestampUpdate(
-                """
-                UPDATE admin_topic_metadata
-                SET last_activity_at = $activity
-                WHERE normalized_name = $key AND (last_activity_at IS NULL OR last_activity_at < $activity);
-                """,
-                timestamp.ToUniversalTime().UtcTicks,
-                ("$key", Normalize(name)));
+            ExecuteMonotonicTimestampUpdate(_connection, null, TopicActivitySql, timestamp.UtcTicks, Normalize(name));
         }
     }
 
@@ -1238,16 +1258,8 @@ public sealed partial class QueueMetadataStore : IDisposable
     {
         lock (_gate)
         {
-            ExecuteMonotonicTimestampUpdate(
-                """
-                UPDATE admin_subscription_metadata
-                SET last_activity_at = $activity
-                WHERE topic_key = $topic AND normalized_name = $key
-                  AND (last_activity_at IS NULL OR last_activity_at < $activity);
-                """,
-                timestamp.ToUniversalTime().UtcTicks,
-                ("$topic", Normalize(topicName)),
-                ("$key", Normalize(subscriptionName)));
+            ExecuteMonotonicTimestampUpdate(_connection, null, SubscriptionActivitySql, timestamp.UtcTicks,
+                Normalize(topicName), Normalize(subscriptionName));
         }
     }
 
@@ -1268,8 +1280,13 @@ public sealed partial class QueueMetadataStore : IDisposable
     internal void TouchSubscription(string topicName, string subscriptionName)
     {
         var now = Clock.GetUtcNow();
-        SetSubscriptionLastActivity(topicName, subscriptionName, now);
-        SetTopicLastActivity(topicName, now);
+        lock (_gate)
+        {
+            using var transaction = BeginMetadataTransaction();
+            ExecuteMonotonicTimestampUpdate(_connection, transaction, SubscriptionActivitySql + TopicActivitySql,
+                now.UtcTicks, Normalize(topicName), Normalize(subscriptionName));
+            transaction?.Commit();
+        }
         EntityTouched?.Invoke(topicName, subscriptionName, now);
         EntityTouched?.Invoke(topicName, null, now);
     }
@@ -1287,14 +1304,17 @@ public sealed partial class QueueMetadataStore : IDisposable
         return scalar is long ticks ? new DateTimeOffset(ticks, TimeSpan.Zero) : null;
     }
 
-    private void ExecuteMonotonicTimestampUpdate(string sql, long ticks, params (string Name, string Value)[] parameters)
+    private static void ExecuteMonotonicTimestampUpdate(SqliteConnection connection, SqliteTransaction? transaction,
+        string sql, long ticks, string key, string? subscription = null)
     {
-        using var command = _connection.CreateCommand();
+        using var command = connection.CreateCommand();
+        command.Transaction = transaction;
         command.CommandText = sql;
         command.Parameters.AddWithValue("$activity", ticks);
-        foreach (var (name, value) in parameters)
+        command.Parameters.AddWithValue("$key", key);
+        if (subscription is not null)
         {
-            command.Parameters.AddWithValue(name, value);
+            command.Parameters.AddWithValue("$subscription", subscription);
         }
 
         command.ExecuteNonQuery();

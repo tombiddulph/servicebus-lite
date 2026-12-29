@@ -2,6 +2,9 @@ using System.Net;
 using System.Net.Sockets;
 using System.Transactions;
 using Azure.Messaging.ServiceBus;
+using Azure.Messaging.ServiceBus.Administration;
+using Microsoft.Data.Sqlite;
+using ServiceBusLite.Testing;
 using ServiceBusLite.Administration;
 using ServiceBusLite.Broker.Configuration;
 using Xunit;
@@ -14,6 +17,53 @@ public sealed class ForwardingTransactionTests
     {
         IsolationLevel = IsolationLevel.Serializable
     };
+
+    [Fact]
+    public async Task Transactional_send_only_advances_forwarding_path_on_commit()
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            var path = Path.Combine(directory.FullName, "broker.db");
+            var start = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+            await using var host = await ServiceBusLiteHost.StartAsync(options =>
+            {
+                options.DatabasePath = path;
+                options.InitialTime = start;
+            });
+            string? target = null;
+            foreach (var name in new[] { "sink", "middle", "source" })
+            {
+                await host.Administration.CreateQueueAsync(new CreateQueueOptions(name)
+                {
+                    AutoDeleteOnIdle = TimeSpan.FromMinutes(5),
+                    ForwardTo = target
+                });
+                target = name;
+            }
+            await using var client = host.CreateClient(new ServiceBusClientOptions { EnableCrossEntityTransactions = true });
+            await using var sender = client.CreateSender("source");
+            await sender.SendMessageAsync(new ServiceBusMessage("attach"));
+            host.AdvanceTime(TimeSpan.FromMinutes(4));
+            using var observer = new SqliteConnection(new SqliteConnectionStringBuilder
+            {
+                DataSource = path,
+                Pooling = false
+            }.ToString());
+            observer.Open();
+            using var command = observer.CreateCommand();
+            command.CommandText = "SELECT COUNT(*) FROM queue_metadata WHERE last_activity_at = $time;";
+            command.Parameters.AddWithValue("$time", start.AddMinutes(4).UtcTicks);
+            await RollbackScopeAsync(() => sender.SendMessageAsync(new ServiceBusMessage("rollback")));
+            Assert.Equal(0L, command.ExecuteScalar());
+            await CompleteScopeAsync(() => sender.SendMessageAsync(new ServiceBusMessage("commit")));
+            Assert.Equal(3L, command.ExecuteScalar());
+        }
+        finally
+        {
+            directory.Delete(true);
+        }
+    }
 
     [Theory]
     [InlineData(false, false)]

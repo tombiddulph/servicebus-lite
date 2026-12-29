@@ -888,15 +888,20 @@ public sealed partial class QueueMetadataStore
                 UpdateLiveTopic?.Invoke(topic, static () => { });
             }
 
+            var appliedAt = Clock.GetUtcNow();
             void Persist(SqliteTransaction transaction)
             {
-                var now = Clock.GetUtcNow().UtcTicks;
+                var now = appliedAt.UtcTicks;
                 foreach (QueueMetadata queue in queueAdds.Concat(queueUpdates))
                 {
                     using var command = transaction.Connection!.CreateCommand();
                     command.Transaction = transaction;
                     command.CommandText = existingQueuesByName.ContainsKey(queue.Name)
-                        ? "UPDATE queue_metadata SET name=$name, description_xml=$description, last_activity_at=$activity WHERE normalized_name=$key;"
+                        ? """
+                          UPDATE queue_metadata SET name=$name, description_xml=$description,
+                              last_activity_at=MAX(COALESCE(last_activity_at, 0), $activity)
+                          WHERE normalized_name=$key;
+                          """
                         : "INSERT INTO queue_metadata (normalized_name, name, description_xml, last_activity_at) VALUES ($key, $name, $description, $activity);";
                     AddParameters(command, queue);
                     command.Parameters.AddWithValue("$activity", now);
@@ -975,9 +980,11 @@ public sealed partial class QueueMetadataStore
                 _versions.Remove(topic.Name);
             }
 
-            foreach (var queue in queueUpdates)
+            // Publish the persisted timestamp only after commit, before rearming the idle timer.
+            foreach (var queue in queueAdds.Concat(queueUpdates))
             {
                 _versions.Remove(queue.Name);
+                EntityTouched?.Invoke(queue.Name, null, appliedAt);
             }
 
             foreach (string name in topicRemovalCandidates)

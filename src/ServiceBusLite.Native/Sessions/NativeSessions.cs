@@ -888,8 +888,9 @@ internal sealed class NativeSessions : NativeSessionAttachHook, IDisposable
             {
                 queue.ReleaseSessionLock(sessionId, owner);
             }
-            catch (ObjectDisposedException)
+            catch (Exception ex) when (ex is ObjectDisposedException or Microsoft.Data.Sqlite.SqliteException)
             {
+                // The registration is gone. A failed activity write cannot prevent detach cleanup.
             }
             finally
             {
@@ -910,8 +911,9 @@ internal sealed class NativeSessions : NativeSessionAttachHook, IDisposable
             {
                 lease.Queue.ReleaseSessionLock(lease.SessionId, lease.Owner);
             }
-            catch (ObjectDisposedException)
+            catch (Exception ex) when (ex is ObjectDisposedException or Microsoft.Data.Sqlite.SqliteException)
             {
+                // The registration is gone. A failed activity write cannot prevent detach cleanup.
             }
             finally
             {

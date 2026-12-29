@@ -9,7 +9,7 @@ Service Bus Lite is configured through environment variables. All listeners bind
 | `SERVICEBUSLITE_AMQP_PORT` | `5672` | AMQP 1.0 listener port. |
 | `SERVICEBUSLITE_ADMIN_PORT` | `5300` | HTTP administration port (`/health`, SDK Atom API, optional `/metrics`). Never serves Explorer. |
 | `SERVICEBUSLITE_METADATA_PATH` | *(in-memory)* | SQLite file path in an existing writable directory to persist entities, rules, messages, schedules, dead letters, and locks. One broker per file (exclusive lock). |
-| `SERVICEBUSLITE_SQLITE_SYNCHRONOUS` | `NORMAL` | SQLite WAL sync mode: `NORMAL` (syncs at checkpoints) or `FULL` (syncs every commit). |
+| `SERVICEBUSLITE_SQLITE_SYNCHRONOUS` | `NORMAL` | SQLite WAL sync mode for both metadata and messages. Both modes preserve committed changes across broker process crashes. `NORMAL` syncs at checkpoints and can lose recent commits on power loss or OS failure. `FULL` also syncs the WAL at every commit. |
 | `SERVICEBUSLITE_CONFIG_PATH` | *(none)* | Startup topology file (see [samples/Config.json](../samples/Config.json) and [offline validation](config-validation.md)). Seeds missing queues; loads topics, subscriptions, and [rules](filters.md) on startup. |
 | `SERVICEBUSLITE_CONFIG_EDITABLE` | `false` | Allow runtime edits to configured topics, subscriptions, and rules via SDK administration and Explorer. Runtime edits are recorded in SQLite and override `Config.json` on reload or restart. |
 | `SERVICEBUSLITE_CONFIG_WATCH` | `false` | Hot-reload `SERVICEBUSLITE_CONFIG_PATH` on file changes. Invalid files log a warning and keep the running topology; non-empty or referenced entities are retained rather than deleted. |

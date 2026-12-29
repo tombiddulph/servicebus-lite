@@ -346,7 +346,16 @@ internal sealed partial class NativeReader(
             throw new ManagementException(ManagementError.InvalidRequest, "Schedule must be in the future.");
         }
 
-        using var scope = LockForwardingClosure(pending.Select(item => (item.Queue, (QueueOptions?)null)));
+        var roots = new List<(MessageQueue Queue, QueueOptions? Override)>(pending.Count);
+        foreach (var item in pending)
+        {
+            roots.Add((item.Queue, null));
+            for (var hop = item.Message.ForwardedThrough; hop is not null; hop = hop.Previous)
+            {
+                roots.Add((hop.Queue, null));
+            }
+        }
+        using var scope = LockForwardingClosure(roots);
         var sequences = Commit(() => MessageQueue.EnqueueBatch(pending));
         var sequence = sequences.Length > 0 && sequences[0] > 0 ? sequences[0] : (long?)null;
         return new SendResult(message.MessageId!,

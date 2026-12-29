@@ -108,12 +108,12 @@ internal sealed class NativeQueues : IDisposable
             if (Routing.TryGetTopic(name, out var topic) &&
                 topic.Subscriptions.TryGetValue(subscription, out var subQueue))
             {
-                subQueue.RecordActivity(timestamp);
+                subQueue.AdvanceActivity(timestamp.UtcTicks);
             }
         }
         else if (Registry.TryGet(name, out var binding))
         {
-            binding.RootQueue.RecordActivity(timestamp);
+            binding.RootQueue.AdvanceActivity(timestamp.UtcTicks);
         }
 
         if (_autoDeleteStarted && !_disposed)
@@ -501,6 +501,7 @@ internal sealed class NativeQueues : IDisposable
             {
                 queue.SeedLastActivity(lastActivity);
             }
+            _metadata.ConfigureActivity(queue, metadata.Name);
             Routing.ConfigureQueueForwarding(queue);
             try
             {
@@ -613,7 +614,6 @@ internal sealed class NativeQueues : IDisposable
             var binding = _queues[metadata.Name];
             var previous = binding.RootQueue.Options.Status;
             Routing.UpdateQueueOptions(binding.RootQueue, QueueMetadataOptionsMapper.Parse(metadata.DescriptionXml));
-            binding.RootQueue.RecordActivity(_clock.GetUtcNow());
             Registry.NotifyUpdated(binding, previous);
         }
         if (_autoDeleteStarted && !_disposed)

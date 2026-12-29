@@ -206,6 +206,8 @@ internal sealed partial class NativeRouting : IDisposable
                 {
                     queue.SeedLastActivity(subActivity);
                 }
+                _metadata.ConfigureActivity(queue, configuration.Name, subscription: subscription.Name,
+                    topicIdle: configuration.Properties.AutoDeleteOnIdle, exempt: metadata.IsConfigurationOwned);
                 subscriptions.Add(subscription.Name, queue);
                 var binding = _registry.Register(queueName, queue, allowSend: false);
                 registrations.Add((queueName, binding.Generation));
@@ -221,6 +223,7 @@ internal sealed partial class NativeRouting : IDisposable
             {
                 scheduled.SeedLastActivity(topicActivity);
             }
+            _metadata.ConfigureActivity(scheduled, configuration.Name, topic: true, exempt: metadata.IsConfigurationOwned);
             scheduled.ScheduleChanged = RescheduleTopicScheduler;
             var topicBinding = _registry.Register(configuration.Name, scheduled, allowSend: true);
             registrations.Add((configuration.Name, topicBinding.Generation));
@@ -350,12 +353,15 @@ internal sealed partial class NativeRouting : IDisposable
                         commit,
                         _sqlOptions);
                     UpdateQueueOptionsLocked(existing.Scheduled, GetTopicScheduledOptions(configuration));
+                    _metadata.ConfigureActivity(existing.Scheduled, configuration.Name, topic: true, exempt: metadata.IsConfigurationOwned);
                     foreach (SubscriptionConfiguration subscription in configuration.Subscriptions)
                     {
                         if (existing.Subscriptions.TryGetValue(subscription.Name, out MessageQueue? queue))
                         {
                             UpdateQueueOptionsLocked(queue, GetSubscriptionQueueOptions(configuration, subscription));
                         }
+                        _metadata.ConfigureActivity(subscriptions[subscription.Name], configuration.Name,
+                            subscription: subscription.Name, topicIdle: configuration.Properties.AutoDeleteOnIdle, exempt: metadata.IsConfigurationOwned);
                     }
 
                     foreach (var removed in existing.Subscriptions
