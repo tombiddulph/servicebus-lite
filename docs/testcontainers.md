@@ -63,15 +63,39 @@ By default, `new ServiceBusLiteBuilder()` configures:
 
 - Image: `ghcr.io/tombiddulph/servicebus-lite:0.2.0` (override via `new ServiceBusLiteBuilder(string image)` or `new ServiceBusLiteBuilder(IImage image)`)
 - Environment: `SERVICEBUSLITE_CONTAINER_BIND=true`
-- Dynamic host port bindings for AMQP (`5672`) and HTTP administration (`5300`), bound to loopback (`127.0.0.1`) on local Docker daemons in line with [SECURITY.md](../SECURITY.md)
+- Dynamic host ports for AMQP (`5672/tcp`) and HTTP administration (`5300/tcp`), with [host addresses selected by the builder](#host-port-publication)
 - Readiness wait strategy: `GET /health` returning HTTP `200` with `{"ready":true}`
 - Standard Testcontainers `Hostname`-based connection strings and the default Resource Reaper (Ryuk)
 - A default `orders` queue when no `Config.json` is supplied
 
 Always keep the two connection strings separate: pass `GetConnectionString()` to `ServiceBusClient` and `GetAdministrationConnectionString()` to `ServiceBusAdministrationClient`. Both include `UseDevelopmentEmulator=true;`.
 
-> [!NOTE]
-> The built-in `/health` readiness check sends `Host: localhost`, so container startup and AMQP messaging (`GetConnectionString()`) work even when `Hostname` resolves to a non-loopback Docker-in-Docker or remote Docker host. By design, the broker's HTTP administration listener (port `5300`) only accepts loopback `Host` authorities (`localhost` or `127.0.0.1`) on mapped host ports, so host-side `ServiceBusAdministrationClient(GetAdministrationConnectionString())` calls require a loopback `Hostname` (local Docker Desktop, Linux Docker, GitHub Actions, Colima, Podman, and Testcontainers Cloud's local tunnel). For container-to-container administration over a shared Docker network, attach both containers with `.WithNetwork(...)` and `.WithNetworkAliases(...)` and set `SERVICEBUSLITE_ADMIN_ALIAS` to the broker's network alias.
+## Host port publication
+
+`SERVICEBUSLITE_CONTAINER_BIND=true` lets the broker listen inside the container. Docker publishes each port on the **daemon's host**. The builder uses the first matching row for each binding:
+
+| Condition | Host address requested for AMQP and administration |
+| --- | --- |
+| Caller already set a non-empty `HostIP` | Preserve that address. |
+| Test process sees `/.dockerenv` (containerised runner) | Leave unset for Docker, even with a loopback override. |
+| Non-blank `TestcontainersSettings.DockerHostOverride` or, failing that, `TESTCONTAINERS_HOST_OVERRIDE` | Use `127.0.0.1` for `localhost` or IPv4 loopback, `::1` for IPv6 loopback. Otherwise leave unset, regardless of endpoint. |
+| Local Unix socket, Windows named pipe or no endpoint | `127.0.0.1` |
+| Loopback Docker endpoint | `127.0.0.1` for `localhost` or IPv4 loopback; `::1` for IPv6 loopback. |
+| Other endpoint, including a remote daemon | Leave unset for Docker. |
+
+Docker may publish an unset address on **all interfaces**. A host override selects how the test reaches Docker's published ports; a non-loopback override does not pin the binding to that address. Runners without `/.dockerenv` follow the remaining rows. Loopback on a separate daemon host may be unreachable from the test process.
+
+Follow the [local safety limits](../SECURITY.md#local-safety-limits): use a trusted, disposable local fixture with synthetic data and dummy credentials. Check isolation **before** starting. Use a runner only if its daemon keeps both ports local and the runner can reach them. Shared or externally reachable daemons and forwarding ports to other machines are unsupported.
+
+To verify publication, pause after `StartAsync()` in the quick start and use `container.Id` with the same Docker daemon:
+
+```bash
+docker inspect --format '{{json .NetworkSettings.Ports}}' "$CONTAINER_ID"
+```
+
+Check every `HostIp` for `5672/tcp` and `5300/tcp` (normally only `127.0.0.1`). Compare their `HostPort` values with `GetAmqpPort()` and `GetAdministrationPort()` respectively. `HostConfig.PortBindings` shows the request. See the [opt-in fixture](../tests/testcontainers/README.md#verify-published-ports) for automated checks.
+
+The `/health` probe sends `Host: localhost`. Readiness and AMQP success alone cannot verify publication or HTTP administration access. Host-side `ServiceBusAdministrationClient` calls on mapped ports require a loopback `Hostname` (`localhost` or `127.0.0.1`). For container-to-container administration on a shared Docker network, use `.WithNetwork(...)` and `.WithNetworkAliases(...)` and set `SERVICEBUSLITE_ADMIN_ALIAS` to the broker's network alias.
 
 ## Test framework examples
 
