@@ -112,7 +112,7 @@ dotnet run --project src/ServiceBusLite.Native
 Invoke-RestMethod http://127.0.0.1:5300/metrics
 ```
 
-When disabled, `metrics` remains a normal queue name.
+When enabled, the broker collects counters and operation durations from startup, including operations completed before the first scrape. When disabled, `metrics` remains a normal queue name.
 
 | Metric | Type | Meaning |
 | --- | --- | --- |

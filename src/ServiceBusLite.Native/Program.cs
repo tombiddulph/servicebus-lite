@@ -238,11 +238,14 @@ public static class Program
             using var host = new AmqpHost(amqp, store, container, security: security, timeProvider: clock,
                 faultInjection: faultInjection);
             await using var identity = security?.Identity is { } provider ? await provider.StartAsync().ConfigureAwait(false) : null;
+            bool prometheusEnabled = NativeAdministrationServer.ReadPrometheusEnabled();
             await using var server = await NativeAdministrationServer.StartAsync(store, port: admin,
                 isReady: () => host.IsReady, listenOnAllInterfaces: container, adminAlias: alias,
+                prometheusEnabled: prometheusEnabled,
                 hooks: new NativeAdministrationHooks
                 {
-                    MetricsWriter = (context, ct) => host.DiagnosticsSource.Prometheus.WriteResponseAsync(context, ct),
+                    // Bind before the listeners accept traffic so the first scrape includes earlier operations.
+                    MetricsWriter = prometheusEnabled ? host.DiagnosticsSource.Prometheus.WriteResponseAsync : null,
                     StartOperation = Diagnostics.NativeTelemetry.StartHttpOperation,
                     WebSocketListener = webSockets ? host.Listener : null,
                     Faults = host.Faults

@@ -336,7 +336,7 @@ public sealed class NativeAdministrationServer : IAsyncDisposable
         }
     }
 
-    private static bool ReadPrometheusEnabled() =>
+    internal static bool ReadPrometheusEnabled() =>
         bool.TryParse(Environment.GetEnvironmentVariable("SERVICEBUSLITE_PROMETHEUS_ENABLED"), out bool enabled) && enabled;
 
     private static X509Certificate2 LoadCertificate(string path)
