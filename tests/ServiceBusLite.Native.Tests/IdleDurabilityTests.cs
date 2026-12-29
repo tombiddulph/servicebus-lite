@@ -16,16 +16,79 @@ public sealed class IdleDurabilityTests
         """<QueueDescription xmlns="http://schemas.microsoft.com/netservices/2010/10/servicebus/connect"><AutoDeleteOnIdle>PT5M</AutoDeleteOnIdle></QueueDescription>"""
     );
 
-    // Use the two live connections: synchronous and total_changes() are connection-local.
-    private static long Scalar(object store, string sql)
+    private static SqliteConnection Connection(object store)
     {
         var field = store
             .GetType()
             .GetField("_connection", BindingFlags.Instance | BindingFlags.NonPublic);
-        var connection = Assert.IsType<SqliteConnection>(field!.GetValue(store));
-        using var command = connection.CreateCommand();
+        return Assert.IsType<SqliteConnection>(field!.GetValue(store));
+    }
+
+    // Use the two live connections: synchronous and total_changes() are connection-local.
+    private static long Scalar(object store, string sql)
+    {
+        using var command = Connection(store).CreateCommand();
         command.CommandText = sql;
         return Assert.IsType<long>(command.ExecuteScalar());
+    }
+
+    [Fact]
+    public async Task Restore_retires_idle_writers_only_on_commit_before_session_invalidation()
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        var path = Path.Combine(directory.FullName, "broker.db");
+        try
+        {
+            var clock = new ManualBrokerClock(Start);
+            using (var metadata = new QueueMetadataStore(path))
+            using (var host = new AmqpHost(5672, metadata, timeProvider: clock))
+            {
+                Assert.True(metadata.TryAdd(Orders));
+                Assert.True(host.Registry.TryGet("orders", out var binding));
+                var old = binding.RootQueue;
+                await host.SaveSnapshotAsync("base", default);
+
+                // Run a stale activity callback between SQLite commit and queue disposal.
+                const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+                var sessions = typeof(AmqpHost).GetField("_sessions", flags)!.GetValue(host)!;
+                var source = Assert.IsType<CancellationTokenSource>(
+                    sessions.GetType().GetField("_invalidateCts", flags)!.GetValue(sessions)
+                );
+                var callbackRan = false;
+                using var registration = source.Token.Register(() =>
+                {
+                    old.Peek(1);
+                    callbackRan = true;
+                });
+                using var command = Connection(metadata).CreateCommand();
+                command.CommandText = """
+                    CREATE TEMP TRIGGER fail_restore BEFORE INSERT ON queue_metadata
+                    BEGIN SELECT RAISE(ABORT, 'injected restore failure'); END;
+                    """;
+                command.ExecuteNonQuery();
+                await Assert.ThrowsAsync<SqliteException>(() =>
+                    host.RestoreSnapshotAsync("base", default)
+                );
+                Assert.False(callbackRan);
+                var now = clock.Advance(TimeSpan.FromMinutes(1));
+                old.Peek(1);
+                Assert.Equal(now, metadata.GetQueueLastActivity("orders"));
+
+                command.CommandText = "DROP TRIGGER fail_restore;";
+                command.ExecuteNonQuery();
+                clock.Advance(TimeSpan.FromMinutes(1));
+                await host.RestoreSnapshotAsync("base", default);
+                Assert.True(callbackRan);
+                Assert.Equal(Start, metadata.GetQueueLastActivity("orders"));
+            }
+
+            using var reopened = new QueueMetadataStore(path);
+            Assert.Equal(Start, reopened.GetQueueLastActivity("orders"));
+        }
+        finally
+        {
+            directory.Delete(true);
+        }
     }
 
     [Theory]

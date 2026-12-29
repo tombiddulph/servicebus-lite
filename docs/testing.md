@@ -192,7 +192,7 @@ var snapshots = await host.ListSnapshotsAsync();
 await host.DeleteSnapshotAsync("seeded");
 ```
 
-Restoring invalidates locks, active transactions, links, instance IDs, and edit versions like a restart. In SQLite mode, restoring persists the restored state to disk.
+A successful restore invalidates locks, active transactions, links, instance IDs, and edit versions like a restart. In SQLite mode, restoring persists the restored state to disk. If the SQLite transaction rolls back, the live queues and messages remain available and you can retry the restore without restarting the broker.
 
 ## Inspection, flow tracing, and baselines
 

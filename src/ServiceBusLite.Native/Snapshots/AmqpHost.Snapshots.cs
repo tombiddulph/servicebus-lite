@@ -118,21 +118,28 @@ public sealed partial class AmqpHost
     {
         _transactions.WithExclusiveLock(() => Store.WithMetadataLock(() =>
         {
-            _transactions.RollbackAllLocked();
             lock (Store.QueueSync)
             {
                 var roots = _queues.GetLiveRootQueues();
                 using (var scope = MessageQueue.AcquireLocks(roots))
                 {
+                    // Keep the live runtime intact and writers paused until the replacement commits.
+                    _queues.WithStorageExclusive(() =>
+                    {
+                        Store.RestoreSnapshot(snapshot.Metadata, snapshot.Queues);
+                        // Late link callbacks can write activity without taking a queue lock.
+                        // Retire the old generation's writers before releasing the storage gate.
+                        foreach (var root in roots)
+                        {
+                            root.ActivityWriter = null;
+                        }
+                        return true;
+                    });
+
+                    _transactions.RollbackAllLocked();
                     _sessions.InvalidateForRestore();
                     _queues.DisposeRuntimeForRestore(roots);
                 }
-
-                _queues.WithStorageExclusive(() =>
-                {
-                    Store.RestoreSnapshot(snapshot.Metadata, snapshot.Queues);
-                    return true;
-                });
 
                 _queues.RebuildRuntimeAfterRestore(snapshot.Queues);
             }

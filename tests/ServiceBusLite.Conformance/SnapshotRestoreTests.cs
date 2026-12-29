@@ -1,6 +1,7 @@
 using System.Text;
 using Azure.Messaging.ServiceBus;
 using Azure.Messaging.ServiceBus.Administration;
+using Microsoft.Data.Sqlite;
 using ServiceBusLite.Management;
 using ServiceBusLite.Testing;
 using Xunit;
@@ -461,6 +462,112 @@ public sealed class SnapshotRestoreTests
 
         var missing = await Assert.ThrowsAsync<ManagementException>(() => host.RestoreAsync("missing"));
         Assert.Equal(ManagementError.NotFound, missing.Error);
+    }
+
+    [Fact]
+    public async Task Failed_sqlite_restore_keeps_live_queues_and_routing_until_successful_retry()
+    {
+        var directory = Directory.CreateTempSubdirectory("sbl-snapshot-rollback-").FullName;
+        var databasePath = Path.Combine(directory, "broker.db");
+        try
+        {
+            await using (
+                var host = await ServiceBusLiteHost.StartAsync(options =>
+                    options.DatabasePath = databasePath
+                )
+            )
+            {
+                var admin = host.Administration;
+                await admin.CreateQueueAsync("orders");
+                await using (var client = NewClient(host))
+                {
+                    await using var sender = client.CreateSender("orders");
+                    await sender.SendMessageAsync(
+                        new ServiceBusMessage("snapshot") { MessageId = "snapshot" }
+                    );
+                    await host.SnapshotAsync("baseline");
+                    await using var receiver = client.CreateReceiver("orders");
+                    var original = await receiver.ReceiveMessageAsync(TimeSpan.FromSeconds(5));
+                    Assert.NotNull(original);
+                    await receiver.CompleteMessageAsync(original);
+                    await sender.SendMessageAsync(
+                        new ServiceBusMessage("live") { MessageId = "live" }
+                    );
+                }
+
+                await admin.CreateTopicAsync("events");
+                await admin.CreateSubscriptionAsync("events", "all");
+                using var database = new SqliteConnection(
+                    new SqliteConnectionStringBuilder
+                    {
+                        DataSource = databasePath,
+                        Pooling = false,
+                    }.ToString()
+                );
+                database.Open();
+                using var sql = database.CreateCommand();
+                sql.CommandText = """
+                    CREATE TRIGGER fail_restore BEFORE INSERT ON queue_metadata
+                    BEGIN
+                        SELECT RAISE(ABORT, 'injected restore failure');
+                    END;
+                    """;
+                sql.ExecuteNonQuery();
+                var failure = await Assert.ThrowsAsync<SqliteException>(() =>
+                    host.RestoreAsync("baseline")
+                );
+                Assert.Contains(
+                    "injected restore failure",
+                    failure.Message,
+                    StringComparison.Ordinal
+                );
+
+                Assert.Equal(
+                    1,
+                    (await admin.GetQueueRuntimePropertiesAsync("orders")).Value.ActiveMessageCount
+                );
+                Assert.True((await admin.SubscriptionExistsAsync("events", "all")).Value);
+                await using (var fresh = NewClient(host))
+                {
+                    await using var orders = fresh.CreateReceiver("orders");
+                    Assert.Equal(
+                        "live",
+                        Assert.Single(await orders.PeekMessagesAsync(10)).MessageId
+                    );
+                    await using var sender = fresh.CreateSender("events");
+                    await sender.SendMessageAsync(
+                        new ServiceBusMessage("after") { MessageId = "after" }
+                    );
+                    await using var subscription = fresh.CreateReceiver("events", "all");
+                    var routed = await subscription.ReceiveMessageAsync(TimeSpan.FromSeconds(5));
+                    Assert.NotNull(routed);
+                    Assert.Equal("after", routed.MessageId);
+                    await subscription.CompleteMessageAsync(routed);
+                }
+
+                sql.CommandText = "DROP TRIGGER fail_restore;";
+                sql.ExecuteNonQuery();
+                await host.RestoreAsync("baseline");
+                await AssertRestoredAsync(host);
+            }
+
+            await using var reopened = await ServiceBusLiteHost.StartAsync(options =>
+                options.DatabasePath = databasePath
+            );
+            await AssertRestoredAsync(reopened);
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+
+        static async Task AssertRestoredAsync(ServiceBusLiteHost host)
+        {
+            Assert.False((await host.Administration.TopicExistsAsync("events")).Value);
+            await using var client = NewClient(host);
+            await using var receiver = client.CreateReceiver("orders");
+            Assert.Equal("snapshot", Assert.Single(await receiver.PeekMessagesAsync(10)).MessageId);
+        }
     }
 
     [Fact]
