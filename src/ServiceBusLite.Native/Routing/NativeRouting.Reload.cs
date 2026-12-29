@@ -63,9 +63,11 @@ internal sealed partial class NativeRouting
         {
             var previous = queue.Options;
             var activity = queue.LastActivityUtc;
+            var writer = queue.ActivityWriter;
             Undo.Add(() =>
             {
                 queue.UpdateOptions(previous);
+                queue.ActivityWriter = writer;
                 queue.SeedLastActivity(activity);
             });
             queue.UpdateOptions(options);

@@ -32,6 +32,7 @@ internal sealed partial class NativeRouting
         using QueueLockScope scope = LockForwardingClosure(
             [(queue, queue.Options), (queue, options)]);
         UpdateQueueOptionsLocked(queue, options);
+        _metadata.ConfigureActivity(queue, queue.Name);
     }
 
     /// <summary>Drains messages already stored in a queue to its ForwardTo target.</summary>
@@ -125,7 +126,7 @@ internal sealed partial class NativeRouting
                 Subject: message.Subject));
         }
 
-        BrokerMessage forwardedMessage = message;
+        BrokerMessage forwardedMessage = message.WithForwardingSource(source);
         if (source.History is not null)
         {
             DiagnosticMessage stepIdentity = message.ForwardHops.Count > 0 && message.ForwardHops[^1].StepIdentity is { } prior
@@ -139,7 +140,7 @@ internal sealed partial class NativeRouting
                 CopyRule: message.CopyRule,
                 IsDeadLetter: false,
                 StepIdentity: stepIdentity);
-            forwardedMessage = message.WithForwardHop(hop, message.DiagnosticParent);
+            forwardedMessage = forwardedMessage.WithForwardHop(hop, message.DiagnosticParent);
         }
 
         return ResolveForwarding(forwardedMessage, scheduledFor, target, path);

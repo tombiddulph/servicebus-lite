@@ -526,6 +526,84 @@ public sealed class SqliteQueueStoreTests : IDisposable
     }
 
     [Fact]
+    public void Queued_activity_cannot_touch_a_recreated_entity_with_the_same_name()
+    {
+        var start = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        var clock = new FakeTimeProvider(start);
+        using var store = new SqliteQueueStore(DatabasePath);
+        using var old = new MessageQueue("orders", null, store, sync: null, timeProvider: clock);
+        var writes = 0;
+        old.ActivityWriter = (_, _) => writes++;
+        var delayed = new QueueActivity(old, start.AddMinutes(4).UtcTicks);
+        Assert.True(old.DeleteEntity(() => true));
+        using var replacement = new MessageQueue("orders", null, store, sync: null, timeProvider: clock);
+        replacement.ActivityWriter = (_, _) => writes++;
+        store.PersistActivity(delayed);
+        Assert.Equal(0, writes);
+        Assert.Equal(start, replacement.LastActivityUtc);
+    }
+
+    [Fact]
+    public void Link_activity_uses_the_root_writer_on_attach_and_detach()
+    {
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        using var store = new SqliteQueueStore(DatabasePath);
+        using var queue = new MessageQueue("orders", null, store, sync: null, timeProvider: clock);
+        var timestamps = new List<long>();
+        queue.ActivityWriter = (_, ticks) => timestamps.Add(ticks);
+        clock.Advance(TimeSpan.FromMinutes(4));
+        queue.DeadLetterQueue.LinkOpened();
+        Assert.Equal(clock.GetUtcNow().UtcTicks, Assert.Single(timestamps));
+        clock.Advance(TimeSpan.FromMinutes(30));
+        Assert.True(queue.HasActiveLinks);
+        queue.DeadLetterQueue.LinkClosed();
+        Assert.False(queue.HasActiveLinks);
+        Assert.Equal(2, timestamps.Count);
+        Assert.Equal(clock.GetUtcNow().UtcTicks, timestamps[1]);
+    }
+
+    [Fact]
+    public void Failed_detach_keeps_the_idle_window_and_allows_same_tick_persistence()
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
+        using var store = new SqliteQueueStore(DatabasePath);
+        var options = new QueueOptions { AutoDeleteOnIdle = TimeSpan.FromMinutes(5) };
+        using var queue = new MessageQueue("orders", options, store, sync: null, timeProvider: clock);
+        queue.LinkOpened();
+        clock.Advance(TimeSpan.FromMinutes(6));
+        queue.ActivityWriter = (_, _) => throw new InvalidOperationException("test write failed");
+        Assert.Throws<InvalidOperationException>(queue.LinkClosed);
+        Assert.False(queue.HasActiveLinks);
+        Assert.False(queue.IsAutoDeleteDue(clock.GetUtcNow()));
+        var timestamps = new List<long>();
+        queue.ActivityWriter = (_, ticks) => timestamps.Add(ticks);
+        queue.Peek(1);
+        queue.Peek(1);
+        Assert.Equal(clock.GetUtcNow().UtcTicks, Assert.Single(timestamps));
+    }
+
+    [Fact]
+    public void Activity_is_published_only_after_commit_and_can_retry_at_the_same_time()
+    {
+        var start = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        var clock = new FakeTimeProvider(start);
+        using var store = new SqliteQueueStore(DatabasePath);
+        using var queue = new MessageQueue("orders", null, store, sync: null, timeProvider: clock);
+        var writes = 0;
+        queue.ActivityWriter = (_, _) => writes++;
+        clock.Advance(TimeSpan.FromMinutes(4));
+        Assert.Throws<InvalidOperationException>(() => store.RunInTransaction(() =>
+        {
+            queue.Peek(1);
+            throw new InvalidOperationException("rollback");
+        }));
+        Assert.Equal(start, queue.LastActivityUtc);
+        queue.Peek(1);
+        Assert.Equal(2, writes);
+        Assert.Equal(clock.GetUtcNow(), queue.LastActivityUtc);
+    }
+
+    [Fact]
     public void Durable_queue_supports_normal_and_full_synchronous_modes()
     {
         var clock = new FakeTimeProvider(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));

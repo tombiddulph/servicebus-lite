@@ -344,6 +344,7 @@ internal sealed class NativeTopicPublisher
             DiagnosticBody = message.DiagnosticBody,
             DiagnosticIdentity = topicIdentity,
             DiagnosticParent = message.DiagnosticParent,
+            ForwardedThrough = message.ForwardedThrough,
             ForwardHops = message.ForwardHops,
             MessageId = message.MessageId,
             CorrelationId = message.CorrelationId,

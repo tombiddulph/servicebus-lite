@@ -21,6 +21,63 @@ public sealed class ManagementEndpointTests
     private static readonly TimeSpan CallTimeout = TimeSpan.FromSeconds(10);
     private static readonly DateTimeOffset Now = new(2026, 3, 2, 12, 0, 0, TimeSpan.Zero);
 
+    private sealed class AdvancingClock : TimeProvider
+    {
+        private long _ticks = Now.UtcTicks;
+        internal volatile bool Running;
+        public override DateTimeOffset GetUtcNow() =>
+            new(Running ? Interlocked.Increment(ref _ticks) : Interlocked.Read(ref _ticks), TimeSpan.Zero);
+    }
+
+    [Fact]
+    public async Task Peek_with_advancing_clock_updates_idle_metadata_once()
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            var path = Path.Combine(directory.FullName, "broker.db");
+            var clock = new AdvancingClock();
+            using var metadata = new ServiceBusLite.Administration.QueueMetadataStore(path);
+            using var queues = new NativeQueues(metadata, clock);
+            Assert.True(metadata.TryAdd(new ServiceBusLite.Administration.QueueMetadata("orders",
+                """<QueueDescription xmlns="http://schemas.microsoft.com/netservices/2010/10/servicebus/connect"><AutoDeleteOnIdle>PT5M</AutoDeleteOnIdle></QueueDescription>""")));
+            using var observer = new Microsoft.Data.Sqlite.SqliteConnection(
+                new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder { DataSource = path, Pooling = false }.ToString());
+            observer.Open();
+            using var command = observer.CreateCommand();
+            command.CommandText = """
+                CREATE TABLE touches (ticks INTEGER);
+                CREATE TRIGGER count_touches AFTER UPDATE OF last_activity_at ON queue_metadata
+                BEGIN INSERT INTO touches VALUES (NEW.last_activity_at); END;
+                """;
+            command.ExecuteNonQuery();
+            using var endpoint = new NativeManagementEndpoint(queues.Registry, (_, _, _) => clock.Running = true);
+            using var fixture = new ListenerFixture(endpoint, queues.Registry, clock);
+            var connection = await ConnectAsync(fixture.Port);
+            try
+            {
+                var session = await OpenSessionAsync(connection);
+                var response = await OpenResponseLinkAsync(session, "orders/$management", "reply", credit: 1);
+                var request = await OpenRequestLinkAsync(session, "orders/$management");
+                using var peek = CreateRequest(Map(("from-sequence-number", 1L), ("message-count", 1)),
+                    "com.microsoft:peek-message", "reply", messageId: 42UL);
+                Assert.IsType<Accepted>(await SendRequestAsync(request, peek));
+                var (reply, _) = await ReceiveResponseAsync(response);
+                AssertStatus(reply, 204);
+                command.CommandText = "SELECT COUNT(*) FROM touches;";
+                Assert.Equal(1L, command.ExecuteScalar());
+            }
+            finally
+            {
+                await CloseConnectionAsync(connection);
+            }
+        }
+        finally
+        {
+            directory.Delete(true);
+        }
+    }
+
     [Fact]
     public async Task Queue_operations_preserve_managed_wire_semantics_and_typed_correlations()
     {

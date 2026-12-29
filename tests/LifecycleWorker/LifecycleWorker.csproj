@@ -4,5 +4,6 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Azure.Messaging.ServiceBus" />
+    <ProjectReference Include="../../src/ServiceBusLite.Testing/ServiceBusLite.Testing.csproj" />
   </ItemGroup>
 </Project>

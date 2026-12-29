@@ -1542,21 +1542,21 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
             return;
         }
 
-        if (state.Kind is NativeLinkKind.Entity or NativeLinkKind.Session &&
-            state.Entity is { } entity &&
-            Interlocked.Exchange(ref state.ActiveLinkCounted, 1) == 0)
-        {
-            entity.RootQueue.LinkOpened();
-        }
-        else if (state.Kind == NativeLinkKind.Management && state.Entity is { } managementEntity)
-        {
-            managementEntity.RootQueue.RecordActivity();
-        }
-
-        EmitLinkEvent(NativeConnectionEventKind.LinkOpened, state, error: null);
-
         try
         {
+            if (state.Kind is NativeLinkKind.Entity or NativeLinkKind.Session &&
+                state.Entity is { } entity &&
+                Interlocked.Exchange(ref state.ActiveLinkCounted, 1) == 0)
+            {
+                entity.RootQueue.LinkOpened();
+            }
+            else if (state.Kind == NativeLinkKind.Management && state.Entity is { } managementEntity)
+            {
+                managementEntity.RootQueue.RecordActivity();
+            }
+
+            EmitLinkEvent(NativeConnectionEventKind.LinkOpened, state, error: null);
+
             if (state.DeliveryHook is { } deliveryHook)
             {
                 deliveryHook.OnLinkOpened(state.Handle);
@@ -1598,14 +1598,22 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
 
     private void FinalizeLinkClose(LinkState state, Exception? error)
     {
-        if (Interlocked.Exchange(ref state.ActiveLinkCounted, 0) == 1 &&
-            state.Entity is { } entity)
+        try
         {
-            entity.RootQueue.LinkClosed();
+            if (Interlocked.Exchange(ref state.ActiveLinkCounted, 0) == 1 &&
+                state.Entity is { } entity)
+            {
+                entity.RootQueue.LinkClosed();
+            }
+            else if (state.Kind == NativeLinkKind.Management && state.Entity is { } managementEntity)
+            {
+                managementEntity.RootQueue.RecordDetachActivity();
+            }
         }
-        else if (state.Kind == NativeLinkKind.Management && state.Entity is { } managementEntity)
+        catch (Exception ex) when (ex is Microsoft.Data.Sqlite.SqliteException or InvalidOperationException)
         {
-            managementEntity.RootQueue.RecordActivity();
+            // A failed idle timestamp write must not strand the delivery hook or link resources.
+            error ??= ex;
         }
 
         state.Handle.MarkClosed();

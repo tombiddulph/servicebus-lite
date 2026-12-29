@@ -71,7 +71,7 @@ internal sealed partial class NativeManagementEndpoint
                 EncodeReplyWithoutRequest(Status(404, description, "amqp:not-found"));
         }
 
-        registration.Binding.RootQueue.RecordActivity();
+        var requestTime = registration.Binding.RootQueue.Clock.GetUtcNow();
 
         if (request.Body.Kind != AmqpBodyKind.AmqpValue || request.Body.Value is not AmqpMap body)
         {
@@ -154,6 +154,11 @@ internal sealed partial class NativeManagementEndpoint
             {
                 lock (queue.SyncRoot)
                 {
+                    // Bulk removal does not otherwise touch activity. Persist before deleting.
+                    if (operation == DeleteMessagesOperation)
+                    {
+                        queue.RecordActivity(requestTime);
+                    }
                     responseBody = operation switch
                     {
                         PeekOperation when !scheduleOnly => Peek(queue, body, properties, sessionOwner),
@@ -179,6 +184,9 @@ internal sealed partial class NativeManagementEndpoint
                     };
                 }
             }
+            // Most operations already advanced the timestamp. Backfill only if the
+            // operation did not record activity (for example an empty request).
+            registration.Binding.RootQueue.RecordActivity(requestTime);
         }
         catch (ObjectDisposedException)
         {

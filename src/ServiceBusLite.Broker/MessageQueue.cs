@@ -4,10 +4,23 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Microsoft.Data.Sqlite;
 using ServiceBusLite.Broker.Diagnostics;
 using static ServiceBusLite.Broker.Diagnostics.DiagnosticEventKind;
 
 namespace ServiceBusLite.Broker;
+
+internal readonly record struct QueueActivity(MessageQueue Queue, long Ticks)
+{
+    internal void Write(SqliteTransaction transaction)
+    {
+        // A delayed link callback can outlive deletion and recreation under the same
+        // name. Read this generation's writer inside the transaction; disposal clears it.
+        Queue.ActivityWriter?.Invoke(transaction, Ticks);
+    }
+
+    internal void Publish() => Queue.AdvanceActivity(Ticks);
+}
 
 /// <summary>How a receive transfers ownership of a message.</summary>
 public enum ReceiveMode
@@ -107,6 +120,7 @@ public sealed class Message
             DiagnosticBody = DiagnosticBody,
             DiagnosticIdentity = DiagnosticIdentity,
             DiagnosticParent = DiagnosticParent,
+            ForwardedThrough = ForwardedThrough,
             ForwardHops = ForwardHops,
             DuplicateChecks = DuplicateChecks,
             DeadLetterReason = DeadLetterReason,
@@ -137,6 +151,18 @@ public sealed class Message
     internal byte[]? DiagnosticBody { get; init; }
     internal DiagnosticMessage? DiagnosticIdentity { get; init; }
     internal DiagnosticMessage? DiagnosticParent { get; init; }
+    // Keep the actual generations through pre-expanded management and transactional sends.
+    // Like duplicate checks, this path belongs to the batch, never to a stored entry.
+    internal sealed record ForwardingSource(MessageQueue Queue, ForwardingSource? Previous);
+    internal ForwardingSource? ForwardedThrough { get; set; }
+
+    internal Message WithForwardingSource(MessageQueue source)
+    {
+        var copy = (Message)MemberwiseClone();
+        copy.ForwardedThrough = new ForwardingSource(source, ForwardedThrough);
+        return copy;
+    }
+
     internal IReadOnlyList<DiagnosticForwardHop> ForwardHops { get; init; } = [];
     internal IReadOnlyList<DuplicateCheck> DuplicateChecks { get; init; } = [];
 
@@ -157,6 +183,7 @@ public sealed class Message
         DiagnosticBody = DiagnosticBody,
         DiagnosticIdentity = identity,
         DiagnosticParent = DiagnosticParent,
+        ForwardedThrough = ForwardedThrough,
         ForwardHops = ForwardHops,
         DuplicateChecks = DuplicateChecks,
         DeadLetterReason = DeadLetterReason,
@@ -192,6 +219,7 @@ public sealed class Message
             DiagnosticBody = DiagnosticBody,
             DiagnosticIdentity = null,
             DiagnosticParent = diagnosticParent,
+            ForwardedThrough = ForwardedThrough,
             ForwardHops = hops,
             DuplicateChecks = DuplicateChecks,
             DeadLetterReason = DeadLetterReason,
@@ -233,6 +261,7 @@ public sealed class Message
             DiagnosticBody = DiagnosticBody,
             DiagnosticIdentity = DiagnosticIdentity,
             DiagnosticParent = DiagnosticParent,
+            ForwardedThrough = ForwardedThrough,
             ForwardHops = ForwardHops,
             DuplicateChecks = checks,
             DeadLetterReason = DeadLetterReason,
@@ -567,6 +596,7 @@ public sealed partial class MessageQueue : IDisposable
     private long _changeVersion;
     private long _scheduledSnapshot = NoScheduledSnapshot;
     private long _lastActivityTicks;
+    private long _lastFailedDetachTicks;
     private long _lastSettlementTicks = NoSettlement;
     private int _activeLinks;
 
@@ -645,7 +675,15 @@ public sealed partial class MessageQueue : IDisposable
     internal Guid InstanceId { get; } = Guid.NewGuid();
     internal TimeProvider Clock => _time;
     internal DuplicateHistory DuplicateHistory => _duplicateHistory;
-    internal DateTimeOffset LastActivityUtc => new(Interlocked.Read(ref (_parent ?? this)._lastActivityTicks), TimeSpan.Zero);
+    internal DateTimeOffset LastActivityUtc
+    {
+        get
+        {
+            var target = _parent ?? this;
+            return new DateTimeOffset(Math.Max(Interlocked.Read(ref target._lastActivityTicks),
+                Interlocked.Read(ref target._lastFailedDetachTicks)), TimeSpan.Zero);
+        }
+    }
     internal DateTimeOffset? LastSettledAtUtc =>
         Interlocked.Read(ref _lastSettlementTicks) is var ticks && ticks >= 0
             ? new DateTimeOffset(ticks, TimeSpan.Zero)
@@ -677,22 +715,49 @@ public sealed partial class MessageQueue : IDisposable
         Interlocked.Exchange(ref target._lastActivityTicks, lastActivity.ToUniversalTime().UtcTicks);
     }
 
+    internal volatile Action<SqliteTransaction, long>? ActivityWriter;
+
+    private QueueActivity? PrepareActivity(long ticks) =>
+        ActivityWriter is not null && ticks > Interlocked.Read(ref _lastActivityTicks)
+            ? new QueueActivity(this, ticks) : null;
+
     internal void RecordActivity(DateTimeOffset? at = null)
     {
         var target = _parent ?? this;
         var ticks = (at ?? target._time.GetUtcNow()).UtcTicks;
+        if (target.PrepareActivity(ticks) is { } activity)
+        {
+            target._store!.PersistActivity(activity);
+            return;
+        }
+        target.AdvanceActivity(ticks);
+    }
+
+    internal void AdvanceActivity(long ticks) => AdvanceTicks(ref (_parent ?? this)._lastActivityTicks, ticks);
+
+    private static void AdvanceTicks(ref long field, long ticks)
+    {
         while (true)
         {
-            var current = Interlocked.Read(ref target._lastActivityTicks);
+            var current = Interlocked.Read(ref field);
             if (ticks <= current)
             {
                 return;
             }
 
-            if (Interlocked.CompareExchange(ref target._lastActivityTicks, ticks, current) == current)
+            if (Interlocked.CompareExchange(ref field, ticks, current) == current)
             {
                 return;
             }
+        }
+    }
+
+    private void RecordVolatileActivity()
+    {
+        var root = _parent ?? this;
+        if (root.ActivityWriter is null)
+        {
+            root.AdvanceActivity(root._time.GetUtcNow().UtcTicks);
         }
     }
 
@@ -710,8 +775,31 @@ public sealed partial class MessageQueue : IDisposable
     internal void LinkClosed()
     {
         var target = _parent ?? this;
-        Interlocked.Decrement(ref target._activeLinks);
-        target.RecordActivity();
+        try
+        {
+            target.RecordDetachActivity();
+        }
+        finally
+        {
+            Interlocked.Decrement(ref target._activeLinks);
+        }
+    }
+
+    internal void RecordDetachActivity()
+    {
+        var target = _parent ?? this;
+        var now = target._time.GetUtcNow();
+        try
+        {
+            target.RecordActivity(now);
+        }
+        catch (Exception ex) when (ex is SqliteException or InvalidOperationException)
+        {
+            // Detach cannot be undone. Preserve the idle window for the sweep to
+            // flush, but let another operation at this same tick retry the write.
+            AdvanceTicks(ref target._lastFailedDetachTicks, now.UtcTicks);
+            throw;
+        }
     }
 
     internal bool IsAutoDeleteDue(DateTimeOffset now)
@@ -905,7 +993,10 @@ public sealed partial class MessageQueue : IDisposable
 
             entry.SequenceNumber = sequence;
             TrackAdd(entry);
-            RecordActivity(now);
+            if (ActivityWriter is null)
+            {
+                AdvanceActivity(now.UtcTicks);
+            }
             Record(entry, Published, body: message.DiagnosticBody);
             return entry.SequenceNumber;
         }
@@ -932,7 +1023,10 @@ public sealed partial class MessageQueue : IDisposable
 
             entry.SequenceNumber = sequence;
             TrackAdd(entry);
-            RecordActivity(now);
+            if (ActivityWriter is null)
+            {
+                AdvanceActivity(now.UtcTicks);
+            }
             Record(entry, Scheduled, body: message.DiagnosticBody);
             return entry.SequenceNumber;
         }
@@ -1085,6 +1179,10 @@ public sealed partial class MessageQueue : IDisposable
             foreach (var item in preview)
             {
                 queues.Add(item.Queue);
+                for (var hop = item.Message.ForwardedThrough; hop is not null; hop = hop.Previous)
+                {
+                    queues.Add(hop.Queue);
+                }
             }
             if (extra is not null)
             {
@@ -1097,7 +1195,7 @@ public sealed partial class MessageQueue : IDisposable
                 // A route may have changed after the preview. Verification can
                 // reject the message as well as discover a new destination.
                 var expanded = ExpandForwarding(batch);
-                if (expanded.All(item => scope.Contains(item.Queue)))
+                if (expanded.All(item => scope.Contains(item.Queue) && ContainsPath(scope, item.Message)))
                 {
                     return (scope, expanded);
                 }
@@ -1109,6 +1207,18 @@ public sealed partial class MessageQueue : IDisposable
             }
 
             scope.Dispose();
+        }
+
+        static bool ContainsPath(QueueLockScope scope, Message message)
+        {
+            for (var hop = message.ForwardedThrough; hop is not null; hop = hop.Previous)
+            {
+                if (!scope.Contains(hop.Queue))
+                {
+                    return false;
+                }
+            }
+            return true;
         }
     }
 
@@ -1124,7 +1234,7 @@ public sealed partial class MessageQueue : IDisposable
         // no forwarding on the queue family, and no forwarding on the target queue.
         // Keep duplicate checks and custom forwarding delegates on the normal path.
         if (source is null && consumed is null && batch.Count > 0 &&
-            batch[0].Message.PublishTopic is null &&
+            batch[0].Message.PublishTopic is null && batch[0].Message.ForwardedThrough is null &&
             !batch[0].Queue.RequiresForwardingClosure)
         {
             var fastQueue = batch[0].Queue;
@@ -1132,7 +1242,7 @@ public sealed partial class MessageQueue : IDisposable
             for (var index = 1; index < batch.Count; index++)
             {
                 if (!ReferenceEquals(batch[index].Queue, fastQueue) ||
-                    batch[index].Message.PublishTopic is not null)
+                    batch[index].Message.PublishTopic is not null || batch[index].Message.ForwardedThrough is not null)
                 {
                     sameQueue = false;
                     break;
@@ -1169,6 +1279,67 @@ public sealed partial class MessageQueue : IDisposable
             }
 
             return EnqueueBatchLocked(batch, expanded, source, consumed);
+        }
+    }
+
+    // Collect the actual path, including pre-expanded routes, before opening the
+    // store transaction. No registry lookup or queue lock is needed inside it.
+    private Dictionary<MessageQueue, QueueActivity>? PrepareBatchActivity(
+        IReadOnlyList<(MessageQueue Queue, Message Message, DateTimeOffset? ScheduledFor)> targets,
+        MessageQueue? source,
+        IReadOnlyList<(MessageQueue Queue, Message Message, DateTimeOffset? ScheduledFor)>? batch = null)
+    {
+        Dictionary<MessageQueue, QueueActivity>? updates = null;
+        long? batchTicks = null;
+        void Collect(MessageQueue queue)
+        {
+            var root = queue.RootQueue;
+            root.ThrowIfDisposed();
+            if (root._store != _store)
+            {
+                throw new InvalidOperationException("A forwarded batch must share one store.");
+            }
+            if (root.ActivityWriter is not null && updates?.ContainsKey(root) != true &&
+                root.PrepareActivity(batchTicks ??= _time.GetUtcNow().UtcTicks) is { } update)
+            {
+                (updates ??= []).Add(root, update);
+            }
+        }
+
+        if (source is not null)
+        {
+            Collect(source);
+        }
+        if (batch is not null)
+        {
+            for (var index = 0; index < batch.Count; index++)
+            {
+                Collect(batch[index].Queue);
+            }
+        }
+        for (var index = 0; index < targets.Count; index++)
+        {
+            var item = targets[index];
+            Collect(item.Queue);
+            for (var hop = item.Message.ForwardedThrough; hop is not null; hop = hop.Previous)
+            {
+                Collect(hop.Queue);
+            }
+        }
+        return updates;
+    }
+
+    private static void RecordVolatilePath(
+        IReadOnlyList<(MessageQueue Queue, Message Message, DateTimeOffset? ScheduledFor)> targets)
+    {
+        for (var index = 0; index < targets.Count; index++)
+        {
+            var item = targets[index];
+            item.Queue.RecordVolatileActivity();
+            for (var hop = item.Message.ForwardedThrough; hop is not null; hop = hop.Previous)
+            {
+                hop.Queue.RecordVolatileActivity();
+            }
         }
     }
 
@@ -1246,13 +1417,14 @@ public sealed partial class MessageQueue : IDisposable
             }
         }
 
+        var activity = first.PrepareBatchActivity(expanded, source, batch);
         StoreBatchResult? write = null;
-        if (first._store is not null && (persisted!.Count > 0 || probes.Count > 0 || consumed is not null))
+        if (first._store is not null && (persisted!.Count > 0 || probes.Count > 0 || consumed is not null || activity is not null))
         {
             write = first._store.InsertBatch(
                 [.. probes.Select(item => item.Probe)],
                 persisted!,
-                consumed is null ? null : (first._storageKey, consumed.SequenceNumber));
+                consumed is null ? null : (first._storageKey, consumed.SequenceNumber), activity: activity);
         }
 
         var accepted = new bool[probes.Count];
@@ -1293,23 +1465,14 @@ public sealed partial class MessageQueue : IDisposable
                 : write!.Sequences[insertRows![index]!.Value];
             entry.SequenceNumber = sequence;
             queue.TrackAdd(entry);
-            queue.RecordActivity();
             queue._sequence = Math.Max(queue._sequence, sequence);
         }
 
-        // Also record activity on every source entity in the batch (including forwarding sources)
-        // and on topic scheduled-queue publish markers.
+        RecordVolatilePath(expanded);
+        source?.RecordVolatileActivity();
         for (var index = 0; index < batch.Count; index++)
         {
-            batch[index].Queue.RecordActivity();
-        }
-
-        for (var index = 0; index < expanded.Count; index++)
-        {
-            if (expanded[index].Message.PublishTopic is not null)
-            {
-                expanded[index].Queue.RecordActivity();
-            }
+            batch[index].Queue.RecordVolatileActivity();
         }
 
         if (consumed is not null)
@@ -1650,13 +1813,15 @@ public sealed partial class MessageQueue : IDisposable
         lock (_sync)
         {
             ProcessDue();
-            var received = RequiresSession ? null : ReceiveNext(mode, clonePayload: false);
-            if (received is not null)
+            if (RequiresSession || _activeMessages.Count == 0)
             {
-                RecordActivity();
+                return null;
             }
 
-            return received;
+            // A failed activity write must leave the delivery available, especially
+            // for ReceiveAndDelete where there is no subsequent settlement.
+            RecordActivity();
+            return ReceiveNext(mode, clonePayload: false);
         }
     }
 
@@ -1747,7 +1912,6 @@ public sealed partial class MessageQueue : IDisposable
         {
             ThrowIfDisposed();
             ProcessDue();
-            RecordActivity();
             if (!HasSessionLock(sessionId, owner))
             {
                 return false;
@@ -1759,6 +1923,9 @@ public sealed partial class MessageQueue : IDisposable
             ReleaseSessionMessages(sessionId, abandoned: true);
             CleanupSession(sessionId);
             Pulse();
+            // Detach has already removed the registration. An idle write failure
+            // must not leave a lease behind that no link can release.
+            RecordActivity();
             return true;
         }
     }
@@ -3236,7 +3403,9 @@ public sealed partial class MessageQueue : IDisposable
         var sequence = _store is null
             ? ++dlq._sequence
             : _store.MoveToDeadLetter(_storageKey, entry.SequenceNumber, dlq._storageKey,
-                ToDeadLetterPersisted(entry, message, reason, description));
+                ToDeadLetterPersisted(entry, message, reason, description),
+                ActivityWriter is null ? null : PrepareActivity(_time.GetUtcNow().UtcTicks));
+        RecordVolatileActivity();
 
         var sourceSequence = entry.SequenceNumber;
         TrackRemove(sourceSequence);
@@ -3425,7 +3594,8 @@ public sealed partial class MessageQueue : IDisposable
                 [.. probes.Select(item => item.Probe)],
                 persisted!,
                 (_storageKey, sourceSequence),
-                keepConsumedWhenNoMessages: true);
+                keepConsumedWhenNoMessages: true,
+                activity: PrepareBatchActivity(targets, this));
             if (!write.ConsumedRemoved)
             {
                 return false;
@@ -3435,6 +3605,8 @@ public sealed partial class MessageQueue : IDisposable
             sequences = write.Sequences;
         }
 
+        RecordVolatileActivity();
+        RecordVolatilePath(targets);
         TrackRemove(sourceSequence);
         Guid? flowId = null;
         Guid? sourceBranchId = null;
@@ -3651,9 +3823,7 @@ public sealed partial class MessageQueue : IDisposable
         var probe = tracking
             ? new DuplicateProbe(context!.Key, messageId!, now, AddDuration(now, context.Window))
             : null;
-        sequence = probe is null
-            ? _store.Insert(_storageKey, ToPersisted(entry))
-            : _store.Insert(_storageKey, ToPersisted(entry), probe);
+        sequence = _store.Insert(_storageKey, ToPersisted(entry), probe, PrepareActivity(now.UtcTicks));
         if (sequence == 0)
         {
             return false;
@@ -3860,6 +4030,7 @@ public sealed partial class MessageQueue : IDisposable
             }
 
             _disposed = true;
+            ActivityWriter = null;
             Pulse();
             if (_ownsStore)
             {

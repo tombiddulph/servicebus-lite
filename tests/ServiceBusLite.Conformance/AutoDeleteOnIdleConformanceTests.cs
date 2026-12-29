@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using System.Reflection;
 using Azure;
 using Azure.Messaging.ServiceBus;
 using Azure.Messaging.ServiceBus.Administration;
@@ -388,6 +390,67 @@ public sealed class AutoDeleteOnIdleConformanceTests
             {
                 Assert.DoesNotContain("persist-q", await ListQueuesAsync(expired.Administration));
             }
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(6)]
+    [InlineData(9)]
+    public async Task Abrupt_exit_recovers_acknowledged_send_until_full_idle_window(
+        int restartMinute
+    )
+    {
+        var directory = Directory.CreateTempSubdirectory("sbl-idle-exit-");
+        var path = Path.Combine(directory.FullName, "broker.db");
+        try
+        {
+            var workerPath = GetType()
+                .Assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
+                .Single(item => item.Key == "LifecycleWorkerPath")
+                .Value!;
+            var start = new ProcessStartInfo("dotnet")
+            {
+                UseShellExecute = false,
+                ArgumentList = { Path.GetFullPath(workerPath), "idle", path, Start.ToString("O") },
+            };
+            using var worker = Process.Start(start)!;
+            try
+            {
+                await worker.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(30));
+                Assert.Equal(0, worker.ExitCode);
+            }
+            finally
+            {
+                if (!worker.HasExited)
+                {
+                    worker.Kill(entireProcessTree: true);
+                    await worker.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
+                }
+            }
+
+            await using var host = await ServiceBusLiteHost.StartAsync(options =>
+            {
+                options.DatabasePath = path;
+                options.InitialTime = Start.AddMinutes(restartMinute);
+            });
+            var names = await ListQueuesAsync(host.Administration);
+            if (restartMinute == 9)
+            {
+                Assert.DoesNotContain("persist-q", names);
+                return;
+            }
+            Assert.Contains("persist-q", names);
+            await using var client = host.CreateClient();
+            await using var receiver = client.CreateReceiver("persist-q");
+            var messages = await receiver.PeekMessagesAsync(2);
+            Assert.Equal(
+                ["first", "keep-alive"],
+                messages.Select(message => message.Body.ToString())
+            );
         }
         finally
         {
