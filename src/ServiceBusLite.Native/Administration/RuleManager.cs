@@ -86,7 +86,7 @@ internal sealed class RuleManager(QueueMetadataStore store) : IRuleManager
         var sub = new SubscriptionConfiguration("sample", new(null, null, null, null, null, null, null), [draft]);
         var result = SubscriptionRouter.Preview(sub, system, application, store.SqlOptions).Rules.Single();
         return new(result.Matched, result.Changes.ToDictionary(change => change.Name, change =>
-            change.After is decimal number ? new("decimal", XmlConvert.ToString(number)) : ManagementEnvelope.Property(change.After)));
+            ManagementEnvelope.Property(change.After)));
     }
 
     private Task<RuleSet> Execute(EntityTarget? target, CancellationToken ct, string? version = null,

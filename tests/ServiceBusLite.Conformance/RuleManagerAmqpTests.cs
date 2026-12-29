@@ -34,6 +34,7 @@ public sealed class RuleManagerAmqpTests
         correlation.ApplicationProperties["region"] = "west";
         correlation.ApplicationProperties["count"] = 7;
         correlation.ApplicationProperties["paid"] = true;
+        correlation.ApplicationProperties["price"] = 12.340000000000000000000000001m;
         await rules.CreateRuleAsync("true", new TrueRuleFilter(), ct);
         await rules.CreateRuleAsync("false", new FalseRuleFilter(), ct);
         await rules.CreateRuleAsync(new CreateRuleOptions("sql", new SqlRuleFilter("region = 'west'"))
@@ -57,6 +58,7 @@ public sealed class RuleManagerAmqpTests
         Assert.Equal("west", storedCorrelation.ApplicationProperties["region"]);
         Assert.Equal(7, storedCorrelation.ApplicationProperties["count"]);
         Assert.Equal(true, storedCorrelation.ApplicationProperties["paid"]);
+        Assert.Equal(12.340000000000000000000000001m, storedCorrelation.ApplicationProperties["price"]);
         Assert.Null(listed[3].Action);
     }
 

@@ -28,6 +28,12 @@ Supported expressions:
 
 Equality compares strings, numbers (exact), booleans, `DateTime`/`DateTimeOffset`, `Guid`, `TimeSpan`, and `Uri`. Ordering applies to strings, numbers, `DateTime`/`DateTimeOffset`, `Guid`, and `TimeSpan`. Unsupported SQL syntax fails with a parse error.
 
+For .NET SDK application properties, routing and routing preview use the same conversions:
+
+- `decimal` uses the [SDK decimal128 encoding](https://github.com/Azure/azure-amqp/blob/v2.7.5/Microsoft.Azure.Amqp/Amqp/Encoding/DecimalEncoding.cs) with a 96-bit coefficient and scale 0–28. Routing recognizes both the pinned 2.7.5 exponent prefix and the standard binary-integer decimal128 prefix for those scales. To keep decimal arithmetic, combine decimal properties with integers or other decimal properties. Mixing in a `double` or `float`, or overflowing decimal arithmetic, uses floating point.
+- `DateTimeOffset` (`com.microsoft:datetime-offset`) compares by UTC instant, including sub-millisecond ticks. The SDK sends UTC ticks, so the original offset is unavailable. AMQP timestamps (`DateTime`) have millisecond resolution.
+- Decimal32/64, decimal128 values outside that SDK encoding (including non-finite values), and invalid offset tick values remain opaque. They are present and non-null for `EXISTS` and `IS NULL`, but cannot match numeric or date equality or ordering. Unmodified copies retain the original payload.
+
 ## SQL actions
 
 Actions consist of semicolon-separated `SET target = expr` and `REMOVE userProperty` clauses (trailing `;` allowed), evaluated in order so later clauses see earlier changes:

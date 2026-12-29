@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Collections;
 using System.Globalization;
 using Microsoft.Azure.Amqp.Encoding;
@@ -56,6 +57,41 @@ public readonly struct AmqpDecimal : IEquatable<AmqpDecimal>
 
     /// <summary>Returns a defensive copy of the raw decimal octets.</summary>
     public byte[] ToArray() => _bytes is null ? [] : (byte[])_bytes.Clone();
+
+    // Only accept the decimal128 representation emitted by Microsoft.Azure.Amqp.
+    // Its general decoder can truncate a wider coefficient or wrap an excessive scale.
+    // https://github.com/Azure/azure-amqp/blob/v2.7.5/Microsoft.Azure.Amqp/Amqp/Encoding/DecimalEncoding.cs
+    internal bool TryGetSdkDecimal(out decimal value)
+    {
+        value = default;
+        ReadOnlySpan<byte> bytes = Bytes.Span;
+        if (bytes.Length != 16)
+        {
+            return false;
+        }
+
+        const int exponentBias = 6176;
+        uint header = BinaryPrimitives.ReadUInt32BigEndian(bytes);
+        // 2.7.5 writes exponent >> 9 in the first octet instead of >> 7.
+        // For every CLR scale this yields 0x0c instead of 0x30. Accept only
+        // those two prefixes, never an arbitrary exponent truncated to a byte.
+        int prefix = (int)((header >> 24) & 0x7f);
+        int scale = (exponentBias & 0x7f) - (int)((header >> 17) & 0x7f);
+        // All 17 coefficient bits above the CLR's 96 bits must be clear.
+        if (prefix is not (0x0c or 0x30) || scale is < 0 or > 28 || (header & 0x1ffff) != 0)
+        {
+            return false;
+        }
+
+        value = new decimal(
+            BinaryPrimitives.ReadInt32BigEndian(bytes[12..]),
+            BinaryPrimitives.ReadInt32BigEndian(bytes[8..]),
+            BinaryPrimitives.ReadInt32BigEndian(bytes[4..]),
+            (header & 0x80000000) != 0,
+            (byte)scale
+        );
+        return true;
+    }
 
     public bool Equals(AmqpDecimal other) =>
         _bytes is null

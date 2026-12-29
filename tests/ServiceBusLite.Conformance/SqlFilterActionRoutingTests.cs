@@ -8,6 +8,77 @@ namespace ServiceBusLite.Conformance;
 public sealed class SqlFilterActionRoutingTests
 {
     [Fact]
+    public async Task Sdk_decimal_and_offset_properties_route_by_exact_value_and_instant()
+    {
+        var config = Broker.Configuration.ConfigJsonParser.Parse(
+            """
+            {"UserConfig":{"Namespaces":[{"Name":"local","Topics":[{
+              "Name":"prices","Subscriptions":[
+                {"Name":"original"},
+                {"Name":"matched","Rules":[{"Name":"compare","Properties":{"FilterType":"Sql",
+                  "SqlFilter":{"SqlExpression":"user.Price > 10 AND user.Price = user.Price AND user.Later > user.Earlier AND user.Earlier = user.Same AND user.Same = user.Utc"}}}]},
+                {"Name":"acted","Rules":[{"Name":"adjust","Properties":{"FilterType":"Sql",
+                  "SqlFilter":{"SqlExpression":"Price > Floor AND Later > Earlier"},
+                  "Action":{"SqlExpression":"SET Total = property('Price') * 2; SET Stamp = Earlier"}}}]}
+              ]
+            }]}]}}
+            """
+        );
+        var port = GetFreeLoopbackPort();
+        using var host = new AmqpHost(port);
+        host.AddTopic(config.Topics.Single());
+        host.Start();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+        var ct = timeout.Token;
+        await using var client = CreateClient(port);
+        await using var sender = client.CreateSender("prices");
+        await using var original = client.CreateReceiver("prices", "original");
+        await using var matched = client.CreateReceiver("prices", "matched");
+        await using var acted = client.CreateReceiver("prices", "acted");
+
+        const decimal price = 12.340000000000000000000000001m;
+        var earlier = new DateTimeOffset(2026, 1, 1, 12, 0, 0, TimeSpan.FromHours(5));
+        var same = earlier.ToOffset(TimeSpan.FromHours(-4));
+        ServiceBusMessage Draft(decimal amount, DateTimeOffset later) =>
+            new("payload")
+            {
+                ApplicationProperties =
+                {
+                    ["Floor"] = 12.34m,
+                    ["Price"] = amount,
+                    ["Earlier"] = earlier,
+                    ["Same"] = same,
+                    ["Later"] = later,
+                    ["Utc"] = earlier.UtcDateTime,
+                },
+            };
+
+        await sender.SendMessageAsync(Draft(price, same.AddTicks(1)), ct);
+        await sender.SendMessageAsync(Draft(10m, same.AddTicks(1)), ct);
+        await sender.SendMessageAsync(Draft(price, same), ct);
+
+        foreach (var receiver in new[] { original, matched, acted })
+        {
+            var copies = await receiver.PeekMessagesAsync(4, cancellationToken: ct);
+            Assert.Equal(receiver == original ? 3 : 1, copies.Count);
+            var properties = copies[0].ApplicationProperties;
+            Assert.Equal(price, Assert.IsType<decimal>(properties["Price"]));
+            Assert.Equal(earlier, Assert.IsType<DateTimeOffset>(properties["Earlier"]));
+            Assert.Equal(same.AddTicks(1), Assert.IsType<DateTimeOffset>(properties["Later"]));
+            if (receiver == acted)
+            {
+                Assert.Equal(price * 2, Assert.IsType<decimal>(properties["Total"]));
+                Assert.Equal(earlier, Assert.IsType<DateTimeOffset>(properties["Stamp"]));
+            }
+            else
+            {
+                Assert.False(properties.ContainsKey("Total"));
+                Assert.False(properties.ContainsKey("Stamp"));
+            }
+        }
+    }
+
+    [Fact]
     public async Task Sql_filter_routes_matching_integer_but_not_nonmatching_or_missing_property()
     {
         var config = Broker.Configuration.ConfigJsonParser.Parse(

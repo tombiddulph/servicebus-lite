@@ -10,6 +10,61 @@ namespace ServiceBusLite.Native.Tests;
 public sealed class RoutingTests
 {
     [Fact]
+    public void Scalar_evaluation_preserves_original_wire_and_untouched_action_properties()
+    {
+        using var fixture = new RoutingFixture(
+            """
+            {"UserConfig":{"Namespaces":[{"Name":"local","Topics":[{"Name":"events","Subscriptions":[
+              {"Name":"all"},
+              {"Name":"acted","Rules":[
+                {"Name":"match","Properties":{"FilterType":"Sql","SqlFilter":{"SqlExpression":"Price < 0 AND EXISTS(BadTime) AND BadTime IS NOT NULL"},"Action":{"SqlExpression":"SET Adjusted = Price + 1"}}},
+                {"Name":"skip","Properties":{"FilterType":"Sql","SqlFilter":{"SqlExpression":"BadTime = BadTime OR ShortValue = 0 OR OtherTime = ValidTime"}}}
+              ]}
+            ]}]}]}}
+            """
+        );
+        byte[] wire = RoutingMessages.Encode(
+            messageId: "scalar-copy",
+            applicationProperties: new Dictionary<string, object?>
+            {
+                ["Price"] = -1.0000000000000000000000000001m,
+                ["ValidTime"] = DateTimeOffset.UnixEpoch,
+                ["BadTime"] = new DescribedType(
+                    new AmqpSymbol(AmqpConstants.DateTimeOffsetName),
+                    long.MaxValue
+                ),
+                ["OtherTime"] = new DescribedType(
+                    new AmqpSymbol("other"),
+                    DateTimeOffset.UnixEpoch.UtcTicks
+                ),
+                ["ShortValue"] = new AmqpDecimal([0x32, 0x80, 0, 0]),
+            }
+        );
+        byte[] original = [.. wire];
+        fixture.Routing.Publish("events", wire);
+        var subscriptions = fixture.Routing.GetTopic("events").Subscriptions;
+        Assert.Equal(
+            original,
+            Assert.Single(RoutingMessages.Receive(subscriptions["all"], 1)).Payload
+        );
+        Assert.Equal(1, subscriptions["acted"].Count);
+        var copy = Assert.Single(RoutingMessages.Receive(subscriptions["acted"], 1));
+        var properties = AmqpMessageCodec.DecodeEnvelope(copy.Payload).ApplicationProperties!;
+        Assert.True(Assert.IsType<AmqpDecimal>(properties["Adjusted"]).TryGetSdkDecimal(out decimal adjusted));
+        Assert.Equal(-0.0000000000000000000000000001m, adjusted);
+        var before = AmqpMessageCodec.DecodeEnvelope(original).ApplicationProperties!;
+        Assert.Equal(before["Price"], properties["Price"]);
+        Assert.Equal(before["ShortValue"], properties["ShortValue"]);
+        foreach (string key in new[] { "ValidTime", "BadTime", "OtherTime" })
+        {
+            var expected = Assert.IsType<DescribedType>(before[key]);
+            var actual = Assert.IsType<DescribedType>(properties[key]);
+            Assert.Equal(expected.Descriptor, actual.Descriptor);
+            Assert.Equal(expected.Value, actual.Value);
+        }
+    }
+
+    [Fact]
     public void Routes_correlation_and_sql_rules_with_isolated_actions_and_unchanged_sections()
     {
         using var fixture = new RoutingFixture("""
