@@ -153,6 +153,56 @@ internal static class ManagementEnvelope
         return fields;
     }
 
+    // Routing metadata may lose AMQP type information on restart or retain pre-encoding
+    // SQL action values. Read the canonical section used by explicit inspection.
+    internal static IReadOnlyDictionary<string, string?> Project(Broker.Message message, string[] names,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        try
+        {
+            return Project(message, names, AmqpMessageParser.ReadApplicationProperties(message.PayloadMemory.Span));
+        }
+        catch (Exception ex) when (ex is not (OutOfMemoryException or OperationCanceledException))
+        {
+            throw new ManagementException(ManagementError.Unavailable, "The stored message could not be decoded.");
+        }
+    }
+
+    private static Dictionary<string, string?> Project(Broker.Message message, string[] names,
+        Dictionary<string, object?>? properties)
+    {
+        var fields = new Dictionary<string, string?>(StringComparer.Ordinal);
+        foreach (var name in names)
+        {
+            object? value;
+            if (name == DeadLetterReasonProperty && message.DeadLetterReason is { } reason)
+            {
+                value = reason;
+            }
+            else if (name == DeadLetterErrorDescriptionProperty && message.DeadLetterReason is not null &&
+                message.DeadLetterDescription is { } description)
+            {
+                value = description;
+            }
+            else if (properties is null || !properties.TryGetValue(name, out value))
+            {
+                continue;
+            }
+
+            var text = value switch
+            {
+                // 192 bytes produce the first 256 base64 characters.
+                byte[] bytes when bytes.Length > 192 => Convert.ToBase64String(bytes, 0, 192) + "…",
+                _ => Property(value).Value,
+            };
+            fields[name] = text is { Length: > 256 }
+                ? text[..(char.IsHighSurrogate(text[255]) ? 255 : 256)] + "…"
+                : text;
+        }
+        return fields;
+    }
+
     private static Dictionary<string, PropertyValue> ApplicationProperties(
         AmqpEnvelope message,
         Broker.MessageSnapshot row)

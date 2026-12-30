@@ -32,7 +32,6 @@ public partial class MessageGrid
     private HashSet<string> hidden = ["Correlation ID", "Content type", "Expires (UTC)", "Locked until (UTC)"];
     private string propertyNames = "";
     private string[] properties = [];
-    private Dictionary<(MessageKey, string), string> propertyValues = [];
 
     private void Toggle(string column)
     {
@@ -53,41 +52,28 @@ public partial class MessageGrid
         return RefreshAsync();
     }
 
-    private async Task<Dictionary<(MessageKey, string), string>> ReadPropertiesAsync(
-        MessagePage result, CancellationToken token)
+    private static string Cell(MessageSummary row, string name) =>
+        row.PropertyValues is null ? "Unavailable"
+        : row.PropertyValues.TryGetValue(name, out var value) ? value ?? "null"
+        : "—";
+
+    private async Task<MessagePage> ReadPageAsync(MessageQuery request, CancellationToken token)
     {
-        Dictionary<(MessageKey, string), string> values = [];
         if (properties.Length == 0)
         {
-            return values;
+            return await Reader.ListMessagesAsync(request, token);
         }
 
-        foreach (var row in result.Items)
+        try
         {
-            // In-process reads complete synchronously. Let a view change cancel the remaining reads.
-            await Task.Yield();
-            token.ThrowIfCancellationRequested();
-            try
-            {
-                var detail = await Reader.GetMessageAsync(row.Key, token);
-                if (!SameMessage(row, detail.Summary))
-                {
-                    continue;
-                }
-
-                foreach (var name in properties)
-                {
-                    var value = detail.ApplicationProperties.TryGetValue(name, out var property)
-                        ? property.Value ?? "null" : "—";
-                    values[(row.Key, name)] = value.Length > 256 ? value[..256] + "…" : value;
-                }
-            }
-            catch (ManagementException ex) when (ex.Error == ManagementError.NotFound)
-            {
-                // A competing receiver removed the row between the page and detail reads.
-            }
+            return await Reader.ListMessagesAsync(request with { PropertyNames = properties }, token);
         }
-        return values;
+        catch (ManagementException ex) when (ex.Error == ManagementError.InvalidRequest)
+        {
+            // Older v1 brokers reject unknown JSON members. Keep summaries and explicit inspection usable.
+            token.ThrowIfCancellationRequested();
+            return await Reader.ListMessagesAsync(request, token);
+        }
     }
 
     private sealed record View(string Name, Subqueue Subqueue, DeliveryState? State, int Limit,

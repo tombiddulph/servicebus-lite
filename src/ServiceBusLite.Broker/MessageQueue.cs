@@ -2188,7 +2188,12 @@ public sealed partial class MessageQueue : IDisposable
     /// directly to the continuation in the ordered index. Deadlines use a min-heap, including for a DLQ's parent.
     /// </remarks>
     public QueueSnapshot Inspect(MessageState? state = null, long fromSequenceNumber = 0,
-        int maxMessages = 100, int maxBytes = 1024 * 1024, bool exact = false, bool includePayload = true)
+        int maxMessages = 100, int maxBytes = 1024 * 1024, bool exact = false, bool includePayload = true) =>
+        InspectCore(state, fromSequenceNumber, maxMessages, maxBytes, exact, includePayload);
+
+    internal QueueSnapshot InspectCore(MessageState? state, long fromSequenceNumber, int maxMessages,
+        int maxBytes = 1024 * 1024, bool exact = false, bool includePayload = true,
+        Func<Message, IReadOnlyDictionary<string, string?>>? project = null)
     {
         if (state.HasValue && !Enum.IsDefined(state.Value))
         {
@@ -2264,6 +2269,25 @@ public sealed partial class MessageQueue : IDisposable
                     return;
                 }
 
+                var values = project?.Invoke(message);
+                if (values is not null)
+                {
+                    var propertyBytes = sizeof(char) * values.Sum(pair => pair.Key.Length + (pair.Value?.Length ?? 0));
+                    if (size + propertyBytes > maxBytes)
+                    {
+                        if (messages.Count > 0)
+                        {
+                            next = entry.SequenceNumber;
+                            return;
+                        }
+                        values = null;
+                    }
+                    else
+                    {
+                        size += propertyBytes;
+                    }
+                }
+
                 var text = textBytes <= maxBytes ? message : null;
                 messages.Add(new MessageSnapshot(entry.SequenceNumber, entry.State, entry.DeliveryCount,
                     entry.EnqueuedTime, entry.ExpiresAt, entry.LockedUntil,
@@ -2273,7 +2297,8 @@ public sealed partial class MessageQueue : IDisposable
                     text?.ContentType, text?.CorrelationId)
                 {
                     PublicationId = entry.Identity?.RootInstanceId,
-                    DiagnosticInstanceId = entry.Identity?.InstanceId
+                    DiagnosticInstanceId = entry.Identity?.InstanceId,
+                    PropertyValues = values
                 });
                 maxBytes -= (int)Math.Min(size, maxBytes);
             }

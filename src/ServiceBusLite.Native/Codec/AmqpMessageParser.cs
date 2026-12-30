@@ -58,21 +58,7 @@ internal static class AmqpMessageParser
         while (decoder.Remaining > 0)
         {
             int start = decoder.Position;
-            byte marker = decoder.ReadFormatCode();
-            if (marker != Described)
-            {
-                throw new InvalidDataException("AMQP message section does not start with a described type.");
-            }
-
-            object? descriptor = decoder.ReadValue(1);
-            AmqpSectionKind kind = descriptor switch
-            {
-                ulong code when SectionsByCode.TryGetValue(code, out AmqpSectionKind matched) => matched,
-                AmqpSymbol symbol when symbol.Value is not null &&
-                    SectionsByName.TryGetValue(symbol.Value, out AmqpSectionKind matched) => matched,
-                _ => throw new InvalidDataException("AMQP message section has an unknown descriptor."),
-            };
-
+            var kind = ReadSectionKind(ref decoder);
             ValidateSectionOrder(kind, ref rank, ref bodyKind);
             if (!materializeData && kind == AmqpSectionKind.Data)
             {
@@ -153,6 +139,53 @@ internal static class AmqpMessageParser
                 : new Dictionary<string, object?>(applicationProperties, StringComparer.Ordinal),
             Body = body,
             Footer = footer,
+        };
+    }
+
+    // Stored envelopes have already passed validation. Read only the prefix: no body
+    // constructor or value is decoded, including sequence and AMQP value bodies.
+    internal static Dictionary<string, object?>? ReadApplicationProperties(ReadOnlySpan<byte> payload)
+    {
+        if (payload.Length > AmqpMessageCodec.MaxMessageSize)
+        {
+            throw new InvalidDataException("Encoded AMQP message exceeds 256 KiB.");
+        }
+
+        var decoder = new AmqpDecoder(payload);
+        while (decoder.Remaining > 0)
+        {
+            switch (ReadSectionKind(ref decoder))
+            {
+                case AmqpSectionKind.Header:
+                case AmqpSectionKind.DeliveryAnnotations:
+                case AmqpSectionKind.MessageAnnotations:
+                case AmqpSectionKind.Properties:
+                    decoder.ReadValue(1);
+                    break;
+                case AmqpSectionKind.ApplicationProperties:
+                    return ParseApplicationProperties(decoder.ReadValue(1));
+                default:
+                    return null;
+            }
+        }
+        return null;
+    }
+
+    private static AmqpSectionKind ReadSectionKind(ref AmqpDecoder decoder)
+    {
+        byte marker = decoder.ReadFormatCode();
+        if (marker != Described)
+        {
+            throw new InvalidDataException("AMQP message section does not start with a described type.");
+        }
+
+        object? descriptor = decoder.ReadValue(1);
+        return descriptor switch
+        {
+            ulong code when SectionsByCode.TryGetValue(code, out AmqpSectionKind matched) => matched,
+            AmqpSymbol symbol when symbol.Value is not null &&
+                SectionsByName.TryGetValue(symbol.Value, out AmqpSectionKind matched) => matched,
+            _ => throw new InvalidDataException("AMQP message section has an unknown descriptor."),
         };
     }
 

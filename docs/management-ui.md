@@ -96,6 +96,7 @@ For read-only [MCP](mcp.md) against the container, configure your client to run 
 ## Workspace navigation and shortcuts
 
 - **Sidebar & tabs:** Select a queue or topic (topics expand to show subscriptions). Up to 9 entity tabs stay open per browser session; switching tabs re-peeks with that tab's state. Resize the sidebar or inspector by dragging the divider or using arrow keys when focused (double-click to reset).
+- **Property columns:** In **Columns and saved views**, enter up to three comma-separated application property names. Peek returns just those cells with the summaries. `—` means absent and `null` means an explicit null. Inspect a row for the full value when the grid truncates it after 256 characters. Older brokers show `Unavailable` for these columns. Saved views store the names, never the cell values.
 - **Inspector & context menu:** Right-click an entity or message (or press `Shift+F10`) for quick actions. Hover relative timestamps for UTC values, or open **Lifecycle**. **Connection** gives separate copy buttons for AMQP and HTTP administration.
 - **Composer:** Navigate tabs with Left/Right: **Body**, **Properties**, **Advanced** (schedule, TTL, ID policy, batching), **Templates**, and **Preview** (batch preview or topic routing simulation).
 
