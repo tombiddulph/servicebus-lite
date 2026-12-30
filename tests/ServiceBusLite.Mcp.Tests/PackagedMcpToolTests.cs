@@ -190,6 +190,7 @@ public sealed class PackagedMcpToolTests
         string root, string project, string feed, string artifacts, string workingDirectory,
         CancellationToken ct)
     {
+        // The test project's restore has already populated the NuGet cache. Keep the pack offline.
         var start = new ProcessStartInfo("dotnet")
         {
             WorkingDirectory = root,
@@ -197,7 +198,8 @@ public sealed class PackagedMcpToolTests
             {
                 "pack", project, "-c", "Release", "-warnaserror", "--disable-build-servers",
                 "--artifacts-path", artifacts, "-o", feed,
-                "-p:DebugType=None", "-p:ContinuousIntegrationBuild=true"
+                "-p:DebugType=None", "-p:ContinuousIntegrationBuild=true",
+                $"-p:RestoreSources={feed}"
             }
         };
         var result = await RunProcessAsync(start, ct);
