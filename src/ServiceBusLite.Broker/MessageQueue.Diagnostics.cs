@@ -477,7 +477,16 @@ public sealed partial class MessageQueue
     {
         if (History is { } history)
         {
-            entry.Identity ??= CreateDiagnosticMessage(entry.Message);
+            if (entry.Identity is null)
+            {
+                if (_activeCheckpoints is not null)
+                {
+                    RecordEntryMutation(entry);
+                }
+
+                entry.Identity = CreateDiagnosticMessage(entry.Message);
+            }
+
             var attempt = entry.PriorAttempts + entry.DeliveryCount + (nextAttempt ? 1 : 0);
             history.Record(kind, entry.Identity, TopicName ?? Name, sequence ?? entry.SequenceNumber,
                 attempt == 0 ? null : attempt, rule, body, sourceEntityPath: sourceEntityPath);
@@ -500,9 +509,19 @@ public sealed partial class MessageQueue
         Message message = entry.Message;
         if (message.FlowId is not { } flowId)
         {
+            if (_activeCheckpoints is not null)
+            {
+                RecordEntryMutation(entry);
+            }
+
             flowId = MessageFlowTracker.NewFlowId();
             message.FlowId = flowId;
             message.FlowStarted = true;
+        }
+
+        if (message.BranchId is null && _activeCheckpoints is not null)
+        {
+            RecordEntryMutation(entry);
         }
 
         Guid branchId = message.BranchId ??= flowId;
@@ -679,6 +698,11 @@ public sealed partial class MessageQueue
         sourceBranchId = null;
         if (FlowTracker is not null || HasTargetFlowTracker(plan))
         {
+            if (_activeCheckpoints is not null)
+            {
+                RecordEntryMutation(sourceEntry);
+            }
+
             flowId = sourceEntry.Message.FlowId ??= FindTargetFlowId(plan) ?? MessageFlowTracker.NewFlowId();
             sourceBranchId = sourceEntry.Message.BranchId ??= flowId.Value;
             sourceEntry.Message.FlowStarted = true;

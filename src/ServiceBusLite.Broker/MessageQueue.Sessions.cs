@@ -144,6 +144,11 @@ public sealed partial class MessageQueue
             _deadlines.Enqueue(Deadline.ForSession(session), until);
             foreach (var entry in locked)
             {
+                if (_activeCheckpoints is not null)
+                {
+                    RecordEntryMutation(entry);
+                }
+
                 entry.LockedUntil = until;
                 _deadlines.Enqueue(Deadline.ForEntry(DeadlineKind.MessageLock, entry.SequenceNumber), until);
                 Record(entry, LockRenewed);

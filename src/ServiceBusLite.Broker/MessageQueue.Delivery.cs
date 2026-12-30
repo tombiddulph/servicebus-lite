@@ -625,6 +625,11 @@ public sealed partial class MessageQueue
         {
             _store?.UpdateLifecycleAndMessage(_storageKey, entry.SequenceNumber,
                 PersistedMessageCodec.ToPersisted(entry, updatedMessage, state, deliveryCount, lockToken, lockedUntil));
+            if (_activeCheckpoints is not null)
+            {
+                RecordEntryMutation(entry);
+            }
+
             entry.Message = updatedMessage;
         }
 

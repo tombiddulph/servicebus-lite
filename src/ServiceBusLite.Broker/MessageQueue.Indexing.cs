@@ -171,6 +171,25 @@ public sealed partial class MessageQueue
         _stateCounts[(int)entry.State]++;
         AddStateIndex(entry);
         IncrementSessionCount(entry);
+        if (_activeCheckpoints is not null)
+        {
+            RecordEntryAdded(entry);
+        }
+    }
+
+    private void UnindexLiveEntry(Entry entry)
+    {
+        if (_activeCheckpoints is not null)
+        {
+            RecordEntryRemoved(entry);
+        }
+
+        _messages.Remove(entry.SequenceNumber);
+        _orderedMessages.Remove(entry);
+        RemoveSessionMessage(entry);
+        RemoveStateIndex(entry);
+        _stateCounts[(int)entry.State]--;
+        DecrementSessionCount(entry);
     }
 
     private void TrackAdd(Entry entry)
@@ -191,6 +210,11 @@ public sealed partial class MessageQueue
             return null;
         }
 
+        if (_activeCheckpoints is not null)
+        {
+            RecordEntryRemoved(entry);
+        }
+
         var wasScheduled = entry.State == MessageState.Scheduled;
         _orderedMessages.Remove(entry);
         RemoveSessionMessage(entry);
@@ -208,6 +232,11 @@ public sealed partial class MessageQueue
 
     private void Transition(Entry entry, MessageState state, int deliveryCount, string? lockToken, DateTimeOffset? lockedUntil)
     {
+        if (_activeCheckpoints is not null)
+        {
+            RecordEntryMutation(entry);
+        }
+
         var wasScheduled = entry.State == MessageState.Scheduled;
         RemoveStateIndex(entry);
         if (entry.State != state)
@@ -692,6 +721,14 @@ public sealed partial class MessageQueue
 
     private void ClearContents()
     {
+        if (_activeCheckpoints is not null)
+        {
+            foreach (var entry in _orderedMessages)
+            {
+                RecordEntryRemoved(entry);
+            }
+        }
+
         _messages.Clear();
         _orderedMessages.Clear();
         _activeMessages.Clear();

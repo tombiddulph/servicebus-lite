@@ -362,17 +362,23 @@ public sealed partial class MessageQueue
 
         var sourceSequence = entry.SequenceNumber;
         TrackRemove(sourceSequence);
-        entry.Message = message;
-        entry.Message.DeadLetterReason = reason;
-        entry.Message.DeadLetterDescription = description;
-        entry.State = MessageState.Active;
-        entry.LockToken = null;
-        entry.LockedUntil = null;
-        entry.PriorAttempts += entry.DeliveryCount;
-        entry.DeliveryCount = 0;
-        entry.ExpiresAt = null; // DLQ messages never expire
-        entry.SequenceNumber = sequence;
-        dlq.TrackAdd(entry);
+        message.DeadLetterReason = reason;
+        message.DeadLetterDescription = description;
+        var dlqEntry = new Entry
+        {
+            Message = message,
+            Identity = entry.Identity,
+            PriorAttempts = entry.PriorAttempts + entry.DeliveryCount,
+            SequenceNumber = sequence,
+            EnqueuedTime = entry.EnqueuedTime,
+            ExpiresAt = null, // DLQ messages never expire
+            ScheduledFor = entry.ScheduledFor,
+            State = MessageState.Active,
+            DeliveryCount = 0,
+            LockToken = null,
+            LockedUntil = null,
+        };
+        dlq.TrackAdd(dlqEntry);
         if (_store is not null)
         {
             dlq._sequence = Math.Max(dlq._sequence, sequence);
@@ -380,15 +386,15 @@ public sealed partial class MessageQueue
 
         if (release.HasValue)
         {
-            Record(entry, release.Value, sequence: sourceSequence);
+            Record(dlqEntry, release.Value, sequence: sourceSequence);
         }
 
         if (expired)
         {
-            Record(entry, Expired, sequence: sourceSequence);
+            Record(dlqEntry, Expired, sequence: sourceSequence);
         }
 
-        dlq.Record(entry, DeadLettered, reason: reason, detail: description);
+        dlq.Record(dlqEntry, DeadLettered, reason: reason, detail: description);
     }
 
     private bool TransferToForwardedDeadLetter(Entry sourceEntry, IReadOnlyList<RoutedTarget> targets,
@@ -420,6 +426,11 @@ public sealed partial class MessageQueue
 
                 if (FlowTracker is not null && entry.Message.FlowId is null)
                 {
+                    if (_activeCheckpoints is not null)
+                    {
+                        RecordEntryMutation(entry);
+                    }
+
                     Guid flowId = MessageFlowTracker.NewFlowId();
                     entry.Message.FlowId = flowId;
                     entry.Message.BranchId ??= flowId;
@@ -485,9 +496,14 @@ public sealed partial class MessageQueue
 
     private Message PrepareRoutedInput(Entry entry, Message? message = null)
     {
-        if (History is not null)
+        if (History is not null && entry.Identity is null)
         {
-            entry.Identity ??= CreateDiagnosticMessage(entry.Message);
+            if (_activeCheckpoints is not null)
+            {
+                RecordEntryMutation(entry);
+            }
+
+            entry.Identity = CreateDiagnosticMessage(entry.Message);
         }
 
         var input = message ?? entry.Message;

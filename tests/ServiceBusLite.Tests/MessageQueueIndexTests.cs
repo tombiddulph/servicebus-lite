@@ -777,6 +777,180 @@ public sealed class MessageQueueIndexTests : IDisposable
         Assert.Equal([s4], queue.Peek().Select(m => m.SequenceNumber));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Transaction_checkpoint_rollback_after_dead_letter_restores_message_and_dlq(bool existingDeadLetterQueue)
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        using var queue = NewQueue(clock, new QueueOptions { LockDuration = TimeSpan.FromSeconds(30) });
+
+        MessageQueue.TransactionCheckpoint? dlqCheckpoint = null;
+        if (existingDeadLetterQueue)
+        {
+            queue.Enqueue(MessageHelpers.New("pre-existing-dlq"));
+            var seed = queue.Receive(ReceiveMode.PeekLock)!;
+            Assert.Equal(SettlementResult.Success, queue.DeadLetter(seed.LockToken!, "seed-reason"));
+            dlqCheckpoint = queue.DeadLetterQueue.CaptureTransactionCheckpoint();
+        }
+
+        var seq = queue.Enqueue(MessageHelpers.New("target"));
+        var locked = queue.Receive(ReceiveMode.PeekLock)!;
+        var checkpoint = queue.CaptureTransactionCheckpoint();
+
+        Assert.Equal(SettlementResult.Success, queue.DeadLetter(locked.LockToken!, "bad-payload", "invalid schema"));
+        Assert.Equal(0, queue.Inspect(maxMessages: 0).Counts.Total);
+        Assert.Equal(existingDeadLetterQueue ? 2 : 1, queue.DeadLetterQueue.Inspect(maxMessages: 0).Counts.Active);
+
+        // Restore source BEFORE DLQ to ensure DLQ entry is not aliased with source entry.
+        queue.RestoreTransactionCheckpoint(checkpoint);
+        if (dlqCheckpoint is not null)
+        {
+            queue.DeadLetterQueue.RestoreTransactionCheckpoint(dlqCheckpoint);
+        }
+        else
+        {
+            object? dlqField = typeof(MessageQueue)
+                .GetField("_deadLetterQueue", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .GetValue(queue);
+            Assert.Null(dlqField);
+        }
+
+        var restored = Assert.Single(queue.Inspect().Messages);
+        Assert.Equal(seq, restored.SequenceNumber);
+        Assert.Equal(MessageState.Locked, restored.State);
+        Assert.Null(restored.DeadLetterReason);
+        Assert.Null(restored.DeadLetterDescription);
+        Assert.NotNull(queue.RenewLock(locked.LockToken!));
+        Assert.Equal(existingDeadLetterQueue ? 1 : 0, queue.DeadLetterQueue.Inspect(maxMessages: 0).Counts.Total);
+        Assert.Equal(SettlementResult.Success, queue.Complete(locked.LockToken!));
+        Assert.Equal(0, queue.Inspect(maxMessages: 0).Counts.Total);
+    }
+
+    [Fact]
+    public void Transaction_checkpoint_rollback_restores_multi_step_in_place_mutations()
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
+
+        // 1. Defer -> RetrieveDeferred -> Complete -> rollback
+        using (var queue = NewQueue(clock, new QueueOptions { LockDuration = TimeSpan.FromSeconds(30) }))
+        {
+            var seq = queue.Enqueue(MessageHelpers.New("multi-step"));
+            var locked = queue.Receive(ReceiveMode.PeekLock)!;
+            Assert.Equal(1, locked.DeliveryCount);
+
+            var checkpoint = queue.CaptureTransactionCheckpoint();
+            Assert.Equal(SettlementResult.Success, queue.Defer(locked.LockToken!));
+            var retrieved = queue.RetrieveDeferred(seq, ReceiveMode.PeekLock)!;
+            Assert.Equal(2, retrieved.DeliveryCount);
+            Assert.Equal(SettlementResult.Success, queue.Complete(retrieved.LockToken!));
+            Assert.Equal(0, queue.Inspect(maxMessages: 0).Counts.Total);
+
+            queue.RestoreTransactionCheckpoint(checkpoint);
+            var restored = Assert.Single(queue.Inspect().Messages);
+            Assert.Equal(MessageState.Locked, restored.State);
+            Assert.Equal(1, restored.DeliveryCount);
+            Assert.NotNull(queue.RenewLock(locked.LockToken!));
+            Assert.Equal(SettlementResult.Success, queue.Complete(locked.LockToken!));
+        }
+
+        // 2. RenewSessionLock -> rollback
+        using (var sessionQueue = NewQueue(clock, new QueueOptions
+        {
+            RequiresSession = true,
+            LockDuration = TimeSpan.FromSeconds(30),
+        }))
+        {
+            sessionQueue.Enqueue(SessionMessage("s1", "sess-a"));
+            Assert.NotNull(sessionQueue.TryAcquireSession("sess-a", "owner"));
+            Assert.True(sessionQueue.TryReceiveSession("sess-a", "owner", ReceiveMode.PeekLock, out var locked));
+            var originalLockedUntil = locked!.LockedUntil;
+
+            var checkpoint = sessionQueue.CaptureTransactionCheckpoint();
+            clock.Advance(TimeSpan.FromSeconds(10));
+            var renewedUntil = sessionQueue.RenewSessionLock("sess-a", "owner");
+            Assert.NotNull(renewedUntil);
+            Assert.True(renewedUntil > originalLockedUntil);
+            Assert.Equal(renewedUntil, Assert.Single(sessionQueue.Inspect().Messages).LockedUntil);
+
+            sessionQueue.RestoreTransactionCheckpoint(checkpoint);
+            Assert.Equal(originalLockedUntil, Assert.Single(sessionQueue.Inspect().Messages).LockedUntil);
+            Assert.True(sessionQueue.ValidateSessionMessageToken("sess-a", "owner", locked.LockToken!));
+        }
+
+        // 3. Duplicate-detection window eviction + overwrite + insert -> rollback
+        var dupClock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
+        using (var dupQueue = NewQueue(dupClock, new QueueOptions
+        {
+            RequiresDuplicateDetection = true,
+            DuplicateDetectionHistoryTimeWindow = TimeSpan.FromSeconds(10),
+        }))
+        {
+            for (int i = 0; i < 5; i++)
+            {
+                Assert.True(dupQueue.Enqueue(MessageHelpers.New($"exp-{i}")) > 0);
+            }
+
+            dupClock.Advance(TimeSpan.FromSeconds(5));
+            Assert.True(dupQueue.Enqueue(MessageHelpers.New("live")) > 0);
+            dupClock.Advance(TimeSpan.FromSeconds(5)); // exp-0..4 are now expired in heap, live expires at +15s
+
+            var checkpoint = dupQueue.CaptureTransactionCheckpoint();
+            Assert.True(dupQueue.Enqueue(MessageHelpers.New("new-msg")) > 0);
+            Assert.True(dupQueue.Enqueue(MessageHelpers.New("exp-0")) > 0); // re-inserted with expiry +20s
+
+            dupQueue.RestoreTransactionCheckpoint(checkpoint);
+            Assert.Equal(0, dupQueue.Enqueue(MessageHelpers.New("live")));
+            Assert.True(dupQueue.Enqueue(MessageHelpers.New("new-msg")) > 0);
+            Assert.True(dupQueue.Enqueue(MessageHelpers.New("exp-0")) > 0);
+            dupClock.Advance(TimeSpan.FromSeconds(5));
+            Assert.True(dupQueue.Enqueue(MessageHelpers.New("live")) > 0);
+        }
+    }
+
+    [Fact]
+    public void Transaction_checkpoint_dispose_clears_active_checkpoints_and_bounds_allocation()
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
+        using var queue = NewQueue(clock, new QueueOptions
+        {
+            RequiresDuplicateDetection = true,
+            DuplicateDetectionHistoryTimeWindow = TimeSpan.FromHours(1),
+        });
+
+        for (int i = 0; i < 20_000; i++)
+        {
+            queue.Enqueue(MessageHelpers.New($"seed-{i}"));
+        }
+
+        // Warm up JIT and steady-state structures.
+        using (queue.CaptureTransactionCheckpoint())
+        {
+            queue.Enqueue(MessageHelpers.New("warmup"));
+        }
+
+        var message = MessageHelpers.New("tx-msg");
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        const int iterations = 10;
+        for (int i = 0; i < iterations; i++)
+        {
+            using var cp = queue.CaptureTransactionCheckpoint();
+            queue.Enqueue(new Message { Payload = message.Payload, MessageId = $"tx-{i}" });
+        }
+
+        long allocatedPerOp = (GC.GetAllocatedBytesForCurrentThread() - before) / iterations;
+        Assert.InRange(allocatedPerOp, 1, 16 * 1024);
+
+        object? queueActive = typeof(MessageQueue)
+            .GetField("_activeCheckpoints", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .GetValue(queue);
+        object? dupActive = typeof(DuplicateHistory)
+            .GetField("_activeCheckpoints", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .GetValue(queue.DuplicateHistory);
+        Assert.Null(queueActive);
+        Assert.Null(dupActive);
+    }
+
     private static object CaptureCheckpoint(MessageQueue queue)
     {
         var method = typeof(MessageQueue).GetMethod("CaptureTransactionCheckpoint", BindingFlags.Instance | BindingFlags.NonPublic)

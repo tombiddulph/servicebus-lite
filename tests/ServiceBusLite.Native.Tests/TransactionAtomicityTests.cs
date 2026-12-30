@@ -303,6 +303,140 @@ public sealed class TransactionAtomicityTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Dead_letter_settlement_rollback_restores_source_lock_and_dlq(bool prepopulateDeadLetterQueue)
+    {
+        string directory = Directory.CreateTempSubdirectory("sbl-native-dlq-txn-").FullName;
+        string databasePath = Path.Combine(directory, "broker.db");
+        try
+        {
+            using var queue = new MessageQueue("orders", databasePath);
+            if (prepopulateDeadLetterQueue)
+            {
+                queue.Enqueue(Decode("seed", "seed-id"));
+                ReceivedMessage seed = queue.Receive(ReceiveMode.PeekLock)!;
+                Assert.Equal(SettlementResult.Success, queue.DeadLetter(seed.LockToken!, "seed"));
+            }
+
+            using var fixture = TransactionListenerFixture.Start(
+                registry => registry.Register("orders", queue),
+                transactionsFactory: registry =>
+                {
+                    var options = new NativeTransactionOptions { Registry = registry };
+                    object? store = typeof(MessageQueue)
+                        .GetField("_store", BindingFlags.Instance | BindingFlags.NonPublic)!
+                        .GetValue(queue);
+                    Assert.NotNull(store);
+                    typeof(NativeTransactionOptions)
+                        .GetProperty(nameof(NativeTransactionOptions.MessageStore))!
+                        .SetValue(options, store);
+                    return new NativeTransactions(options);
+                });
+            await using var client = await TransactionTestClient.ConnectAsync(fixture.Port);
+            await client.OpenSenderAsync("orders");
+            NativeLinkHandle handle = await TransactionTestClient.WaitForAnyHandleAsync(fixture);
+
+            queue.Enqueue(Decode("payload", "msg-1"));
+            queue.Enqueue(Decode("trigger", "fail-second"));
+            ReceivedMessage lockedFirst = queue.Receive(ReceiveMode.PeekLock)!;
+            ReceivedMessage lockedSecond = queue.Receive(ReceiveMode.PeekLock)!;
+
+            // Allow the first DeadLetter settlement to execute completely (moving msg-1 to DLQ),
+            // then abort on the second settlement's delete so both memory checkpoints and SQLite roll back.
+            using (var database = new SqliteConnection(new SqliteConnectionStringBuilder
+            {
+                DataSource = databasePath,
+                Pooling = false,
+            }.ToString()))
+            {
+                database.Open();
+                using SqliteCommand trigger = database.CreateCommand();
+                trigger.CommandText = """
+                    CREATE TRIGGER fail_second_complete BEFORE DELETE ON queue_messages
+                    WHEN OLD.message_id = 'fail-second'
+                    BEGIN
+                        SELECT RAISE(ABORT, 'simulated second settlement failure');
+                    END;
+                    """;
+                trigger.ExecuteNonQuery();
+            }
+
+            byte[] transaction = TxnId(await client.DeclareAsync());
+            fixture.Transactions.StageSettlement(
+                handle,
+                transaction,
+                queue,
+                lockedFirst.LockToken!,
+                new TransactionalState
+                {
+                    TxnId = new ArraySegment<byte>(transaction),
+                    Outcome = new Rejected
+                    {
+                        Error = new Error
+                        {
+                            Condition = AmqpErrorCode.InternalError,
+                            Description = "bad message",
+                            Info = new Fields
+                            {
+                                [new AmqpSymbol("DeadLetterReason")] = "tx-reason",
+                                [new AmqpSymbol("DeadLetterErrorDescription")] = "tx-desc",
+                            },
+                        },
+                    },
+                });
+            fixture.Transactions.StageSettlement(
+                handle,
+                transaction,
+                queue,
+                lockedSecond.LockToken!,
+                new TransactionalState
+                {
+                    TxnId = new ArraySegment<byte>(transaction),
+                    Outcome = new Accepted(),
+                });
+
+            Rejected commit = Assert.IsType<Rejected>(await client.DischargeAsync(transaction, fail: false));
+            Assert.Equal("amqp:internal-error", commit.Error!.Condition.ToString());
+
+            QueueSnapshot snapshot = queue.Inspect();
+            Assert.Equal(2, snapshot.Counts.Locked);
+            MessageSnapshot restoredFirst = Assert.Single(snapshot.Messages, m => m.MessageId == "msg-1");
+            Assert.Equal(MessageState.Locked, restoredFirst.State);
+            Assert.Null(restoredFirst.DeadLetterReason);
+            Assert.Null(restoredFirst.DeadLetterDescription);
+            Assert.NotNull(queue.RenewLock(lockedFirst.LockToken!));
+            Assert.NotNull(queue.RenewLock(lockedSecond.LockToken!));
+            Assert.Equal(prepopulateDeadLetterQueue ? 1 : 0, queue.DeadLetterQueue.Inspect(maxMessages: 0).Counts.Total);
+
+            FieldInfo activeField = typeof(MessageQueue).GetField("_activeCheckpoints", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            Assert.Null(activeField.GetValue(queue));
+            Assert.Null(activeField.GetValue(queue.DeadLetterQueue));
+
+            // Drop trigger and confirm msg-1 and msg-2 settle cleanly with original locks.
+            using (var database = new SqliteConnection(new SqliteConnectionStringBuilder
+            {
+                DataSource = databasePath,
+                Pooling = false,
+            }.ToString()))
+            {
+                database.Open();
+                using SqliteCommand drop = database.CreateCommand();
+                drop.CommandText = "DROP TRIGGER fail_second_complete;";
+                drop.ExecuteNonQuery();
+            }
+
+            Assert.Equal(SettlementResult.Success, queue.Complete(lockedFirst.LockToken!));
+            Assert.Equal(SettlementResult.Success, queue.Complete(lockedSecond.LockToken!));
+            Assert.Equal(0, queue.Inspect(maxMessages: 0).Counts.Total);
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
     private static byte[] TxnId(Declared declared)
     {
         ArraySegment<byte> segment = declared.TxnId;

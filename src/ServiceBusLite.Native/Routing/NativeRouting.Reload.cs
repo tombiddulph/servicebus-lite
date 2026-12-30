@@ -20,6 +20,7 @@ internal sealed partial class NativeRouting
         private readonly List<Lock> _publishers = [];
         private readonly QueueLockScope _queues;
         private readonly List<MessageQueue> _backlogs = [];
+        private readonly List<MessageQueue.TransactionCheckpoint> _checkpoints = [];
         private bool _committed;
         private DiagnosticBatch? _diagnostics;
         private List<NativeEntityChange>? _changes;
@@ -109,6 +110,7 @@ internal sealed partial class NativeRouting
             foreach (var queue in closure)
             {
                 var checkpoint = queue.CaptureTransactionCheckpoint();
+                _checkpoints.Add(checkpoint);
                 var activity = queue.LastActivityUtc;
                 Undo.Add(() =>
                 {
@@ -198,6 +200,11 @@ internal sealed partial class NativeRouting
             }
             finally
             {
+                for (int i = _checkpoints.Count - 1; i >= 0; i--)
+                {
+                    _checkpoints[i].Dispose();
+                }
+
                 _changes = _routing._registry.EndReload();
                 _queues.Dispose();
                 ReleasePublishers();
