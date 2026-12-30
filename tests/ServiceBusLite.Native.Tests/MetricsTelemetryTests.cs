@@ -11,9 +11,11 @@ public sealed class MetricsTelemetryTests
     [Fact]
     public void Operation_telemetry_keeps_bounded_redacted_tags_and_propagates_traceparent()
     {
-        const string secret = "private-target-marker-9701";
+        string secret = $"private-target-marker-{Guid.NewGuid():N}";
         const string traceId = "11111111111111111111111111111111";
         const string parentSpan = "2222222222222222";
+        int ownerThreadId = Environment.CurrentManagedThreadId;
+        var gate = new Lock();
         var activities = new List<CapturedActivity>();
         var measurements = new List<CapturedMeasurement>();
         using var activityListener = new ActivityListener
@@ -22,13 +24,22 @@ public sealed class MetricsTelemetryTests
             Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
             ActivityStopped = activity =>
             {
+                if (Environment.CurrentManagedThreadId != ownerThreadId)
+                {
+                    return;
+                }
+
                 var tags = new Dictionary<string, string?>(StringComparer.Ordinal);
                 foreach (var tag in activity.TagObjects)
                 {
                     tags[tag.Key] = tag.Value?.ToString();
                 }
-                activities.Add(new CapturedActivity(
-                    activity.OperationName, activity.ParentSpanId.ToHexString(), activity.TraceId.ToHexString(), tags));
+
+                lock (gate)
+                {
+                    activities.Add(new CapturedActivity(
+                        activity.OperationName, activity.ParentSpanId.ToHexString(), activity.TraceId.ToHexString(), tags));
+                }
             }
         };
         ActivitySource.AddActivityListener(activityListener);
@@ -44,12 +55,21 @@ public sealed class MetricsTelemetryTests
         };
         meterListener.SetMeasurementEventCallback<long>((_, value, tags, _) =>
         {
+            if (Environment.CurrentManagedThreadId != ownerThreadId)
+            {
+                return;
+            }
+
             var copy = new Dictionary<string, string?>(StringComparer.Ordinal);
             foreach (var tag in tags)
             {
                 copy[tag.Key] = tag.Value?.ToString();
             }
-            measurements.Add(new CapturedMeasurement(value, copy));
+
+            lock (gate)
+            {
+                measurements.Add(new CapturedMeasurement(value, copy));
+            }
         });
         meterListener.Start();
 
@@ -69,30 +89,38 @@ public sealed class MetricsTelemetryTests
             Assert.NotNull(operation);
         }
 
-        Assert.Equal(2, activities.Count);
-        CapturedActivity publish = Assert.Single(activities, item => item.OperationName == "servicebuslite.publish");
+        CapturedActivity[] capturedActivities;
+        CapturedMeasurement[] capturedMeasurements;
+        lock (gate)
+        {
+            capturedActivities = [.. activities];
+            capturedMeasurements = [.. measurements];
+        }
+
+        Assert.Equal(2, capturedActivities.Length);
+        CapturedActivity publish = Assert.Single(capturedActivities, item => item.OperationName == "servicebuslite.publish");
         Assert.Equal(traceId, publish.TraceId);
         Assert.Equal(parentSpan, publish.ParentSpanId);
         Assert.Equal("publish", publish.Tags["servicebuslite.operation"]);
         Assert.Equal("success", publish.Tags["servicebuslite.outcome"]);
         Assert.Equal(2, publish.Tags.Count);
-        CapturedActivity receive = Assert.Single(activities, item => item.OperationName == "servicebuslite.receive");
+        CapturedActivity receive = Assert.Single(capturedActivities, item => item.OperationName == "servicebuslite.receive");
         Assert.Equal("receive", receive.Tags["servicebuslite.operation"]);
         Assert.Equal("failure", receive.Tags["servicebuslite.outcome"]);
 
-        Assert.Equal(2, measurements.Count);
-        Assert.Contains(measurements, item => item.Value == 1 &&
+        Assert.Equal(2, capturedMeasurements.Length);
+        Assert.Contains(capturedMeasurements, item => item.Value == 1 &&
             item.Tags["servicebuslite.operation"] == "publish" &&
             item.Tags["servicebuslite.outcome"] == "success");
-        Assert.Contains(measurements, item => item.Value == 1 &&
+        Assert.Contains(capturedMeasurements, item => item.Value == 1 &&
             item.Tags["servicebuslite.operation"] == "receive" &&
             item.Tags["servicebuslite.outcome"] == "failure");
-        Assert.All(activities, item =>
+        Assert.All(capturedActivities, item =>
         {
             Assert.DoesNotContain(secret, item.OperationName, StringComparison.Ordinal);
             Assert.All(item.Tags.Values, value => Assert.DoesNotContain(secret, value, StringComparison.Ordinal));
         });
-        Assert.All(measurements, item =>
+        Assert.All(capturedMeasurements, item =>
             Assert.All(item.Tags.Values, value => Assert.DoesNotContain(secret, value, StringComparison.Ordinal)));
     }
 

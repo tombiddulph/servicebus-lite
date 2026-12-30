@@ -14,7 +14,7 @@ public sealed class LocalManagementChannelTests
     private static string NewInstance() => $"lm-{Guid.NewGuid():N}"[..16];
 
     private static Task<LocalManagementServer> StartAsync(IManagementReader reader,
-        string? instance = null, int? maxOwnerLeases = null, TimeSpan? requestTimeout = null) =>
+        string instance, int? maxOwnerLeases = null, TimeSpan? requestTimeout = null) =>
         LocalManagementServer.StartAsync(new LocalManagementServerOptions
         {
             Enabled = true,
@@ -34,41 +34,49 @@ public sealed class LocalManagementChannelTests
     [Fact]
     public async Task Disabled_server_does_not_listen_or_publish_a_descriptor()
     {
-        var options = new LocalManagementServerOptions { Reader = new ManagementExamples() };
+        var instance = NewInstance();
+        var options = new LocalManagementServerOptions { Instance = instance, Reader = new ManagementExamples() };
         await Assert.ThrowsAsync<InvalidOperationException>(() => LocalManagementServer.StartAsync(options));
-        Assert.False(File.Exists(LocalManagementChannel.DescriptorPath));
+        Assert.False(File.Exists(LocalManagementChannel.GetDescriptorPath(instance)));
     }
 
     [Fact]
     public async Task Handshake_requires_local_capability_version_and_fixed_descriptor()
     {
-        var server = await StartAsync(new ManagementExamples());
+        var instance = NewInstance();
+        var descriptorPath = LocalManagementChannel.GetDescriptorPath(instance);
+        var server = await StartAsync(new ManagementExamples(), instance);
         try
         {
-            Assert.True(File.Exists(LocalManagementChannel.DescriptorPath));
+            Assert.True(File.Exists(descriptorPath));
             if (!OperatingSystem.IsWindows())
             {
-                var mode = File.GetUnixFileMode(LocalManagementChannel.DescriptorPath);
+                var mode = File.GetUnixFileMode(descriptorPath);
                 Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, mode);
             }
 
             var second = await Assert.ThrowsAsync<InvalidOperationException>(
-                () => StartAsync(new ManagementExamples()));
+                () => StartAsync(new ManagementExamples(), instance));
             Assert.Contains("already running", second.Message, StringComparison.OrdinalIgnoreCase);
 
             var unauthorized = await Assert.ThrowsAsync<LocalChannelException>(() =>
-                LocalManagementClient.ConnectAsync(new LocalManagementClientOptions { Capability = "not-the-capability" }));
+                LocalManagementClient.ConnectAsync(new LocalManagementClientOptions
+                {
+                    Instance = instance,
+                    Capability = "not-the-capability"
+                }));
             Assert.Equal(LocalChannelError.Unauthorized, unauthorized.Error);
 
             var mismatch = await Assert.ThrowsAsync<LocalChannelException>(() =>
                 LocalManagementClient.ConnectAsync(new LocalManagementClientOptions
                 {
+                    Instance = instance,
                     Capability = server.Capability,
                     ProtocolVersion = 99
                 }));
             Assert.Equal(LocalChannelError.VersionMismatch, mismatch.Error);
 
-            await using (var client = await LocalManagementClient.ConnectAsync())
+            await using (var client = await ConnectAsync(instance))
             {
                 Assert.Equal(LocalManagementCapabilities.Reader, client.Capabilities);
                 Assert.True(client.IsConnected);
@@ -79,8 +87,8 @@ public sealed class LocalManagementChannelTests
             await server.DisposeAsync();
         }
 
-        Assert.False(File.Exists(LocalManagementChannel.DescriptorPath));
-        var unavailable = await Assert.ThrowsAsync<LocalChannelException>(() => LocalManagementClient.ConnectAsync());
+        Assert.False(File.Exists(descriptorPath));
+        var unavailable = await Assert.ThrowsAsync<LocalChannelException>(() => ConnectAsync(instance));
         Assert.Equal(LocalChannelError.Unavailable, unavailable.Error);
     }
 
@@ -725,18 +733,19 @@ public sealed class LocalManagementChannelTests
     }
 
     [Fact]
-    public async Task Scoped_instances_run_concurrently_alongside_default_without_crosstalk()
+    public async Task Scoped_instances_run_concurrently_without_crosstalk()
     {
         var suffix = Guid.NewGuid().ToString("N")[..8];
         var alphaId = $"alpha-{suffix}";
         var betaId = $"beta-{suffix}";
+        var gammaId = $"gamma-{suffix}";
         var alphaServices = new InstanceReader(alphaId);
         var betaServices = new InstanceReader(betaId);
-        var defaultServices = new InstanceReader("default");
+        var gammaServices = new InstanceReader(gammaId);
 
         var alphaDescriptor = LocalManagementChannel.GetDescriptorPath(alphaId);
         var betaDescriptor = LocalManagementChannel.GetDescriptorPath(betaId);
-        var defaultDescriptor = LocalManagementChannel.DescriptorPath;
+        var gammaDescriptor = LocalManagementChannel.GetDescriptorPath(gammaId);
 
         var alpha = await LocalManagementServer.StartAsync(new LocalManagementServerOptions
         {
@@ -750,18 +759,18 @@ public sealed class LocalManagementChannelTests
             Instance = betaId,
             Reader = betaServices
         });
-        var defaultServer = await LocalManagementServer.StartAsync(new LocalManagementServerOptions
+        var gamma = await LocalManagementServer.StartAsync(new LocalManagementServerOptions
         {
             Enabled = true,
-            Instance = null,
-            Reader = defaultServices
+            Instance = gammaId,
+            Reader = gammaServices
         });
 
         try
         {
             Assert.True(File.Exists(alphaDescriptor));
             Assert.True(File.Exists(betaDescriptor));
-            Assert.True(File.Exists(defaultDescriptor));
+            Assert.True(File.Exists(gammaDescriptor));
 
             var duplicate = await Assert.ThrowsAsync<InvalidOperationException>(() => LocalManagementServer.StartAsync(
                 new LocalManagementServerOptions
@@ -784,37 +793,38 @@ public sealed class LocalManagementChannelTests
                 new LocalManagementClientOptions { Instance = alphaId });
             await using var betaClient = await LocalManagementClient.ConnectAsync(
                 new LocalManagementClientOptions { Instance = betaId });
-            await using var defaultClient = await LocalManagementClient.ConnectAsync();
+            await using var gammaClient = await LocalManagementClient.ConnectAsync(
+                new LocalManagementClientOptions { Instance = gammaId });
 
             Assert.Equal(alphaId, (await alphaClient.GetBrokerAsync(default)).Version);
             Assert.Equal(betaId, (await betaClient.GetBrokerAsync(default)).Version);
-            Assert.Equal("default", (await defaultClient.GetBrokerAsync(default)).Version);
+            Assert.Equal(gammaId, (await gammaClient.GetBrokerAsync(default)).Version);
 
             Assert.Equal($"queue-{alphaId}",
                 Assert.Single((await alphaClient.ListEntitiesAsync(new EntityQuery(EntityKind.Queue), default)).Items).Id.Name);
             Assert.Equal($"queue-{betaId}",
                 Assert.Single((await betaClient.ListEntitiesAsync(new EntityQuery(EntityKind.Queue), default)).Items).Id.Name);
-            Assert.Equal("queue-default",
-                Assert.Single((await defaultClient.ListEntitiesAsync(new EntityQuery(EntityKind.Queue), default)).Items).Id.Name);
+            Assert.Equal($"queue-{gammaId}",
+                Assert.Single((await gammaClient.ListEntitiesAsync(new EntityQuery(EntityKind.Queue), default)).Items).Id.Name);
 
             await alpha.DisposeAsync();
             Assert.False(File.Exists(alphaDescriptor));
             Assert.True(File.Exists(betaDescriptor));
-            Assert.True(File.Exists(defaultDescriptor));
+            Assert.True(File.Exists(gammaDescriptor));
 
             Assert.Equal(betaId, (await betaClient.GetBrokerAsync(default)).Version);
-            Assert.Equal("default", (await defaultClient.GetBrokerAsync(default)).Version);
+            Assert.Equal(gammaId, (await gammaClient.GetBrokerAsync(default)).Version);
         }
         finally
         {
             await alpha.DisposeAsync();
             await beta.DisposeAsync();
-            await defaultServer.DisposeAsync();
+            await gamma.DisposeAsync();
         }
 
         Assert.False(File.Exists(alphaDescriptor));
         Assert.False(File.Exists(betaDescriptor));
-        Assert.False(File.Exists(defaultDescriptor));
+        Assert.False(File.Exists(gammaDescriptor));
     }
 
     private sealed class InstanceReader(string tag) : IManagementReader

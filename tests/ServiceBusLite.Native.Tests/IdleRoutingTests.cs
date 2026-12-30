@@ -4,6 +4,7 @@ using ServiceBusLite.Broker;
 using ServiceBusLite.Broker.Configuration;
 using ServiceBusLite.Management;
 using ServiceBusLite.Native.Clock;
+using ServiceBusLite.Native.Transport;
 using Xunit;
 
 namespace ServiceBusLite.Native.Tests;
@@ -100,11 +101,21 @@ public sealed class IdleRoutingTests : IDisposable
         await using var client = await TransactionTestClient.ConnectAsync(fixture.Port);
         var sender = await client.OpenSenderAsync("orders");
         await TransactionTestClient.WaitForAnyHandleAsync(fixture);
+        await TransactionTestClient.WaitUntilAsync(
+            () => binding.Queue.HasActiveLinks && fixture.Delivery.TrackedHandleCount == 1,
+            "delivery link attach"
+        );
         var detached = _clock.Advance(TimeSpan.FromMinutes(6));
         RejectActivity("orders");
         await SessionTestSupport.CloseLinkAsync(sender);
         await TransactionTestClient.WaitUntilAsync(
-            () => fixture.Delivery.OpenHandles().Count == 0,
+            () =>
+                !binding.Queue.HasActiveLinks
+                && fixture.Delivery.TrackedHandleCount == 0
+                && fixture.Events.Any(e =>
+                    e.Kind == NativeConnectionEventKind.LinkClosed
+                    && string.Equals(e.EntityPath, "orders", StringComparison.OrdinalIgnoreCase)
+                ),
             "delivery link cleanup"
         );
         Assert.Equal(Start, _metadata.GetQueueLastActivity("orders"));
@@ -136,6 +147,15 @@ public sealed class IdleRoutingTests : IDisposable
                 "sessions",
                 "alpha"
             );
+            await SessionTestSupport.WaitUntilAsync(
+                () =>
+                    binding.Queue.HasActiveLinks
+                    && fixture.Events.Any(e =>
+                        e.Kind == NativeConnectionEventKind.LinkOpened
+                        && string.Equals(e.EntityPath, "sessions", StringComparison.OrdinalIgnoreCase)
+                    ),
+                "session link attach"
+            );
             var owner = fixture.Sessions.ResolveSessionOwner(
                 fixture.Events.First().ConnectionId,
                 "owner"
@@ -146,8 +166,13 @@ public sealed class IdleRoutingTests : IDisposable
             await SessionTestSupport.CloseLinkAsync(link);
             await SessionTestSupport.WaitUntilAsync(
                 () =>
-                    fixture.Sessions.ActiveLeaseCount == 0
-                    && !binding.Queue.ValidateSessionLock("alpha", owner),
+                    !binding.Queue.HasActiveLinks
+                    && fixture.Sessions.ActiveLeaseCount == 0
+                    && !binding.Queue.ValidateSessionLock("alpha", owner)
+                    && fixture.Events.Any(e =>
+                        e.Kind == NativeConnectionEventKind.LinkClosed
+                        && string.Equals(e.EntityPath, "sessions", StringComparison.OrdinalIgnoreCase)
+                    ),
                 "session release after storage error"
             );
             Execute("DROP TRIGGER reject_activity;");

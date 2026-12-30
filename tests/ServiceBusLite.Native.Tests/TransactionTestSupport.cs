@@ -178,6 +178,9 @@ internal sealed class TransactionTestDeliveryHook : NativeDeliveryHook
         }
     }
 
+    public int TrackedHandleCount =>
+        _handles.Values.Sum(handles => handles.Count);
+
     public IReadOnlyList<NativeLinkHandle> HandlesForConnection(long connectionId) =>
         _handles.TryGetValue(connectionId, out ConcurrentDictionary<long, NativeLinkHandle>? handles)
             ? [.. handles.Values.Where(handle => !handle.IsClosed)]

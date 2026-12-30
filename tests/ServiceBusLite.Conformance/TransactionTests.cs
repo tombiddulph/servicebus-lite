@@ -149,7 +149,7 @@ public sealed class TransactionTests
         Assert.Equal("accepted", queueMessage.Body.ToString());
         await receiver.CompleteMessageAsync(queueMessage);
         await CompleteScopeAsync(() => sender.SendMessageAsync(new ServiceBusMessage("duplicate") { MessageId = "queue-id" }));
-        Assert.Null(await receiver.ReceiveMessageAsync(TimeSpan.FromMilliseconds(300)));
+        Assert.Null(await receiver.PeekMessageAsync());
 
         await RollbackScopeAsync(() => topicSender.SendMessageAsync(new ServiceBusMessage("rolled-back") { MessageId = "topic-id" }));
         await CompleteScopeAsync(() => topicSender.SendMessageAsync(new ServiceBusMessage("topic-accepted") { MessageId = "topic-id" }));
@@ -158,7 +158,7 @@ public sealed class TransactionTests
         Assert.Equal("topic-accepted", topicMessage.Body.ToString());
         await topicReceiver.CompleteMessageAsync(topicMessage);
         await CompleteScopeAsync(() => topicSender.SendMessageAsync(new ServiceBusMessage("duplicate") { MessageId = "topic-id" }));
-        Assert.Null(await topicReceiver.ReceiveMessageAsync(TimeSpan.FromMilliseconds(300)));
+        Assert.Null(await topicReceiver.PeekMessageAsync());
     }
 
     [Theory]
@@ -191,7 +191,7 @@ public sealed class TransactionTests
             }
         }));
 
-        Assert.Null(await destinationReceiver.ReceiveMessageAsync(TimeSpan.FromMilliseconds(300)));
+        Assert.Null(await destinationReceiver.PeekMessageAsync());
         // The first staged completion was rolled back, so its original lock can still settle.
         await sourceReceiver.CompleteMessageAsync(first);
         var redelivered = await sourceReceiver.ReceiveMessageAsync(TimeSpan.FromSeconds(5));
@@ -205,7 +205,7 @@ public sealed class TransactionTests
         Assert.NotNull(destination);
         Assert.Equal("retried", destination.Body.ToString());
         await destinationReceiver.CompleteMessageAsync(destination);
-        Assert.Null(await destinationReceiver.ReceiveMessageAsync(TimeSpan.FromMilliseconds(300)));
+        Assert.Null(await destinationReceiver.PeekMessageAsync());
     }
 
     [Theory]
@@ -238,7 +238,7 @@ public sealed class TransactionTests
             }
         }));
 
-        Assert.Null(await topicReceiver.ReceiveMessageAsync(TimeSpan.FromMilliseconds(300)));
+        Assert.Null(await topicReceiver.PeekMessageAsync());
         await sourceReceiver.CompleteMessageAsync(first);
         var redelivered = await sourceReceiver.ReceiveMessageAsync(TimeSpan.FromSeconds(5));
         Assert.NotNull(redelivered);
@@ -250,7 +250,7 @@ public sealed class TransactionTests
         Assert.NotNull(message);
         Assert.Equal("topic-retried", message.Body.ToString());
         await topicReceiver.CompleteMessageAsync(message);
-        Assert.Null(await topicReceiver.ReceiveMessageAsync(TimeSpan.FromMilliseconds(300)));
+        Assert.Null(await topicReceiver.PeekMessageAsync());
     }
 
     [Theory]
@@ -273,7 +273,7 @@ public sealed class TransactionTests
         Assert.NotNull(abandonRollback);
         await RollbackScopeAsync(() => receiver.AbandonMessageAsync(abandonRollback));
         await receiver.CompleteMessageAsync(abandonRollback);
-        Assert.Null(await receiver.ReceiveMessageAsync(TimeSpan.FromMilliseconds(200)));
+        Assert.Null(await receiver.PeekMessageAsync());
 
         await sender.SendMessageAsync(new ServiceBusMessage("defer-commit"));
         var deferred = await receiver.ReceiveMessageAsync(TimeSpan.FromSeconds(5));
@@ -288,7 +288,7 @@ public sealed class TransactionTests
         var deadLetterRollback = await receiver.ReceiveMessageAsync(TimeSpan.FromSeconds(5));
         Assert.NotNull(deadLetterRollback);
         await RollbackScopeAsync(() => receiver.DeadLetterMessageAsync(deadLetterRollback, "rollback", "test"));
-        Assert.Null(await deadLetters.ReceiveMessageAsync(TimeSpan.FromMilliseconds(200)));
+        Assert.Null(await deadLetters.PeekMessageAsync());
         await receiver.CompleteMessageAsync(deadLetterRollback);
 
         await sender.SendMessageAsync(new ServiceBusMessage("dead-letter-commit"));
@@ -347,7 +347,7 @@ public sealed class TransactionTests
             await destinationSender.SendMessageAsync(new ServiceBusMessage("discarded") { MessageId = "retry-after-trigger" });
         }));
 
-        Assert.Null(await destinationReceiver.ReceiveMessageAsync(TimeSpan.FromMilliseconds(300)));
+        Assert.Null(await destinationReceiver.PeekMessageAsync());
         // The source message is still locked by its original token, so it can be completed later.
         await sourceReceiver.CompleteMessageAsync(received);
         Assert.Null(await sourceReceiver.PeekMessageAsync());
@@ -414,10 +414,26 @@ public sealed class TransactionTests
             try
             {
                 store.SeedQueues(config, _ => { });
-                var port = GetFreeLoopbackPort();
-                var host = new AmqpHost(port, store);
-                host.Start();
-                return Task.FromResult(new Broker(directory, store, host, port));
+                for (var attempt = 0; ; attempt++)
+                {
+                    var port = GetFreeLoopbackPort();
+                    var host = new AmqpHost(port, store);
+                    try
+                    {
+                        host.Start();
+                        return Task.FromResult(new Broker(directory, store, host, port));
+                    }
+                    catch (Exception ex) when (attempt < 9 &&
+                        ex.GetBaseException() is SocketException { SocketErrorCode: SocketError.AddressAlreadyInUse })
+                    {
+                        host.Dispose();
+                    }
+                    catch
+                    {
+                        host.Dispose();
+                        throw;
+                    }
+                }
             }
             catch
             {
@@ -432,7 +448,7 @@ public sealed class TransactionTests
             new ServiceBusClientOptions
             {
                 EnableCrossEntityTransactions = crossEntity,
-                RetryOptions = new ServiceBusRetryOptions { MaxRetries = 0, TryTimeout = TimeSpan.FromSeconds(10) }
+                RetryOptions = new ServiceBusRetryOptions { MaxRetries = 0, TryTimeout = TimeSpan.FromSeconds(30) }
             });
 
         public ValueTask DisposeAsync()

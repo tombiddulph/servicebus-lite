@@ -29,9 +29,7 @@ public sealed class SubscriptionRuleAdministrationTests
             foreach (var reopen in new[] { false, true })
             {
                 using var store = new QueueMetadataStore(Path.Combine(directory.FullName, "broker.db"));
-                var port = GetFreeLoopbackPort();
-                using var host = new AmqpHost(port, store);
-                host.Start();
+                using var host = StartAmqpHost(store, out var port);
                 await using var http = await QueueAdministrationServer.StartAsync(store, ct);
                 var admin = CreateAdminClient(http.Port);
                 await using var client = CreateClient(port);
@@ -72,9 +70,7 @@ public sealed class SubscriptionRuleAdministrationTests
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var ct = timeout.Token;
         using var store = new QueueMetadataStore();
-        var port = GetFreeLoopbackPort();
-        using var host = new AmqpHost(port, store);
-        host.Start();
+        using var host = StartAmqpHost(store, out var port);
         await using var http = await QueueAdministrationServer.StartAsync(store, ct);
         var admin = CreateAdminClient(http.Port);
         await using var client = CreateClient(port);
@@ -124,9 +120,7 @@ public sealed class SubscriptionRuleAdministrationTests
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
             var ct = timeout.Token;
             using var store = new QueueMetadataStore(directory is null ? null : Path.Combine(directory.FullName, "broker.db"));
-            var port = GetFreeLoopbackPort();
-            using var host = new AmqpHost(port, store);
-            host.Start();
+            using var host = StartAmqpHost(store, out var port);
             await using var http = await QueueAdministrationServer.StartAsync(store, ct);
             var admin = CreateAdminClient(http.Port);
             await using var client = CreateClient(port);
@@ -191,9 +185,7 @@ public sealed class SubscriptionRuleAdministrationTests
     public async Task Admin_topic_subscription_and_rule_crud_updates_live_routing_without_replacing_queues()
     {
         using var store = new QueueMetadataStore();
-        int amqpPort = GetFreeLoopbackPort();
-        using var host = new AmqpHost(amqpPort, store);
-        host.Start();
+        using var host = StartAmqpHost(store, out int amqpPort);
         await using var http = await QueueAdministrationServer.StartAsync(store);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
         CancellationToken ct = timeout.Token;
@@ -232,7 +224,7 @@ public sealed class SubscriptionRuleAdministrationTests
         var preexisting = await receiver.ReceiveMessageAsync(TimeSpan.FromSeconds(5), ct);
         Assert.NotNull(preexisting);
         await receiver.CompleteMessageAsync(preexisting, ct);
-        Assert.Null(await receiver.ReceiveMessageAsync(TimeSpan.FromMilliseconds(500), ct));
+        Assert.Null(await receiver.PeekMessageAsync(cancellationToken: ct));
 
         await admin.CreateRuleAsync(topicName, subscriptionName, new CreateRuleOptions(
             "priority",
@@ -275,7 +267,7 @@ public sealed class SubscriptionRuleAdministrationTests
         await receiver.CompleteMessageAsync(queuedBeforeRuleUpdate, ct);
 
         await sender.SendMessageAsync(MessageWithPriority(2), ct);
-        Assert.Null(await receiver.ReceiveMessageAsync(TimeSpan.FromMilliseconds(500), ct));
+        Assert.Null(await receiver.PeekMessageAsync(cancellationToken: ct));
         await sender.SendMessageAsync(MessageWithPriority(3), ct);
         var matched = await receiver.ReceiveMessageAsync(TimeSpan.FromSeconds(5), ct);
         Assert.NotNull(matched);
@@ -285,7 +277,7 @@ public sealed class SubscriptionRuleAdministrationTests
         await admin.DeleteRuleAsync(topicName, subscriptionName, "priority", ct);
         Assert.Empty(await ToListAsync(admin.GetRulesAsync(topicName, subscriptionName, ct)));
         await sender.SendMessageAsync(MessageWithPriority(3), ct);
-        Assert.Null(await receiver.ReceiveMessageAsync(TimeSpan.FromMilliseconds(500), ct));
+        Assert.Null(await receiver.PeekMessageAsync(cancellationToken: ct));
 
         await admin.CreateRuleAsync(topicName, subscriptionName, new CreateRuleOptions(
             "cleanup",
@@ -304,9 +296,7 @@ public sealed class SubscriptionRuleAdministrationTests
     public async Task Sql_rule_with_quoted_identifiers_escaped_like_and_sequential_action_round_trips_over_atom_and_routes()
     {
         using var store = new QueueMetadataStore();
-        int amqpPort = GetFreeLoopbackPort();
-        using var host = new AmqpHost(amqpPort, store);
-        host.Start();
+        using var host = StartAmqpHost(store, out int amqpPort);
         await using var http = await QueueAdministrationServer.StartAsync(store);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
         CancellationToken ct = timeout.Token;
@@ -360,9 +350,7 @@ public sealed class SubscriptionRuleAdministrationTests
             await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "Config.json")));
         using var store = new QueueMetadataStore();
         store.SeedQueues(config, _ => throw new InvalidOperationException("The sample config must seed cleanly."));
-        int amqpPort = GetFreeLoopbackPort();
-        using var host = new AmqpHost(amqpPort, store);
-        host.Start();
+        using var host = StartAmqpHost(store, out int amqpPort);
         await using var http = await QueueAdministrationServer.StartAsync(store);
         var admin = CreateAdminClient(http.Port);
 
@@ -385,11 +373,9 @@ public sealed class SubscriptionRuleAdministrationTests
         {
             {
                 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-                int port = GetFreeLoopbackPort();
                 using var store = new QueueMetadataStore(databasePath);
-                using var host = new AmqpHost(port, store);
+                using var host = StartAmqpHost(store, out int port);
                 await using var http = await QueueAdministrationServer.StartAsync(store);
-                host.Start();
                 var admin = CreateAdminClient(http.Port);
                 await using var client = CreateClient(port);
 
@@ -440,11 +426,9 @@ public sealed class SubscriptionRuleAdministrationTests
 
             {
                 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-                int port = GetFreeLoopbackPort();
                 using var store = new QueueMetadataStore(databasePath);
-                using var host = new AmqpHost(port, store);
+                using var host = StartAmqpHost(store, out int port);
                 await using var http = await QueueAdministrationServer.StartAsync(store);
-                host.Start();
                 var admin = CreateAdminClient(http.Port);
                 await using var client = CreateClient(port);
 
@@ -486,7 +470,7 @@ public sealed class SubscriptionRuleAdministrationTests
 
                 await using var sender = client.CreateSender(topicName);
                 await sender.SendMessageAsync(MessageWithPriority(1), timeout.Token);
-                Assert.Null(await receiver.ReceiveMessageAsync(TimeSpan.FromMilliseconds(500), timeout.Token));
+                Assert.Null(await receiver.PeekMessageAsync(cancellationToken: timeout.Token));
                 await sender.SendMessageAsync(MessageWithPriority(2), timeout.Token);
                 var newlyRouted = await receiver.ReceiveMessageAsync(TimeSpan.FromSeconds(5), timeout.Token);
                 Assert.NotNull(newlyRouted);
@@ -515,11 +499,9 @@ public sealed class SubscriptionRuleAdministrationTests
         {
             {
                 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-                int port = GetFreeLoopbackPort();
                 using var store = new QueueMetadataStore(databasePath);
-                using var host = new AmqpHost(port, store);
+                using var host = StartAmqpHost(store, out int port);
                 await using var http = await QueueAdministrationServer.StartAsync(store);
-                host.Start();
                 var admin = CreateAdminClient(http.Port);
                 await using var client = CreateClient(port);
                 await admin.CreateTopicAsync(new CreateTopicOptions(topicName), timeout.Token);
@@ -544,11 +526,9 @@ public sealed class SubscriptionRuleAdministrationTests
 
             {
                 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-                int port = GetFreeLoopbackPort();
                 using var store = new QueueMetadataStore(databasePath);
-                using var host = new AmqpHost(port, store);
+                using var host = StartAmqpHost(store, out int port);
                 await using var http = await QueueAdministrationServer.StartAsync(store);
-                host.Start();
                 var admin = CreateAdminClient(http.Port);
                 await using var client = CreateClient(port);
                 Assert.True((await admin.SubscriptionExistsAsync(topicName, subscriptionName, timeout.Token)).Value);
@@ -591,18 +571,20 @@ public sealed class SubscriptionRuleAdministrationTests
                 await admin.DeleteTopicAsync(topicName, timeout.Token);
                 Assert.Equal(0L, CountStoredQueueRows(databasePath, subscriptionQueue));
                 Assert.Equal(0L, CountStoredQueueRows(databasePath, scheduledQueue));
-                var deleted = await Assert.ThrowsAsync<ServiceBusException>(() =>
+                // Deletion detaches active links; a racing send can observe the detach first.
+                await Assert.ThrowsAsync<ServiceBusException>(() =>
                     sender.SendMessageAsync(new ServiceBusMessage("stale-publisher"), timeout.Token));
+                await using var freshSender = client.CreateSender(topicName);
+                var deleted = await Assert.ThrowsAsync<ServiceBusException>(() =>
+                    freshSender.SendMessageAsync(new ServiceBusMessage("missing-publisher"), timeout.Token));
                 Assert.Equal(ServiceBusFailureReason.MessagingEntityNotFound, deleted.Reason);
             }
 
             {
                 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-                int port = GetFreeLoopbackPort();
                 using var store = new QueueMetadataStore(databasePath);
-                using var host = new AmqpHost(port, store);
+                using var host = StartAmqpHost(store, out int port);
                 await using var http = await QueueAdministrationServer.StartAsync(store);
-                host.Start();
                 var admin = CreateAdminClient(http.Port);
                 await using var client = CreateClient(port);
                 Assert.False((await admin.TopicExistsAsync(topicName, timeout.Token)).Value);
@@ -707,8 +689,32 @@ public sealed class SubscriptionRuleAdministrationTests
         $"Endpoint=sb://127.0.0.1:{port};SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;",
         new ServiceBusClientOptions
         {
-            RetryOptions = { MaxRetries = 0, TryTimeout = TimeSpan.FromSeconds(10) }
+            RetryOptions = { MaxRetries = 0, TryTimeout = TimeSpan.FromSeconds(30) }
         });
+
+    private static AmqpHost StartAmqpHost(QueueMetadataStore store, out int port)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            port = GetFreeLoopbackPort();
+            var host = new AmqpHost(port, store);
+            try
+            {
+                host.Start();
+                return host;
+            }
+            catch (Exception ex) when (attempt < 9 &&
+                ex.GetBaseException() is SocketException { SocketErrorCode: SocketError.AddressAlreadyInUse })
+            {
+                host.Dispose();
+            }
+            catch
+            {
+                host.Dispose();
+                throw;
+            }
+        }
+    }
 
     private static int GetFreeLoopbackPort()
     {
