@@ -348,18 +348,51 @@ public sealed partial class QueueMetadataStore : IDisposable
 
             var insertedQueues = new List<QueueMetadata>();
             var queueWarnings = new List<string>();
-            using (var scope = BeginWriteTransaction())
+            using (var select = _connection.CreateCommand())
             {
+                select.CommandText = """
+                    SELECT name, description_xml FROM queue_metadata WHERE normalized_name = $key;
+                    """;
+                var key = select.Parameters.Add("$key", SqliteType.Text);
+
+                foreach (var queue in queues)
+                {
+                    key.Value = Normalize(queue.Name);
+                    using var reader = select.ExecuteReader();
+                    if (reader.Read())
+                    {
+                        var existing = new QueueMetadata(reader.GetString(0), reader.GetString(1));
+                        reader.Close();
+                        if (!string.Equals(existing.Name, queue.Name, StringComparison.OrdinalIgnoreCase) ||
+                            !string.Equals(existing.DescriptionXml, queue.DescriptionXml, StringComparison.Ordinal))
+                        {
+                            queueWarnings.Add($"Configured queue '{queue.Name}' differs from stored metadata; leaving the stored queue unchanged.");
+                        }
+
+                        continue;
+                    }
+
+                    reader.Close();
+                    insertedQueues.Add(queue);
+                }
+            }
+
+            foreach (string warning in queueWarnings)
+            {
+                warn(warning);
+            }
+
+            foreach (string warning in warnings)
+            {
+                warn(warning);
+            }
+
+            if (insertedQueues.Count > 0)
+            {
+                using var scope = BeginWriteTransaction();
                 var transaction = scope.Transaction!;
                 try
                 {
-                    using var select = _connection.CreateCommand();
-                    select.Transaction = transaction;
-                    select.CommandText = """
-                        SELECT name, description_xml FROM queue_metadata WHERE normalized_name = $key;
-                        """;
-                    var key = select.Parameters.Add("$key", SqliteType.Text);
-
                     using var insert = _connection.CreateCommand();
                     insert.Transaction = transaction;
                     insert.CommandText = """
@@ -372,30 +405,13 @@ public sealed partial class QueueMetadataStore : IDisposable
                     var insertActivity = insert.Parameters.Add("$activity", SqliteType.Integer);
                     var seededAt = Clock.GetUtcNow().UtcTicks;
 
-                    foreach (var queue in queues)
+                    foreach (var queue in insertedQueues)
                     {
-                        key.Value = Normalize(queue.Name);
-                        using var reader = select.ExecuteReader();
-                        if (reader.Read())
-                        {
-                            var existing = new QueueMetadata(reader.GetString(0), reader.GetString(1));
-                            reader.Close();
-                            if (!string.Equals(existing.Name, queue.Name, StringComparison.OrdinalIgnoreCase) ||
-                                !string.Equals(existing.DescriptionXml, queue.DescriptionXml, StringComparison.Ordinal))
-                            {
-                                queueWarnings.Add($"Configured queue '{queue.Name}' differs from stored metadata; leaving the stored queue unchanged.");
-                            }
-
-                            continue;
-                        }
-
-                        reader.Close();
                         insertKey.Value = Normalize(queue.Name);
                         insertName.Value = queue.Name;
                         insertDescription.Value = queue.DescriptionXml;
                         insertActivity.Value = seededAt;
                         insert.ExecuteNonQuery();
-                        insertedQueues.Add(queue);
                     }
 
                     scope.Commit();
@@ -405,16 +421,6 @@ public sealed partial class QueueMetadataStore : IDisposable
                     transaction.Rollback();
                     throw;
                 }
-            }
-
-            foreach (string warning in queueWarnings)
-            {
-                warn(warning);
-            }
-
-            foreach (string warning in warnings)
-            {
-                warn(warning);
             }
 
             NamespaceName = config.NamespaceName;
