@@ -45,10 +45,13 @@ public sealed class SqlFilter
 
     private readonly string _expression;
 
-    private SqlFilter(Pred eval, string expression)
+    internal SqlIndexHint IndexHint { get; }
+
+    private SqlFilter(Pred eval, string expression, SqlIndexHint indexHint)
     {
         _eval = eval;
         _expression = expression;
+        IndexHint = indexHint;
     }
 
     public static SqlFilter Parse(string expression) => Parse(expression, new SqlOptions());
@@ -65,9 +68,9 @@ public sealed class SqlFilter
         }
 
         var parser = new Parser(Lexer.Lex(expression), options);
-        Pred pred = parser.ParseRoot();
+        (Pred pred, SqlIndexHint indexHint) = parser.ParseRoot();
         parser.ExpectEnd();
-        return new SqlFilter(pred, expression);
+        return new SqlFilter(pred, expression, indexHint);
     }
 
     /// <summary>
@@ -166,26 +169,28 @@ public sealed class SqlFilter
             public readonly Pred? Pred;
             public readonly Operand? Value;
             public readonly int Pos;
+            public readonly SqlIndexHint Hint;
 
             public bool IsPredicate => Pred is not null;
 
-            private Expr(Pred? pred, Operand? value, int pos)
+            private Expr(Pred? pred, Operand? value, int pos, SqlIndexHint hint)
             {
                 Pred = pred;
                 Value = value;
                 Pos = pos;
+                Hint = hint;
             }
 
-            public static Expr FromPred(Pred pred, int pos) => new(pred, null, pos);
-            public static Expr FromValue(Operand value, int pos) => new(null, value, pos);
+            public static Expr FromPred(Pred pred, int pos, SqlIndexHint hint = default) => new(pred, null, pos, hint);
+            public static Expr FromValue(Operand value, int pos) => new(null, value, pos, default);
 
-            public Expr WithPos(int pos) => new(Pred, Value, pos);
+            public Expr WithPos(int pos) => new(Pred, Value, pos, Hint);
         }
 
-        public Pred ParseRoot()
+        public (Pred Pred, SqlIndexHint Hint) ParseRoot()
         {
             Expr expr = ParseOr();
-            return RequirePredicate(expr);
+            return (RequirePredicate(expr), expr.Hint);
         }
 
         private static Pred RequirePredicate(Expr expr) =>
@@ -197,10 +202,44 @@ public sealed class SqlFilter
         private static Pred Observe(Pred predicate, string kind, int start, int end) =>
             (sys, usr) =>
             {
-                var trace = sys as SqlEvaluationTrace;
-                int readStart = trace?.ReadCount ?? 0;
+                if (sys is not SqlEvaluationTrace trace)
+                {
+                    return predicate(sys, usr);
+                }
+
+                int readStart = trace.ReadCount;
                 bool? result = predicate(sys, usr);
-                trace?.AddPredicate(kind, start, end, result, readStart);
+                trace.AddPredicate(kind, start, end, result, readStart);
+                return result;
+            };
+
+        private static Pred MakeOr(Pred left, Pred right, int start, int end) =>
+            (sys, usr) =>
+            {
+                if (sys is not SqlEvaluationTrace trace)
+                {
+                    bool? lv = left(sys, usr);
+                    return lv == true ? true : lv | right(sys, usr);
+                }
+
+                int readStart = trace.ReadCount;
+                bool? result = left(sys, usr) | right(sys, usr);
+                trace.AddPredicate("OR", start, end, result, readStart);
+                return result;
+            };
+
+        private static Pred MakeAnd(Pred left, Pred right, int start, int end) =>
+            (sys, usr) =>
+            {
+                if (sys is not SqlEvaluationTrace trace)
+                {
+                    bool? lv = left(sys, usr);
+                    return lv == false ? false : lv & right(sys, usr);
+                }
+
+                int readStart = trace.ReadCount;
+                bool? result = left(sys, usr) & right(sys, usr);
+                trace.AddPredicate("AND", start, end, result, readStart);
                 return result;
             };
 
@@ -212,10 +251,13 @@ public sealed class SqlFilter
                 Pred l = RequirePredicate(left);
                 Advance();
                 Count();
-                Pred r = RequirePredicate(ParseAnd());
+                Expr right = ParseAnd();
+                Pred r = RequirePredicate(right);
+                SqlIndexHint hint = CombineOrHint(left.Hint, right.Hint);
                 left = Expr.FromPred(
-                    Observe((sys, usr) => l(sys, usr) | r(sys, usr), "OR", left.Pos, Cur.Pos),
-                    left.Pos
+                    MakeOr(l, r, left.Pos, Cur.Pos),
+                    left.Pos,
+                    hint
                 );
             }
             return left;
@@ -229,10 +271,13 @@ public sealed class SqlFilter
                 Pred l = RequirePredicate(left);
                 Advance();
                 Count();
-                Pred r = RequirePredicate(ParseNot());
+                Expr right = ParseNot();
+                Pred r = RequirePredicate(right);
+                SqlIndexHint hint = CombineAndHint(left.Hint, right.Hint);
                 left = Expr.FromPred(
-                    Observe((sys, usr) => l(sys, usr) & r(sys, usr), "AND", left.Pos, Cur.Pos),
-                    left.Pos
+                    MakeAnd(l, r, left.Pos, Cur.Pos),
+                    left.Pos,
+                    hint
                 );
             }
             return left;
@@ -254,7 +299,8 @@ public sealed class SqlFilter
             {
                 innerExpr = Expr.FromPred(
                     Observe(RequirePredicate(innerExpr), "predicate", innerExpr.Pos, Cur.Pos),
-                    innerExpr.Pos
+                    innerExpr.Pos,
+                    innerExpr.Hint
                 );
             }
             if (notPositions.Count == 0)
@@ -287,6 +333,7 @@ public sealed class SqlFilter
                 Count();
                 string op = Advance().Text;
                 Operand right = ParseValue();
+                SqlIndexHint hint = ExtractComparisonHint(left, op, right);
                 return Expr.FromPred((sys, usr) =>
                 {
                     Resolved l = left.Resolve(sys, usr);
@@ -297,7 +344,7 @@ public sealed class SqlFilter
                         trace.Add(left, op, right, l, r, result);
                     }
                     return result;
-                }, startPos);
+                }, startPos, hint);
             }
 
             if (AtKeyword("LIKE") || AtKeyword("NOT") && AtKeyword(1, "LIKE"))
@@ -654,6 +701,169 @@ public sealed class SqlFilter
 
         private static bool IsComparison(string op) =>
             op is "=" or "<>" or "!=" or "<" or "<=" or ">" or ">=";
+
+        private static SqlIndexHint ExtractComparisonHint(Operand left, string op, Operand right)
+        {
+            if (left.IsLiteral && right.IsLiteral)
+            {
+                bool? constant = Compare(op, new Resolved(true, left.Literal), new Resolved(true, right.Literal));
+                return constant == true
+                    ? SqlIndexHint.AlwaysTrue
+                    : SqlIndexHint.AlwaysFalse;
+            }
+
+            if (op != "=")
+            {
+                return default;
+            }
+
+            Operand prop;
+            Operand literal;
+            if (left.IsProperty && right.IsLiteral)
+            {
+                prop = left;
+                literal = right;
+            }
+            else if (right.IsProperty && left.IsLiteral)
+            {
+                prop = right;
+                literal = left;
+            }
+            else
+            {
+                return default;
+            }
+
+            if (prop.Source == "sys")
+            {
+                if (literal.Literal is string strVal &&
+                    TryNormalizeIndexedSystemProperty(prop.Name!, out string canonical))
+                {
+                    return new SqlIndexHint(SqlIndexKind.SystemStringEquals, canonical, strVal, 0, false, false);
+                }
+
+                return default;
+            }
+
+            return literal.Literal switch
+            {
+                string strVal => new SqlIndexHint(SqlIndexKind.UserStringEquals, prop.Name!, strVal, 0, false, false),
+                long longVal => new SqlIndexHint(SqlIndexKind.UserInt64Equals, prop.Name!, null, longVal, false, false),
+                bool boolVal => new SqlIndexHint(SqlIndexKind.UserBoolEquals, prop.Name!, null, 0, boolVal, false),
+                _ => default,
+            };
+        }
+
+        private static bool TryNormalizeIndexedSystemProperty(string name, out string canonical)
+        {
+            if (name.Equals("Subject", StringComparison.OrdinalIgnoreCase) ||
+                name.Equals("Label", StringComparison.OrdinalIgnoreCase))
+            {
+                canonical = "Subject";
+                return true;
+            }
+
+            if (name.Equals("CorrelationId", StringComparison.OrdinalIgnoreCase))
+            {
+                canonical = "CorrelationId";
+                return true;
+            }
+
+            if (name.Equals("MessageId", StringComparison.OrdinalIgnoreCase))
+            {
+                canonical = "MessageId";
+                return true;
+            }
+
+            if (name.Equals("SessionId", StringComparison.OrdinalIgnoreCase))
+            {
+                canonical = "SessionId";
+                return true;
+            }
+
+            if (name.Equals("ContentType", StringComparison.OrdinalIgnoreCase))
+            {
+                canonical = "ContentType";
+                return true;
+            }
+
+            if (name.Equals("ReplyTo", StringComparison.OrdinalIgnoreCase))
+            {
+                canonical = "ReplyTo";
+                return true;
+            }
+
+            if (name.Equals("To", StringComparison.OrdinalIgnoreCase))
+            {
+                canonical = "To";
+                return true;
+            }
+
+            if (name.Equals("ReplyToSessionId", StringComparison.OrdinalIgnoreCase))
+            {
+                canonical = "ReplyToSessionId";
+                return true;
+            }
+
+            if (name.Equals("PartitionKey", StringComparison.OrdinalIgnoreCase))
+            {
+                canonical = "PartitionKey";
+                return true;
+            }
+
+            canonical = string.Empty;
+            return false;
+        }
+
+        private static SqlIndexHint CombineAndHint(SqlIndexHint left, SqlIndexHint right)
+        {
+            if (left.Kind == SqlIndexKind.AlwaysFalse || right.Kind == SqlIndexKind.AlwaysFalse)
+            {
+                return SqlIndexHint.AlwaysFalse;
+            }
+
+            if (left.Kind == SqlIndexKind.AlwaysTrue)
+            {
+                return right;
+            }
+
+            if (right.Kind == SqlIndexKind.AlwaysTrue)
+            {
+                return left;
+            }
+
+            if (left.Kind != SqlIndexKind.None)
+            {
+                return left with { NeedsFullCheck = true };
+            }
+
+            if (right.Kind != SqlIndexKind.None)
+            {
+                return right with { NeedsFullCheck = true };
+            }
+
+            return default;
+        }
+
+        private static SqlIndexHint CombineOrHint(SqlIndexHint left, SqlIndexHint right)
+        {
+            if (left.Kind == SqlIndexKind.AlwaysTrue || right.Kind == SqlIndexKind.AlwaysTrue)
+            {
+                return SqlIndexHint.AlwaysTrue;
+            }
+
+            if (left.Kind == SqlIndexKind.AlwaysFalse)
+            {
+                return right;
+            }
+
+            if (right.Kind == SqlIndexKind.AlwaysFalse)
+            {
+                return left;
+            }
+
+            return default;
+        }
     }
 
     private static bool? Compare(string op, Resolved left, Resolved right)

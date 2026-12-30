@@ -237,7 +237,8 @@ internal sealed partial class NativeRouting : IDisposable
                 scheduled,
                 subscriptions,
                 routes,
-                configuration);
+                configuration,
+                _sqlOptions);
             var runtime = new NativeTopicRuntime(
                 configuration,
                 metadata.IsConfigurationOwned,
@@ -356,16 +357,45 @@ internal sealed partial class NativeRouting : IDisposable
                         subscriptions,
                         commit,
                         _sqlOptions);
-                    UpdateQueueOptionsLocked(existing.Scheduled, GetTopicScheduledOptions(configuration));
-                    _metadata.ConfigureActivity(existing.Scheduled, configuration.Name, topic: true, exempt: metadata.IsConfigurationOwned);
+                    bool topicPropsChanged = existing.Configuration.Properties != configuration.Properties;
+                    if (topicPropsChanged)
+                    {
+                        UpdateQueueOptionsLocked(existing.Scheduled, GetTopicScheduledOptions(configuration));
+                        _metadata.ConfigureActivity(existing.Scheduled, configuration.Name, topic: true, exempt: metadata.IsConfigurationOwned);
+                    }
+
+                    Dictionary<string, SubscriptionConfiguration>? previousSubConfigs = null;
+                    if (!topicPropsChanged && existing.Configuration.Subscriptions.Count > 0)
+                    {
+                        previousSubConfigs = new Dictionary<string, SubscriptionConfiguration>(
+                            existing.Configuration.Subscriptions.Count,
+                            StringComparer.OrdinalIgnoreCase);
+                        foreach (SubscriptionConfiguration prevSub in existing.Configuration.Subscriptions)
+                        {
+                            previousSubConfigs[prevSub.Name] = prevSub;
+                        }
+                    }
+
                     foreach (SubscriptionConfiguration subscription in configuration.Subscriptions)
                     {
                         if (existing.Subscriptions.TryGetValue(subscription.Name, out MessageQueue? queue))
                         {
-                            UpdateQueueOptionsLocked(queue, GetSubscriptionQueueOptions(configuration, subscription));
+                            bool subPropsChanged = topicPropsChanged ||
+                                previousSubConfigs is null ||
+                                !previousSubConfigs.TryGetValue(subscription.Name, out SubscriptionConfiguration? prevSub) ||
+                                prevSub.Properties != subscription.Properties;
+                            if (subPropsChanged)
+                            {
+                                UpdateQueueOptionsLocked(queue, GetSubscriptionQueueOptions(configuration, subscription));
+                                _metadata.ConfigureActivity(queue, configuration.Name,
+                                    subscription: subscription.Name, topicIdle: configuration.Properties.AutoDeleteOnIdle, exempt: metadata.IsConfigurationOwned);
+                            }
                         }
-                        _metadata.ConfigureActivity(subscriptions[subscription.Name], configuration.Name,
-                            subscription: subscription.Name, topicIdle: configuration.Properties.AutoDeleteOnIdle, exempt: metadata.IsConfigurationOwned);
+                        else
+                        {
+                            _metadata.ConfigureActivity(subscriptions[subscription.Name], configuration.Name,
+                                subscription: subscription.Name, topicIdle: configuration.Properties.AutoDeleteOnIdle, exempt: metadata.IsConfigurationOwned);
+                        }
                     }
 
                     foreach (var removed in existing.Subscriptions

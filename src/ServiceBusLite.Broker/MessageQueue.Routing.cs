@@ -10,8 +10,8 @@ public sealed partial class MessageQueue
     private const int RoutingTransactionChunkSize = 256;
 
     private readonly record struct RoutedPlan(
-        IReadOnlyList<RoutedTarget> Targets, Entry?[] Entries, int?[] ItemProbes,
-        List<(DuplicateDetectionContext Context, DuplicateProbe Probe)> Probes,
+        IReadOnlyList<RoutedTarget> Targets, Entry?[] Entries, int?[]? ItemProbes,
+        List<(DuplicateDetectionContext Context, DuplicateProbe Probe)>? Probes,
         List<StoreBatchInsert>? Persisted, int?[]? InsertRows, int EntryCount);
 
     private readonly record struct RoutedCommitResult(bool Committed, bool[] Accepted, long[]? StoreSequences);
@@ -86,9 +86,81 @@ public sealed partial class MessageQueue
         return expanded;
     }
 
-    private static (QueueLockScope Scope, List<RoutedTarget> Expanded) LockAndExpand(
+    private static bool CanLockWithoutForwarding(IReadOnlyList<RoutedTarget> batch)
+    {
+        for (var index = 0; index < batch.Count; index++)
+        {
+            var item = batch[index];
+            if (item.Message.ForwardedThrough is not null)
+            {
+                return false;
+            }
+
+            if (item.Message.PublishTopic is null && !string.IsNullOrEmpty(item.Queue.Options.ForwardTo))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static (QueueLockScope Scope, IReadOnlyList<RoutedTarget> Expanded) LockAndExpand(
         IReadOnlyList<RoutedTarget> batch, IEnumerable<MessageQueue>? extra = null)
     {
+        if (extra is null && CanLockWithoutForwarding(batch))
+        {
+            var directQueues = new MessageQueue[batch.Count];
+            for (var index = 0; index < batch.Count; index++)
+            {
+                directQueues[index] = batch[index].Queue;
+            }
+
+            var directScope = AcquireLocks(directQueues);
+            try
+            {
+                if (CanLockWithoutForwarding(batch))
+                {
+                    List<RoutedTarget>? directExpanded = null;
+                    for (var index = 0; index < batch.Count; index++)
+                    {
+                        var item = batch[index];
+                        if (item.Message.PublishTopic is not null)
+                        {
+                            directExpanded?.Add(item);
+                            continue;
+                        }
+
+                        if (item.Message.CopyRule is null)
+                        {
+                            StartFlow(item.Queue, item.Message);
+                        }
+
+                        Message checkedMsg = item.Queue.AppendDuplicateCheck(item.Message);
+                        if (directExpanded is null && !ReferenceEquals(checkedMsg, item.Message))
+                        {
+                            directExpanded = [with(batch.Count)];
+                            for (var prev = 0; prev < index; prev++)
+                            {
+                                directExpanded.Add(batch[prev]);
+                            }
+                        }
+
+                        directExpanded?.Add((item.Queue, checkedMsg, item.ScheduledFor));
+                    }
+
+                    return (directScope, directExpanded ?? batch);
+                }
+            }
+            catch
+            {
+                directScope.Dispose();
+                throw;
+            }
+
+            directScope.Dispose();
+        }
+
         var initialFlow = new (Guid? FlowId, Guid? BranchId, bool FlowStarted)[batch.Count];
         for (var index = 0; index < batch.Count; index++)
         {
@@ -428,7 +500,7 @@ public sealed partial class MessageQueue
         }
     }
 
-    private static long[] EnqueueBatchLocked(IReadOnlyList<RoutedTarget> batch, List<RoutedTarget> expanded,
+    private static long[] EnqueueBatchLocked(IReadOnlyList<RoutedTarget> batch, IReadOnlyList<RoutedTarget> expanded,
         MessageQueue? source, Entry? consumed)
     {
         var first = source ?? batch[0].Queue;
@@ -443,7 +515,7 @@ public sealed partial class MessageQueue
     }
 
     private static long[] ApplyEnqueueBatchInMemory(MessageQueue first, IReadOnlyList<RoutedTarget> batch,
-        List<RoutedTarget> expanded, in RoutedPlan plan, in RoutedCommitResult commit, Entry? consumed)
+        IReadOnlyList<RoutedTarget> expanded, in RoutedPlan plan, in RoutedCommitResult commit, Entry? consumed)
     {
         var dropped = ApplyAcceptedEntries(first, plan, commit);
 
@@ -469,7 +541,7 @@ public sealed partial class MessageQueue
         {
             if (plan.Entries[index] is { } entry)
             {
-                sequences[row++] = dropped[index] ? 0 : entry.SequenceNumber;
+                sequences[row++] = dropped.Length > 0 && dropped[index] ? 0 : entry.SequenceNumber;
             }
         }
 
@@ -487,7 +559,7 @@ public sealed partial class MessageQueue
 
         for (var index = 0; index < plan.Targets.Count; index++)
         {
-            if (plan.ItemProbes[index] is { } probe && !commit.Accepted[probe])
+            if (plan.ItemProbes?[index] is { } probe && !commit.Accepted[probe])
             {
                 continue;
             }
@@ -901,9 +973,9 @@ public sealed partial class MessageQueue
         plan = default;
         DateTimeOffset? moveNow = isMove ? first._time.GetUtcNow() : null;
         var entries = new Entry?[targets.Count];
-        var probes = new List<(DuplicateDetectionContext Context, DuplicateProbe Probe)>();
-        var probeByCheck = new Dictionary<DuplicateCheck, int>(ReferenceEqualityComparer.Instance);
-        var itemProbes = new int?[targets.Count];
+        List<(DuplicateDetectionContext Context, DuplicateProbe Probe)>? probes = null;
+        Dictionary<DuplicateCheck, int>? probeByCheck = null;
+        int?[]? itemProbes = null;
         var persisted = isMove && first._store is not null ? new List<StoreBatchInsert>(targets.Count) : null;
         var insertRows = first._store is null ? null : new int?[targets.Count];
         var entryCount = 0;
@@ -939,8 +1011,14 @@ public sealed partial class MessageQueue
                 entryCount++;
             }
 
-            var lastProbe = checkDuplicates ? AppendDuplicateProbes(queue, message, probes, probeByCheck) : null;
-            itemProbes[index] = lastProbe;
+            int? lastProbe = checkDuplicates && message.MessageId is not null && message.DuplicateChecks.Count > 0
+                ? AppendDuplicateProbes(queue, message, ref probes, ref probeByCheck)
+                : null;
+            if (lastProbe.HasValue)
+            {
+                itemProbes ??= new int?[targets.Count];
+                itemProbes[index] = lastProbe;
+            }
 
             if (isMove && entry is not null && persisted is not null)
             {
@@ -963,7 +1041,7 @@ public sealed partial class MessageQueue
                 {
                     insertRows![index] = persisted.Count;
                     persisted.Add(new StoreBatchInsert(targets[index].Queue._storageKey,
-                        PersistedMessageCodec.ToPersisted(entry), itemProbes[index]));
+                        PersistedMessageCodec.ToPersisted(entry), itemProbes?[index]));
                 }
             }
         }
@@ -988,14 +1066,16 @@ public sealed partial class MessageQueue
     }
 
     private static int? AppendDuplicateProbes(MessageQueue queue, Message message,
-        List<(DuplicateDetectionContext Context, DuplicateProbe Probe)> probes,
-        Dictionary<DuplicateCheck, int> probeByCheck)
+        ref List<(DuplicateDetectionContext Context, DuplicateProbe Probe)>? probes,
+        ref Dictionary<DuplicateCheck, int>? probeByCheck)
     {
         if (message.MessageId is not { } messageId || message.DuplicateChecks.Count == 0)
         {
             return null;
         }
 
+        probes ??= [];
+        probeByCheck ??= [with(ReferenceEqualityComparer.Instance)];
         int? previous = null;
         foreach (var check in message.DuplicateChecks)
         {
@@ -1018,19 +1098,28 @@ public sealed partial class MessageQueue
     private static RoutedCommitResult CommitRoutedPlan(MessageQueue first, in RoutedPlan plan,
         MessageQueue? source, Entry? consumed, IReadOnlyList<RoutedTarget>? batch, bool keepConsumedWhenNoMessages)
     {
-        var activity = keepConsumedWhenNoMessages
-            ? (first._store is null ? null : first.PrepareBatchActivity(plan.Targets, source))
-            : first.PrepareBatchActivity(plan.Targets, source, batch);
+        var activity = first._store is null
+            ? null
+            : keepConsumedWhenNoMessages
+                ? first.PrepareBatchActivity(plan.Targets, source)
+                : first.PrepareBatchActivity(plan.Targets, source, batch);
 
         if (first._store is null)
         {
-            var accepted = new bool[plan.Probes.Count];
+            int probeCount = plan.Probes?.Count ?? 0;
+            if (probeCount == 0)
+            {
+                bool committedNoProbes = !keepConsumedWhenNoMessages || plan.EntryCount > 0;
+                return new RoutedCommitResult(committedNoProbes, [], StoreSequences: null);
+            }
+
+            var accepted = new bool[probeCount];
             var rollback = keepConsumedWhenNoMessages
                 ? new List<(DuplicateHistory History, string Key, string MessageId, DateTimeOffset ExpiresAt, DateTimeOffset? Previous)>()
                 : null;
-            for (var index = 0; index < plan.Probes.Count; index++)
+            for (var index = 0; index < probeCount; index++)
             {
-                var (context, probe) = plan.Probes[index];
+                var (context, probe) = plan.Probes![index];
                 if (probe.DependsOn is { } dependency && !accepted[dependency])
                 {
                     continue;
@@ -1056,9 +1145,13 @@ public sealed partial class MessageQueue
         }
 
         StoreBatchResult? write = null;
-        if (plan.Persisted!.Count > 0 || plan.Probes.Count > 0 || consumed is not null || activity is not null)
+        int storeProbeCount = plan.Probes?.Count ?? 0;
+        if (plan.Persisted!.Count > 0 || storeProbeCount > 0 || consumed is not null || activity is not null)
         {
-            write = first._store.InsertBatch([.. plan.Probes.Select(item => item.Probe)], plan.Persisted!,
+            DuplicateProbe[] storeProbes = storeProbeCount == 0
+                ? []
+                : [.. plan.Probes!.Select(item => item.Probe)];
+            write = first._store.InsertBatch(storeProbes, plan.Persisted!,
                 consumed is null ? null : (first._storageKey, consumed.SequenceNumber),
                 keepConsumedWhenNoMessages, activity);
             if (keepConsumedWhenNoMessages && !write.ConsumedRemoved)
@@ -1074,7 +1167,7 @@ public sealed partial class MessageQueue
     {
         for (var index = 0; index < plan.Entries.Length; index++)
         {
-            if (plan.Entries[index] is not null && (plan.ItemProbes[index] is not { } probe || accepted[probe]))
+            if (plan.Entries[index] is not null && (plan.ItemProbes?[index] is not { } probe || accepted[probe]))
             {
                 return true;
             }
@@ -1086,10 +1179,10 @@ public sealed partial class MessageQueue
     private static bool[] ApplyAcceptedEntries(MessageQueue first, in RoutedPlan plan, in RoutedCommitResult commit,
         Guid? flowId = null, Guid? sourceBranchId = null, Action<MessageQueue, Entry>? onEntryAdded = null)
     {
-        var dropped = new bool[plan.Targets.Count];
+        bool[] dropped = plan.ItemProbes is null ? [] : new bool[plan.Targets.Count];
         for (var index = 0; index < plan.Targets.Count; index++)
         {
-            if (plan.ItemProbes[index] is { } probe && !commit.Accepted[probe])
+            if (plan.ItemProbes is not null && plan.ItemProbes[index] is { } probe && !commit.Accepted[probe])
             {
                 dropped[index] = true;
                 continue;

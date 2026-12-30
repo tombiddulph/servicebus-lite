@@ -1083,6 +1083,7 @@ public static class AmqpMessageCodec
         AmqpEnvelope envelope = Parse(payload, materializeData: false);
         annotations = envelope.MessageAnnotations;
         string? messageId = StringIdentifier(envelope.MessageId);
+        AmqpEnvelope? cachedEnvelope = envelope;
         if (assignId && envelope.MessageId is null)
         {
             messageId = Guid.NewGuid().ToString("N");
@@ -1093,6 +1094,39 @@ public static class AmqpMessageCodec
             if (envelope.Properties is { CorrelationId: 0UL } or { GroupSequence: 0 })
             {
                 envelope = Parse(payload, materializeData: false);
+                cachedEnvelope = envelope;
+            }
+            else
+            {
+                AmqpProperties? original = envelope.Properties;
+                cachedEnvelope = new AmqpEnvelope
+                {
+                    RawBytes = payload,
+                    Sections = envelope.Sections,
+                    Header = envelope.Header,
+                    DeliveryAnnotations = envelope.DeliveryAnnotations,
+                    MessageAnnotations = envelope.MessageAnnotations,
+                    Properties = new AmqpProperties
+                    {
+                        MessageId = messageId,
+                        UserId = original?.UserId,
+                        To = original?.To,
+                        Subject = original?.Subject,
+                        ReplyTo = original?.ReplyTo,
+                        CorrelationId = original?.CorrelationId,
+                        ContentType = original?.ContentType,
+                        ContentEncoding = original?.ContentEncoding,
+                        AbsoluteExpiryTime = original?.AbsoluteExpiryTime,
+                        CreationTime = original?.CreationTime,
+                        GroupId = original?.GroupId,
+                        GroupSequence = original?.GroupSequence,
+                        ReplyToGroupId = original?.ReplyToGroupId,
+                        FieldMask = (original?.FieldMask ?? 0) | 1u,
+                    },
+                    ApplicationProperties = envelope.ApplicationProperties,
+                    Body = envelope.Body,
+                    Footer = envelope.Footer,
+                };
             }
         }
 
@@ -1101,6 +1135,7 @@ public static class AmqpMessageCodec
         {
             PayloadMemory = payload,
             ParsedSchedule = ParseSchedule(annotations),
+            ParsedEnvelope = cachedEnvelope,
             MessageId = messageId,
             ContentType = envelope.Properties?.ContentType?.Value,
             CorrelationId = StringIdentifier(envelope.Properties?.CorrelationId),

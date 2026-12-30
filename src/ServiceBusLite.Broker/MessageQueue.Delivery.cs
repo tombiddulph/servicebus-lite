@@ -587,7 +587,7 @@ public sealed partial class MessageQueue
 
         var entry = new Entry
         {
-            Message = CloneMessage(message, clonePayload),
+            Message = CloneMessage(message, clonePayload, cloneUserProperties: clonePayload),
             EnqueuedTime = enqueuedAt,
             ExpiresAt = ttl is TimeSpan t && t > TimeSpan.Zero ? AddDuration(enqueuedAt, t) : null,
             ScheduledFor = scheduledFor,
@@ -1104,10 +1104,10 @@ public sealed partial class MessageQueue
 
     private static ReceivedMessage ToReceived(Entry entry, MessageState state, string? lockToken, DateTimeOffset? lockedUntil,
         bool clonePayload) =>
-        new(CloneMessage(entry.Message, clonePayload), entry.SequenceNumber, entry.DeliveryCount, entry.EnqueuedTime, entry.ExpiresAt, state, lockToken, lockedUntil);
+        new(CloneMessage(entry.Message, clonePayload, cloneUserProperties: true), entry.SequenceNumber, entry.DeliveryCount, entry.EnqueuedTime, entry.ExpiresAt, state, lockToken, lockedUntil);
 
-    private static Message CloneMessage(Message message, bool clonePayload = true) =>
-        message.Clone(clonePayload);
+    private static Message CloneMessage(Message message, bool clonePayload = true, bool cloneUserProperties = true) =>
+        message.Clone(clonePayload, cloneUserProperties);
 
     private static string NewToken()
     {

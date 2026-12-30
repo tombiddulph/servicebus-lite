@@ -82,7 +82,16 @@ public sealed class SqlAction
     public Dictionary<string, object?> Apply(
         IReadOnlyDictionary<string, object?> system,
         IReadOnlyDictionary<string, object?> user)
-        => ApplyAll(system, user).User;
+    {
+        if (ModifiesSystemProperties)
+        {
+            return ApplyAll(system, user).User;
+        }
+
+        Dictionary<string, object?> updatedUser = CopyToOrdinalDictionary(user);
+        ApplyUserInPlace(system, updatedUser);
+        return updatedUser;
+    }
 
     /// <summary>
     /// Returns both system and user properties with the action clauses applied, as new dictionaries.
@@ -92,44 +101,92 @@ public sealed class SqlAction
         IReadOnlyDictionary<string, object?> system,
         IReadOnlyDictionary<string, object?> user)
     {
-        var updatedSystem = new Dictionary<string, object?>(system.Count, StringComparer.Ordinal);
-        foreach (KeyValuePair<string, object?> pair in system)
-        {
-            updatedSystem[pair.Key] = pair.Value;
-        }
+        Dictionary<string, object?> updatedSystem = CopyToOrdinalDictionary(system);
+        Dictionary<string, object?> updatedUser = CopyToOrdinalDictionary(user);
+        ApplyInPlace(updatedSystem, updatedUser);
+        return (updatedSystem, updatedUser);
+    }
 
-        var updatedUser = new Dictionary<string, object?>(user.Count, StringComparer.Ordinal);
-        foreach (KeyValuePair<string, object?> pair in user)
+    internal void ApplyInPlace(
+        Dictionary<string, object?> system,
+        Dictionary<string, object?> user)
+    {
+        for (int i = 0; i < _clauses.Count; i++)
         {
-            updatedUser[pair.Key] = pair.Value;
-        }
-
-        foreach (Clause clause in _clauses)
-        {
+            Clause clause = _clauses[i];
             if (clause.IsRemove)
             {
-                string? existingKey = FindKey(updatedUser, clause.Target);
+                string? existingKey = FindKey(user, clause.Target);
                 if (existingKey is not null)
                 {
-                    updatedUser.Remove(existingKey);
+                    user.Remove(existingKey);
                 }
 
                 continue;
             }
 
-            Resolved resolved = clause.Value!.Resolve(updatedSystem, updatedUser);
+            Resolved resolved = clause.Value!.Resolve(system, user);
             if (clause.IsSystemTarget)
             {
-                ApplySystemProperty(updatedSystem, clause.Target, resolved.Value);
+                ApplySystemProperty(system, clause.Target, resolved.Value);
             }
             else
             {
-                string? existingKey = FindKey(updatedUser, clause.Target);
-                updatedUser[existingKey ?? clause.Target] = resolved.Value;
+                string? existingKey = FindKey(user, clause.Target);
+                user[existingKey ?? clause.Target] = resolved.Value;
             }
         }
+    }
 
-        return (updatedSystem, updatedUser);
+    internal void ApplyUserInPlace(
+        IReadOnlyDictionary<string, object?> system,
+        Dictionary<string, object?> user)
+    {
+        for (int i = 0; i < _clauses.Count; i++)
+        {
+            Clause clause = _clauses[i];
+            if (clause.IsRemove)
+            {
+                string? existingKey = FindKey(user, clause.Target);
+                if (existingKey is not null)
+                {
+                    user.Remove(existingKey);
+                }
+
+                continue;
+            }
+
+            Resolved resolved = clause.Value!.Resolve(system, user);
+            string? existingKey2 = FindKey(user, clause.Target);
+            user[existingKey2 ?? clause.Target] = resolved.Value;
+        }
+    }
+
+    private static Dictionary<string, object?> CopyToOrdinalDictionary(IReadOnlyDictionary<string, object?> source)
+    {
+        if (source is CaseInsensitivePropertyDictionary fast)
+        {
+            return fast.CloneToDictionary(cloneBytes: false);
+        }
+
+        if (source is Dictionary<string, object?> dict)
+        {
+            var copy = new Dictionary<string, object?>(dict.Count, StringComparer.Ordinal);
+            foreach (KeyValuePair<string, object?> pair in dict)
+            {
+                copy.Add(pair.Key, pair.Value);
+            }
+
+            return copy;
+        }
+
+        var result = new Dictionary<string, object?>(source.Count, StringComparer.Ordinal);
+        foreach (KeyValuePair<string, object?> pair in source)
+        {
+            result[pair.Key] = pair.Value;
+        }
+
+        return result;
     }
 
     private static string? FindKey(Dictionary<string, object?> map, string target)

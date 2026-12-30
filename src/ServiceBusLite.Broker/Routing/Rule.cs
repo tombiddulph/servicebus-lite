@@ -16,6 +16,8 @@ public sealed class Rule
     internal string? ActionExpression { get; init; }
     internal bool ModifiesSystemProperties { get; init; }
     internal SqlFilter? SqlFilter { get; init; }
+    internal SqlAction? SqlAction { get; init; }
+    internal CorrelationFilter? CorrelationFilter { get; init; }
 
     public Rule(
         string name,

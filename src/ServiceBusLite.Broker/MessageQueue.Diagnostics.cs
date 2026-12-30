@@ -406,11 +406,14 @@ public sealed partial class MessageQueue
             }
         }
 
-        for (var index = 0; index < plan.Probes.Count; index++)
+        if (plan.Probes is not null)
         {
-            if (plan.Probes[index].Context.DiagnosticHistory is not null)
+            for (var index = 0; index < plan.Probes.Count; index++)
             {
-                return true;
+                if (plan.Probes[index].Context.DiagnosticHistory is not null)
+                {
+                    return true;
+                }
             }
         }
 
@@ -434,11 +437,14 @@ public sealed partial class MessageQueue
             }
         }
 
-        for (var index = 0; index < plan.Probes.Count; index++)
+        if (plan.Probes is not null)
         {
-            if (plan.Probes[index].Context.DiagnosticHistory is not null)
+            for (var index = 0; index < plan.Probes.Count; index++)
             {
-                return true;
+                if (plan.Probes[index].Context.DiagnosticHistory is not null)
+                {
+                    return true;
+                }
             }
         }
 
@@ -641,10 +647,10 @@ public sealed partial class MessageQueue
             HashSet<int>? recordedSuppressions = null;
             for (var index = 0; index < plan.Targets.Count; index++)
             {
-                if (dropped[index])
+                if (dropped.Length > 0 && dropped[index])
                 {
-                    int probe = plan.ItemProbes[index]!.Value;
-                    while (plan.Probes[probe].Probe.DependsOn is { } dependency && !accepted[dependency])
+                    int probe = plan.ItemProbes![index]!.Value;
+                    while (plan.Probes![probe].Probe.DependsOn is { } dependency && !accepted[dependency])
                     {
                         probe = dependency;
                     }
@@ -672,7 +678,7 @@ public sealed partial class MessageQueue
 
         for (var index = 0; index < plan.Targets.Count; index++)
         {
-            if (dropped[index])
+            if (dropped.Length > 0 && dropped[index])
             {
                 continue;
             }
@@ -810,7 +816,7 @@ public sealed partial class MessageQueue
                 RecordUnmatched: false);
             for (var index = 0; index < plan.Targets.Count; index++)
             {
-                if (dropped[index])
+                if (dropped.Length > 0 && dropped[index])
                 {
                     continue;
                 }
@@ -826,7 +832,7 @@ public sealed partial class MessageQueue
 
         for (var index = 0; index < plan.Targets.Count; index++)
         {
-            if (dropped[index])
+            if (dropped.Length > 0 && dropped[index])
             {
                 continue;
             }
