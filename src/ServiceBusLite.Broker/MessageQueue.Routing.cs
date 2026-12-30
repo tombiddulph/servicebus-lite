@@ -585,15 +585,33 @@ public sealed partial class MessageQueue
         if (first._store is null)
         {
             var accepted = new bool[plan.Probes.Count];
+            var rollback = keepConsumedWhenNoMessages
+                ? new List<(DuplicateHistory History, string Key, string MessageId, DateTimeOffset ExpiresAt, DateTimeOffset? Previous)>()
+                : null;
             for (var index = 0; index < plan.Probes.Count; index++)
             {
                 var (context, probe) = plan.Probes[index];
-                accepted[index] = probe.DependsOn is { } dependency && !accepted[dependency]
-                    ? false
-                    : context.History.TryAccept(context.Key, probe.MessageId, probe.Now, probe.ExpiresAt);
+                if (probe.DependsOn is { } dependency && !accepted[dependency])
+                {
+                    continue;
+                }
+                accepted[index] = context.History.TryAccept(context.Key, probe.MessageId, probe.Now, probe.ExpiresAt,
+                    out var previous);
+                if (accepted[index])
+                {
+                    rollback?.Add((context.History, context.Key, probe.MessageId, probe.ExpiresAt, previous));
+                }
             }
 
             var committed = !keepConsumedWhenNoMessages || HasAcceptedEntry(plan, accepted);
+            if (!committed)
+            {
+                for (var index = rollback!.Count - 1; index >= 0; index--)
+                {
+                    var item = rollback[index];
+                    item.History.Revert(item.Key, item.MessageId, item.ExpiresAt, item.Previous);
+                }
+            }
             return new RoutedCommitResult(committed, accepted, StoreSequences: null);
         }
 

@@ -10,9 +10,14 @@ internal sealed class DuplicateHistory
     private readonly PriorityQueue<(string Key, string MessageId), DateTimeOffset> _expiries = new();
 
     public bool TryAccept(string key, string messageId, DateTimeOffset now, DateTimeOffset expiresAt)
+        => TryAccept(key, messageId, now, expiresAt, out _);
+
+    internal bool TryAccept(string key, string messageId, DateTimeOffset now, DateTimeOffset expiresAt,
+        out DateTimeOffset? previousExpiresAt)
     {
         lock (_sync)
         {
+            previousExpiresAt = null;
             for (int i = 0; i < ExpiryBudget && _expiries.TryPeek(out var expired, out var due) && due <= now; i++)
             {
                 _expiries.Dequeue();
@@ -31,11 +36,33 @@ internal sealed class DuplicateHistory
                 {
                     return false;
                 }
+                previousExpiresAt = _entries[entryKey];
                 _entries[entryKey] = expiresAt;
             }
 
             _expiries.Enqueue(entryKey, expiresAt);
             return true;
+        }
+    }
+
+    internal void Revert(string key, string messageId, DateTimeOffset acceptedExpiresAt,
+        DateTimeOffset? previousExpiresAt)
+    {
+        lock (_sync)
+        {
+            var entryKey = (key, messageId);
+            if (_entries.TryGetValue(entryKey, out var current) && current == acceptedExpiresAt)
+            {
+                if (previousExpiresAt is { } previous)
+                {
+                    _entries[entryKey] = previous;
+                    _expiries.Enqueue(entryKey, previous);
+                }
+                else
+                {
+                    _entries.Remove(entryKey);
+                }
+            }
         }
     }
 

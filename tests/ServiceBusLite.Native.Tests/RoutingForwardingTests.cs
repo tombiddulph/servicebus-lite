@@ -150,6 +150,48 @@ public sealed class RoutingForwardingTests
     }
 
     [Fact]
+    public void Backlog_drain_into_duplicate_detecting_topic_commits_accepted_branch_and_retains_topic_history()
+    {
+        using var fixture = new RoutingFixture("""
+            {"UserConfig":{"Namespaces":[{"Name":"local",
+              "Queues":[
+                {"Name":"source"},
+                {"Name":"sink","Properties":{
+                  "RequiresDuplicateDetection":true,"DuplicateDetectionHistoryTimeWindow":"PT5M"}}
+              ],
+              "Topics":[{"Name":"events",
+                "Properties":{"RequiresDuplicateDetection":true,"DuplicateDetectionHistoryTimeWindow":"PT5M"},
+                "Subscriptions":[
+                  {"Name":"plain"},
+                  {"Name":"forwarded","Properties":{"ForwardTo":"sink"}}
+                ]}]}]}}
+            """);
+        var source = fixture.Queue("source");
+        var sink = fixture.Queue("sink");
+        Assert.NotEqual(0, sink.Enqueue(new BrokerMessage
+        {
+            Payload = RoutingMessages.Encode(messageId: "shared"),
+            MessageId = "shared"
+        }));
+        Assert.NotEqual(0, source.Enqueue(new BrokerMessage
+        {
+            Payload = RoutingMessages.Encode(messageId: "shared", body: "backlog"u8.ToArray()),
+            MessageId = "shared"
+        }));
+
+        fixture.Routing.UpdateQueueOptions(source, new QueueOptions { ForwardTo = "events" });
+
+        var plain = fixture.Routing.GetTopic("events").Subscriptions["plain"];
+        Assert.Equal(0, source.Count);
+        Assert.Equal(1, sink.Count);
+        Assert.Equal(1, plain.Count);
+
+        fixture.Routing.Publish("events", RoutingMessages.Encode(messageId: "shared", body: "resend"u8.ToArray()));
+        Assert.Equal(1, plain.Count);
+        Assert.Equal(1, sink.Count);
+    }
+
+    [Fact]
     public void Dead_letter_forwarding_preserves_reason_and_falls_back_when_destination_rejects_duplicate()
     {
         using var fixture = new RoutingFixture("""
