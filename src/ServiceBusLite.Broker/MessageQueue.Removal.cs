@@ -177,50 +177,6 @@ public sealed partial class MessageQueue
     }
 
     /// <summary>
-    /// Cancels every distinct requested scheduled message if all of them exist and are not yet due.
-    /// Returns <c>false</c> without changing anything when any sequence is missing or no longer scheduled.
-    /// </summary>
-    internal bool TryCancelScheduledBatch(IReadOnlyList<long> sequenceNumbers)
-    {
-        ArgumentNullException.ThrowIfNull(sequenceNumbers);
-        lock (_sync)
-        {
-            ThrowIfDisposed();
-            var now = _time.GetUtcNow();
-            var seen = new HashSet<long>();
-            var pending = new List<long>(sequenceNumbers.Count);
-            foreach (long sequence in sequenceNumbers)
-            {
-                if (!seen.Add(sequence))
-                {
-                    continue;
-                }
-
-                if (!_messages.TryGetValue(sequence, out Entry? entry) || entry.State != MessageState.Scheduled ||
-                    entry.ScheduledFor <= now)
-                {
-                    return false;
-                }
-
-                pending.Add(sequence);
-            }
-
-            if (pending.Count == 0)
-            {
-                return true;
-            }
-
-            _store?.DeleteBatch(_storageKey, pending);
-            foreach (long sequence in pending)
-            {
-                RemoveCommitted(sequence, DiagnosticEventKind.Cancelled);
-            }
-
-            return true;
-        }
-    }
-
-    /// <summary>
     /// Commit one confirmed batch atomically. Cancellation is observed before starting the write;
     /// after that the batch finishes and reports its result. For larger selections, confirm each
     /// batch separately and retain its result as progress. Earlier commits survive cancellation.
