@@ -54,8 +54,9 @@ async Task RunAsync(bool reopened)
     amqp.Stop();
     admin.Stop();
     var previous = !reopened && args.Length == 3;
+    bool checkMetrics = !reopened && !previous;
     using var broker = Start(previous ? Path.GetFullPath(args[2]) : brokerPath, port, adminPort, uiPort,
-        management: !previous);
+        management: !previous, prometheus: checkMetrics);
     try
     {
         await ReadyAsync(broker, address);
@@ -80,6 +81,10 @@ async Task RunAsync(bool reopened)
         await using var client = new ServiceBusClient(
             $"Endpoint=sb://127.0.0.1:{port};SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;",
             new ServiceBusClientOptions { RetryOptions = { MaxRetries = 0, TryTimeout = TimeSpan.FromSeconds(5) } });
+        if (checkMetrics)
+        {
+            await VerifyStartupMetricsAsync(client, address);
+        }
         if (!reopened)
         {
             await using var transactionSender = client.CreateSender("events");
@@ -158,6 +163,39 @@ async Task RunAsync(bool reopened)
     finally { await StopAsync(broker); }
 }
 
+async Task VerifyStartupMetricsAsync(ServiceBusClient client, string address)
+{
+    // No warm-up scrape: the standalone broker must observe operations from startup.
+    await using var sender = client.CreateSender("orders");
+    await using var receiver = client.CreateReceiver("orders");
+    for (int count = 1; count <= 2; count++)
+    {
+        await sender.SendMessageAsync(new ServiceBusMessage("metrics"), ct);
+        var message = await receiver.ReceiveMessageAsync(TimeSpan.FromSeconds(5), ct);
+        Require(message is not null, "Missing metrics probe message.");
+        await receiver.CompleteMessageAsync(message!, ct);
+        Require(await receiver.PeekMessageAsync(cancellationToken: ct) is null, "Metrics probe left a message.");
+
+        await CheckScrapeAsync(count);
+    }
+    // A scrape without any additional AMQP traffic must not change the counts.
+    await CheckScrapeAsync(2);
+    Console.WriteLine("PASS Prometheus counters and durations from the first operation");
+
+    async Task CheckScrapeAsync(int count)
+    {
+        var metrics = await http.GetStringAsync(address + "/metrics", ct);
+        foreach (var operation in new[] { "publish", "receive", "settlement" })
+        {
+            var sample = $"{{operation=\"{operation}\",outcome=\"success\"}} {count}\n";
+            Require(metrics.Contains("servicebuslite_operations_total" + sample, StringComparison.Ordinal),
+                $"Expected {count} successful {operation} operations.");
+            Require(metrics.Contains("servicebuslite_operation_duration_seconds_count" + sample, StringComparison.Ordinal),
+                $"Expected {count} successful {operation} durations.");
+        }
+    }
+}
+
 async Task<HttpClient> OpenOwnerAsync(string origin, string api)
 {
     var client = new HttpClient(new HttpClientHandler { UseProxy = false }) { BaseAddress = new Uri(api) };
@@ -175,7 +213,7 @@ async Task<HttpClient> OpenOwnerAsync(string origin, string api)
     }
 }
 
-Process Start(string executable, int amqp, int admin, int ui, bool management = true)
+Process Start(string executable, int amqp, int admin, int ui, bool management = true, bool prometheus = false)
 {
     var dll = executable.EndsWith(".dll", StringComparison.OrdinalIgnoreCase);
     var info = new ProcessStartInfo(dll ? "dotnet" : executable) { WorkingDirectory = Path.GetDirectoryName(executable)! };
@@ -189,6 +227,10 @@ Process Start(string executable, int amqp, int admin, int ui, bool management = 
     }
     info.Environment["XDG_DATA_HOME"] = info.Environment["TMPDIR"] = sandbox.FullName;
     info.Environment["SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED"] = management ? "true" : "false";
+    if (prometheus)
+    {
+        info.Environment["SERVICEBUSLITE_PROMETHEUS_ENABLED"] = "true";
+    }
     info.Environment["SERVICEBUSLITE_UI_ENABLED"] = "false";
     info.Environment["SERVICEBUSLITE_AMQP_PORT"] = amqp.ToString(CultureInfo.InvariantCulture);
     info.Environment["SERVICEBUSLITE_ADMIN_PORT"] = admin.ToString(CultureInfo.InvariantCulture);
