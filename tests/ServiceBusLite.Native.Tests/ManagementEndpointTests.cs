@@ -1670,13 +1670,6 @@ public sealed class ManagementEndpointTests
         }
     }
 
-    private static int FreePort()
-    {
-        using var listener = new TcpListener(IPAddress.Loopback, 0);
-        listener.Start();
-        return ((IPEndPoint)listener.LocalEndpoint).Port;
-    }
-
     private sealed class ListenerFixture : IDisposable
     {
         public ListenerFixture(
@@ -1684,19 +1677,17 @@ public sealed class ManagementEndpointTests
             NativeEntityRegistry registry,
             TimeProvider timeProvider)
         {
-            Port = FreePort();
-            var options = new NativeListenerOptions
-            {
-                Port = Port,
-                ShutdownTimeout = TimeSpan.FromSeconds(2),
-                OperationTimeout = CallTimeout,
-                TimeProvider = timeProvider,
-            };
-            Listener = new NativeListener(options, registry, new NativeListenerHooks
-            {
-                Management = endpoint,
-            });
-            Listener.Start();
+            (Listener, Port) = NativeTestPortBinder.StartListener(candidatePort =>
+                new NativeListener(new NativeListenerOptions
+                {
+                    Port = candidatePort,
+                    ShutdownTimeout = TimeSpan.FromSeconds(2),
+                    OperationTimeout = CallTimeout,
+                    TimeProvider = timeProvider,
+                }, registry, new NativeListenerHooks
+                {
+                    Management = endpoint,
+                }));
         }
 
         public int Port { get; }

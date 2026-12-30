@@ -266,26 +266,25 @@ internal sealed class SessionListenerFixture : IDisposable
         Func<bool>? isReady = null)
     {
         TimeProvider clock = timeProvider ?? TimeProvider.System;
-        Port = SessionTestSupport.FreePort();
         Sessions = new NativeSessions(_registry, clock, isReady);
         Delivery = new SessionDeliveryTestHook(Sessions);
-        Listener = new NativeListener(
-            new NativeListenerOptions
-            {
-                Port = Port,
-                ShutdownTimeout = TimeSpan.FromSeconds(2),
-                OperationTimeout = SessionTestSupport.CallTimeout,
-                TimeProvider = clock,
-            },
-            _registry,
-            new NativeListenerHooks
-            {
-                SessionAttach = Sessions,
-                Delivery = Delivery,
-                ConnectionEvent = connectionEvent => Events.Enqueue(connectionEvent),
-            });
         Binding = _registry.Register(queue.Name, queue);
-        Listener.Start();
+        (Listener, Port) = NativeTestPortBinder.StartListener(candidatePort =>
+            new NativeListener(
+                new NativeListenerOptions
+                {
+                    Port = candidatePort,
+                    ShutdownTimeout = TimeSpan.FromSeconds(2),
+                    OperationTimeout = SessionTestSupport.CallTimeout,
+                    TimeProvider = clock,
+                },
+                _registry,
+                new NativeListenerHooks
+                {
+                    SessionAttach = Sessions,
+                    Delivery = Delivery,
+                    ConnectionEvent = connectionEvent => Events.Enqueue(connectionEvent),
+                }));
     }
 
     internal int Port { get; }

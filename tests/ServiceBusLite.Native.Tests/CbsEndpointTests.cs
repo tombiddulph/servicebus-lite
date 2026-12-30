@@ -533,32 +533,23 @@ public sealed class CbsEndpointTests
         }
     }
 
-    private static int FreePort()
-    {
-        using var listener = new TcpListener(IPAddress.Loopback, 0);
-        listener.Start();
-        return ((IPEndPoint)listener.LocalEndpoint).Port;
-    }
-
     private sealed class ListenerFixture : IDisposable
     {
         public ListenerFixture(NativeEndpointHook hook, TimeProvider? timeProvider = null)
         {
-            Port = FreePort();
             var registry = new NativeEntityRegistry();
-            var options = new NativeListenerOptions
-            {
-                Port = Port,
-                ShutdownTimeout = TimeSpan.FromSeconds(2),
-                OperationTimeout = CallTimeout,
-                TimeProvider = timeProvider ?? TimeProvider.System,
-            };
-            Listener = new NativeListener(options, registry, new NativeListenerHooks
-            {
-                Cbs = hook,
-                ConnectionEvent = e => Events.Enqueue(e),
-            });
-            Listener.Start();
+            (Listener, Port) = NativeTestPortBinder.StartListener(candidatePort =>
+                new NativeListener(new NativeListenerOptions
+                {
+                    Port = candidatePort,
+                    ShutdownTimeout = TimeSpan.FromSeconds(2),
+                    OperationTimeout = CallTimeout,
+                    TimeProvider = timeProvider ?? TimeProvider.System,
+                }, registry, new NativeListenerHooks
+                {
+                    Cbs = hook,
+                    ConnectionEvent = e => Events.Enqueue(e),
+                }));
         }
 
         public int Port { get; }
