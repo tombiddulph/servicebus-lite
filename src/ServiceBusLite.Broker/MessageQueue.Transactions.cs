@@ -119,11 +119,7 @@ public sealed partial class MessageQueue
                 entry.Identity = state.Identity;
                 entry.Message.DeadLetterReason = state.DeadLetterReason;
                 entry.Message.DeadLetterDescription = state.DeadLetterDescription;
-                _messages.Add(entry.SequenceNumber, entry);
-                _orderedMessages.Add(entry);
-                _stateCounts[(int)entry.State]++;
-                AddStateIndex(entry);
-                IncrementSessionCount(entry);
+                IndexEntryCore(entry);
             }
             _sequence = checkpoint.Sequence;
             Array.Copy(checkpoint.StateCounts, _stateCounts, _stateCounts.Length);
