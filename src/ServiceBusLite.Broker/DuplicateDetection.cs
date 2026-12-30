@@ -1,3 +1,5 @@
+using ServiceBusLite.Broker.Diagnostics;
+
 namespace ServiceBusLite.Broker;
 
 /// <summary>Process-local duplicate history used by in-memory queues and standalone topics.</summary>
@@ -106,7 +108,11 @@ internal sealed class DuplicateHistory
 }
 
 /// <summary>Settings and in-memory history shared by a batch of related sends.</summary>
-internal sealed record DuplicateDetectionContext(DuplicateHistory History, string Key, TimeSpan Window);
+internal sealed record DuplicateDetectionContext(
+    DuplicateHistory History,
+    string Key,
+    TimeSpan Window,
+    DiagnosticHistory? DiagnosticHistory = null);
 
 /// <summary>One entity-level check shared by all copies of a publication; reference identity groups copies.</summary>
 internal sealed class DuplicateCheck(DuplicateDetectionContext context)

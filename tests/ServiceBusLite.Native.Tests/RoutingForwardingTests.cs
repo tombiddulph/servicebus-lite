@@ -2,6 +2,9 @@ using Microsoft.Azure.Amqp;
 using ServiceBusLite.Administration;
 using ServiceBusLite.Broker;
 using ServiceBusLite.Broker.Configuration;
+using ServiceBusLite.Broker.Diagnostics;
+using ServiceBusLite.Broker.Filters;
+using ServiceBusLite.Broker.Routing;
 using ServiceBusLite.Native.Codec;
 using ServiceBusLite.Native.Routing;
 using ServiceBusLite.Native.Transport;
@@ -444,6 +447,168 @@ public sealed class RoutingForwardingTests
         Assert.Equal(0, fixture.Queue("sink").Count);
         fixture.Routing.Publish("events", RoutingMessages.Encode(messageId: "rollback-id", body: "after-rollback"u8.ToArray()));
         Assert.Single(RoutingMessages.Receive(fixture.Queue("sink"), 1));
+    }
+
+    [Fact]
+    public void Queue_forwarding_to_topic_emits_single_rule_matched_branch_per_subscription()
+    {
+        const string configJson = """
+            {"UserConfig":{"Namespaces":[{"Name":"local",
+              "Queues":[{"Name":"entry","Properties":{"ForwardTo":"events"}}],
+              "Topics":[{"Name":"events","Subscriptions":[
+                {"Name":"sub-a","Rules":[{"Name":"rule-a","Properties":{"FilterType":"Sql","SqlFilter":{"SqlExpression":"1=1"}}}]},
+                {"Name":"sub-b","Rules":[{"Name":"rule-b","Properties":{"FilterType":"Sql","SqlFilter":{"SqlExpression":"1=1"}}}]}
+              ]}]}]}}
+            """;
+
+        using var store = new QueueMetadataStore();
+        store.SeedQueues(ConfigJsonParser.Parse(configJson), Assert.Fail);
+        var clock = new ManualTimeProvider(RoutingFixture.Origin);
+        using var queues = new NativeQueues(store, clock, enableFlowTracing: true);
+
+        Assert.True(queues.Registry.TryGet("entry", out NativeEntityBinding? binding));
+        byte[] wire = RoutingMessages.Encode(messageId: "fwd-topic-1", body: "hello"u8.ToArray());
+        var message = new BrokerMessage
+        {
+            Payload = wire,
+            MessageId = "fwd-topic-1",
+        };
+
+        NativeRouting.EnqueuePreparedSend([(binding.RootQueue, message, null)]);
+
+        MessageFlowTracker tracker = Assert.IsType<MessageFlowTracker>(queues.FlowTracker);
+        var trace = Assert.Single(tracker.GetTraces());
+        Assert.Equal("fwd-topic-1", trace.MessageId);
+
+        var published = trace.Steps.Where(s => s.Kind == MessageFlowStepKind.Published).ToArray();
+        var forwarded = trace.Steps.Where(s => s.Kind == MessageFlowStepKind.Forwarded).ToArray();
+        var ruleMatched = trace.Steps.Where(s => s.Kind == MessageFlowStepKind.RuleMatched).ToArray();
+        var enqueued = trace.Steps.Where(s => s.Kind == MessageFlowStepKind.Enqueued).ToArray();
+
+        Assert.Single(published);
+        Assert.Single(forwarded);
+        Assert.Equal(2, ruleMatched.Length);
+        Assert.Equal(2, enqueued.Length);
+        Assert.Equal(6, trace.Steps.Count);
+
+        Assert.Equal(
+            ruleMatched.Select(s => (s.TargetEntity, s.RuleName, s.BranchId)),
+            enqueued.Select(s => (s.TargetEntity, s.RuleName, s.BranchId)));
+        Assert.Equal(
+            ["events/Subscriptions/sub-a", "events/Subscriptions/sub-b"],
+            enqueued.Select(s => s.TargetEntity));
+        Assert.Equal(["rule-a", "rule-b"], enqueued.Select(s => s.RuleName));
+    }
+
+    [Fact]
+    public void Forwarded_queue_to_topic_preserves_diagnostic_lineage_across_untracked_intermediates()
+    {
+        var clock = new ManualTimeProvider(RoutingFixture.Origin);
+
+        // 1. Q1[H1] -> Q2[History = null] -> Topic[H2] -> Sub[H2]
+        var h1 = new DiagnosticHistory(timeProvider: clock);
+        var h2 = new DiagnosticHistory(timeProvider: clock);
+        const string topicConfigJson = """
+            {"UserConfig":{"Namespaces":[{"Name":"local",
+              "Topics":[{"Name":"events","Subscriptions":[
+                {"Name":"sub-a","Rules":[{"Name":"rule-a","Properties":{"FilterType":"Sql","SqlFilter":{"SqlExpression":"1=1"}}}]}
+              ]}]}]}}
+            """;
+        using (var store = new QueueMetadataStore())
+        {
+            store.SeedQueues(ConfigJsonParser.Parse(topicConfigJson), Assert.Fail);
+            var registry = new NativeEntityRegistry { History = h2 };
+            using var routing = new NativeRouting(store, registry, sharedStorage: null, timeProvider: clock);
+
+            using var q1 = new MessageQueue("q1", new QueueOptions { ForwardTo = "q2" }, clock) { History = h1 };
+            using var q2 = new MessageQueue("q2", new QueueOptions { ForwardTo = "events" }, clock) { History = null };
+            registry.Register(q1.Name, q1);
+            registry.Register(q2.Name, q2);
+            routing.ConfigureQueueForwarding(q1);
+            routing.ConfigureQueueForwarding(q2);
+
+            var wire = RoutingMessages.Encode(messageId: "lineage-1", body: "payload"u8.ToArray());
+            NativeRouting.EnqueuePreparedSend([(q1, new BrokerMessage { Payload = wire, MessageId = "lineage-1" }, null)]);
+
+            var q1Event = Assert.Single(h1.Snapshot().Events);
+            Assert.Equal(DiagnosticEventKind.Published, q1Event.Kind);
+            Assert.Equal("q1", q1Event.EntityPath);
+
+            var h2Events = h2.Snapshot().Events;
+            Assert.Equal(2, h2Events.Count);
+            Assert.Equal(DiagnosticEventKind.Forwarded, h2Events[0].Kind);
+            Assert.Equal("events", h2Events[0].EntityPath);
+            Assert.Equal("q2", h2Events[0].SourceEntityPath);
+            Assert.Equal(q1Event.Message.RootInstanceId, h2Events[0].Message.RootInstanceId);
+            Assert.Equal(q1Event.Message.InstanceId, h2Events[0].Message.ParentInstanceId);
+
+            Assert.Equal(DiagnosticEventKind.Copied, h2Events[1].Kind);
+            Assert.Equal("events/Subscriptions/sub-a", h2Events[1].EntityPath);
+            Assert.Equal("rule-a", h2Events[1].RuleName);
+            Assert.Equal(q1Event.Message.RootInstanceId, h2Events[1].Message.RootInstanceId);
+            Assert.Equal(h2Events[0].Message.InstanceId, h2Events[1].Message.ParentInstanceId);
+        }
+
+        // 2. Q1[H1] -> Topic[History = null] -> Sub[H2]
+        var sourceHistory = new DiagnosticHistory(timeProvider: clock);
+        var subHistory = new DiagnosticHistory(timeProvider: clock);
+        using var srcQueue = new MessageQueue("q1", new QueueOptions { ForwardTo = "events" }, clock)
+        {
+            History = sourceHistory,
+        };
+        using var untrackedTopicScheduled = new MessageQueue("events/$scheduled", new QueueOptions(), clock)
+        {
+            History = null,
+            TopicName = "events",
+        };
+        using var trackedSub = new MessageQueue("events/Subscriptions/sub-a", new QueueOptions(), clock)
+        {
+            History = subHistory,
+        };
+
+        var subConfig = new SubscriptionConfiguration(
+            "sub-a",
+            new SubscriptionProperties(null, null, null, null, null, null, null),
+            [new RuleConfiguration("rule-a", new SqlRuleFilter("1=1"), null)],
+            CreateDefaultRuleWhenEmpty: false);
+        var topicConfig = new TopicConfiguration("events", new TopicProperties(null, null, null), [subConfig]);
+        var router = SubscriptionRouter.FromConfiguration(subConfig);
+        var publisher = new NativeTopicPublisher(
+            "events",
+            untrackedTopicScheduled,
+            new Dictionary<string, MessageQueue>(StringComparer.OrdinalIgnoreCase) { ["sub-a"] = trackedSub },
+            [(subConfig, router)],
+            topicConfig);
+
+        srcQueue.Forwarder = (from, message, scheduledFor, _) =>
+        {
+            var stepIdentity = MessageQueue.CreateDiagnosticMessage(message);
+            var hop = new DiagnosticForwardHop(
+                from.Name,
+                "events",
+                CopyRule: message.CopyRule,
+                IsDeadLetter: false,
+                StepIdentity: stepIdentity,
+                History: from.History);
+            var forwarded = message.WithForwardingSource(from).WithForwardHop(hop, message.DiagnosticParent);
+            var prepared = new List<(MessageQueue Queue, BrokerMessage Message, DateTimeOffset? ScheduledFor)>();
+            publisher.PrepareForwarded(forwarded, scheduledFor, prepared);
+            return prepared;
+        };
+
+        var wire2 = RoutingMessages.Encode(messageId: "lineage-2", body: "payload"u8.ToArray());
+        NativeRouting.EnqueuePreparedSend([(srcQueue, new BrokerMessage { Payload = wire2, MessageId = "lineage-2" }, null)]);
+
+        var srcEvent = Assert.Single(sourceHistory.Snapshot().Events);
+        Assert.Equal(DiagnosticEventKind.Published, srcEvent.Kind);
+        Assert.Equal("q1", srcEvent.EntityPath);
+
+        var subEvent = Assert.Single(subHistory.Snapshot().Events);
+        Assert.Equal(DiagnosticEventKind.Copied, subEvent.Kind);
+        Assert.Equal("events/Subscriptions/sub-a", subEvent.EntityPath);
+        Assert.Equal("rule-a", subEvent.RuleName);
+        Assert.Equal(srcEvent.Message.RootInstanceId, subEvent.Message.RootInstanceId);
+        Assert.Equal(srcEvent.Message.InstanceId, subEvent.Message.ParentInstanceId);
     }
 
     private static HashSet<string> Path(params string[] entries)

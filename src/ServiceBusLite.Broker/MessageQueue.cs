@@ -275,7 +275,7 @@ public sealed partial class MessageQueue : IDisposable
     private DuplicateDetectionContext? DuplicateContext() =>
         Options.RequiresDuplicateDetection && !IsDeadLetterQueue
             ? new DuplicateDetectionContext(_duplicateHistory, _storageKey,
-                Options.DuplicateDetectionHistoryTimeWindow)
+                Options.DuplicateDetectionHistoryTimeWindow, History)
             : null;
 
     internal Message AppendDuplicateCheck(Message message)
