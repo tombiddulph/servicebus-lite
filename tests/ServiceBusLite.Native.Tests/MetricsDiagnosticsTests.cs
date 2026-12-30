@@ -91,4 +91,55 @@ public sealed class MetricsDiagnosticsTests
         Assert.False(NativeTelemetry.MetricsEnabled);
         Assert.Throws<ObjectDisposedException>(() => _ = diagnostics.Prometheus);
     }
+
+    [Fact]
+    public void Scoped_and_incremental_metrics_queries_filter_samples_and_entities_on_sampler()
+    {
+        var clock = new MetricsClock();
+        var history = new DiagnosticHistory(timeProvider: clock);
+        using var queueA = new MessageQueue("alpha", new QueueOptions(), clock) { History = history };
+        using var queueB = new MessageQueue("beta", new QueueOptions(), clock) { History = history };
+        var registry = new NativeEntityRegistry();
+        registry.Register("alpha", queueA);
+        registry.Register("beta", queueB);
+        using var diagnostics = new NativeDiagnostics(
+            registry,
+            () => new NativeListenerSnapshot([], [], []),
+            history: history,
+            isReady: () => true,
+            timeProvider: clock);
+
+        queueA.Enqueue(new Message { Payload = [1] });
+        queueB.Enqueue(new Message { Payload = [2] });
+        queueB.Enqueue(new Message { Payload = [3] });
+
+        LocalMetricSnapshot nsFirst = diagnostics.GetMetrics(new LocalMetricsQuery(60, ScopeFiltered: true));
+        Assert.Equal(history.BrokerInstanceId, nsFirst.BrokerInstanceId);
+        Assert.Equal(2, nsFirst.AvailableEntities?.Count);
+        LocalMetricSample firstSample = Assert.Single(nsFirst.Samples);
+        Assert.Null(firstSample.Entities);
+        Assert.Equal(3, firstSample.Gauges.Active);
+
+        EntityId betaId = nsFirst.AvailableEntities!.Single(id => id.Name == "beta");
+        LocalMetricSnapshot entityFirst = diagnostics.GetMetrics(new LocalMetricsQuery(60, betaId, ScopeFiltered: true));
+        LocalMetricSample entitySample = Assert.Single(entityFirst.Samples);
+        Assert.Equal(betaId, Assert.Single(entitySample.Entities!).Key);
+        Assert.Equal(2, entitySample.Entities![betaId].Gauges.Active);
+
+        // No new sample yet -> empty delta with AvailableEntities intact.
+        LocalMetricSnapshot emptyDelta = diagnostics.GetMetrics(
+            new LocalMetricsQuery(60, betaId, ScopeFiltered: true, SinceUtc: entitySample.SampledAt));
+        Assert.Empty(emptyDelta.Samples);
+        Assert.Equal(2, emptyDelta.AvailableEntities?.Count);
+        Assert.Equal(history.BrokerInstanceId, emptyDelta.BrokerInstanceId);
+
+        // Advance clock by 5s -> exactly one new sample returned.
+        queueB.Enqueue(new Message { Payload = [4] });
+        clock.Advance(5);
+        LocalMetricSnapshot nextDelta = diagnostics.GetMetrics(
+            new LocalMetricsQuery(60, betaId, ScopeFiltered: true, SinceUtc: entitySample.SampledAt));
+        LocalMetricSample added = Assert.Single(nextDelta.Samples);
+        Assert.True(added.SampledAt > entitySample.SampledAt);
+        Assert.Equal(3, added.Entities![betaId].Gauges.Active);
+    }
 }

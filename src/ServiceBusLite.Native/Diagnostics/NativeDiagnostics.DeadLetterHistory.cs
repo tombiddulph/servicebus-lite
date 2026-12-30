@@ -42,10 +42,7 @@ internal sealed partial class NativeDiagnostics
                 snapshot.MissingThrough));
         }
 
-        IndexInstances(snapshot.Events, out Dictionary<Guid, InstanceGroup> byInstance,
-            out Dictionary<Guid, List<Guid>> childrenByParent);
-
-        InstanceGroup? targetGroup = ResolveTargetInstance(snapshot.Events, byInstance, liveRow, dlqPath,
+        InstanceGroup? targetGroup = ResolveAndMaterializeTargetInstance(snapshot.Events, liveRow, dlqPath,
             query.SequenceNumber);
 
         if (targetGroup is null)
@@ -92,6 +89,16 @@ internal sealed partial class NativeDiagnostics
         List<DeadLetterDeliveryAttempt> allAttempts = BuildAttempts(targetGroup.Events);
         List<DeadLetterTimelineEvent> allTimeline = BuildTimeline(targetGroup.Events);
 
+        string? lookupMessageId = liveRow?.MessageId ?? targetGroup.MessageId;
+        IndexRelevantInstances(
+            snapshot.Events,
+            targetGroup,
+            mainPath,
+            dlqPath,
+            lookupMessageId,
+            out Dictionary<Guid, InstanceGroup> byInstance,
+            out Dictionary<Guid, List<Guid>> childrenByParent);
+
         (DeadLetterDeliveryOrigin origin, List<DeadLetterRelatedDelivery> allRelated) =
             AnalyzeOriginAndRelated(
                 targetGroup,
@@ -100,7 +107,7 @@ internal sealed partial class NativeDiagnostics
                 snapshot,
                 mainPath,
                 dlqPath,
-                liveRow?.MessageId ?? targetGroup.MessageId,
+                lookupMessageId,
                 Math.Min(query.MaxAttempts, MaxRelatedAttempts));
 
         bool missingOrigin = !HasRetainedOrigin(targetGroup, byInstance);
@@ -252,22 +259,131 @@ internal sealed partial class NativeDiagnostics
         dlqPath = mainPath + DeadLetterSuffix;
     }
 
-    private static void IndexInstances(
+    private static InstanceGroup? ResolveAndMaterializeTargetInstance(
         IReadOnlyList<DiagnosticEvent> events,
+        MessageSnapshot? liveRow,
+        string dlqPath,
+        long sequenceNumber)
+    {
+        Guid? targetId = liveRow?.DiagnosticInstanceId;
+        if (targetId is null)
+        {
+            Guid? matchedDeadLettered = null;
+            Guid? matchedAnyDlqEvent = null;
+            for (int i = 0; i < events.Count; i++)
+            {
+                DiagnosticEvent item = events[i];
+                if (item.Kind == DiagnosticEventKind.FaultInjected ||
+                    item.SequenceNumber != sequenceNumber ||
+                    !string.Equals(item.EntityPath, dlqPath, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                matchedAnyDlqEvent = item.Message.InstanceId;
+                if (item.Kind == DiagnosticEventKind.DeadLettered)
+                {
+                    matchedDeadLettered = item.Message.InstanceId;
+                }
+            }
+
+            targetId = matchedDeadLettered ?? matchedAnyDlqEvent;
+        }
+
+        if (targetId is not { } chosenId)
+        {
+            return null;
+        }
+
+        InstanceGroup? group = null;
+        for (int i = 0; i < events.Count; i++)
+        {
+            DiagnosticEvent item = events[i];
+            if (item.Kind == DiagnosticEventKind.FaultInjected || item.Message.InstanceId != chosenId)
+            {
+                continue;
+            }
+
+            group ??= new InstanceGroup(item.Message);
+            group.Add(item);
+        }
+
+        return group;
+    }
+
+    private static void IndexRelevantInstances(
+        IReadOnlyList<DiagnosticEvent> events,
+        InstanceGroup targetGroup,
+        string mainPath,
+        string dlqPath,
+        string? messageId,
         out Dictionary<Guid, InstanceGroup> byInstance,
         out Dictionary<Guid, List<Guid>> childrenByParent)
     {
-        byInstance = [];
-        childrenByParent = [];
+        Guid targetId = targetGroup.InstanceId;
+        Guid targetRootId = targetGroup.RootInstanceId;
+        bool checkMessageId = !string.IsNullOrEmpty(messageId);
 
-        foreach (DiagnosticEvent item in events)
+        HashSet<Guid>? relevantOtherIds = null;
+        for (int i = 0; i < events.Count; i++)
         {
+            DiagnosticEvent item = events[i];
+            if (item.Kind == DiagnosticEventKind.FaultInjected)
+            {
+                continue;
+            }
+
+            DiagnosticMessage message = item.Message;
+            Guid instanceId = message.InstanceId;
+            if (instanceId == targetId)
+            {
+                continue;
+            }
+
+            if (message.RootInstanceId == targetRootId)
+            {
+                (relevantOtherIds ??= []).Add(instanceId);
+                continue;
+            }
+
+            if (checkMessageId &&
+                string.Equals(message.MessageId, messageId, StringComparison.Ordinal) &&
+                (string.Equals(item.EntityPath, mainPath, StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(item.EntityPath, dlqPath, StringComparison.OrdinalIgnoreCase)))
+            {
+                (relevantOtherIds ??= []).Add(instanceId);
+            }
+        }
+
+        byInstance = new Dictionary<Guid, InstanceGroup>(1 + (relevantOtherIds?.Count ?? 0))
+        {
+            [targetId] = targetGroup,
+        };
+        childrenByParent = [];
+        if (targetGroup.ParentInstanceId is { } targetParentId)
+        {
+            childrenByParent[targetParentId] = [targetId];
+        }
+
+        if (relevantOtherIds is null)
+        {
+            return;
+        }
+
+        for (int i = 0; i < events.Count; i++)
+        {
+            DiagnosticEvent item = events[i];
             if (item.Kind == DiagnosticEventKind.FaultInjected)
             {
                 continue;
             }
 
             Guid instanceId = item.Message.InstanceId;
+            if (!relevantOtherIds.Contains(instanceId))
+            {
+                continue;
+            }
+
             if (!byInstance.TryGetValue(instanceId, out InstanceGroup? group))
             {
                 group = new InstanceGroup(item.Message);
@@ -286,40 +402,6 @@ internal sealed partial class NativeDiagnostics
 
             group.Add(item);
         }
-    }
-
-    private static InstanceGroup? ResolveTargetInstance(
-        IReadOnlyList<DiagnosticEvent> events,
-        Dictionary<Guid, InstanceGroup> byInstance,
-        MessageSnapshot? liveRow,
-        string dlqPath,
-        long sequenceNumber)
-    {
-        if (liveRow?.DiagnosticInstanceId is { } liveInstanceId)
-        {
-            return byInstance.TryGetValue(liveInstanceId, out InstanceGroup? exact) ? exact : null;
-        }
-
-        Guid? matchedDeadLettered = null;
-        Guid? matchedAnyDlqEvent = null;
-        foreach (DiagnosticEvent item in events)
-        {
-            if (item.Kind == DiagnosticEventKind.FaultInjected ||
-                item.SequenceNumber != sequenceNumber ||
-                !string.Equals(item.EntityPath, dlqPath, StringComparison.OrdinalIgnoreCase))
-            {
-                continue;
-            }
-
-            matchedAnyDlqEvent = item.Message.InstanceId;
-            if (item.Kind == DiagnosticEventKind.DeadLettered)
-            {
-                matchedDeadLettered = item.Message.InstanceId;
-            }
-        }
-
-        Guid? chosen = matchedDeadLettered ?? matchedAnyDlqEvent;
-        return chosen is { } id && byInstance.TryGetValue(id, out InstanceGroup? group) ? group : null;
     }
 
     private static List<DeadLetterDeliveryAttempt> BuildAttempts(List<DiagnosticEvent> events)

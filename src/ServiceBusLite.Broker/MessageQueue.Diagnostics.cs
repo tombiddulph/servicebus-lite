@@ -406,11 +406,14 @@ public sealed partial class MessageQueue
             }
         }
 
-        for (var index = 0; index < plan.Probes.Count; index++)
+        if (plan.Probes is not null)
         {
-            if (plan.Probes[index].Context.DiagnosticHistory is not null)
+            for (var index = 0; index < plan.Probes.Count; index++)
             {
-                return true;
+                if (plan.Probes[index].Context.DiagnosticHistory is not null)
+                {
+                    return true;
+                }
             }
         }
 
@@ -434,11 +437,14 @@ public sealed partial class MessageQueue
             }
         }
 
-        for (var index = 0; index < plan.Probes.Count; index++)
+        if (plan.Probes is not null)
         {
-            if (plan.Probes[index].Context.DiagnosticHistory is not null)
+            for (var index = 0; index < plan.Probes.Count; index++)
             {
-                return true;
+                if (plan.Probes[index].Context.DiagnosticHistory is not null)
+                {
+                    return true;
+                }
             }
         }
 
@@ -477,7 +483,16 @@ public sealed partial class MessageQueue
     {
         if (History is { } history)
         {
-            entry.Identity ??= CreateDiagnosticMessage(entry.Message);
+            if (entry.Identity is null)
+            {
+                if (_activeCheckpoints is not null)
+                {
+                    RecordEntryMutation(entry);
+                }
+
+                entry.Identity = CreateDiagnosticMessage(entry.Message);
+            }
+
             var attempt = entry.PriorAttempts + entry.DeliveryCount + (nextAttempt ? 1 : 0);
             history.Record(kind, entry.Identity, TopicName ?? Name, sequence ?? entry.SequenceNumber,
                 attempt == 0 ? null : attempt, rule, body, sourceEntityPath: sourceEntityPath);
@@ -500,9 +515,19 @@ public sealed partial class MessageQueue
         Message message = entry.Message;
         if (message.FlowId is not { } flowId)
         {
+            if (_activeCheckpoints is not null)
+            {
+                RecordEntryMutation(entry);
+            }
+
             flowId = MessageFlowTracker.NewFlowId();
             message.FlowId = flowId;
             message.FlowStarted = true;
+        }
+
+        if (message.BranchId is null && _activeCheckpoints is not null)
+        {
+            RecordEntryMutation(entry);
         }
 
         Guid branchId = message.BranchId ??= flowId;
@@ -622,10 +647,10 @@ public sealed partial class MessageQueue
             HashSet<int>? recordedSuppressions = null;
             for (var index = 0; index < plan.Targets.Count; index++)
             {
-                if (dropped[index])
+                if (dropped.Length > 0 && dropped[index])
                 {
-                    int probe = plan.ItemProbes[index]!.Value;
-                    while (plan.Probes[probe].Probe.DependsOn is { } dependency && !accepted[dependency])
+                    int probe = plan.ItemProbes![index]!.Value;
+                    while (plan.Probes![probe].Probe.DependsOn is { } dependency && !accepted[dependency])
                     {
                         probe = dependency;
                     }
@@ -653,7 +678,7 @@ public sealed partial class MessageQueue
 
         for (var index = 0; index < plan.Targets.Count; index++)
         {
-            if (dropped[index])
+            if (dropped.Length > 0 && dropped[index])
             {
                 continue;
             }
@@ -679,6 +704,11 @@ public sealed partial class MessageQueue
         sourceBranchId = null;
         if (FlowTracker is not null || HasTargetFlowTracker(plan))
         {
+            if (_activeCheckpoints is not null)
+            {
+                RecordEntryMutation(sourceEntry);
+            }
+
             flowId = sourceEntry.Message.FlowId ??= FindTargetFlowId(plan) ?? MessageFlowTracker.NewFlowId();
             sourceBranchId = sourceEntry.Message.BranchId ??= flowId.Value;
             sourceEntry.Message.FlowStarted = true;
@@ -786,7 +816,7 @@ public sealed partial class MessageQueue
                 RecordUnmatched: false);
             for (var index = 0; index < plan.Targets.Count; index++)
             {
-                if (dropped[index])
+                if (dropped.Length > 0 && dropped[index])
                 {
                     continue;
                 }
@@ -802,7 +832,7 @@ public sealed partial class MessageQueue
 
         for (var index = 0; index < plan.Targets.Count; index++)
         {
-            if (dropped[index])
+            if (dropped.Length > 0 && dropped[index])
             {
                 continue;
             }

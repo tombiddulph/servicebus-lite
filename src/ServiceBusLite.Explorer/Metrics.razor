@@ -1,4 +1,5 @@
 @page "/metrics"
+@implements IDisposable
 @using Microsoft.JSInterop
 @using ServiceBusLite.Diagnostics
 @using System.Text
@@ -15,7 +16,7 @@ else
 {
     <section class="metric-controls" aria-label="Metric controls">
         <label>Scope
-            <select @bind="scope">
+            <select @bind="scope" @bind:after="RefreshAsync">
                 <option value="">Namespace</option>
                 @foreach (var id in Entities)
                 {
@@ -24,7 +25,7 @@ else
             </select>
         </label>
         <label>Time range
-            <select @bind="minutes" @bind:after="Refresh">
+            <select @bind="minutes" @bind:after="RefreshAsync">
                 <option value="1">1 minute</option>
                 <option value="5">5 minutes</option>
                 <option value="15">15 minutes</option>
@@ -33,17 +34,17 @@ else
         </label>
         <metric-refresh>
             <label><input type="checkbox" checked /> Refresh every 5 seconds</label>
-            <button @onclick="Refresh" disabled="@(!RendererInfo.IsInteractive)">Refresh</button>
+            <button @onclick="RefreshAsync" disabled="@(!RendererInfo.IsInteractive)">Refresh</button>
         </metric-refresh>
     </section>
-    @if (snapshot is null)
+    @if (snapshot is null || snapshot.Samples.Count == 0)
     {
         <p role="status">No sample available. Refresh when the broker is ready.</p>
     }
     else
     {
         var latest = snapshot.Samples[^1];
-        var target = Entities.FirstOrDefault(id => id.InstanceId.ToString() == scope);
+        var target = FindTarget(scope);
         <p role="status">Last sample: @latest.SampledAt.UtcDateTime.ToString("yyyy-MM-dd HH:mm:ss") UTC
             · @snapshot.SampleAgeSeconds.ToString("0.0") s old at refresh</p>
         @if (latest.EntitiesTruncated)
@@ -159,12 +160,22 @@ else
 }
 
 @code {
+    private const int MaxSamples = 720;
+
     [SupplyParameterFromQuery] private string? Instance { get; set; }
+    private readonly CancellationTokenSource _lifetime = new();
     private IMetricReader? reader;
     private LocalMetricSnapshot? snapshot;
-    private IEnumerable<EntityId> Entities => snapshot?.Samples[^1].Entities?.Keys ?? [];
-    private string? scope, expanded;
+    private List<LocalMetricSample> _samples = [];
+    private IReadOnlyList<EntityId> _availableEntities = [];
+    private IEnumerable<EntityId> Entities => _availableEntities;
+    private string? scope, expanded, _lastInstance;
     private int minutes = 1;
+    private int? _loadedMinutes;
+    private EntityId? _loadedEntity;
+    private Guid? _loadedBrokerInstanceId;
+    private DateTimeOffset? _lastSampleUtc;
+    private int _requestVersion;
 
     private sealed record Series(string Label, Func<LocalMetricSample, double?> Read);
     private sealed record Chart(string Name, string Unit, params Series[] Series);
@@ -183,18 +194,159 @@ else
         new("Resources", "bytes", new("Working set", s => s.Gauges.WorkingSetBytes), new("SQLite", s => s.Gauges.SqliteBytes))
     ];
 
-    protected override void OnParametersSet()
+    protected override Task OnParametersSetAsync()
     {
         reader = Services.GetService(typeof(IMetricReader)) as IMetricReader;
-        scope = Instance;
-        Refresh();
+        if (snapshot is null || !string.Equals(_lastInstance, Instance, StringComparison.Ordinal))
+        {
+            _lastInstance = Instance;
+            scope = Instance;
+            return RefreshAsync();
+        }
+        return Task.CompletedTask;
     }
 
-    private void Refresh()
+    private EntityId? FindTarget(string? selectedScope) =>
+        string.IsNullOrEmpty(selectedScope)
+            ? null
+            : _availableEntities.FirstOrDefault(id => id.InstanceId.ToString() == selectedScope);
+
+    private async Task RefreshAsync()
     {
-        try { snapshot = reader?.GetMetrics(minutes); }
-        catch (ManagementException) { snapshot = null; }
+        if (reader is null || _lifetime.IsCancellationRequested)
+        {
+            return;
+        }
+
+        int version = ++_requestVersion;
+        int requestedMinutes = minutes;
+        string? requestedScope = scope;
+        EntityId? target = FindTarget(requestedScope);
+
+        try
+        {
+            bool canIncrement = snapshot is not null
+                && _samples.Count > 0
+                && _loadedMinutes == requestedMinutes
+                && Equals(_loadedEntity, target)
+                && (string.IsNullOrEmpty(requestedScope) || target is not null)
+                && _loadedBrokerInstanceId is not null
+                && _lastSampleUtc is not null;
+
+            if (canIncrement)
+            {
+                var delta = await reader.GetMetricsAsync(
+                    new LocalMetricsQuery(requestedMinutes, target, ScopeFiltered: true, SinceUtc: _lastSampleUtc),
+                    _lifetime.Token);
+                if (version != _requestVersion) return;
+
+                if (delta.BrokerInstanceId is not null && delta.BrokerInstanceId == _loadedBrokerInstanceId)
+                {
+                    MergeDelta(delta, requestedMinutes);
+                    return;
+                }
+            }
+
+            if (!string.IsNullOrEmpty(requestedScope) && target is null)
+            {
+                var discovery = await reader.GetMetricsAsync(
+                    new LocalMetricsQuery(requestedMinutes, EntityScope: null, ScopeFiltered: true),
+                    _lifetime.Token);
+                if (version != _requestVersion) return;
+
+                var discoveredEntities = ExtractAvailableEntities(discovery);
+                target = discoveredEntities.FirstOrDefault(id => id.InstanceId.ToString() == requestedScope);
+                if (target is null)
+                {
+                    ApplyFullSnapshot(discovery, requestedMinutes, entityScope: null);
+                    return;
+                }
+            }
+
+            var full = await reader.GetMetricsAsync(
+                new LocalMetricsQuery(requestedMinutes, target, ScopeFiltered: true),
+                _lifetime.Token);
+            if (version != _requestVersion) return;
+
+            ApplyFullSnapshot(full, requestedMinutes, target);
+        }
+        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
+        catch (ManagementException)
+        {
+            if (version == _requestVersion)
+            {
+                ClearState();
+            }
+        }
     }
+
+    private void ApplyFullSnapshot(LocalMetricSnapshot full, int requestedMinutes, EntityId? entityScope)
+    {
+        _samples = [.. full.Samples];
+        _availableEntities = ExtractAvailableEntities(full);
+        _loadedMinutes = requestedMinutes;
+        _loadedEntity = entityScope;
+        _loadedBrokerInstanceId = full.BrokerInstanceId;
+        _lastSampleUtc = _samples.Count > 0 ? _samples[^1].SampledAt : null;
+        snapshot = full;
+    }
+
+    private void MergeDelta(LocalMetricSnapshot delta, int requestedMinutes)
+    {
+        if (delta.Samples.Count > 0)
+        {
+            DateTimeOffset lastUtc = _lastSampleUtc!.Value;
+            foreach (var sample in delta.Samples)
+            {
+                if (sample.SampledAt > lastUtc)
+                {
+                    _samples.Add(sample);
+                    lastUtc = sample.SampledAt;
+                }
+            }
+
+            var window = TimeSpan.FromMinutes(requestedMinutes);
+            int removeCount = 0;
+            while (_samples.Count - removeCount > 1 &&
+                   (_samples.Count - removeCount > MaxSamples ||
+                    lastUtc - _samples[removeCount].SampledAt >= window))
+            {
+                removeCount++;
+            }
+
+            if (removeCount > 0)
+            {
+                _samples.RemoveRange(0, removeCount);
+            }
+
+            _lastSampleUtc = lastUtc;
+        }
+
+        if (delta.AvailableEntities is not null)
+        {
+            _availableEntities = delta.AvailableEntities;
+        }
+
+        snapshot = new LocalMetricSnapshot(
+            requestedMinutes, delta.SampleAgeSeconds, _samples, _availableEntities, delta.BrokerInstanceId);
+    }
+
+    private void ClearState()
+    {
+        snapshot = null;
+        _samples = [];
+        _availableEntities = [];
+        _loadedMinutes = null;
+        _loadedEntity = null;
+        _loadedBrokerInstanceId = null;
+        _lastSampleUtc = null;
+    }
+
+    private static IReadOnlyList<EntityId> ExtractAvailableEntities(LocalMetricSnapshot value) =>
+        value.AvailableEntities
+        ?? (value.Samples.Count > 0 && value.Samples[^1].Entities is { Count: > 0 } latestEntities
+            ? Array.AsReadOnly(latestEntities.Keys.ToArray())
+            : []);
 
     private static double? Value(LocalMetricSample sample, EntityId? target, Series series) =>
         target is null ? series.Read(sample) :
@@ -225,5 +377,11 @@ else
             await using var module = await JS.InvokeAsync<IJSObjectReference>("import", "./" + Assets["_content/ServiceBusLite.Explorer/metrics.js"]);
         }
         catch (JSDisconnectedException) { }
+    }
+
+    public void Dispose()
+    {
+        _lifetime.Cancel();
+        _lifetime.Dispose();
     }
 }

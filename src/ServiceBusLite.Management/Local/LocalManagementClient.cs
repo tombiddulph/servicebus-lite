@@ -39,6 +39,8 @@ public sealed partial class LocalManagementClient : IManagementReader, IAsyncDis
 
     public LocalManagementCapabilities Capabilities { get; }
 
+    public int MaxConcurrentRequests => _maxConcurrentRequests;
+
     public bool IsConnected
     {
         get

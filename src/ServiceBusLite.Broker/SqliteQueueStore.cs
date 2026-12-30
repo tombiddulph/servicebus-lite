@@ -60,7 +60,7 @@ internal sealed class SqliteQueueStore : IDisposable
         CREATE TABLE IF NOT EXISTS queue_messages (
             queue_name TEXT NOT NULL,
             sequence_number INTEGER NOT NULL,
-            payload BLOB NOT NULL,
+            payload BLOB NOT NULL DEFAULT X'',
             message_id TEXT,
             content_type TEXT,
             correlation_id TEXT,
@@ -81,6 +81,13 @@ internal sealed class SqliteQueueStore : IDisposable
             PRIMARY KEY (queue_name, sequence_number)
         ) WITHOUT ROWID;
 
+        CREATE TABLE IF NOT EXISTS queue_message_payloads (
+            queue_name TEXT NOT NULL,
+            sequence_number INTEGER NOT NULL,
+            payload BLOB NOT NULL,
+            PRIMARY KEY (queue_name, sequence_number)
+        );
+
         CREATE TABLE IF NOT EXISTS duplicate_history (
             entity_name TEXT NOT NULL,
             message_id TEXT NOT NULL,
@@ -98,8 +105,7 @@ internal sealed class SqliteQueueStore : IDisposable
         """;
 
     private const string SchemaIndexes = """
-        CREATE INDEX IF NOT EXISTS ix_queue_messages_state
-            ON queue_messages (queue_name, state);
+        DROP INDEX IF EXISTS ix_queue_messages_state;
 
         CREATE INDEX IF NOT EXISTS ix_duplicate_history_expires
             ON duplicate_history (expires_at);
@@ -112,9 +118,11 @@ internal sealed class SqliteQueueStore : IDisposable
     private readonly List<SqliteCommand> _cachedCommands = [];
     private readonly SqliteCommand _allocateSequence;
     private readonly SqliteCommand _insertRow;
+    private readonly SqliteCommand _upsertPayload;
     private readonly SqliteCommand _updateLifecycle;
     private readonly SqliteCommand _updateLifecycleAndMessage;
     private readonly SqliteCommand _deleteRow;
+    private readonly SqliteCommand _deletePayload;
     private readonly SqliteCommand _deleteAvailable;
     private readonly SqliteCommand _deleteActiveBefore;
     private readonly SqliteCommand _findDuplicate;
@@ -126,6 +134,7 @@ internal sealed class SqliteQueueStore : IDisposable
     private readonly SqliteCommand _deleteSession;
     private readonly SqliteCommand _getLastSequence;
     private SqliteTransaction? _transaction;
+    private int _savepointDepth;
     private List<QueueActivity>? _pendingActivity;
     private int _duplicateHistoryWrites;
 
@@ -152,12 +161,13 @@ internal sealed class SqliteQueueStore : IDisposable
             EnsureSchema(_connection);
             _allocateSequence = PrepareCommand("""
                 INSERT INTO queue_sequences(queue_name, last_value)
-                VALUES ($queue, 1)
-                ON CONFLICT(queue_name) DO UPDATE SET last_value = last_value + 1
+                VALUES ($queue, $count)
+                ON CONFLICT(queue_name) DO UPDATE SET last_value = last_value + $count
                 RETURNING last_value;
                 """, parameters =>
             {
                 AddParameter(parameters, "$queue", SqliteType.Text);
+                AddParameter(parameters, "$count", SqliteType.Integer);
             });
             _insertRow = PrepareCommand("""
                 INSERT INTO queue_messages (
@@ -166,7 +176,7 @@ internal sealed class SqliteQueueStore : IDisposable
                     scheduled_for, state, delivery_count, lock_token, locked_until,
                     dead_letter_reason, dead_letter_description)
                 VALUES (
-                    $queue, $sequence, $payload, $message_id, $content_type, $correlation_id,
+                    $queue, $sequence, X'', $message_id, $content_type, $correlation_id,
                     $subject, $partition_key, $session_id, $ttl, $user_properties, $enqueued_at, $expires_at,
                     $scheduled_for, $state, $delivery_count, $lock_token, $locked_until,
                     $dl_reason, $dl_description);
@@ -174,7 +184,6 @@ internal sealed class SqliteQueueStore : IDisposable
             {
                 AddParameter(parameters, "$queue", SqliteType.Text);
                 AddParameter(parameters, "$sequence", SqliteType.Integer);
-                AddParameter(parameters, "$payload", SqliteType.Blob);
                 AddParameter(parameters, "$message_id", SqliteType.Text);
                 AddParameter(parameters, "$content_type", SqliteType.Text);
                 AddParameter(parameters, "$correlation_id", SqliteType.Text);
@@ -192,6 +201,16 @@ internal sealed class SqliteQueueStore : IDisposable
                 AddParameter(parameters, "$locked_until", SqliteType.Integer);
                 AddParameter(parameters, "$dl_reason", SqliteType.Text);
                 AddParameter(parameters, "$dl_description", SqliteType.Text);
+            });
+            _upsertPayload = PrepareCommand("""
+                INSERT INTO queue_message_payloads (queue_name, sequence_number, payload)
+                VALUES ($queue, $sequence, $payload)
+                ON CONFLICT(queue_name, sequence_number) DO UPDATE SET payload = excluded.payload;
+                """, parameters =>
+            {
+                AddParameter(parameters, "$queue", SqliteType.Text);
+                AddParameter(parameters, "$sequence", SqliteType.Integer);
+                AddParameter(parameters, "$payload", SqliteType.Blob);
             });
             _updateLifecycle = PrepareCommand("""
                 UPDATE queue_messages SET
@@ -211,7 +230,7 @@ internal sealed class SqliteQueueStore : IDisposable
                 UPDATE queue_messages SET
                     state = $state, delivery_count = $delivery_count,
                     lock_token = $lock_token, locked_until = $locked_until,
-                    payload = $payload, user_properties = $user_properties
+                    payload = X'', user_properties = $user_properties
                 WHERE queue_name = $queue AND sequence_number = $sequence;
                 """, parameters =>
             {
@@ -219,13 +238,19 @@ internal sealed class SqliteQueueStore : IDisposable
                 AddParameter(parameters, "$delivery_count", SqliteType.Integer);
                 AddParameter(parameters, "$lock_token", SqliteType.Text);
                 AddParameter(parameters, "$locked_until", SqliteType.Integer);
-                AddParameter(parameters, "$payload", SqliteType.Blob);
                 AddParameter(parameters, "$user_properties", SqliteType.Text);
                 AddParameter(parameters, "$queue", SqliteType.Text);
                 AddParameter(parameters, "$sequence", SqliteType.Integer);
             });
             _deleteRow = PrepareCommand(
                 "DELETE FROM queue_messages WHERE queue_name = $queue AND sequence_number = $sequence;",
+                parameters =>
+                {
+                    AddParameter(parameters, "$queue", SqliteType.Text);
+                    AddParameter(parameters, "$sequence", SqliteType.Integer);
+                });
+            _deletePayload = PrepareCommand(
+                "DELETE FROM queue_message_payloads WHERE queue_name = $queue AND sequence_number = $sequence;",
                 parameters =>
                 {
                     AddParameter(parameters, "$queue", SqliteType.Text);
@@ -279,11 +304,15 @@ internal sealed class SqliteQueueStore : IDisposable
                     AddParameter(parameters, "$now", SqliteType.Integer);
                 });
             _loadMessages = PrepareCommand("""
-                SELECT sequence_number, payload, message_id, content_type, correlation_id,
-                       subject, partition_key, session_id, time_to_live_ticks, user_properties, enqueued_at,
-                       expires_at, scheduled_for, state, delivery_count, lock_token, locked_until,
-                       dead_letter_reason, dead_letter_description
-                FROM queue_messages WHERE queue_name = $queue ORDER BY sequence_number;
+                SELECT m.sequence_number, COALESCE(p.payload, m.payload), m.message_id, m.content_type, m.correlation_id,
+                       m.subject, m.partition_key, m.session_id, m.time_to_live_ticks, m.user_properties, m.enqueued_at,
+                       m.expires_at, m.scheduled_for, m.state, m.delivery_count, m.lock_token, m.locked_until,
+                       m.dead_letter_reason, m.dead_letter_description
+                FROM queue_messages AS m
+                LEFT JOIN queue_message_payloads AS p
+                  ON p.queue_name = m.queue_name AND p.sequence_number = m.sequence_number
+                WHERE m.queue_name = $queue
+                ORDER BY m.sequence_number;
                 """, parameters =>
             {
                 AddParameter(parameters, "$queue", SqliteType.Text);
@@ -380,9 +409,39 @@ internal sealed class SqliteQueueStore : IDisposable
             transaction.Commit();
         }
 
+        MigrateInlinePayloads(connection);
+
         using var indexes = connection.CreateCommand();
         indexes.CommandText = SchemaIndexes;
         indexes.ExecuteNonQuery();
+    }
+
+    private static void MigrateInlinePayloads(SqliteConnection connection)
+    {
+        using (var check = connection.CreateCommand())
+        {
+            check.CommandText = "SELECT EXISTS(SELECT 1 FROM queue_messages WHERE length(payload) > 0 LIMIT 1);";
+            if (Convert.ToInt64(check.ExecuteScalar(), CultureInfo.InvariantCulture) == 0)
+            {
+                return;
+            }
+        }
+
+        using var transaction = connection.BeginTransaction();
+        using var migrate = connection.CreateCommand();
+        migrate.Transaction = transaction;
+        migrate.CommandText = """
+            INSERT OR IGNORE INTO queue_message_payloads (queue_name, sequence_number, payload)
+            SELECT queue_name, sequence_number, payload
+            FROM queue_messages
+            WHERE length(payload) > 0;
+
+            UPDATE queue_messages
+            SET payload = X''
+            WHERE length(payload) > 0;
+            """;
+        migrate.ExecuteNonQuery();
+        transaction.Commit();
     }
 
     private static Dictionary<string, string> ReadColumns(SqliteConnection connection, string table)
@@ -526,7 +585,7 @@ internal sealed class SqliteQueueStore : IDisposable
 
     /// <summary>
     /// Runs several store operations as one SQLite transaction. Calls made on the same
-    /// thread join the active transaction instead of committing independently.
+    /// thread join the active transaction via a savepoint instead of committing independently.
     /// </summary>
     public void RunInTransaction(Action action)
     {
@@ -534,14 +593,53 @@ internal sealed class SqliteQueueStore : IDisposable
         RunInTransaction(_ => action());
     }
 
+    internal T RunInTransaction<T>(Func<T> action)
+    {
+        ArgumentNullException.ThrowIfNull(action);
+        T result = default!;
+        RunInTransaction(_ => result = action());
+        return result;
+    }
+
     // Reload metadata commands must use the same connection and commit as backlog moves.
     internal void RunInTransaction(Action<SqliteTransaction> action)
     {
         lock (_gate)
         {
-            if (_transaction is not null)
+            if (_transaction is { } active)
             {
-                throw new InvalidOperationException("A transaction is already active on this store.");
+                var savepoint = $"sbl_sp_{++_savepointDepth}";
+                var pendingCount = _pendingActivity?.Count ?? 0;
+                ExecuteSql(active, $"SAVEPOINT {savepoint};");
+                try
+                {
+                    action(active);
+                    ExecuteSql(active, $"RELEASE SAVEPOINT {savepoint};");
+                }
+                catch
+                {
+                    if (_pendingActivity is not null && _pendingActivity.Count > pendingCount)
+                    {
+                        _pendingActivity.RemoveRange(pendingCount, _pendingActivity.Count - pendingCount);
+                    }
+
+                    try
+                    {
+                        ExecuteSql(active, $"ROLLBACK TO SAVEPOINT {savepoint};");
+                        ExecuteSql(active, $"RELEASE SAVEPOINT {savepoint};");
+                    }
+                    catch
+                    {
+                    }
+
+                    throw;
+                }
+                finally
+                {
+                    _savepointDepth--;
+                }
+
+                return;
             }
 
             using var transaction = _connection.BeginTransaction();
@@ -681,11 +779,26 @@ internal sealed class SqliteQueueStore : IDisposable
                 parameters[1].Value = message.DeliveryCount;
                 parameters[2].Value = (object?)message.LockToken ?? DBNull.Value;
                 parameters[3].Value = message.LockedUntil is DateTimeOffset lockedUntil ? lockedUntil.UtcTicks : DBNull.Value;
-                parameters[4].Value = message.Payload;
-                parameters[5].Value = (object?)message.UserPropertiesJson ?? DBNull.Value;
-                parameters[6].Value = queueName;
-                parameters[7].Value = sequence;
-                command.ExecuteNonQuery();
+                parameters[4].Value = (object?)message.UserPropertiesJson ?? DBNull.Value;
+                parameters[5].Value = queueName;
+                parameters[6].Value = sequence;
+                if (command.ExecuteNonQuery() > 0)
+                {
+                    if (message.Payload.Length > 0)
+                    {
+                        var upsert = _upsertPayload;
+                        upsert.Transaction = transaction;
+                        upsert.Parameters[0].Value = queueName;
+                        upsert.Parameters[1].Value = sequence;
+                        upsert.Parameters[2].Value = message.Payload;
+                        upsert.ExecuteNonQuery();
+                    }
+                    else
+                    {
+                        DeletePayload(transaction, queueName, sequence);
+                    }
+                }
+
                 return true;
             });
         }
@@ -737,10 +850,17 @@ internal sealed class SqliteQueueStore : IDisposable
                 var command = _deleteRow;
                 command.Transaction = transaction;
                 command.Parameters[0].Value = queueName;
+                var payload = _deletePayload;
+                payload.Transaction = transaction;
+                payload.Parameters[0].Value = queueName;
                 foreach (var id in sequences)
                 {
                     command.Parameters[1].Value = id;
-                    command.ExecuteNonQuery();
+                    if (command.ExecuteNonQuery() > 0)
+                    {
+                        payload.Parameters[1].Value = id;
+                        payload.ExecuteNonQuery();
+                    }
                 }
 
                 return true;
@@ -758,6 +878,9 @@ internal sealed class SqliteQueueStore : IDisposable
                 command.Transaction = transaction;
                 command.Parameters[0].Value = queueName;
                 command.Parameters[1].Value = (int)MessageState.Active;
+                var payload = _deletePayload;
+                payload.Transaction = transaction;
+                payload.Parameters[0].Value = queueName;
                 var removed = new List<long>(candidates.Count);
                 foreach (var item in candidates)
                 {
@@ -766,6 +889,8 @@ internal sealed class SqliteQueueStore : IDisposable
                     command.Parameters[4].Value = item.EnqueuedAt.UtcTicks;
                     if (command.ExecuteNonQuery() == 1)
                     {
+                        payload.Parameters[1].Value = item.Sequence;
+                        payload.ExecuteNonQuery();
                         removed.Add(item.Sequence);
                     }
                 }
@@ -787,12 +912,17 @@ internal sealed class SqliteQueueStore : IDisposable
                 command.Parameters[0].Value = queueName;
                 command.Parameters[1].Value = (int)MessageState.Active;
                 command.Parameters[2].Value = beforeEnqueueTime.UtcTicks;
+                var payload = _deletePayload;
+                payload.Transaction = transaction;
+                payload.Parameters[0].Value = queueName;
                 var removed = new List<long>(sequences.Count);
                 foreach (var sequence in sequences)
                 {
                     command.Parameters[3].Value = sequence;
                     if (command.ExecuteNonQuery() == 1)
                     {
+                        payload.Parameters[1].Value = sequence;
+                        payload.ExecuteNonQuery();
                         removed.Add(sequence);
                     }
                 }
@@ -815,6 +945,42 @@ internal sealed class SqliteQueueStore : IDisposable
                 InsertRow(transaction, dlqQueue, sequence, message);
                 activity?.Write(transaction);
                 return sequence;
+            });
+            if (activity is { } update)
+            {
+                Committed(update);
+            }
+            return result;
+        }
+    }
+
+    /// <summary>Atomically moves a batch of rows from <paramref name="sourceQueue"/> to <paramref name="dlqQueue"/>.</summary>
+    public long[] MoveToDeadLetterBatch(string sourceQueue,
+        IReadOnlyList<(long SourceSequence, PersistedMessage Message)> moves,
+        string dlqQueue, QueueActivity? activity = null)
+    {
+        if (moves.Count == 0)
+        {
+            return [];
+        }
+
+        lock (_gate)
+        {
+            var result = WithTransaction(transaction =>
+            {
+                var nextSequence = AllocateSequences(dlqQueue, moves.Count, transaction);
+                var sequences = new long[moves.Count];
+                for (var index = 0; index < moves.Count; index++)
+                {
+                    var (sourceSequence, message) = moves[index];
+                    var sequence = nextSequence + index;
+                    sequences[index] = sequence;
+                    DeleteExistingRow(transaction, sourceQueue, sourceSequence);
+                    InsertRow(transaction, dlqQueue, sequence, message);
+                }
+
+                activity?.Write(transaction);
+                return sequences;
             });
             if (activity is { } update)
             {
@@ -869,17 +1035,93 @@ internal sealed class SqliteQueueStore : IDisposable
 
                 var sequences = new long[messages.Count];
                 var inserted = 0;
-                for (var index = 0; index < messages.Count; index++)
+                if (messages.Count == 1)
                 {
-                    var item = messages[index];
-                    if (item.ProbeIndex is { } probe && !accepted[probe])
+                    var item = messages[0];
+                    if (item.ProbeIndex is not { } probe || accepted[probe])
                     {
-                        continue;
+                        sequences[0] = AllocateSequence(item.Queue, transaction);
+                        InsertRow(transaction, item.Queue, sequences[0], item.Message);
+                        inserted = 1;
+                    }
+                }
+                else if (messages.Count > 1)
+                {
+                    string? singleQueue = null;
+                    var multipleQueues = false;
+                    var acceptedCount = 0;
+                    for (var index = 0; index < messages.Count; index++)
+                    {
+                        var item = messages[index];
+                        if (item.ProbeIndex is { } probe && !accepted[probe])
+                        {
+                            continue;
+                        }
+
+                        acceptedCount++;
+                        if (singleQueue is null)
+                        {
+                            singleQueue = item.Queue;
+                        }
+                        else if (!string.Equals(singleQueue, item.Queue, StringComparison.Ordinal))
+                        {
+                            multipleQueues = true;
+                        }
                     }
 
-                    sequences[index] = AllocateSequence(item.Queue, transaction);
-                    InsertRow(transaction, item.Queue, sequences[index], item.Message);
-                    inserted++;
+                    if (acceptedCount > 0)
+                    {
+                        if (!multipleQueues)
+                        {
+                            var next = AllocateSequences(singleQueue!, acceptedCount, transaction);
+                            for (var index = 0; index < messages.Count; index++)
+                            {
+                                var item = messages[index];
+                                if (item.ProbeIndex is { } probe && !accepted[probe])
+                                {
+                                    continue;
+                                }
+
+                                sequences[index] = next++;
+                                InsertRow(transaction, item.Queue, sequences[index], item.Message);
+                                inserted++;
+                            }
+                        }
+                        else
+                        {
+                            var counts = new Dictionary<string, int>(StringComparer.Ordinal);
+                            for (var index = 0; index < messages.Count; index++)
+                            {
+                                var item = messages[index];
+                                if (item.ProbeIndex is { } probe && !accepted[probe])
+                                {
+                                    continue;
+                                }
+
+                                counts[item.Queue] = counts.TryGetValue(item.Queue, out var count) ? count + 1 : 1;
+                            }
+
+                            var nextByQueue = new Dictionary<string, long>(counts.Count, StringComparer.Ordinal);
+                            foreach (var pair in counts)
+                            {
+                                nextByQueue[pair.Key] = AllocateSequences(pair.Key, pair.Value, transaction);
+                            }
+
+                            for (var index = 0; index < messages.Count; index++)
+                            {
+                                var item = messages[index];
+                                if (item.ProbeIndex is { } probe && !accepted[probe])
+                                {
+                                    continue;
+                                }
+
+                                var sequence = nextByQueue[item.Queue]++;
+                                sequences[index] = sequence;
+                                InsertRow(transaction, item.Queue, sequence, item.Message);
+                                inserted++;
+                            }
+                        }
+                    }
                 }
 
                 var consumedRemoved = consumed is null;
@@ -963,7 +1205,22 @@ internal sealed class SqliteQueueStore : IDisposable
         delete.Transaction = transaction;
         delete.Parameters[0].Value = queue;
         delete.Parameters[1].Value = sequence;
-        return delete.ExecuteNonQuery();
+        var deleted = delete.ExecuteNonQuery();
+        if (deleted > 0)
+        {
+            DeletePayload(transaction, queue, sequence);
+        }
+
+        return deleted;
+    }
+
+    private void DeletePayload(SqliteTransaction transaction, string queue, long sequence)
+    {
+        var delete = _deletePayload;
+        delete.Transaction = transaction;
+        delete.Parameters[0].Value = queue;
+        delete.Parameters[1].Value = sequence;
+        delete.ExecuteNonQuery();
     }
 
     private bool AcceptProbe(DuplicateProbe probe, SqliteTransaction transaction)
@@ -1002,6 +1259,7 @@ internal sealed class SqliteQueueStore : IDisposable
         command.Transaction = transaction;
         command.CommandText = """
             DELETE FROM queue_messages WHERE queue_name IN ($queue, $dead_letters);
+            DELETE FROM queue_message_payloads WHERE queue_name IN ($queue, $dead_letters);
             DELETE FROM queue_sequences WHERE queue_name IN ($queue, $dead_letters);
             DELETE FROM duplicate_history WHERE entity_name IN ($queue, $dead_letters);
             DELETE FROM queue_sessions WHERE queue_name IN ($queue, $dead_letters);
@@ -1124,12 +1382,17 @@ internal sealed class SqliteQueueStore : IDisposable
         _cachedCommands.Clear();
     }
 
-    private long AllocateSequence(string queueName, SqliteTransaction transaction)
+    private long AllocateSequence(string queueName, SqliteTransaction transaction) =>
+        AllocateSequences(queueName, 1, transaction);
+
+    private long AllocateSequences(string queueName, int count, SqliteTransaction transaction)
     {
         var allocate = _allocateSequence;
         allocate.Transaction = transaction;
         allocate.Parameters[0].Value = queueName;
-        return Convert.ToInt64(allocate.ExecuteScalar(), CultureInfo.InvariantCulture);
+        allocate.Parameters[1].Value = count;
+        var last = Convert.ToInt64(allocate.ExecuteScalar(), CultureInfo.InvariantCulture);
+        return last - count + 1;
     }
 
     private void InsertRow(SqliteTransaction transaction, string queueName, long sequence, PersistedMessage message)
@@ -1139,25 +1402,34 @@ internal sealed class SqliteQueueStore : IDisposable
         var p = command.Parameters;
         p[0].Value = queueName;
         p[1].Value = sequence;
-        p[2].Value = message.Payload;
-        p[3].Value = (object?)message.MessageId ?? DBNull.Value;
-        p[4].Value = (object?)message.ContentType ?? DBNull.Value;
-        p[5].Value = (object?)message.CorrelationId ?? DBNull.Value;
-        p[6].Value = (object?)message.Subject ?? DBNull.Value;
-        p[7].Value = (object?)message.PartitionKey ?? DBNull.Value;
-        p[8].Value = (object?)message.SessionId ?? DBNull.Value;
-        p[9].Value = message.TimeToLiveTicks is long ttl ? ttl : DBNull.Value;
-        p[10].Value = (object?)message.UserPropertiesJson ?? DBNull.Value;
-        p[11].Value = message.EnqueuedAt.UtcTicks;
-        p[12].Value = message.ExpiresAt is DateTimeOffset expiresAt ? expiresAt.UtcTicks : DBNull.Value;
-        p[13].Value = message.ScheduledFor is DateTimeOffset scheduledFor ? scheduledFor.UtcTicks : DBNull.Value;
-        p[14].Value = (int)message.State;
-        p[15].Value = message.DeliveryCount;
-        p[16].Value = (object?)message.LockToken ?? DBNull.Value;
-        p[17].Value = message.LockedUntil is DateTimeOffset lockedUntil ? lockedUntil.UtcTicks : DBNull.Value;
-        p[18].Value = (object?)message.DeadLetterReason ?? DBNull.Value;
-        p[19].Value = (object?)message.DeadLetterDescription ?? DBNull.Value;
+        p[2].Value = (object?)message.MessageId ?? DBNull.Value;
+        p[3].Value = (object?)message.ContentType ?? DBNull.Value;
+        p[4].Value = (object?)message.CorrelationId ?? DBNull.Value;
+        p[5].Value = (object?)message.Subject ?? DBNull.Value;
+        p[6].Value = (object?)message.PartitionKey ?? DBNull.Value;
+        p[7].Value = (object?)message.SessionId ?? DBNull.Value;
+        p[8].Value = message.TimeToLiveTicks is long ttl ? ttl : DBNull.Value;
+        p[9].Value = (object?)message.UserPropertiesJson ?? DBNull.Value;
+        p[10].Value = message.EnqueuedAt.UtcTicks;
+        p[11].Value = message.ExpiresAt is DateTimeOffset expiresAt ? expiresAt.UtcTicks : DBNull.Value;
+        p[12].Value = message.ScheduledFor is DateTimeOffset scheduledFor ? scheduledFor.UtcTicks : DBNull.Value;
+        p[13].Value = (int)message.State;
+        p[14].Value = message.DeliveryCount;
+        p[15].Value = (object?)message.LockToken ?? DBNull.Value;
+        p[16].Value = message.LockedUntil is DateTimeOffset lockedUntil ? lockedUntil.UtcTicks : DBNull.Value;
+        p[17].Value = (object?)message.DeadLetterReason ?? DBNull.Value;
+        p[18].Value = (object?)message.DeadLetterDescription ?? DBNull.Value;
         command.ExecuteNonQuery();
+
+        if (message.Payload.Length > 0)
+        {
+            var payload = _upsertPayload;
+            payload.Transaction = transaction;
+            payload.Parameters[0].Value = queueName;
+            payload.Parameters[1].Value = sequence;
+            payload.Parameters[2].Value = message.Payload;
+            payload.ExecuteNonQuery();
+        }
     }
 
     private static string? ReadNullableString(SqliteDataReader reader, int ordinal) =>

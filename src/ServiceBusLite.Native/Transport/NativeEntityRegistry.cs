@@ -54,7 +54,13 @@ internal sealed class NativeEntityRegistry
 
     private readonly object _gate = new();
     private readonly Dictionary<string, Entry> _entries = [with(StringComparer.OrdinalIgnoreCase)];
+    private volatile Dictionary<string, NativeEntityBinding> _bindingsByName =
+        [with(StringComparer.OrdinalIgnoreCase)];
     private long _nextGeneration;
+    private long _topologyVersion;
+
+    internal IReadOnlyDictionary<string, NativeEntityBinding> BindingsByName => _bindingsByName;
+    internal long TopologyVersion => Volatile.Read(ref _topologyVersion);
 
     internal event Action<NativeEntityChange>? Changed;
 
@@ -145,6 +151,13 @@ internal sealed class NativeEntityRegistry
             };
             var entry = new Entry(binding, deadLetter, transferDeadLetter);
             _entries.Add(normalized, entry);
+            var updatedBindings = new Dictionary<string, NativeEntityBinding>(_bindingsByName, StringComparer.OrdinalIgnoreCase)
+            {
+                [normalized] = binding
+            };
+            _bindingsByName = updatedBindings;
+            Interlocked.Increment(ref _topologyVersion);
+            MessageQueue.BumpRoutingVersion();
             change = new NativeEntityChange(
                 NativeEntityChangeKind.Added,
                 normalized,
@@ -187,6 +200,8 @@ internal sealed class NativeEntityRegistry
                 RequiresSession = options.RequiresSession
             });
             MessagingStatus currentStatus = entry.Binding.RootQueue.Options.Status;
+            Interlocked.Increment(ref _topologyVersion);
+            MessageQueue.BumpRoutingVersion();
             change = new NativeEntityChange(
                 NativeEntityChangeKind.Updated,
                 entry.Binding.EntityName,
@@ -201,9 +216,13 @@ internal sealed class NativeEntityRegistry
         return change.Current!;
     }
 
-    internal void NotifyUpdated(NativeEntityBinding binding, MessagingStatus previous) =>
+    internal void NotifyUpdated(NativeEntityBinding binding, MessagingStatus previous)
+    {
+        Interlocked.Increment(ref _topologyVersion);
+        MessageQueue.BumpRoutingVersion();
         Notify(new NativeEntityChange(NativeEntityChangeKind.Updated, binding.EntityName,
             binding.Generation, binding, binding, previous, binding.RootQueue.Options.Status));
+    }
 
     internal bool Delete(string name, long? expectedGeneration = null)
     {
@@ -226,6 +245,11 @@ internal sealed class NativeEntityRegistry
             }
 
             _entries.Remove(normalized);
+            var updatedBindings = new Dictionary<string, NativeEntityBinding>(_bindingsByName, StringComparer.OrdinalIgnoreCase);
+            updatedBindings.Remove(normalized);
+            _bindingsByName = updatedBindings;
+            Interlocked.Increment(ref _topologyVersion);
+            MessageQueue.BumpRoutingVersion();
             change = new NativeEntityChange(
                 NativeEntityChangeKind.Deleted,
                 entry.Binding.EntityName,
@@ -273,21 +297,14 @@ internal sealed class NativeEntityRegistry
     internal bool IsCurrent(NativeEntityBinding binding)
     {
         ArgumentNullException.ThrowIfNull(binding);
-        lock (_gate)
-        {
-            return _entries.TryGetValue(binding.EntityName, out Entry? entry) &&
-                entry.Binding.Generation == binding.Generation &&
-                ReferenceEquals(entry.Binding.RootQueue, binding.RootQueue);
-        }
+        return _bindingsByName.TryGetValue(binding.EntityName, out NativeEntityBinding? current) &&
+            current.Generation == binding.Generation &&
+            ReferenceEquals(current.RootQueue, binding.RootQueue);
     }
 
     internal IReadOnlyList<NativeEntityBinding> Snapshot()
     {
-        lock (_gate)
-        {
-            return [.. _entries.Values
-                .Select(entry => entry.Binding)
-                .OrderBy(binding => binding.EntityName, StringComparer.OrdinalIgnoreCase)];
-        }
+        return [.. _bindingsByName.Values
+            .OrderBy(binding => binding.EntityName, StringComparer.OrdinalIgnoreCase)];
     }
 }

@@ -8,6 +8,17 @@ public sealed partial class SubscriptionRouter
 {
     private readonly Lock _rulesGate = new();
     private readonly List<Rule> _rules = [Rule.Default];
+    private volatile Rule[] _rulesSnapshot = [Rule.Default];
+
+    public SubscriptionRouter()
+    {
+    }
+
+    private SubscriptionRouter(Rule[] rules)
+    {
+        _rules = [.. rules];
+        _rulesSnapshot = rules;
+    }
 
     public static SubscriptionRouter FromConfiguration(SubscriptionConfiguration subscription) =>
         FromConfiguration(subscription, new SqlOptions());
@@ -15,63 +26,145 @@ public sealed partial class SubscriptionRouter
     public static SubscriptionRouter FromConfiguration(
         SubscriptionConfiguration subscription,
         SqlOptions sqlOptions
+    ) => FromConfiguration(subscription, sqlOptions, previousRules: null);
+
+    internal static SubscriptionRouter FromConfiguration(
+        SubscriptionConfiguration subscription,
+        SqlOptions sqlOptions,
+        IReadOnlyDictionary<string, (RuleConfiguration Config, Rule Compiled)>? previousRules
     )
     {
         ArgumentNullException.ThrowIfNull(subscription);
         ArgumentNullException.ThrowIfNull(sqlOptions);
 
-        var router = new SubscriptionRouter();
-        if (subscription.Rules.Count > 0 || !subscription.CreateDefaultRuleWhenEmpty)
+        if (subscription.Rules.Count == 0)
         {
-            router.RemoveRule(Rule.DefaultName);
+            return subscription.CreateDefaultRuleWhenEmpty
+                ? new SubscriptionRouter([Rule.Default])
+                : new SubscriptionRouter([]);
         }
 
-        foreach (RuleConfiguration configuredRule in subscription.Rules)
+        var compiled = new Rule[subscription.Rules.Count];
+        var seenNames = subscription.Rules.Count > 1
+            ? new HashSet<string>(subscription.Rules.Count, StringComparer.OrdinalIgnoreCase)
+            : null;
+        for (int i = 0; i < subscription.Rules.Count; i++)
         {
-            Rule rule = configuredRule.Filter switch
+            RuleConfiguration configuredRule = subscription.Rules[i];
+            if (seenNames is not null && !seenNames.Add(configuredRule.Name))
             {
-                CorrelationRuleFilter filter => CreateCorrelationRule(configuredRule.Name, filter),
-                SqlRuleFilter filter => CreateSqlRule(configuredRule, sqlOptions),
-                _ => throw new ArgumentException(
-                    $"Rule '{configuredRule.Name}' has an unsupported filter type '{configuredRule.Filter.GetType().Name}'.",
+                throw new ArgumentException(
+                    $"A rule named '{configuredRule.Name}' already exists.",
                     nameof(subscription)
-                ),
-            };
-            router.AddRule(rule);
+                );
+            }
+
+            if (previousRules is not null &&
+                previousRules.TryGetValue(configuredRule.Name, out (RuleConfiguration Config, Rule Compiled) cached) &&
+                RuleConfigurationEquals(cached.Config, configuredRule))
+            {
+                compiled[i] = cached.Compiled;
+                continue;
+            }
+
+            compiled[i] = CompileRule(configuredRule, sqlOptions, nameof(subscription));
         }
 
-        return router;
+        return new SubscriptionRouter(compiled);
     }
 
-    public IReadOnlyList<Rule> Rules
-    {
-        get
+    internal static Rule CompileRule(
+        RuleConfiguration configuredRule,
+        SqlOptions sqlOptions,
+        string paramName = "rule"
+    ) =>
+        configuredRule.Filter switch
         {
-            lock (_rulesGate)
+            CorrelationRuleFilter filter => CreateCorrelationRule(configuredRule.Name, filter),
+            SqlRuleFilter => CreateSqlRule(configuredRule, sqlOptions),
+            _ => throw new ArgumentException(
+                $"Rule '{configuredRule.Name}' has an unsupported filter type '{configuredRule.Filter.GetType().Name}'.",
+                paramName
+            ),
+        };
+
+    internal static bool RuleConfigurationEquals(RuleConfiguration left, RuleConfiguration right)
+    {
+        if (ReferenceEquals(left, right))
+        {
+            return true;
+        }
+
+        if (!string.Equals(left.Name, right.Name, StringComparison.Ordinal) ||
+            !string.Equals(left.ActionExpression, right.ActionExpression, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        return (left.Filter, right.Filter) switch
+        {
+            (SqlRuleFilter sqlLeft, SqlRuleFilter sqlRight) =>
+                string.Equals(sqlLeft.Expression, sqlRight.Expression, StringComparison.Ordinal),
+            (CorrelationRuleFilter corrLeft, CorrelationRuleFilter corrRight) =>
+                CorrelationRuleFilterEquals(corrLeft, corrRight),
+            _ => false,
+        };
+    }
+
+    private static bool CorrelationRuleFilterEquals(CorrelationRuleFilter left, CorrelationRuleFilter right)
+    {
+        if (ReferenceEquals(left, right))
+        {
+            return true;
+        }
+
+        if (!string.Equals(left.CorrelationId, right.CorrelationId, StringComparison.Ordinal) ||
+            !string.Equals(left.ContentType, right.ContentType, StringComparison.Ordinal) ||
+            !string.Equals(left.Label, right.Label, StringComparison.Ordinal) ||
+            !string.Equals(left.MessageId, right.MessageId, StringComparison.Ordinal) ||
+            !string.Equals(left.ReplyTo, right.ReplyTo, StringComparison.Ordinal) ||
+            !string.Equals(left.ReplyToSessionId, right.ReplyToSessionId, StringComparison.Ordinal) ||
+            !string.Equals(left.SessionId, right.SessionId, StringComparison.Ordinal) ||
+            !string.Equals(left.To, right.To, StringComparison.Ordinal) ||
+            left.Properties.Count != right.Properties.Count)
+        {
+            return false;
+        }
+
+        foreach (KeyValuePair<string, JsonElement> pair in left.Properties)
+        {
+            if (!right.Properties.TryGetValue(pair.Key, out JsonElement value) ||
+                !JsonElement.DeepEquals(pair.Value, value))
             {
-                return [.. _rules];
+                return false;
             }
         }
+
+        return true;
     }
+
+    public IReadOnlyList<Rule> Rules => _rulesSnapshot;
+
+    internal Rule[] RulesSnapshot => _rulesSnapshot;
 
     public void AddRule(Rule rule)
     {
         ArgumentNullException.ThrowIfNull(rule);
         lock (_rulesGate)
         {
-            if (
-                _rules.Any(existing =>
-                    string.Equals(existing.Name, rule.Name, StringComparison.OrdinalIgnoreCase)
-                )
-            )
+            for (int i = 0; i < _rules.Count; i++)
             {
-                throw new ArgumentException(
-                    $"A rule named '{rule.Name}' already exists.",
-                    nameof(rule)
-                );
+                if (string.Equals(_rules[i].Name, rule.Name, StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new ArgumentException(
+                        $"A rule named '{rule.Name}' already exists.",
+                        nameof(rule)
+                    );
+                }
             }
 
             _rules.Add(rule);
+            _rulesSnapshot = [.. _rules];
         }
     }
 
@@ -80,15 +173,23 @@ public sealed partial class SubscriptionRouter
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         lock (_rulesGate)
         {
-            var index = _rules.FindIndex(rule =>
-                string.Equals(rule.Name, name, StringComparison.OrdinalIgnoreCase)
-            );
+            int index = -1;
+            for (int i = 0; i < _rules.Count; i++)
+            {
+                if (string.Equals(_rules[i].Name, name, StringComparison.OrdinalIgnoreCase))
+                {
+                    index = i;
+                    break;
+                }
+            }
+
             if (index < 0)
             {
                 return false;
             }
 
             _rules.RemoveAt(index);
+            _rulesSnapshot = [.. _rules];
             return true;
         }
     }
@@ -96,7 +197,52 @@ public sealed partial class SubscriptionRouter
     public IReadOnlyList<RoutedMessage> Route(
         IReadOnlyDictionary<string, object?> systemProperties,
         IReadOnlyDictionary<string, object?> applicationProperties
-    ) => RouteCore(systemProperties, applicationProperties, null, false);
+    )
+    {
+        ArgumentNullException.ThrowIfNull(systemProperties);
+        ArgumentNullException.ThrowIfNull(applicationProperties);
+
+        Rule[] rules = _rulesSnapshot;
+        if (rules.Length == 0)
+        {
+            return [];
+        }
+
+        List<RoutedMessage>? routed = null;
+        int actionlessIndex = -1;
+        for (int i = 0; i < rules.Length; i++)
+        {
+            Rule rule = rules[i];
+            if (!rule.Filter(systemProperties, applicationProperties))
+            {
+                continue;
+            }
+
+            if (rule.Action is null)
+            {
+                if (actionlessIndex < 0)
+                {
+                    routed ??= [];
+                    actionlessIndex = routed.Count;
+                    routed.Add(Copy(systemProperties, applicationProperties));
+                }
+
+                continue;
+            }
+
+            routed ??= [];
+            RoutedMessage copy = Copy(
+                systemProperties,
+                applicationProperties,
+                hasAction: true,
+                systemPropertiesModified: rule.ModifiesSystemProperties
+            );
+            rule.Action(copy.SystemProperties, copy.ApplicationProperties);
+            routed.Add(copy);
+        }
+
+        return routed ?? (IReadOnlyList<RoutedMessage>)[];
+    }
 
     private List<RoutedMessage> RouteCore(
         IReadOnlyDictionary<string, object?> systemProperties,
@@ -108,16 +254,12 @@ public sealed partial class SubscriptionRouter
         ArgumentNullException.ThrowIfNull(systemProperties);
         ArgumentNullException.ThrowIfNull(applicationProperties);
 
-        Rule[] rules;
-        lock (_rulesGate)
-        {
-            rules = [.. _rules];
-        }
-
+        Rule[] rules = _rulesSnapshot;
         var routed = new List<RoutedMessage>();
         int actionlessIndex = -1;
-        foreach (var rule in rules)
+        for (int i = 0; i < rules.Length; i++)
         {
+            Rule rule = rules[i];
             SqlFilterEvaluation? explanation = explain
                 ? rule.SqlFilter?.Explain(systemProperties, applicationProperties)
                 : null;
@@ -129,6 +271,7 @@ public sealed partial class SubscriptionRouter
                 evaluated?.Invoke(rule, null, null, explanation);
                 continue;
             }
+
             if (rule.Action is null)
             {
                 if (actionlessIndex < 0)
@@ -136,11 +279,12 @@ public sealed partial class SubscriptionRouter
                     actionlessIndex = routed.Count;
                     routed.Add(Copy(systemProperties, applicationProperties));
                 }
+
                 evaluated?.Invoke(rule, actionlessIndex, routed[actionlessIndex], explanation);
                 continue;
             }
 
-            var copy = Copy(
+            RoutedMessage copy = Copy(
                 systemProperties,
                 applicationProperties,
                 hasAction: true,
@@ -150,6 +294,7 @@ public sealed partial class SubscriptionRouter
             routed.Add(copy);
             evaluated?.Invoke(rule, routed.Count - 1, copy, explanation);
         }
+
         return routed;
     }
 
@@ -167,14 +312,54 @@ public sealed partial class SubscriptionRouter
 
     private static Dictionary<string, object?> CopyProperties(
         IReadOnlyDictionary<string, object?> properties
-    ) =>
-        properties.ToDictionary(
-            pair => pair.Key,
-            pair => pair.Value is byte[] bytes ? bytes.ToArray() : pair.Value
-        );
+    )
+    {
+        if (properties is CaseInsensitivePropertyDictionary fast)
+        {
+            return fast.CloneToDictionary(cloneBytes: true);
+        }
+
+        if (properties is Dictionary<string, object?> dict)
+        {
+            if (dict.Count == 0)
+            {
+                return [with(StringComparer.Ordinal)];
+            }
+
+            var copy = new Dictionary<string, object?>(dict.Count, StringComparer.Ordinal);
+            foreach (KeyValuePair<string, object?> pair in dict)
+            {
+                copy.Add(pair.Key, pair.Value is byte[] bytes ? bytes.ToArray() : pair.Value);
+            }
+
+            return copy;
+        }
+
+        var result = new Dictionary<string, object?>(properties.Count, StringComparer.Ordinal);
+        foreach (KeyValuePair<string, object?> pair in properties)
+        {
+            result.Add(pair.Key, pair.Value is byte[] bytes ? bytes.ToArray() : pair.Value);
+        }
+
+        return result;
+    }
 
     private static Rule CreateCorrelationRule(string name, CorrelationRuleFilter configured)
     {
+        Dictionary<string, object?> appProps;
+        if (configured.Properties.Count == 0)
+        {
+            appProps = [];
+        }
+        else
+        {
+            appProps = new Dictionary<string, object?>(configured.Properties.Count, StringComparer.Ordinal);
+            foreach (KeyValuePair<string, JsonElement> pair in configured.Properties)
+            {
+                appProps.Add(pair.Key, Scalar(pair.Value));
+            }
+        }
+
         var filter = new CorrelationFilter
         {
             CorrelationId = configured.CorrelationId,
@@ -185,13 +370,12 @@ public sealed partial class SubscriptionRouter
             ReplyToSessionId = configured.ReplyToSessionId,
             SessionId = configured.SessionId,
             To = configured.To,
-            ApplicationProperties = configured.Properties.ToDictionary(
-                pair => pair.Key,
-                pair => Scalar(pair.Value),
-                StringComparer.Ordinal
-            ),
+            ApplicationProperties = appProps,
         };
-        return new Rule(name, filter.Matches);
+        return new Rule(name, filter.Matches)
+        {
+            CorrelationFilter = filter,
+        };
     }
 
     private static Rule CreateSqlRule(RuleConfiguration configured, SqlOptions sqlOptions)
@@ -205,31 +389,13 @@ public sealed partial class SubscriptionRouter
             filter.Matches,
             action is null
                 ? null
-                : (system, application) =>
-                {
-                    (
-                        Dictionary<string, object?> changedSystem,
-                        Dictionary<string, object?> changedUser
-                    ) = action.ApplyAll(system, application);
-                    if (action.ModifiesSystemProperties)
-                    {
-                        system.Clear();
-                        foreach (var pair in changedSystem)
-                        {
-                            system.Add(pair.Key, pair.Value);
-                        }
-                    }
-                    application.Clear();
-                    foreach (var pair in changedUser)
-                    {
-                        application.Add(pair.Key, pair.Value);
-                    }
-                }
+                : action.ApplyInPlace
         )
         {
             ActionExpression = configured.ActionExpression,
             ModifiesSystemProperties = action?.ModifiesSystemProperties == true,
             SqlFilter = filter,
+            SqlAction = action,
         };
     }
 

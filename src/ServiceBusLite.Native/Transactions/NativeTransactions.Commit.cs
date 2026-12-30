@@ -81,10 +81,15 @@ internal sealed partial class NativeTransactions
                 settlement.Queue, settlement.LockToken, settlement.SessionId, settlement.SessionOwner);
         }
 
-        MessageQueue.TransactionCheckpoint[] checkpoints =
-            [.. targets.Select(queue => queue.CaptureTransactionCheckpoint())];
+        var checkpoints = new MessageQueue.TransactionCheckpoint[targets.Count];
+        int checkpointCount = 0;
         try
         {
+            foreach (MessageQueue queue in targets)
+            {
+                checkpoints[checkpointCount++] = queue.CaptureTransactionCheckpoint();
+            }
+
             void Apply()
             {
                 // Apply sends before settlements so any later failure restores the
@@ -144,12 +149,20 @@ internal sealed partial class NativeTransactions
         }
         catch
         {
-            foreach (MessageQueue.TransactionCheckpoint checkpoint in checkpoints)
+            for (int index = checkpointCount - 1; index >= 0; index--)
             {
+                MessageQueue.TransactionCheckpoint checkpoint = checkpoints[index];
                 checkpoint.Queue.RestoreTransactionCheckpoint(checkpoint);
             }
 
             throw;
+        }
+        finally
+        {
+            for (int index = checkpointCount - 1; index >= 0; index--)
+            {
+                checkpoints[index].Dispose();
+            }
         }
     }
 

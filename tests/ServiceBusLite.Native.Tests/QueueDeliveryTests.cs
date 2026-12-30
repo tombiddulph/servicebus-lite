@@ -839,6 +839,66 @@ public sealed class QueueDeliveryTests
         }
     }
 
+    [Fact]
+    public async Task Batched_multi_credit_delivery_delivers_and_releases_unsettled_locks_on_close()
+    {
+        DirectoryInfo directory = Directory.CreateTempSubdirectory("sbl-batch-delivery-");
+        try
+        {
+            string path = Path.Combine(directory.FullName, "broker.db");
+            using var queue = new MessageQueue("orders", path);
+            for (int i = 0; i < 20; i++)
+            {
+                queue.Enqueue(AmqpMessageCodec.DecodeSingle(EncodeMessage($"m-{i}", $"body-{i}")));
+            }
+
+            using var fixture = QueueDeliveryFixture.Start(registry => registry.Register("orders", queue));
+            var connection = await ConnectAsync(fixture.Port);
+            try
+            {
+                var session = await OpenSessionAsync(connection);
+                var receiver = (ReceivingAmqpLink)await OpenLinkAsync(session, ReceiverSettings("orders", credit: 10));
+                var received = new List<AmqpMessage>(10);
+                for (int i = 0; i < 10; i++)
+                {
+                    received.Add(await ReceiveAsync(receiver));
+                }
+
+                // Settle first 5, leave remaining 5 unsettled when closing link.
+                for (int i = 0; i < 5; i++)
+                {
+                    Assert.IsType<Accepted>(await DisposeAsync(receiver, received[i], new Accepted()));
+                }
+
+                foreach (AmqpMessage message in received)
+                {
+                    message.Dispose();
+                }
+
+                await receiver.CloseAsync(TimeSpan.FromSeconds(5));
+
+                // Wait for close handler to release the 5 unsettled locks back to Active.
+                DateTime deadline = DateTime.UtcNow.AddSeconds(5);
+                while (queue.Inspect(maxMessages: 0).Counts.Locked > 0 && DateTime.UtcNow < deadline)
+                {
+                    await Task.Delay(20);
+                }
+
+                QueueCounts counts = queue.Inspect(maxMessages: 0).Counts;
+                Assert.Equal(15, counts.Active);
+                Assert.Equal(0, counts.Locked);
+            }
+            finally
+            {
+                await connection.CloseAsync(TimeSpan.FromSeconds(5));
+            }
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
     private static SqliteConnection OpenDatabase(string path)
     {
         var database = new SqliteConnection(new SqliteConnectionStringBuilder

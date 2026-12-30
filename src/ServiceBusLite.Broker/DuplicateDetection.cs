@@ -10,6 +10,7 @@ internal sealed class DuplicateHistory
     private readonly Lock _sync = new();
     private readonly Dictionary<(string Key, string MessageId), DateTimeOffset> _entries = [];
     private readonly PriorityQueue<(string Key, string MessageId), DateTimeOffset> _expiries = new();
+    private List<Checkpoint>? _activeCheckpoints;
 
     public bool TryAccept(string key, string messageId, DateTimeOffset now, DateTimeOffset expiresAt)
         => TryAccept(key, messageId, now, expiresAt, out _);
@@ -25,20 +26,39 @@ internal sealed class DuplicateHistory
                 _expiries.Dequeue();
                 if (_entries.TryGetValue(expired, out var current) && current == due)
                 {
+                    if (_activeCheckpoints is not null)
+                    {
+                        RecordBeforeMutationLocked(expired, existed: true, current);
+                    }
+
                     _entries.Remove(expired);
                 }
             }
 
             var entryKey = (key, messageId);
-            if (!_entries.TryAdd(entryKey, expiresAt))
+            if (_entries.TryAdd(entryKey, expiresAt))
+            {
+                if (_activeCheckpoints is not null)
+                {
+                    RecordBeforeMutationLocked(entryKey, existed: false, default);
+                }
+            }
+            else
             {
                 // This key may be beyond the current eviction budget. Its old heap record
                 // cannot remove the replacement because eviction checks the exact deadline.
-                if (_entries[entryKey] > now)
+                DateTimeOffset existing = _entries[entryKey];
+                if (existing > now)
                 {
                     return false;
                 }
-                previousExpiresAt = _entries[entryKey];
+
+                if (_activeCheckpoints is not null)
+                {
+                    RecordBeforeMutationLocked(entryKey, existed: true, existing);
+                }
+
+                previousExpiresAt = existing;
                 _entries[entryKey] = expiresAt;
             }
 
@@ -55,6 +75,11 @@ internal sealed class DuplicateHistory
             var entryKey = (key, messageId);
             if (_entries.TryGetValue(entryKey, out var current) && current == acceptedExpiresAt)
             {
+                if (_activeCheckpoints is not null)
+                {
+                    RecordBeforeMutationLocked(entryKey, existed: true, current);
+                }
+
                 if (previousExpiresAt is { } previous)
                 {
                     _entries[entryKey] = previous;
@@ -72,12 +97,80 @@ internal sealed class DuplicateHistory
     {
         lock (_sync)
         {
+            if (_activeCheckpoints is not null)
+            {
+                foreach (var pair in _entries)
+                {
+                    RecordBeforeMutationLocked(pair.Key, existed: true, pair.Value);
+                }
+            }
+
             _entries.Clear();
             _expiries.Clear();
         }
     }
 
     internal sealed record Snapshot(Dictionary<(string Key, string MessageId), DateTimeOffset> Entries);
+
+    internal sealed class Checkpoint
+    {
+        internal Dictionary<(string Key, string MessageId), (bool Existed, DateTimeOffset ExpiresAt)>? OriginalEntries { get; set; }
+    }
+
+    internal Checkpoint BeginCheckpoint()
+    {
+        lock (_sync)
+        {
+            var checkpoint = new Checkpoint();
+            (_activeCheckpoints ??= [with(1)]).Add(checkpoint);
+            return checkpoint;
+        }
+    }
+
+    internal void ReleaseCheckpoint(Checkpoint checkpoint)
+    {
+        lock (_sync)
+        {
+            DetachCheckpointLocked(checkpoint);
+        }
+    }
+
+    internal void RestoreCheckpoint(Checkpoint checkpoint)
+    {
+        lock (_sync)
+        {
+            DetachCheckpointLocked(checkpoint);
+            if (checkpoint.OriginalEntries is not { } originalEntries)
+            {
+                return;
+            }
+
+            foreach (var (key, orig) in originalEntries)
+            {
+                if (_activeCheckpoints is not null)
+                {
+                    if (_entries.TryGetValue(key, out var current))
+                    {
+                        RecordBeforeMutationLocked(key, existed: true, current);
+                    }
+                    else
+                    {
+                        RecordBeforeMutationLocked(key, existed: false, default);
+                    }
+                }
+
+                if (orig.Existed)
+                {
+                    _entries[key] = orig.ExpiresAt;
+                    _expiries.Enqueue(key, orig.ExpiresAt);
+                }
+                else
+                {
+                    _entries.Remove(key);
+                }
+            }
+        }
+    }
 
     internal Snapshot Capture()
     {
@@ -96,6 +189,22 @@ internal sealed class DuplicateHistory
     {
         lock (_sync)
         {
+            if (_activeCheckpoints is not null)
+            {
+                foreach (var pair in _entries)
+                {
+                    RecordBeforeMutationLocked(pair.Key, existed: true, pair.Value);
+                }
+
+                foreach (var pair in snapshot.Entries)
+                {
+                    if (!_entries.ContainsKey(pair.Key))
+                    {
+                        RecordBeforeMutationLocked(pair.Key, existed: false, default);
+                    }
+                }
+            }
+
             _entries.Clear();
             _expiries.Clear();
             foreach (var pair in snapshot.Entries)
@@ -103,6 +212,30 @@ internal sealed class DuplicateHistory
                 _entries.Add(pair.Key, pair.Value);
                 _expiries.Enqueue(pair.Key, pair.Value);
             }
+        }
+    }
+
+    private void RecordBeforeMutationLocked((string Key, string MessageId) key, bool existed, DateTimeOffset expiresAt)
+    {
+        var checkpoints = _activeCheckpoints!;
+        for (int i = 0; i < checkpoints.Count; i++)
+        {
+            var cp = checkpoints[i];
+            (cp.OriginalEntries ??= []).TryAdd(key, (existed, expiresAt));
+        }
+    }
+
+    private void DetachCheckpointLocked(Checkpoint checkpoint)
+    {
+        if (_activeCheckpoints is null)
+        {
+            return;
+        }
+
+        _activeCheckpoints.Remove(checkpoint);
+        if (_activeCheckpoints.Count == 0)
+        {
+            _activeCheckpoints = null;
         }
     }
 }

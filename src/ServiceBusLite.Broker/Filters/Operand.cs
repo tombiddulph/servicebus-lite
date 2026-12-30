@@ -76,37 +76,99 @@ internal static class SqlExpressions
 
     public static Resolved Lookup(IReadOnlyDictionary<string, object?> target, string name)
     {
-        if (target.TryGetValue(name, out object? value))
+        if (target is CaseInsensitivePropertyDictionary fast)
         {
-            return Observe(target, name, new Resolved(true, value));
+            return fast.TryGetValueIgnoreCase(name, out object? value)
+                ? new Resolved(true, value)
+                : Unknown;
+        }
+
+        if (target is Dictionary<string, object?> dict)
+        {
+            if (dict.TryGetValue(name, out object? value))
+            {
+                return new Resolved(true, value);
+            }
+
+            if (dict.Count == 0 || ReferenceEquals(dict.Comparer, StringComparer.OrdinalIgnoreCase))
+            {
+                return Unknown;
+            }
+
+            foreach (KeyValuePair<string, object?> pair in dict)
+            {
+                if (string.Equals(pair.Key, name, StringComparison.OrdinalIgnoreCase))
+                {
+                    return new Resolved(true, pair.Value);
+                }
+            }
+
+            return Unknown;
+        }
+
+        if (target is SqlEvaluationTrace system)
+        {
+            Resolved resolved = LookupUnobserved(system.Underlying, name);
+            system.AddRead("sys", name, resolved);
+            return resolved;
+        }
+
+        if (target is SqlTraceProperties user)
+        {
+            Resolved resolved = LookupUnobserved(user.Underlying, name);
+            user.Trace.AddRead("user", name, resolved);
+            return resolved;
+        }
+
+        return LookupUnobserved(target, name);
+    }
+
+    private static Resolved LookupUnobserved(IReadOnlyDictionary<string, object?> target, string name)
+    {
+        if (target is CaseInsensitivePropertyDictionary fast)
+        {
+            return fast.TryGetValueIgnoreCase(name, out object? value)
+                ? new Resolved(true, value)
+                : Unknown;
+        }
+
+        if (target is Dictionary<string, object?> dict)
+        {
+            if (dict.TryGetValue(name, out object? value))
+            {
+                return new Resolved(true, value);
+            }
+
+            if (dict.Count == 0 || ReferenceEquals(dict.Comparer, StringComparer.OrdinalIgnoreCase))
+            {
+                return Unknown;
+            }
+
+            foreach (KeyValuePair<string, object?> pair in dict)
+            {
+                if (string.Equals(pair.Key, name, StringComparison.OrdinalIgnoreCase))
+                {
+                    return new Resolved(true, pair.Value);
+                }
+            }
+
+            return Unknown;
+        }
+
+        if (target.TryGetValue(name, out object? interfaceValue))
+        {
+            return new Resolved(true, interfaceValue);
         }
 
         foreach (KeyValuePair<string, object?> pair in target)
         {
             if (string.Equals(pair.Key, name, StringComparison.OrdinalIgnoreCase))
             {
-                return Observe(target, name, new Resolved(true, pair.Value));
+                return new Resolved(true, pair.Value);
             }
         }
 
-        return Observe(target, name, Unknown);
-    }
-
-    private static Resolved Observe(
-        IReadOnlyDictionary<string, object?> target,
-        string name,
-        Resolved value
-    )
-    {
-        if (target is SqlEvaluationTrace system)
-        {
-            system.AddRead("sys", name, value);
-        }
-        else if (target is SqlTraceProperties user)
-        {
-            user.Trace.AddRead("user", name, value);
-        }
-        return value;
+        return Unknown;
     }
 
     public static Resolved ResolveDynamicProperty(

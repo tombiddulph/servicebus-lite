@@ -592,6 +592,365 @@ public sealed class MessageQueueIndexTests : IDisposable
         Assert.Equal("a2", redelivered!.MessageId);
     }
 
+    [Fact]
+    public void Unlocked_session_positions_track_acquisitions_releases_expiries_and_restore()
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        using var queue = NewQueue(clock, new QueueOptions
+        {
+            RequiresSession = true,
+            LockDuration = TimeSpan.FromSeconds(10),
+        });
+
+        for (int i = 0; i < 20; i++)
+        {
+            queue.Enqueue(SessionMessage($"m-{i}", $"s-{i:D2}"));
+        }
+
+        // Acquire first 19 sessions explicitly, leaving only s-19 unlocked.
+        for (int i = 0; i < 19; i++)
+        {
+            Assert.NotNull(queue.TryAcquireSession($"s-{i:D2}", $"owner-{i}"));
+        }
+
+        // AcquireNextSession should jump directly to s-19 and then return null.
+        Assert.Equal("s-19", queue.AcquireNextSession("owner-19")?.SessionId);
+        Assert.Null(queue.AcquireNextSession("nobody"));
+
+        // Release s-05 (which still has an active message) -> immediately available again.
+        Assert.True(queue.ReleaseSessionLock("s-05", "owner-5"));
+        Assert.Equal("s-05", queue.AcquireNextSession("owner-5b")?.SessionId);
+        Assert.Null(queue.AcquireNextSession("nobody"));
+
+        // Expire all 20 locks -> earliest session s-00 is acquired first.
+        clock.Advance(TimeSpan.FromSeconds(11));
+        Assert.Equal("s-00", queue.AcquireNextSession("after-expiry")?.SessionId);
+    }
+
+    [Fact]
+    public void Peek_for_delivery_uses_per_session_index_across_all_states()
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        using var queue = NewQueue(clock, new QueueOptions
+        {
+            RequiresSession = true,
+            LockDuration = TimeSpan.FromMinutes(1),
+        });
+
+        for (int i = 0; i < 50; i++)
+        {
+            queue.Enqueue(SessionMessage($"other-{i}", $"other-{i}"));
+        }
+
+        long s1 = queue.Enqueue(SessionMessage("t-locked", "target"));
+        long s2 = queue.Enqueue(SessionMessage("t-deferred", "target"));
+        long s3 = queue.Enqueue(SessionMessage("t-active", "target"));
+        long s4 = queue.Schedule(SessionMessage("t-scheduled", "target"), clock.GetUtcNow().AddMinutes(5));
+
+        Assert.NotNull(queue.TryAcquireSession("target", "owner"));
+        Assert.True(queue.TryReceiveSession("target", "owner", ReceiveMode.PeekLock, out var locked));
+        Assert.Equal(s1, locked!.SequenceNumber);
+        Assert.True(queue.TryReceiveSession("target", "owner", ReceiveMode.PeekLock, out var toDefer));
+        Assert.Equal(s2, toDefer!.SequenceNumber);
+        Assert.Equal(SettlementResult.Success, queue.Defer(toDefer.LockToken!));
+
+        IReadOnlyList<ReceivedMessage> allTarget = queue.PeekForDelivery(10, 0, "target");
+        Assert.Equal([s1, s2, s3, s4], allTarget.Select(m => m.SequenceNumber));
+        Assert.Equal(
+            [MessageState.Locked, MessageState.Deferred, MessageState.Active, MessageState.Scheduled],
+            allTarget.Select(m => m.State));
+
+        IReadOnlyList<ReceivedMessage> fromDeferred = queue.PeekForDelivery(10, s2, "target");
+        Assert.Equal([s2, s3, s4], fromDeferred.Select(m => m.SequenceNumber));
+
+        Assert.Empty(queue.PeekForDelivery(10, 0, "missing-session"));
+    }
+
+    [Fact]
+    public async Task WaitForSessionChangeAsync_wakes_only_targeted_session_and_broadcasts_on_options_or_dispose()
+    {
+        using var queue = new MessageQueue("sessions", new QueueOptions { RequiresSession = true });
+        Assert.NotNull(queue.TryAcquireSession("s-0", "o0"));
+        Assert.NotNull(queue.TryAcquireSession("s-1", "o1"));
+        Assert.NotNull(queue.TryAcquireSession("s-2", "o2"));
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        Task wait0 = queue.WaitForSessionChangeAsync("s-0", queue.GetSessionChangeVersion("s-0"), timeout: null, cts.Token);
+        Task wait1 = queue.WaitForSessionChangeAsync("s-1", queue.GetSessionChangeVersion("s-1"), timeout: null, cts.Token);
+        Task wait2 = queue.WaitForSessionChangeAsync("s-2", queue.GetSessionChangeVersion("s-2"), timeout: null, cts.Token);
+        Assert.Equal(3, queue.WaiterCount);
+
+        // Enqueueing to s-0 must wake ONLY s-0, leaving s-1 and s-2 asleep.
+        queue.Enqueue(SessionMessage("m0", "s-0"));
+        await wait0.WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.False(wait1.IsCompleted);
+        Assert.False(wait2.IsCompleted);
+        Assert.Equal(2, queue.WaiterCount);
+
+        // Updating session state for s-1 wakes s-1 only.
+        Assert.True(queue.TrySetSessionState("s-1", "o1", [1, 2, 3]));
+        await wait1.WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.False(wait2.IsCompleted);
+        Assert.Equal(1, queue.WaiterCount);
+
+        // Queue options update broadcasts to remaining session waiters.
+        queue.UpdateOptions(new QueueOptions { RequiresSession = true, LockDuration = TimeSpan.FromSeconds(45) });
+        await wait2.WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.Equal(0, queue.WaiterCount);
+
+        // Disposal broadcasts to session waiters.
+        Task waitDispose = queue.WaitForSessionChangeAsync("s-2", cts.Token);
+        Assert.Equal(1, queue.WaiterCount);
+        queue.Dispose();
+        await waitDispose.WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.Equal(0, queue.WaiterCount);
+    }
+
+    [Fact]
+    public void Inspect_state_indexes_handle_empty_and_mixed_state_paging()
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        using var queue = NewQueue(clock, new QueueOptions { LockDuration = TimeSpan.FromHours(1) });
+
+        for (int i = 0; i < 50; i++)
+        {
+            queue.Enqueue(MessageHelpers.New($"a-{i}"));
+        }
+
+        // Empty state fast-paths return empty messages with accurate counts.
+        QueueSnapshot emptyLocked = queue.Inspect(MessageState.Locked);
+        Assert.Empty(emptyLocked.Messages);
+        Assert.Null(emptyLocked.NextSequenceNumber);
+        Assert.Equal(new QueueCounts(50, 0, 0, 0), emptyLocked.Counts);
+
+        QueueSnapshot emptyDeferred = queue.Inspect(MessageState.Deferred);
+        Assert.Empty(emptyDeferred.Messages);
+        QueueSnapshot emptyScheduled = queue.Inspect(MessageState.Scheduled);
+        Assert.Empty(emptyScheduled.Messages);
+
+        // Create locked, deferred, and scheduled entries and verify each state index.
+        ReceivedMessage l1 = queue.Receive(ReceiveMode.PeekLock)!;
+        ReceivedMessage l2 = queue.Receive(ReceiveMode.PeekLock)!;
+        ReceivedMessage d1 = queue.Receive(ReceiveMode.PeekLock)!;
+        Assert.Equal(SettlementResult.Success, queue.Defer(d1.LockToken!));
+        long sched1 = queue.Schedule(MessageHelpers.New("sched-1"), clock.GetUtcNow().AddMinutes(10));
+        long sched2 = queue.Schedule(MessageHelpers.New("sched-2"), clock.GetUtcNow().AddMinutes(20));
+
+        QueueSnapshot lockedPage = queue.Inspect(MessageState.Locked, maxMessages: 1);
+        Assert.Equal([l1.SequenceNumber], lockedPage.Messages.Select(m => m.SequenceNumber));
+        Assert.Equal(l2.SequenceNumber, lockedPage.NextSequenceNumber);
+
+        QueueSnapshot deferredPage = queue.Inspect(MessageState.Deferred);
+        Assert.Equal([d1.SequenceNumber], deferredPage.Messages.Select(m => m.SequenceNumber));
+
+        QueueSnapshot scheduledPage = queue.Inspect(MessageState.Scheduled, fromSequenceNumber: sched2);
+        Assert.Equal([sched2], scheduledPage.Messages.Select(m => m.SequenceNumber));
+        Assert.Equal([sched1, sched2], queue.Inspect(MessageState.Scheduled).Messages.Select(m => m.SequenceNumber));
+    }
+
+    [Fact]
+    public void DeleteMessages_indexed_by_enqueued_time_preserves_sequence_order_and_fast_exits()
+    {
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 6, 1, 12, 0, 0, TimeSpan.Zero));
+        using var queue = NewQueue(clock);
+
+        // Schedule seq 1 for t+10m, then enqueue seq 2 at t+1m, seq 3 at t+2m, seq 4 at t+15m.
+        long s1 = queue.Schedule(MessageHelpers.New("s1"), clock.GetUtcNow().AddMinutes(10));
+        clock.Advance(TimeSpan.FromMinutes(1));
+        long s2 = queue.Enqueue(MessageHelpers.New("s2"));
+        clock.Advance(TimeSpan.FromMinutes(1));
+        long s3 = queue.Enqueue(MessageHelpers.New("s3"));
+        clock.Advance(TimeSpan.FromMinutes(13)); // t+15m: s1 activates with EnqueuedTime = t+10m
+        long s4 = queue.Enqueue(MessageHelpers.New("s4"));
+
+        // Cutoff before earliest active message -> O(1) zero deletions.
+        Assert.Equal(0, queue.DeleteMessages(10, new DateTimeOffset(2026, 6, 1, 12, 0, 30, TimeSpan.Zero)));
+        Assert.Equal(4, queue.Count);
+
+        // Cutoff at t+12m matches s1 (seq 1, t+10m), s2 (seq 2, t+1m), s3 (seq 3, t+2m) — 3 > maxMessages(2).
+        // Must delete lowest sequence numbers (s1, s2), NOT earliest enqueued times (s2, s3)!
+        Assert.Equal(2, queue.DeleteMessages(2, new DateTimeOffset(2026, 6, 1, 12, 12, 0, TimeSpan.Zero)));
+        Assert.Equal([s3, s4], queue.Peek().Select(m => m.SequenceNumber));
+
+        // Cutoff at t+12m now matches only s3 (1 <= maxMessages(10)) via _activeByEnqueuedTime fast path.
+        Assert.Equal(1, queue.DeleteMessages(10, new DateTimeOffset(2026, 6, 1, 12, 12, 0, TimeSpan.Zero)));
+        Assert.Equal([s4], queue.Peek().Select(m => m.SequenceNumber));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Transaction_checkpoint_rollback_after_dead_letter_restores_message_and_dlq(bool existingDeadLetterQueue)
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        using var queue = NewQueue(clock, new QueueOptions { LockDuration = TimeSpan.FromSeconds(30) });
+
+        MessageQueue.TransactionCheckpoint? dlqCheckpoint = null;
+        if (existingDeadLetterQueue)
+        {
+            queue.Enqueue(MessageHelpers.New("pre-existing-dlq"));
+            var seed = queue.Receive(ReceiveMode.PeekLock)!;
+            Assert.Equal(SettlementResult.Success, queue.DeadLetter(seed.LockToken!, "seed-reason"));
+            dlqCheckpoint = queue.DeadLetterQueue.CaptureTransactionCheckpoint();
+        }
+
+        var seq = queue.Enqueue(MessageHelpers.New("target"));
+        var locked = queue.Receive(ReceiveMode.PeekLock)!;
+        var checkpoint = queue.CaptureTransactionCheckpoint();
+
+        Assert.Equal(SettlementResult.Success, queue.DeadLetter(locked.LockToken!, "bad-payload", "invalid schema"));
+        Assert.Equal(0, queue.Inspect(maxMessages: 0).Counts.Total);
+        Assert.Equal(existingDeadLetterQueue ? 2 : 1, queue.DeadLetterQueue.Inspect(maxMessages: 0).Counts.Active);
+
+        // Restore source BEFORE DLQ to ensure DLQ entry is not aliased with source entry.
+        queue.RestoreTransactionCheckpoint(checkpoint);
+        if (dlqCheckpoint is not null)
+        {
+            queue.DeadLetterQueue.RestoreTransactionCheckpoint(dlqCheckpoint);
+        }
+        else
+        {
+            object? dlqField = typeof(MessageQueue)
+                .GetField("_deadLetterQueue", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .GetValue(queue);
+            Assert.Null(dlqField);
+        }
+
+        var restored = Assert.Single(queue.Inspect().Messages);
+        Assert.Equal(seq, restored.SequenceNumber);
+        Assert.Equal(MessageState.Locked, restored.State);
+        Assert.Null(restored.DeadLetterReason);
+        Assert.Null(restored.DeadLetterDescription);
+        Assert.NotNull(queue.RenewLock(locked.LockToken!));
+        Assert.Equal(existingDeadLetterQueue ? 1 : 0, queue.DeadLetterQueue.Inspect(maxMessages: 0).Counts.Total);
+        Assert.Equal(SettlementResult.Success, queue.Complete(locked.LockToken!));
+        Assert.Equal(0, queue.Inspect(maxMessages: 0).Counts.Total);
+    }
+
+    [Fact]
+    public void Transaction_checkpoint_rollback_restores_multi_step_in_place_mutations()
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
+
+        // 1. Defer -> RetrieveDeferred -> Complete -> rollback
+        using (var queue = NewQueue(clock, new QueueOptions { LockDuration = TimeSpan.FromSeconds(30) }))
+        {
+            var seq = queue.Enqueue(MessageHelpers.New("multi-step"));
+            var locked = queue.Receive(ReceiveMode.PeekLock)!;
+            Assert.Equal(1, locked.DeliveryCount);
+
+            var checkpoint = queue.CaptureTransactionCheckpoint();
+            Assert.Equal(SettlementResult.Success, queue.Defer(locked.LockToken!));
+            var retrieved = queue.RetrieveDeferred(seq, ReceiveMode.PeekLock)!;
+            Assert.Equal(2, retrieved.DeliveryCount);
+            Assert.Equal(SettlementResult.Success, queue.Complete(retrieved.LockToken!));
+            Assert.Equal(0, queue.Inspect(maxMessages: 0).Counts.Total);
+
+            queue.RestoreTransactionCheckpoint(checkpoint);
+            var restored = Assert.Single(queue.Inspect().Messages);
+            Assert.Equal(MessageState.Locked, restored.State);
+            Assert.Equal(1, restored.DeliveryCount);
+            Assert.NotNull(queue.RenewLock(locked.LockToken!));
+            Assert.Equal(SettlementResult.Success, queue.Complete(locked.LockToken!));
+        }
+
+        // 2. RenewSessionLock -> rollback
+        using (var sessionQueue = NewQueue(clock, new QueueOptions
+        {
+            RequiresSession = true,
+            LockDuration = TimeSpan.FromSeconds(30),
+        }))
+        {
+            sessionQueue.Enqueue(SessionMessage("s1", "sess-a"));
+            Assert.NotNull(sessionQueue.TryAcquireSession("sess-a", "owner"));
+            Assert.True(sessionQueue.TryReceiveSession("sess-a", "owner", ReceiveMode.PeekLock, out var locked));
+            var originalLockedUntil = locked!.LockedUntil;
+
+            var checkpoint = sessionQueue.CaptureTransactionCheckpoint();
+            clock.Advance(TimeSpan.FromSeconds(10));
+            var renewedUntil = sessionQueue.RenewSessionLock("sess-a", "owner");
+            Assert.NotNull(renewedUntil);
+            Assert.True(renewedUntil > originalLockedUntil);
+            Assert.Equal(renewedUntil, Assert.Single(sessionQueue.Inspect().Messages).LockedUntil);
+
+            sessionQueue.RestoreTransactionCheckpoint(checkpoint);
+            Assert.Equal(originalLockedUntil, Assert.Single(sessionQueue.Inspect().Messages).LockedUntil);
+            Assert.True(sessionQueue.ValidateSessionMessageToken("sess-a", "owner", locked.LockToken!));
+        }
+
+        // 3. Duplicate-detection window eviction + overwrite + insert -> rollback
+        var dupClock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
+        using (var dupQueue = NewQueue(dupClock, new QueueOptions
+        {
+            RequiresDuplicateDetection = true,
+            DuplicateDetectionHistoryTimeWindow = TimeSpan.FromSeconds(10),
+        }))
+        {
+            for (int i = 0; i < 5; i++)
+            {
+                Assert.True(dupQueue.Enqueue(MessageHelpers.New($"exp-{i}")) > 0);
+            }
+
+            dupClock.Advance(TimeSpan.FromSeconds(5));
+            Assert.True(dupQueue.Enqueue(MessageHelpers.New("live")) > 0);
+            dupClock.Advance(TimeSpan.FromSeconds(5)); // exp-0..4 are now expired in heap, live expires at +15s
+
+            var checkpoint = dupQueue.CaptureTransactionCheckpoint();
+            Assert.True(dupQueue.Enqueue(MessageHelpers.New("new-msg")) > 0);
+            Assert.True(dupQueue.Enqueue(MessageHelpers.New("exp-0")) > 0); // re-inserted with expiry +20s
+
+            dupQueue.RestoreTransactionCheckpoint(checkpoint);
+            Assert.Equal(0, dupQueue.Enqueue(MessageHelpers.New("live")));
+            Assert.True(dupQueue.Enqueue(MessageHelpers.New("new-msg")) > 0);
+            Assert.True(dupQueue.Enqueue(MessageHelpers.New("exp-0")) > 0);
+            dupClock.Advance(TimeSpan.FromSeconds(5));
+            Assert.True(dupQueue.Enqueue(MessageHelpers.New("live")) > 0);
+        }
+    }
+
+    [Fact]
+    public void Transaction_checkpoint_dispose_clears_active_checkpoints_and_bounds_allocation()
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
+        using var queue = NewQueue(clock, new QueueOptions
+        {
+            RequiresDuplicateDetection = true,
+            DuplicateDetectionHistoryTimeWindow = TimeSpan.FromHours(1),
+        });
+
+        for (int i = 0; i < 20_000; i++)
+        {
+            queue.Enqueue(MessageHelpers.New($"seed-{i}"));
+        }
+
+        // Warm up JIT and steady-state structures.
+        using (queue.CaptureTransactionCheckpoint())
+        {
+            queue.Enqueue(MessageHelpers.New("warmup"));
+        }
+
+        var message = MessageHelpers.New("tx-msg");
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        const int iterations = 10;
+        for (int i = 0; i < iterations; i++)
+        {
+            using var cp = queue.CaptureTransactionCheckpoint();
+            queue.Enqueue(new Message { Payload = message.Payload, MessageId = $"tx-{i}" });
+        }
+
+        long allocatedPerOp = (GC.GetAllocatedBytesForCurrentThread() - before) / iterations;
+        Assert.InRange(allocatedPerOp, 1, 16 * 1024);
+
+        object? queueActive = typeof(MessageQueue)
+            .GetField("_activeCheckpoints", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .GetValue(queue);
+        object? dupActive = typeof(DuplicateHistory)
+            .GetField("_activeCheckpoints", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .GetValue(queue.DuplicateHistory);
+        Assert.Null(queueActive);
+        Assert.Null(dupActive);
+    }
+
     private static object CaptureCheckpoint(MessageQueue queue)
     {
         var method = typeof(MessageQueue).GetMethod("CaptureTransactionCheckpoint", BindingFlags.Instance | BindingFlags.NonPublic)

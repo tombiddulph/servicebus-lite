@@ -372,6 +372,14 @@ public sealed partial class LocalManagementServer
                 }
 
                 token.ThrowIfCancellationRequested();
+                // Free the concurrency slot before transmitting the response so a multiplexed
+                // client receiving the reply and immediately issuing the next request cannot
+                // race ahead of ReleaseRequestAsync and hit a spurious Busy rejection.
+                lock (_gate)
+                {
+                    _pending.Remove(pending.Id);
+                }
+
                 await SendResponseAsync(pending.Id, result, connectionToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (pending.PeerCancelled || connectionToken.IsCancellationRequested ||

@@ -562,21 +562,28 @@ internal sealed partial class NativeManagementEndpoint
                 "Renewing message locks is not supported for session-enabled entities; renew the session lock instead.");
         }
 
-        var expirations = new List<DateTime>();
-        foreach (Guid token in ReadGuids(body, "lock-tokens"))
+        Guid[] rawTokens = ReadGuids(body, "lock-tokens");
+        var tokens = new string[rawTokens.Length];
+        for (int i = 0; i < rawTokens.Length; i++)
         {
-            if (queue.RenewLock(ToHex(token)) is not { } expiration)
-            {
-                properties["statusCode"] = 410;
-                properties["statusDescription"] = "Message lock was lost.";
-                return EmptyMap();
-            }
+            tokens[i] = ToHex(rawTokens[i]);
+        }
 
-            expirations.Add(expiration.UtcDateTime);
+        if (queue.RenewLocks(tokens) is not { } renewed)
+        {
+            properties["statusCode"] = 410;
+            properties["statusDescription"] = "Message lock was lost.";
+            return EmptyMap();
+        }
+
+        var expirations = new DateTime[renewed.Length];
+        for (int i = 0; i < renewed.Length; i++)
+        {
+            expirations[i] = renewed[i].UtcDateTime;
         }
 
         return MapOf(new KeyValuePair<string, object?>(
-            "expirations", TypedArray(TimestampFormatCode, expirations.ToArray())));
+            "expirations", TypedArray(TimestampFormatCode, expirations)));
     }
 
     private static AmqpMap UpdateDisposition(

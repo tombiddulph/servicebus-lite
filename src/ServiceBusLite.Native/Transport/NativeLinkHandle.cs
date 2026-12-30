@@ -13,6 +13,7 @@ internal sealed class NativeLinkHandle
     private readonly CancellationToken _closed;
     private readonly Dictionary<string, byte> _outbound = [with(StringComparer.Ordinal)];
     private readonly Dictionary<AmqpMessage, byte> _inbound = [with(ReferenceEqualityComparer.Instance)];
+    private int _outboundSettledInFlight;
     private bool _closedFlag;
     private int _closeCalled;
     private long _deliveryCount;
@@ -78,7 +79,7 @@ internal sealed class NativeLinkHandle
         {
             lock (_gate)
             {
-                return _outbound.Count + _inbound.Count;
+                return _outbound.Count + _outboundSettledInFlight + _inbound.Count;
             }
         }
     }
@@ -107,10 +108,56 @@ internal sealed class NativeLinkHandle
             tagArray = bytes;
         }
 
+        bool settleOnSend = _link.Settings.SettleType == SettleMode.SettleOnSend;
+        if (settleOnSend)
+        {
+            lock (_gate)
+            {
+                if (_closedFlag || (_outbound.Count + _outboundSettledInFlight) >= _maxOutboundInFlight)
+                {
+                    return false;
+                }
+
+                _outboundSettledInFlight++;
+            }
+
+            bool sentSettled;
+            try
+            {
+                sentSettled = sending.TrySendDelivery(message);
+            }
+            catch
+            {
+                lock (_gate)
+                {
+                    if (_outboundSettledInFlight > 0)
+                    {
+                        _outboundSettledInFlight--;
+                    }
+                }
+
+                throw;
+            }
+
+            if (!sentSettled)
+            {
+                lock (_gate)
+                {
+                    if (_outboundSettledInFlight > 0)
+                    {
+                        _outboundSettledInFlight--;
+                    }
+                }
+            }
+            else
+            {
+                RecordDelivery();
+            }
+
+            return sentSettled;
+        }
+
         string tagKey = Convert.ToHexString(tagArray, tag.Offset, tag.Count);
-        // Track settled-on-send messages too until the library reports send
-        // completion, so MaxOutboundInFlight bounds pending work for every mode.
-        const bool track = true;
         lock (_gate)
         {
             if (_closedFlag)
@@ -118,17 +165,14 @@ internal sealed class NativeLinkHandle
                 return false;
             }
 
-            if (track)
+            if ((_outbound.Count + _outboundSettledInFlight) >= _maxOutboundInFlight)
             {
-                if (_outbound.Count >= _maxOutboundInFlight)
-                {
-                    return false;
-                }
+                return false;
+            }
 
-                if (!_outbound.TryAdd(tagKey, 0))
-                {
-                    throw new AmqpException(AmqpErrorCode.IllegalState, "The delivery tag is already in use.");
-                }
+            if (!_outbound.TryAdd(tagKey, 0))
+            {
+                throw new AmqpException(AmqpErrorCode.IllegalState, "The delivery tag is already in use.");
             }
         }
 
@@ -139,29 +183,26 @@ internal sealed class NativeLinkHandle
         }
         catch
         {
-            if (track)
+            lock (_gate)
             {
-                lock (_gate)
-                {
-                    _outbound.Remove(tagKey);
-                }
+                _outbound.Remove(tagKey);
             }
 
             throw;
         }
 
-        if (!sent && track)
+        if (!sent)
         {
             lock (_gate)
             {
                 _outbound.Remove(tagKey);
             }
         }
-
-        if (sent)
+        else
         {
             RecordDelivery();
         }
+
         return sent;
     }
 
@@ -343,6 +384,20 @@ internal sealed class NativeLinkHandle
 
     internal bool OnOutboundDisposition(Delivery delivery)
     {
+        if (_link.Settings.SettleType == SettleMode.SettleOnSend)
+        {
+            lock (_gate)
+            {
+                if (_outboundSettledInFlight > 0)
+                {
+                    _outboundSettledInFlight--;
+                    return true;
+                }
+
+                return false;
+            }
+        }
+
         ArraySegment<byte> tag = delivery.DeliveryTag;
         if (tag.Array is not { } tagArray)
         {
@@ -356,11 +411,30 @@ internal sealed class NativeLinkHandle
         }
     }
 
+    internal int AvailableOutboundCapacity
+    {
+        get
+        {
+            lock (_gate)
+            {
+                if (_closedFlag)
+                {
+                    return 0;
+                }
+
+                int remaining = _maxOutboundInFlight - (_outbound.Count + _outboundSettledInFlight);
+                return remaining > 0 ? remaining : 0;
+            }
+        }
+    }
+
     internal bool HasOutboundCapacity()
     {
         lock (_gate)
         {
-            return !_closedFlag && _outbound.Count < _maxOutboundInFlight && _link.LinkCredit > 0;
+            return !_closedFlag &&
+                (_outbound.Count + _outboundSettledInFlight) < _maxOutboundInFlight &&
+                _link.LinkCredit > 0;
         }
     }
 
@@ -370,6 +444,7 @@ internal sealed class NativeLinkHandle
         {
             _closedFlag = true;
             _outbound.Clear();
+            _outboundSettledInFlight = 0;
             _inbound.Clear();
         }
     }

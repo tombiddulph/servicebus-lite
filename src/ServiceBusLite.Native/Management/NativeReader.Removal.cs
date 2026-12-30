@@ -151,6 +151,31 @@ internal sealed partial class NativeReader : IMessageRemoval
             var review = taken!;
             var recovery = review.Recovery!;
             var results = new List<RedriveResult>();
+            if (progress is null && !cancellationToken.IsCancellationRequested && recovery.Eligible.Count > 1)
+            {
+                var eligibleItems = new List<RemovalPreview.Candidate>(recovery.Eligible.Count);
+                foreach (var sequence in review.Plan.Eligible)
+                {
+                    if (recovery.Eligible.TryGetValue(sequence, out var item))
+                    {
+                        eligibleItems.Add(item);
+                    }
+                }
+
+                if (eligibleItems.Count > 1)
+                {
+                    var batchOutcomes = reader.RecoverBatch(review.Entity, recovery, eligibleItems, cancellationToken);
+                    foreach (var sequence in review.Plan.Skipped.Concat(review.Plan.Stale).Concat(review.Plan.Eligible))
+                    {
+                        results.Add(batchOutcomes.TryGetValue(sequence, out var result)
+                            ? result
+                            : new(sequence, RedriveOutcome.Skipped));
+                    }
+
+                    return results;
+                }
+            }
+
             var stop = false;
             foreach (var sequence in review.Plan.Skipped.Concat(review.Plan.Stale).Concat(review.Plan.Eligible))
             {

@@ -39,6 +39,7 @@ internal sealed class SqlEvaluationTrace(IReadOnlyDictionary<string, object?> sy
     private readonly List<SqlPredicateEvaluation> _predicates = [];
     private readonly List<SqlPropertyObservation> _reads = [];
 
+    public IReadOnlyDictionary<string, object?> Underlying => system;
     public IReadOnlyList<SqlComparisonEvaluation> Comparisons => _comparisons;
     public IReadOnlyList<SqlPredicateEvaluation> Predicates => _predicates;
     public bool Truncated { get; private set; }
@@ -146,6 +147,7 @@ internal sealed class SqlTraceProperties(
     SqlEvaluationTrace trace
 ) : IReadOnlyDictionary<string, object?>
 {
+    public IReadOnlyDictionary<string, object?> Underlying => properties;
     public SqlEvaluationTrace Trace => trace;
     public object? this[string key] => properties[key];
     public IEnumerable<string> Keys => properties.Keys;

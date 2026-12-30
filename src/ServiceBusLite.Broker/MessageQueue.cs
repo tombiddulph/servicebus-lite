@@ -6,6 +6,7 @@ namespace ServiceBusLite.Broker;
 [SuppressMessage("Naming", "CA1711:Identifiers should not have incorrect suffix", Justification = "MessageQueue is the domain concept: a logical Service Bus queue.")]
 public sealed partial class MessageQueue : IDisposable
 {
+    private static long s_forwardingVersion;
     private readonly Lock _sync;
     private readonly string _lockKey;
     private readonly Guid _lockId;
@@ -21,6 +22,8 @@ public sealed partial class MessageQueue : IDisposable
     private bool _disposed;
     private readonly DuplicateHistory _duplicateHistory = new();
     private volatile QueueOptions _options;
+    private ForwardingRouter? _forwarder;
+    private DeadLetterForwardingRouter? _deadLetterForwarder;
 
     public MessageQueue(string name, QueueOptions? options = null, TimeProvider? timeProvider = null)
         : this(name, options, timeProvider, null, null, null)
@@ -103,15 +106,44 @@ public sealed partial class MessageQueue : IDisposable
 
     public QueueOptions Options => _options;
 
+    internal static void BumpRoutingVersion() => Interlocked.Increment(ref s_forwardingVersion);
+
+    internal bool UsesVersionedForwarding { get; private set; }
+
     /// <summary>Broker routing for messages sent to an entity with <see cref="QueueOptions.ForwardTo"/>.</summary>
-    internal ForwardingRouter? Forwarder { get; set; }
+    internal ForwardingRouter? Forwarder
+    {
+        get => _forwarder;
+        set
+        {
+            _forwarder = value;
+            UsesVersionedForwarding = false;
+            BumpRoutingVersion();
+        }
+    }
+
+    internal void SetVersionedForwarder(ForwardingRouter forwarder)
+    {
+        _forwarder = forwarder;
+        UsesVersionedForwarding = true;
+        BumpRoutingVersion();
+    }
 
     /// <summary>Broker routing for messages dead-lettered by an entity with <see cref="QueueOptions.ForwardDeadLetteredMessagesTo"/>.</summary>
-    internal DeadLetterForwardingRouter? DeadLetterForwarder { get; set; }
+    internal DeadLetterForwardingRouter? DeadLetterForwarder
+    {
+        get => _deadLetterForwarder;
+        set
+        {
+            _deadLetterForwarder = value;
+            BumpRoutingVersion();
+        }
+    }
 
     // Check permissions and perform the operation under the same lock as live settings
     // updates. Dead-letter receivers follow the parent without copying stale options.
     internal Lock SyncRoot => _sync;
+    internal SqliteQueueStore? Store => _store;
     internal string LockKey => _lockKey;
     internal Guid LockId => _lockId;
     internal MessageQueue RootQueue => _parent ?? this;
@@ -151,6 +183,7 @@ public sealed partial class MessageQueue : IDisposable
         {
             ThrowIfDisposed();
             _options = QueueOptions.Validate(options);
+            BumpRoutingVersion();
             Pulse();
         }
     }
@@ -325,6 +358,7 @@ public sealed partial class MessageQueue : IDisposable
 
             _disposed = true;
             ActivityWriter = null;
+            BumpRoutingVersion();
             Pulse();
             if (_ownsStore)
             {

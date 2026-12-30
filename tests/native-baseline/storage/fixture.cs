@@ -552,13 +552,33 @@ internal static class FixtureApplication
             Require(integrity.ExecuteScalar() is "ok", "SQLite integrity_check did not return ok.");
         }
 
+        var hasPayloadTable = false;
+        using (var tableCheck = connection.CreateCommand())
+        {
+            tableCheck.CommandText = """
+                SELECT EXISTS(
+                    SELECT 1 FROM sqlite_master
+                    WHERE type = 'table' AND name = 'queue_message_payloads'
+                );
+                """;
+            hasPayloadTable = Convert.ToInt64(tableCheck.ExecuteScalar(), CultureInfo.InvariantCulture) == 1;
+        }
+
         using (var rows = connection.CreateCommand())
         {
-            rows.CommandText = """
-                SELECT queue_name, sequence_number, typeof(payload), message_id, payload
-                FROM queue_messages
-                ORDER BY queue_name, sequence_number;
-                """;
+            rows.CommandText = hasPayloadTable
+                ? """
+                    SELECT m.queue_name, m.sequence_number, typeof(p.payload), m.message_id, p.payload, length(m.payload)
+                    FROM queue_messages AS m
+                    LEFT JOIN queue_message_payloads AS p
+                        ON p.queue_name = m.queue_name AND p.sequence_number = m.sequence_number
+                    ORDER BY m.queue_name, m.sequence_number;
+                    """
+                : """
+                    SELECT queue_name, sequence_number, typeof(payload), message_id, payload, -1
+                    FROM queue_messages
+                    ORDER BY queue_name, sequence_number;
+                    """;
             using var reader = rows.ExecuteReader();
             var seen = new HashSet<(string Queue, string MessageId)>();
             while (reader.Read())
@@ -571,6 +591,12 @@ internal static class FixtureApplication
                 if (messageId is null || !expectedByKey.TryGetValue((queue, messageId), out var expected))
                 {
                     throw new InvalidOperationException($"Unexpected stored row '{queue}'/'{messageId}'.");
+                }
+
+                if (hasPayloadTable)
+                {
+                    Require(reader.GetInt64(5) == 0,
+                        $"Inline placeholder payload for '{queue}'/'{messageId}' was not empty.");
                 }
 
                 Require(seen.Add((queue, messageId)), $"Duplicate stored row '{queue}'/'{messageId}'.");
@@ -586,6 +612,14 @@ internal static class FixtureApplication
 
             Require(seen.Count == expectedByKey.Count && seen.SetEquals(expectedByKey.Keys),
                 "Stored message row set does not match the fixture manifest.");
+        }
+
+        if (hasPayloadTable)
+        {
+            using var payloadCount = connection.CreateCommand();
+            payloadCount.CommandText = "SELECT COUNT(*) FROM queue_message_payloads;";
+            Require(Convert.ToInt64(payloadCount.ExecuteScalar(), CultureInfo.InvariantCulture) == expectedByKey.Count,
+                "Stored payload row count does not match the fixture manifest.");
         }
 
         using (var duplicate = connection.CreateCommand())

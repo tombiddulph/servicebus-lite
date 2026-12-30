@@ -165,9 +165,10 @@ public static class AmqpMessageCodec
 
         byte[] payload = WithModifiedProperties(message.PayloadMemory, propertiesToModify);
         AmqpEnvelope rewritten = Parse(payload, materializeData: false);
-        return message.WithPayload(payload, rewritten.ApplicationProperties is null
-            ? []
-            : CloneUserProperties(rewritten.ApplicationProperties));
+        return message.WithPayload(payload, rewritten.ApplicationProperties as Dictionary<string, object?>
+            ?? (rewritten.ApplicationProperties is null
+                ? []
+                : CloneUserProperties(rewritten.ApplicationProperties)));
     }
 
     private static (byte[] Payload, Dictionary<string, object?> ApplicationProperties) ModifyApplicationProperties(
@@ -767,22 +768,41 @@ public static class AmqpMessageCodec
         ArgumentNullException.ThrowIfNull(received);
         int wireState = WireMessageState(state);
         ReadOnlyMemory<byte> stored = received.PayloadMemory;
-        AmqpEnvelope envelope = Parse(stored, materializeData: false);
+        ReadOnlySpan<byte> storedSpan = stored.Span;
 
-        AmqpHeader header = new()
+        Guid? lockTokenGuid = null;
+        if (includeLockTokenAnnotation && received.LockToken is { Length: 32 } lockTokenHex)
         {
-            Durable = envelope.Header?.Durable,
-            Priority = envelope.Header?.Priority,
-            Ttl = envelope.Header?.Ttl,
-            FirstAcquirer = envelope.Header?.FirstAcquirer,
-            DeliveryCount = (uint)Math.Max(0, received.DeliveryCount - 1),
-            FieldMask = envelope.Header?.FieldMask ?? 0,
-        };
-        byte[] headerBytes = EncodeHeader(header);
+            Span<byte> lockTokenBytes = stackalloc byte[16];
+            if (Convert.FromHexString(lockTokenHex, lockTokenBytes, out _, out int written) == OperationStatus.Done &&
+                written == 16)
+            {
+                lockTokenGuid = new Guid(lockTokenBytes);
+            }
+        }
 
-        var annotations = new List<KeyValuePair<object?, object?>>();
-        if (envelope.MessageAnnotations is { } existingAnnotations)
+        AmqpMessageParser.DeliveryScan scan = ScanForDelivery(
+            storedSpan,
+            needDeliveryAnnotations: lockTokenGuid.HasValue,
+            hasExpiresAt: received.ExpiresAt.HasValue,
+            peek: peek,
+            needApplicationProperties: received.DeadLetterReason is not null);
+
+        Span<byte> headerBuffer = stackalloc byte[32];
+        int headerLength = AmqpEncoder.WriteDeliveryHeader(
+            headerBuffer,
+            scan.Header.Durable,
+            scan.Header.Priority,
+            scan.Header.Ttl,
+            scan.Header.FirstAcquirer,
+            (uint)Math.Max(0, received.DeliveryCount - 1));
+        ReadOnlySpan<byte> headerSection = headerBuffer[..headerLength];
+
+        Span<byte> annotationBuffer = stackalloc byte[160];
+        ReadOnlySpan<byte> annotationSection = annotationBuffer;
+        if (scan.MessageAnnotations is { } existingAnnotations)
         {
+            var annotations = new List<KeyValuePair<object?, object?>>(existingAnnotations.Entries.Count + 4);
             foreach (KeyValuePair<object?, object?> entry in existingAnnotations.Entries)
             {
                 string key = AmqpAnnotationCollection.FormatKey(entry.Key);
@@ -793,59 +813,59 @@ public static class AmqpMessageCodec
 
                 annotations.Add(entry);
             }
-        }
 
-        annotations.Add(new(new AmqpSymbol(SequenceNumberKey), received.SequenceNumber));
-        annotations.Add(new(new AmqpSymbol(EnqueuedTimeKey), received.EnqueuedTime.UtcDateTime));
-        if (received.LockedUntil is { } lockedUntil)
+            annotations.Add(new(new AmqpSymbol(SequenceNumberKey), received.SequenceNumber));
+            annotations.Add(new(new AmqpSymbol(EnqueuedTimeKey), received.EnqueuedTime.UtcDateTime));
+            if (received.LockedUntil is { } lockedUntil)
+            {
+                annotations.Add(new(new AmqpSymbol(LockedUntilKey), lockedUntil.UtcDateTime));
+            }
+
+            annotations.Add(new(new AmqpSymbol(MessageStateKey), wireState));
+            annotationSection = EncodeMapSection(0x72, annotations);
+        }
+        else
         {
-            annotations.Add(new(new AmqpSymbol(LockedUntilKey), lockedUntil.UtcDateTime));
+            int annotationLength = AmqpEncoder.WriteDeliveryMessageAnnotations(
+                annotationBuffer,
+                received.SequenceNumber,
+                received.EnqueuedTime.UtcDateTime,
+                received.LockedUntil?.UtcDateTime,
+                wireState);
+            annotationSection = annotationBuffer[..annotationLength];
         }
-
-        annotations.Add(new(new AmqpSymbol(MessageStateKey), wireState));
-
-        byte[] annotationBytes = EncodeMapSection(0x72, annotations);
 
         byte[]? propertiesBytes = null;
-        bool setExpiry = received.ExpiresAt is { } expiry &&
-            (!peek || envelope.TimeToLive is not null);
-        if (setExpiry)
+        if (scan.SetExpiry)
         {
             AmqpProperties properties = new()
             {
-                MessageId = envelope.Properties?.MessageId,
-                UserId = envelope.Properties?.UserId,
-                To = envelope.Properties?.To,
-                Subject = envelope.Properties?.Subject,
-                ReplyTo = envelope.Properties?.ReplyTo,
-                CorrelationId = envelope.Properties?.CorrelationId,
-                ContentType = envelope.Properties?.ContentType,
-                ContentEncoding = envelope.Properties?.ContentEncoding,
+                MessageId = scan.Properties?.MessageId,
+                UserId = scan.Properties?.UserId,
+                To = scan.Properties?.To,
+                Subject = scan.Properties?.Subject,
+                ReplyTo = scan.Properties?.ReplyTo,
+                CorrelationId = scan.Properties?.CorrelationId,
+                ContentType = scan.Properties?.ContentType,
+                ContentEncoding = scan.Properties?.ContentEncoding,
                 AbsoluteExpiryTime = received.ExpiresAt!.Value.UtcDateTime,
                 // Azure.Core reconstructs TimeToLive as AbsoluteExpiryTime - CreationTime
                 // when both are present. Pin CreationTime to the broker enqueue instant
                 // so the sender's original timestamp cannot add queue latency to TTL.
                 CreationTime = received.EnqueuedTime.UtcDateTime,
-                GroupId = envelope.Properties?.GroupId,
-                GroupSequence = envelope.Properties?.GroupSequence,
-                ReplyToGroupId = envelope.Properties?.ReplyToGroupId,
-                FieldMask = envelope.Properties?.FieldMask ?? 0,
+                GroupId = scan.Properties?.GroupId,
+                GroupSequence = scan.Properties?.GroupSequence,
+                ReplyToGroupId = scan.Properties?.ReplyToGroupId,
+                FieldMask = scan.Properties?.FieldMask ?? 0,
             };
-            byte[]? encoded = EncodePropertiesOrNull(properties);
-            propertiesBytes = encoded;
+            propertiesBytes = EncodePropertiesOrNull(properties);
         }
 
         byte[]? applicationPropertyBytes = null;
         if (received.DeadLetterReason is { } reason)
         {
-            var applicationProperties = new Dictionary<string, object?>(StringComparer.Ordinal);
-            if (envelope.ApplicationProperties is { } existing)
-            {
-                foreach (KeyValuePair<string, object?> pair in existing)
-                {
-                    applicationProperties[pair.Key] = pair.Value;
-                }
-            }
+            Dictionary<string, object?> applicationProperties =
+                scan.ApplicationProperties ?? [with(StringComparer.Ordinal)];
             applicationProperties[DeadLetterReasonProperty] = reason;
             if (received.DeadLetterDescription is { } description)
             {
@@ -857,79 +877,77 @@ public static class AmqpMessageCodec
             applicationPropertyBytes = buffer.WrittenSpan.ToArray();
         }
 
-        AmqpSectionSpan? deliveryAnnotationsSpan = FindSection(envelope, AmqpSectionKind.DeliveryAnnotations);
         byte[]? deliveryAnnotationBytes = null;
-        if (includeLockTokenAnnotation &&
-            received.LockToken is { Length: > 0 } lockTokenHex &&
-            lockTokenHex.Length % 2 == 0)
+        if (lockTokenGuid is { } lockGuid)
         {
-            byte[]? lockTokenBytes = null;
-            try
+            var deliveryAnnotations = new List<KeyValuePair<object?, object?>>();
+            if (scan.DeliveryAnnotations is { } existingDeliveryAnnotations)
             {
-                lockTokenBytes = Convert.FromHexString(lockTokenHex);
-            }
-            catch (FormatException)
-            {
-            }
-
-            if (lockTokenBytes is { Length: 16 })
-            {
-                var deliveryAnnotations = new List<KeyValuePair<object?, object?>>();
-                if (envelope.DeliveryAnnotations is { } existingDeliveryAnnotations)
+                foreach (KeyValuePair<object?, object?> entry in existingDeliveryAnnotations.Entries)
                 {
-                    foreach (KeyValuePair<object?, object?> entry in existingDeliveryAnnotations.Entries)
+                    if (AmqpAnnotationCollection.FormatKey(entry.Key) is not "x-opt-lock-token")
                     {
-                        if (AmqpAnnotationCollection.FormatKey(entry.Key) is not "x-opt-lock-token")
-                        {
-                            deliveryAnnotations.Add(entry);
-                        }
+                        deliveryAnnotations.Add(entry);
                     }
                 }
-
-                deliveryAnnotations.Add(new(
-                    new AmqpSymbol("x-opt-lock-token"),
-                    new Guid(lockTokenBytes)));
-                deliveryAnnotationBytes = EncodeMapSection(0x71, deliveryAnnotations);
             }
+
+            deliveryAnnotations.Add(new(
+                new AmqpSymbol("x-opt-lock-token"),
+                lockGuid));
+            deliveryAnnotationBytes = EncodeMapSection(0x71, deliveryAnnotations);
         }
 
-        AmqpSectionSpan? propertiesSpan = FindSection(envelope, AmqpSectionKind.Properties);
-        AmqpSectionSpan? applicationPropertiesSpan = FindSection(envelope, AmqpSectionKind.ApplicationProperties);
-        // Section order is validated. All body sections and the optional footer form
-        // one unchanged suffix. Copy it directly into the delivery's private array.
-        int suffix = stored.Length;
-        foreach (AmqpSectionSpan section in envelope.Sections)
-        {
-            if (Rank(section.Kind) >= 5)
-            {
-                suffix = section.Offset;
-                break;
-            }
-        }
+        ReadOnlySpan<byte> deliveryAnnotationsSection = deliveryAnnotationBytes is not null
+            ? deliveryAnnotationBytes
+            : scan.DeliveryAnnotationsSpan.Length > 0
+                ? storedSpan.Slice(scan.DeliveryAnnotationsSpan.Offset, scan.DeliveryAnnotationsSpan.Length)
+                : default;
+        ReadOnlySpan<byte> propertiesSection = propertiesBytes is not null
+            ? propertiesBytes
+            : scan.PropertiesSpan.Length > 0
+                ? storedSpan.Slice(scan.PropertiesSpan.Offset, scan.PropertiesSpan.Length)
+                : default;
+        ReadOnlySpan<byte> applicationSection = applicationPropertyBytes is not null
+            ? applicationPropertyBytes
+            : scan.ApplicationPropertiesSpan.Length > 0
+                ? storedSpan.Slice(scan.ApplicationPropertiesSpan.Offset, scan.ApplicationPropertiesSpan.Length)
+                : default;
+        ReadOnlySpan<byte> tail = storedSpan[scan.SuffixOffset..];
 
-        ReadOnlySpan<byte> Section(byte[]? replacement, AmqpSectionSpan? original) =>
-            replacement is not null ? replacement : original is { } span
-                ? stored.Span.Slice(span.Offset, span.Length) : default;
-
-        ReadOnlySpan<byte> deliveryAnnotationsSection = Section(deliveryAnnotationBytes, deliveryAnnotationsSpan);
-        ReadOnlySpan<byte> propertiesSection = Section(propertiesBytes, propertiesSpan);
-        ReadOnlySpan<byte> applicationSection = Section(applicationPropertyBytes, applicationPropertiesSpan);
-        ReadOnlySpan<byte> tail = stored.Span[suffix..];
-        byte[] deliveryBytes = new byte[headerBytes.Length + deliveryAnnotationsSection.Length + annotationBytes.Length +
-            propertiesSection.Length + applicationSection.Length + tail.Length];
+        int totalLength =
+            headerSection.Length +
+            deliveryAnnotationsSection.Length +
+            annotationSection.Length +
+            propertiesSection.Length +
+            applicationSection.Length +
+            tail.Length;
+        byte[] deliveryBytes = GC.AllocateUninitializedArray<byte>(totalLength);
         int offset = 0;
-        void Append(ReadOnlySpan<byte> bytes)
+        headerSection.CopyTo(deliveryBytes.AsSpan(offset));
+        offset += headerSection.Length;
+        if (!deliveryAnnotationsSection.IsEmpty)
         {
-            bytes.CopyTo(deliveryBytes.AsSpan(offset));
-            offset += bytes.Length;
+            deliveryAnnotationsSection.CopyTo(deliveryBytes.AsSpan(offset));
+            offset += deliveryAnnotationsSection.Length;
+        }
+        annotationSection.CopyTo(deliveryBytes.AsSpan(offset));
+        offset += annotationSection.Length;
+        if (!propertiesSection.IsEmpty)
+        {
+            propertiesSection.CopyTo(deliveryBytes.AsSpan(offset));
+            offset += propertiesSection.Length;
+        }
+        if (!applicationSection.IsEmpty)
+        {
+            applicationSection.CopyTo(deliveryBytes.AsSpan(offset));
+            offset += applicationSection.Length;
+        }
+        if (!tail.IsEmpty)
+        {
+            tail.CopyTo(deliveryBytes.AsSpan(offset));
         }
 
-        Append(headerBytes);
-        Append(deliveryAnnotationsSection);
-        Append(annotationBytes);
-        Append(propertiesSection);
-        Append(applicationSection);
-        Append(tail);
         var stream = new BufferListStream([new ArraySegment<byte>(deliveryBytes)]);
         var deliveryMessage = AmqpMessage.CreateAmqpStreamMessage(stream, payloadInitialized: true);
         deliveryMessage.DeliveryTag = DeliveryTag(received.LockToken);
@@ -992,6 +1010,28 @@ public static class AmqpMessageCodec
         return messages;
     }
 
+    private static AmqpMessageParser.DeliveryScan ScanForDelivery(
+        ReadOnlySpan<byte> payload,
+        bool needDeliveryAnnotations,
+        bool hasExpiresAt,
+        bool peek,
+        bool needApplicationProperties)
+    {
+        try
+        {
+            return AmqpMessageParser.ScanForDelivery(
+                payload, needDeliveryAnnotations, hasExpiresAt, peek, needApplicationProperties);
+        }
+        catch (InvalidDataException)
+        {
+            throw;
+        }
+        catch (Exception exception) when (exception is not (OutOfMemoryException or OperationCanceledException))
+        {
+            throw new InvalidDataException("Malformed AMQP message.", exception);
+        }
+    }
+
     private static AmqpEnvelope Parse(ReadOnlyMemory<byte> owned, bool materializeData = true)
     {
         try
@@ -1043,6 +1083,7 @@ public static class AmqpMessageCodec
         AmqpEnvelope envelope = Parse(payload, materializeData: false);
         annotations = envelope.MessageAnnotations;
         string? messageId = StringIdentifier(envelope.MessageId);
+        AmqpEnvelope? cachedEnvelope = envelope;
         if (assignId && envelope.MessageId is null)
         {
             messageId = Guid.NewGuid().ToString("N");
@@ -1053,6 +1094,39 @@ public static class AmqpMessageCodec
             if (envelope.Properties is { CorrelationId: 0UL } or { GroupSequence: 0 })
             {
                 envelope = Parse(payload, materializeData: false);
+                cachedEnvelope = envelope;
+            }
+            else
+            {
+                AmqpProperties? original = envelope.Properties;
+                cachedEnvelope = new AmqpEnvelope
+                {
+                    RawBytes = payload,
+                    Sections = envelope.Sections,
+                    Header = envelope.Header,
+                    DeliveryAnnotations = envelope.DeliveryAnnotations,
+                    MessageAnnotations = envelope.MessageAnnotations,
+                    Properties = new AmqpProperties
+                    {
+                        MessageId = messageId,
+                        UserId = original?.UserId,
+                        To = original?.To,
+                        Subject = original?.Subject,
+                        ReplyTo = original?.ReplyTo,
+                        CorrelationId = original?.CorrelationId,
+                        ContentType = original?.ContentType,
+                        ContentEncoding = original?.ContentEncoding,
+                        AbsoluteExpiryTime = original?.AbsoluteExpiryTime,
+                        CreationTime = original?.CreationTime,
+                        GroupId = original?.GroupId,
+                        GroupSequence = original?.GroupSequence,
+                        ReplyToGroupId = original?.ReplyToGroupId,
+                        FieldMask = (original?.FieldMask ?? 0) | 1u,
+                    },
+                    ApplicationProperties = envelope.ApplicationProperties,
+                    Body = envelope.Body,
+                    Footer = envelope.Footer,
+                };
             }
         }
 
@@ -1061,6 +1135,7 @@ public static class AmqpMessageCodec
         {
             PayloadMemory = payload,
             ParsedSchedule = ParseSchedule(annotations),
+            ParsedEnvelope = cachedEnvelope,
             MessageId = messageId,
             ContentType = envelope.Properties?.ContentType?.Value,
             CorrelationId = StringIdentifier(envelope.Properties?.CorrelationId),
@@ -1068,9 +1143,10 @@ public static class AmqpMessageCodec
             PartitionKey = envelope.PartitionKey,
             SessionId = envelope.Properties?.GroupId,
             TimeToLive = envelope.TimeToLive,
-            UserProperties = applicationProperties is null
-                ? []
-                : CloneUserProperties(applicationProperties),
+            UserProperties = applicationProperties as Dictionary<string, object?>
+                ?? (applicationProperties is null
+                    ? []
+                    : CloneUserProperties(applicationProperties)),
         };
     }
 
@@ -1143,19 +1219,6 @@ public static class AmqpMessageCodec
         var buffer = new ArrayBufferWriter<byte>();
         AmqpEncoder.WriteProperties(buffer, properties);
         return buffer.WrittenSpan.ToArray();
-    }
-
-    private static AmqpSectionSpan? FindSection(AmqpEnvelope envelope, AmqpSectionKind kind)
-    {
-        foreach (AmqpSectionSpan section in envelope.Sections)
-        {
-            if (section.Kind == kind)
-            {
-                return section;
-            }
-        }
-
-        return null;
     }
 
     private static int WireMessageState(MessageState state) => state switch

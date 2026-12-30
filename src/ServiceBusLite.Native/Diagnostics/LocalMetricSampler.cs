@@ -13,19 +13,25 @@ internal readonly record struct LocalMetricInput(MessageTotals Totals, MetricGau
 
 /// <summary>One on-demand series per host, shared by all local observers.</summary>
 internal sealed class LocalMetricSampler(Func<LocalMetricInput> read, TimeProvider? timeProvider = null,
-    bool listenForOperations = true) : IDisposable
+    bool listenForOperations = true, Guid? brokerInstanceId = null) : IDisposable
 {
     private const int IntervalSeconds = 5;
     private const int Capacity = 3600 / IntervalSeconds;
     private static readonly TimeSpan Interval = TimeSpan.FromSeconds(IntervalSeconds);
+    private static readonly MetricRates EmptyRates = new(
+        null, null, null, null, null, null, null, null, null, null);
     private readonly TimeProvider _clock = timeProvider ?? TimeProvider.System;
+    private readonly Guid _brokerInstanceId = brokerInstanceId ?? Guid.NewGuid();
     private readonly Lock _gate = new();
-    private readonly Queue<(long Timestamp, LocalMetricSample Sample)> _history = new(Capacity);
+    private readonly Queue<(long Timestamp, LocalMetricSample Sample, LocalMetricSample NamespaceSample)> _history = new(Capacity);
     private readonly Dictionary<int, IReadOnlyList<LocalMetricSample>> _windows = [];
+    private readonly Dictionary<int, IReadOnlyList<LocalMetricSample>> _namespaceWindows = [];
     private readonly MeterListener? _listener = listenForOperations ? new() : null;
     private long _published, _received, _settled;
     private (long Published, long Received, long Settled) _previousOperations;
     private LocalMetricInput _previous;
+    private LocalMetricSample? _latestSample;
+    private IReadOnlyList<EntityId> _availableEntities = [];
     private long _last;
     private bool _disposed;
 
@@ -52,7 +58,88 @@ internal sealed class LocalMetricSampler(Func<LocalMetricInput> read, TimeProvid
                     .Select(item => item.Sample).ToArray());
                 _windows.Add(windowMinutes, samples);
             }
-            return new(windowMinutes, _clock.GetElapsedTime(_last).TotalSeconds, samples);
+            return new(windowMinutes, _clock.GetElapsedTime(_last).TotalSeconds, samples,
+                BrokerInstanceId: _brokerInstanceId);
+        }
+    }
+
+    internal LocalMetricSnapshot Snapshot(LocalMetricsQuery query)
+    {
+        ArgumentNullException.ThrowIfNull(query);
+        if (!query.ScopeFiltered && query.SinceUtc is null)
+        {
+            return Snapshot(query.WindowMinutes);
+        }
+
+        if (query.WindowMinutes is not (1 or 5 or 15 or 60))
+        {
+            throw new ArgumentOutOfRangeException(nameof(query));
+        }
+
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (_history.Count == 0 || _clock.GetElapsedTime(_last) >= Interval)
+            {
+                Sample();
+            }
+
+            double ageSeconds = _clock.GetElapsedTime(_last).TotalSeconds;
+            IReadOnlyList<EntityId>? availableEntities = query.ScopeFiltered ? _availableEntities : null;
+
+            if (query.SinceUtc is { } sinceUtc && _latestSample is not null && _latestSample.SampledAt <= sinceUtc)
+            {
+                return new(query.WindowMinutes, ageSeconds, [], availableEntities, _brokerInstanceId);
+            }
+
+            if (query.ScopeFiltered && query.EntityScope is null && query.SinceUtc is null)
+            {
+                if (!_namespaceWindows.TryGetValue(query.WindowMinutes, out var nsSamples))
+                {
+                    var nsWindow = TimeSpan.FromMinutes(query.WindowMinutes);
+                    nsSamples = Array.AsReadOnly(_history
+                        .Where(item => _clock.GetElapsedTime(item.Timestamp, _last) < nsWindow)
+                        .Select(item => item.NamespaceSample).ToArray());
+                    _namespaceWindows.Add(query.WindowMinutes, nsSamples);
+                }
+
+                return new(query.WindowMinutes, ageSeconds, nsSamples, availableEntities, _brokerInstanceId);
+            }
+
+            var window = TimeSpan.FromMinutes(query.WindowMinutes);
+            var filtered = new List<LocalMetricSample>();
+            foreach ((long timestamp, LocalMetricSample sample, LocalMetricSample namespaceSample) in _history)
+            {
+                if (_clock.GetElapsedTime(timestamp, _last) >= window)
+                {
+                    continue;
+                }
+
+                if (query.SinceUtc is { } since && sample.SampledAt <= since)
+                {
+                    continue;
+                }
+
+                if (!query.ScopeFiltered)
+                {
+                    filtered.Add(sample);
+                }
+                else if (query.EntityScope is null)
+                {
+                    filtered.Add(namespaceSample);
+                }
+                else
+                {
+                    IReadOnlyDictionary<EntityId, LocalMetricSample>? scoped =
+                        sample.Entities is not null && sample.Entities.TryGetValue(query.EntityScope, out LocalMetricSample? point)
+                            ? new Dictionary<EntityId, LocalMetricSample>(1) { [query.EntityScope] = point }
+                            : null;
+                    filtered.Add(new LocalMetricSample(
+                        sample.SampledAt, EmptyRates, default, scoped, sample.EntitiesTruncated));
+                }
+            }
+
+            return new(query.WindowMinutes, ageSeconds, filtered, availableEntities, _brokerInstanceId);
         }
     }
 
@@ -100,8 +187,15 @@ internal sealed class LocalMetricSampler(Func<LocalMetricInput> read, TimeProvid
             _history.Dequeue();
         }
 
-        _history.Enqueue((now, new(sampledAt, rates, input.Gauges, entities?.AsReadOnly(), input.EntitiesTruncated)));
+        var fullSample = new LocalMetricSample(sampledAt, rates, input.Gauges, entities?.AsReadOnly(), input.EntitiesTruncated);
+        var namespaceSample = entities is null
+            ? fullSample
+            : new LocalMetricSample(sampledAt, rates, input.Gauges, Entities: null, EntitiesTruncated: input.EntitiesTruncated);
+        _history.Enqueue((now, fullSample, namespaceSample));
+        _latestSample = fullSample;
+        _availableEntities = entities is { Count: > 0 } ? Array.AsReadOnly(entities.Keys.ToArray()) : [];
         _windows.Clear();
+        _namespaceWindows.Clear();
         _previous = input;
         _previousOperations = (published, received, settled);
         _last = now;
@@ -155,8 +249,11 @@ internal sealed class LocalMetricSampler(Func<LocalMetricInput> read, TimeProvid
             _disposed = true;
             _listener?.Dispose();
             _previous = default;
+            _latestSample = null;
+            _availableEntities = [];
             _history.Clear();
             _windows.Clear();
+            _namespaceWindows.Clear();
         }
     }
 }

@@ -36,8 +36,11 @@ internal sealed class NativeConnectionTracker
                         _connections.TryGetValue(connectionEvent.ConnectionId, out var openedConnection))
                     {
                         openedConnection.Touch(now);
-                        Add(_sessions, sessionId, new SessionState(sessionId, connectionEvent.ConnectionId, now),
-                            NativeDiagnosticsLimits.MaxSessions);
+                        if (Add(_sessions, sessionId, new SessionState(sessionId, connectionEvent.ConnectionId, now),
+                            NativeDiagnosticsLimits.MaxSessions))
+                        {
+                            openedConnection.SessionIds.Add(sessionId);
+                        }
                     }
                     break;
                 case NativeConnectionEventKind.SessionClosed:
@@ -56,13 +59,16 @@ internal sealed class NativeConnectionTracker
                         linkConnection.Touch(now);
                         session.Touch(now);
                         string role = connectionEvent.ClientRole?.ToString() ?? "Unknown";
-                        Add(_links, linkId, new LinkState(
+                        if (Add(_links, linkId, new LinkState(
                             linkId,
                             linkSessionId,
                             connectionEvent.ConnectionId,
                             role,
                             SafePath(connectionEvent.EntityPath),
-                            now), NativeDiagnosticsLimits.MaxLinks);
+                            now), NativeDiagnosticsLimits.MaxLinks))
+                        {
+                            session.LinkIds.Add(linkId);
+                        }
                     }
                     break;
                 case NativeConnectionEventKind.LinkClosed:
@@ -123,68 +129,73 @@ internal sealed class NativeConnectionTracker
             ? hash
             : null;
 
-    private void Add<T>(Dictionary<long, T> entries, long key, T value, int capacity)
+    private bool Add<T>(Dictionary<long, T> entries, long key, T value, int capacity)
     {
         if (entries.ContainsKey(key))
         {
-            return;
+            return false;
         }
 
         if (entries.Count >= capacity)
         {
             _omitted++;
+            return false;
         }
-        else
-        {
-            entries.Add(key, value);
-        }
+
+        entries.Add(key, value);
+        return true;
     }
 
     private void RemoveConnection(long connectionId)
     {
-        if (!_connections.Remove(connectionId))
+        if (!_connections.Remove(connectionId, out var connection))
         {
             DecrementOmitted();
             return;
         }
 
-        long[] sessionIds = [.. _sessions.Values
-            .Where(session => session.ConnectionId == connectionId)
-            .Select(session => session.Id)];
-        foreach (long sessionId in sessionIds)
+        foreach (long sessionId in connection.SessionIds)
         {
-            _sessions.Remove(sessionId);
-            RemoveLinksForSession(sessionId);
+            if (_sessions.Remove(sessionId, out var session))
+            {
+                foreach (long linkId in session.LinkIds)
+                {
+                    _links.Remove(linkId);
+                }
+            }
         }
     }
 
     private void RemoveSession(long sessionId)
     {
-        if (!_sessions.Remove(sessionId))
+        if (!_sessions.Remove(sessionId, out var session))
         {
             DecrementOmitted();
             return;
         }
 
-        RemoveLinksForSession(sessionId);
+        if (_connections.TryGetValue(session.ConnectionId, out var connection))
+        {
+            connection.SessionIds.Remove(sessionId);
+        }
+
+        foreach (long linkId in session.LinkIds)
+        {
+            _links.Remove(linkId);
+        }
     }
 
     private void RemoveLink(long linkId)
     {
-        if (!_links.Remove(linkId))
+        if (!_links.Remove(linkId, out var link))
         {
             DecrementOmitted();
+            return;
         }
-    }
 
-    private void RemoveLinksForSession(long sessionId)
-    {
-        long[] linkIds = [.. _links.Values
-            .Where(link => link.SessionId == sessionId)
-            .Select(link => link.Id)];
-        foreach (long linkId in linkIds)
+        if (_sessions.TryGetValue(link.SessionId, out var session))
         {
-            _links.Remove(linkId);
+            session.LinkIds.Remove(linkId);
         }
     }
 
@@ -219,12 +230,14 @@ internal sealed class NativeConnectionTracker
         : TrackedState(id, startedUtc)
     {
         public readonly string? ContainerIdHash = containerIdHash;
+        public readonly HashSet<long> SessionIds = [];
     }
 
     private sealed class SessionState(long id, long connectionId, DateTimeOffset startedUtc)
         : TrackedState(id, startedUtc)
     {
         public readonly long ConnectionId = connectionId;
+        public readonly HashSet<long> LinkIds = [];
     }
 
     private sealed class LinkState(

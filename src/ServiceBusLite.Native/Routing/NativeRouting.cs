@@ -140,6 +140,7 @@ internal sealed partial class NativeRouting : IDisposable
         lock (_topologySync)
         {
             _topics = [with(StringComparer.OrdinalIgnoreCase)];
+            MessageQueue.BumpRoutingVersion();
         }
     }
 
@@ -205,6 +206,7 @@ internal sealed partial class NativeRouting : IDisposable
                 if (_metadata.GetSubscriptionLastActivity(configuration.Name, subscription.Name) is { } subActivity)
                 {
                     queue.SeedLastActivity(subActivity);
+                    queue.MarkActivityFlushed(subActivity.ToUniversalTime().UtcTicks);
                 }
                 _metadata.ConfigureActivity(queue, configuration.Name, subscription: subscription.Name,
                     topicIdle: configuration.Properties.AutoDeleteOnIdle, exempt: metadata.IsConfigurationOwned);
@@ -222,6 +224,7 @@ internal sealed partial class NativeRouting : IDisposable
             if (_metadata.GetTopicLastActivity(configuration.Name) is { } topicActivity)
             {
                 scheduled.SeedLastActivity(topicActivity);
+                scheduled.MarkActivityFlushed(topicActivity.ToUniversalTime().UtcTicks);
             }
             _metadata.ConfigureActivity(scheduled, configuration.Name, topic: true, exempt: metadata.IsConfigurationOwned);
             scheduled.ScheduleChanged = RescheduleTopicScheduler;
@@ -234,7 +237,8 @@ internal sealed partial class NativeRouting : IDisposable
                 scheduled,
                 subscriptions,
                 routes,
-                configuration);
+                configuration,
+                _sqlOptions);
             var runtime = new NativeTopicRuntime(
                 configuration,
                 metadata.IsConfigurationOwned,
@@ -247,6 +251,7 @@ internal sealed partial class NativeRouting : IDisposable
                 [configuration.Name] = runtime
             };
             _topics = updated;
+            MessageQueue.BumpRoutingVersion();
         }
         catch
         {
@@ -352,16 +357,45 @@ internal sealed partial class NativeRouting : IDisposable
                         subscriptions,
                         commit,
                         _sqlOptions);
-                    UpdateQueueOptionsLocked(existing.Scheduled, GetTopicScheduledOptions(configuration));
-                    _metadata.ConfigureActivity(existing.Scheduled, configuration.Name, topic: true, exempt: metadata.IsConfigurationOwned);
+                    bool topicPropsChanged = existing.Configuration.Properties != configuration.Properties;
+                    if (topicPropsChanged)
+                    {
+                        UpdateQueueOptionsLocked(existing.Scheduled, GetTopicScheduledOptions(configuration));
+                        _metadata.ConfigureActivity(existing.Scheduled, configuration.Name, topic: true, exempt: metadata.IsConfigurationOwned);
+                    }
+
+                    Dictionary<string, SubscriptionConfiguration>? previousSubConfigs = null;
+                    if (!topicPropsChanged && existing.Configuration.Subscriptions.Count > 0)
+                    {
+                        previousSubConfigs = new Dictionary<string, SubscriptionConfiguration>(
+                            existing.Configuration.Subscriptions.Count,
+                            StringComparer.OrdinalIgnoreCase);
+                        foreach (SubscriptionConfiguration prevSub in existing.Configuration.Subscriptions)
+                        {
+                            previousSubConfigs[prevSub.Name] = prevSub;
+                        }
+                    }
+
                     foreach (SubscriptionConfiguration subscription in configuration.Subscriptions)
                     {
                         if (existing.Subscriptions.TryGetValue(subscription.Name, out MessageQueue? queue))
                         {
-                            UpdateQueueOptionsLocked(queue, GetSubscriptionQueueOptions(configuration, subscription));
+                            bool subPropsChanged = topicPropsChanged ||
+                                previousSubConfigs is null ||
+                                !previousSubConfigs.TryGetValue(subscription.Name, out SubscriptionConfiguration? prevSub) ||
+                                prevSub.Properties != subscription.Properties;
+                            if (subPropsChanged)
+                            {
+                                UpdateQueueOptionsLocked(queue, GetSubscriptionQueueOptions(configuration, subscription));
+                                _metadata.ConfigureActivity(queue, configuration.Name,
+                                    subscription: subscription.Name, topicIdle: configuration.Properties.AutoDeleteOnIdle, exempt: metadata.IsConfigurationOwned);
+                            }
                         }
-                        _metadata.ConfigureActivity(subscriptions[subscription.Name], configuration.Name,
-                            subscription: subscription.Name, topicIdle: configuration.Properties.AutoDeleteOnIdle, exempt: metadata.IsConfigurationOwned);
+                        else
+                        {
+                            _metadata.ConfigureActivity(subscriptions[subscription.Name], configuration.Name,
+                                subscription: subscription.Name, topicIdle: configuration.Properties.AutoDeleteOnIdle, exempt: metadata.IsConfigurationOwned);
+                        }
                     }
 
                     foreach (var removed in existing.Subscriptions
@@ -387,6 +421,7 @@ internal sealed partial class NativeRouting : IDisposable
                             existing.Publisher)
                     };
                     _topics = updated;
+                    MessageQueue.BumpRoutingVersion();
                 }
             }
             catch
@@ -458,6 +493,7 @@ internal sealed partial class NativeRouting : IDisposable
             var updated = new Dictionary<string, NativeTopicRuntime>(_topics, StringComparer.OrdinalIgnoreCase);
             updated.Remove(topic.Name);
             _topics = updated;
+            MessageQueue.BumpRoutingVersion();
             topic.Publisher.MarkDeleted();
             _registry.Delete(topic.Name);
             foreach (MessageQueue queue in topic.Subscriptions.Values)
@@ -518,9 +554,9 @@ internal sealed partial class NativeRouting : IDisposable
             History = _registry.History,
             FlowTracker = _flowTracker,
             TopicName = topicName,
-            Forwarder = ForwardQueueMessage,
             DeadLetterForwarder = TryForwardDeadLetter
         };
+        queue.SetVersionedForwarder(ForwardQueueMessage);
         return queue;
     }
 
@@ -649,6 +685,7 @@ internal sealed partial class NativeRouting : IDisposable
             }
 
             _topics = [with(StringComparer.OrdinalIgnoreCase)];
+            MessageQueue.BumpRoutingVersion();
             if (_ownsStorage)
             {
                 _sharedStorage?.Dispose();

@@ -73,26 +73,23 @@ internal static class ManagementCommands
         group.MapPost("/search", (HttpContext context, IAntiforgery proof) =>
             RunAsync<SearchRequest>(context, proof, JsonContext.SearchRequest, async (request, ct) =>
             {
-                var reader = context.RequestServices.GetRequiredService<IManagementReader>();
-                var page = reader is IExplorerManagement fast
-                    ? await fast.SearchMessagesAsync(request.Query, request.FromSequence, ct)
-                    : await reader.SearchMessagesAsync(request.Query, request.FromSequence, ct);
+                var client = context.RequestServices.GetRequiredService<SharedManagementClient>();
+                var page = await client.SearchMessagesAsync(request.Query, request.FromSequence, ct);
                 return Results.Json(page, JsonContext.MessageSearchPage);
             }));
         if ((capabilities & LocalManagementCapabilities.RoutingPreview) != 0)
         {
             group.MapPost("/preview-routing", (HttpContext context, IAntiforgery proof) =>
-                RunAsync<PreviewRoutingRequest>(context, proof, JsonContext.PreviewRoutingRequest, (request, ct) =>
+                RunAsync<PreviewRoutingRequest>(context, proof, JsonContext.PreviewRoutingRequest, async (request, ct) =>
                 {
-                    var routing = context.RequestServices.GetRequiredService<IRoutingPreview>();
+                    var client = context.RequestServices.GetRequiredService<SharedManagementClient>();
                     var sendRequest = request.ToSendRequest();
                     var options = request.ToOptions();
-                    var result = options.Recursive || options.Explain
-                            || options.MaxDepth is not null || options.MaxHops is not null ||
-                        options.MaxEvaluatedRules is not null || options.MaxCopies is not null
-                        ? routing.Preview(sendRequest, options, ct)
-                        : routing.Preview(sendRequest, ct);
-                    return Task.FromResult(Results.Json(result, JsonContext.RoutingPreview));
+                    var hasOptions = options.Recursive || options.Explain
+                        || options.MaxDepth is not null || options.MaxHops is not null ||
+                        options.MaxEvaluatedRules is not null || options.MaxCopies is not null;
+                    var result = await client.PreviewRoutingAsync(sendRequest, hasOptions ? options : null, ct);
+                    return Results.Json(result, JsonContext.RoutingPreview);
                 }));
         }
 
@@ -101,8 +98,8 @@ internal static class ManagementCommands
             group.MapPost("/send", (HttpContext context, IAntiforgery proof) =>
                 RunAsync<SendRequest>(context, proof, JsonContext.SendRequest, async (request, ct) =>
                 {
-                    var sender = context.RequestServices.GetRequiredService<IMessageSender>();
-                    return Results.Json(await sender.SendAsync(request, ct), JsonContext.SendResult);
+                    var client = context.RequestServices.GetRequiredService<SharedManagementClient>();
+                    return Results.Json(await client.SendAsync(request, ct), JsonContext.SendResult);
                 }));
         }
         if ((capabilities & LocalManagementCapabilities.Redrive) != 0)
@@ -110,8 +107,8 @@ internal static class ManagementCommands
             group.MapPost("/redrive", (HttpContext context, IAntiforgery proof) =>
                 RunAsync<RedriveRequest>(context, proof, JsonContext.RedriveRequest, async (request, ct) =>
                 {
-                    var redrive = context.RequestServices.GetRequiredService<IRedrive>();
-                    return Results.Json(await redrive.RedriveAsync(request, ct), JsonContext.SendResult);
+                    var client = context.RequestServices.GetRequiredService<SharedManagementClient>();
+                    return Results.Json(await client.RedriveAsync(request, ct), JsonContext.SendResult);
                 }));
         }
 
@@ -125,8 +122,8 @@ internal static class ManagementCommands
                         return Error(400, "InvalidRequest");
                     }
 
-                    var sender = context.RequestServices.GetRequiredService<IMessageSender>();
-                    await sender.CancelAsync(request.Key, ct);
+                    var client = context.RequestServices.GetRequiredService<SharedManagementClient>();
+                    await client.CancelAsync(request.Key, ct);
                     return Results.NoContent();
                 }));
         }
@@ -187,20 +184,20 @@ internal static class ManagementCommands
             group.MapPost("/entities", (HttpContext context, IAntiforgery proof) =>
                 RunAsync<CreateEntity>(context, proof, JsonContext.CreateEntity, async (request, ct) =>
                 {
-                    var manager = context.RequestServices.GetRequiredService<IEntityManager>();
-                    return Results.Json(await manager.CreateAsync(request, ct), JsonContext.EntitySnapshot, statusCode: 201);
+                    var client = context.RequestServices.GetRequiredService<SharedManagementClient>();
+                    return Results.Json(await client.CreateEntityAsync(request, ct), JsonContext.EntitySnapshot, statusCode: 201);
                 }));
             group.MapPut("/entity", (HttpContext context, IAntiforgery proof) =>
                 RunAsync<UpdateEntity>(context, proof, JsonContext.UpdateEntity, async (request, ct) =>
                 {
-                    var manager = context.RequestServices.GetRequiredService<IEntityManager>();
-                    return Results.Json(await manager.UpdateAsync(request, ct), JsonContext.EntitySnapshot);
+                    var client = context.RequestServices.GetRequiredService<SharedManagementClient>();
+                    return Results.Json(await client.UpdateEntityAsync(request, ct), JsonContext.EntitySnapshot);
                 }));
             group.MapDelete("/entity", (HttpContext context, IAntiforgery proof) =>
                 RunAsync<DeleteEntity>(context, proof, JsonContext.DeleteEntity, async (request, ct) =>
                 {
-                    var manager = context.RequestServices.GetRequiredService<IEntityManager>();
-                    await manager.DeleteAsync(request, ct);
+                    var client = context.RequestServices.GetRequiredService<SharedManagementClient>();
+                    await client.DeleteEntityAsync(request, ct);
                     return Results.NoContent();
                 }));
         }
@@ -208,28 +205,28 @@ internal static class ManagementCommands
         if ((capabilities & LocalManagementCapabilities.FaultInjection) != 0)
         {
             group.MapPost("/faults", (HttpContext context, IAntiforgery proof) =>
-                RunAsync<SaveFaultRule>(context, proof, JsonContext.SaveFaultRule, (request, ct) =>
+                RunAsync<SaveFaultRule>(context, proof, JsonContext.SaveFaultRule, async (request, ct) =>
                 {
-                    var faults = context.RequestServices.GetRequiredService<IFaultManager>();
-                    return Task.FromResult(Results.Json(faults.AddRule(request), JsonContext.FaultRuleSet,
-                        statusCode: 201));
+                    var client = context.RequestServices.GetRequiredService<SharedManagementClient>();
+                    return Results.Json(await client.AddFaultRuleAsync(request, ct), JsonContext.FaultRuleSet,
+                        statusCode: 201);
                 }));
             group.MapDelete("/faults/{id}", (HttpContext context, IAntiforgery proof, string id) =>
-                RunValidatedAsync(context, proof, ct =>
+                RunValidatedAsync(context, proof, async ct =>
                 {
-                    var faults = context.RequestServices.GetRequiredService<IFaultManager>();
-                    return Task.FromResult(Results.Json(faults.RemoveRule(id), JsonContext.FaultRuleSet));
+                    var client = context.RequestServices.GetRequiredService<SharedManagementClient>();
+                    return Results.Json(await client.RemoveFaultRuleAsync(id, ct), JsonContext.FaultRuleSet);
                 }));
             group.MapDelete("/faults", (HttpContext context, IAntiforgery proof) =>
-                RunAsync<ClearFaultsRequest>(context, proof, JsonContext.ClearFaultsRequest, (request, ct) =>
+                RunAsync<ClearFaultsRequest>(context, proof, JsonContext.ClearFaultsRequest, async (request, ct) =>
                 {
                     if (!request.Confirm)
                     {
-                        return Task.FromResult(Error(400, "InvalidRequest"));
+                        return Error(400, "InvalidRequest");
                     }
 
-                    var faults = context.RequestServices.GetRequiredService<IFaultManager>();
-                    return Task.FromResult(Results.Json(faults.ClearRules(), JsonContext.FaultRuleSet));
+                    var client = context.RequestServices.GetRequiredService<SharedManagementClient>();
+                    return Results.Json(await client.ClearFaultRulesAsync(ct), JsonContext.FaultRuleSet);
                 }));
         }
 
@@ -238,20 +235,20 @@ internal static class ManagementCommands
             group.MapPost("/rules", (HttpContext context, IAntiforgery proof) =>
                 RunAsync<SaveRule>(context, proof, JsonContext.SaveRule, async (request, ct) =>
                 {
-                    var rules = context.RequestServices.GetRequiredService<IRuleManager>();
-                    return Results.Json(await rules.CreateAsync(request, ct), JsonContext.RuleSet, statusCode: 201);
+                    var client = context.RequestServices.GetRequiredService<SharedManagementClient>();
+                    return Results.Json(await client.CreateRuleAsync(request, ct), JsonContext.RuleSet, statusCode: 201);
                 }));
             group.MapPut("/rule", (HttpContext context, IAntiforgery proof) =>
                 RunAsync<SaveRule>(context, proof, JsonContext.SaveRule, async (request, ct) =>
                 {
-                    var rules = context.RequestServices.GetRequiredService<IRuleManager>();
-                    return Results.Json(await rules.UpdateAsync(request, ct), JsonContext.RuleSet);
+                    var client = context.RequestServices.GetRequiredService<SharedManagementClient>();
+                    return Results.Json(await client.UpdateRuleAsync(request, ct), JsonContext.RuleSet);
                 }));
             group.MapDelete("/rule", (HttpContext context, IAntiforgery proof) =>
                 RunAsync<DeleteRule>(context, proof, JsonContext.DeleteRule, async (request, ct) =>
                 {
-                    var rules = context.RequestServices.GetRequiredService<IRuleManager>();
-                    return Results.Json(await rules.DeleteAsync(request, ct), JsonContext.RuleSet);
+                    var client = context.RequestServices.GetRequiredService<SharedManagementClient>();
+                    return Results.Json(await client.DeleteRuleAsync(request, ct), JsonContext.RuleSet);
                 }));
         }
 
@@ -260,24 +257,24 @@ internal static class ManagementCommands
             group.MapPost("/snapshots", (HttpContext context, IAntiforgery proof) =>
                 RunAsync<SnapshotRequest>(context, proof, JsonContext.SnapshotRequest, async (request, ct) =>
                 {
-                    var snapshots = context.RequestServices.GetRequiredService<ISnapshotManager>();
-                    return Results.Json(await snapshots.SaveSnapshotAsync(request, ct), JsonContext.SnapshotInfo,
+                    var client = context.RequestServices.GetRequiredService<SharedManagementClient>();
+                    return Results.Json(await client.SaveSnapshotAsync(request, ct), JsonContext.SnapshotInfo,
                         statusCode: 201);
                 }));
             group.MapPost("/snapshots/restore", (HttpContext context, IAntiforgery proof) =>
                 RunAsync<RestoreSnapshotRequest>(context, proof, JsonContext.RestoreSnapshotRequest,
                     async (request, ct) =>
                     {
-                        var snapshots = context.RequestServices.GetRequiredService<ISnapshotManager>();
-                        await snapshots.RestoreSnapshotAsync(request, ct);
+                        var client = context.RequestServices.GetRequiredService<SharedManagementClient>();
+                        await client.RestoreSnapshotAsync(request, ct);
                         return Results.NoContent();
                     }));
             group.MapDelete("/snapshots", (HttpContext context, IAntiforgery proof) =>
                 RunAsync<DeleteSnapshotRequest>(context, proof, JsonContext.DeleteSnapshotRequest,
                     async (request, ct) =>
                     {
-                        var snapshots = context.RequestServices.GetRequiredService<ISnapshotManager>();
-                        await snapshots.DeleteSnapshotAsync(request, ct);
+                        var client = context.RequestServices.GetRequiredService<SharedManagementClient>();
+                        await client.DeleteSnapshotAsync(request, ct);
                         return Results.NoContent();
                     }));
         }
@@ -286,12 +283,12 @@ internal static class ManagementCommands
         {
             group.MapPost("/clock/advance", (HttpContext context, IAntiforgery proof) =>
                 RunAsync<AdvanceBrokerClockRequest>(context, proof, JsonContext.AdvanceBrokerClockRequest,
-                    (request, ct) =>
+                    async (request, ct) =>
                     {
                         BrokerClockValidation.ValidateAdvance(request.Elapsed);
-                        var clock = context.RequestServices.GetRequiredService<IBrokerClockManager>();
-                        return Task.FromResult(Results.Json(clock.Advance(request.Elapsed),
-                            JsonContext.BrokerClockStatus));
+                        var client = context.RequestServices.GetRequiredService<SharedManagementClient>();
+                        return Results.Json(await client.AdvanceClockAsync(request.Elapsed, ct),
+                            JsonContext.BrokerClockStatus);
                     }));
         }
     }

@@ -18,25 +18,27 @@ internal sealed record BacklogPage(List<BacklogRow> Rows, EntityQuery[] Next)
     public static async Task<BacklogPage> LoadAsync(IManagementReader reader, EntityQuery[]? start, CancellationToken token)
     {
         var pending = new Queue<EntityQuery>(start ??
-            [new(EntityKind.Queue, Limit: PageSize), new(EntityKind.Topic, Limit: PageSize)]);
+            [new(EntityKind.Queue, Limit: PageSize, IncludeCounts: true),
+             new(EntityKind.Topic, Limit: PageSize, IncludeCounts: true)]);
         var rows = new List<BacklogRow>();
 
-        // Each count inspects one store under the broker lock. Cap both list and count calls per refresh.
+        // Request inline counts per page so each broker round trip avoids N+1 GetCountsAsync calls.
         for (int i = 0; i < 4 && pending.TryDequeue(out var query); i++)
         {
-            var page = await reader.ListEntitiesAsync(query, token);
+            var effectiveQuery = query.IncludeCounts ? query : query with { IncludeCounts = true };
+            var page = await reader.ListEntitiesAsync(effectiveQuery, token);
             foreach (var entity in page.Items)
             {
-                var counts = await reader.GetCountsAsync(entity.Id, token);
-                rows.Add(new(entity, query.Parent, counts));
+                var counts = entity.Counts ?? await reader.GetCountsAsync(entity.Id, token);
+                rows.Add(new(entity, effectiveQuery.Parent, counts));
                 if (entity.Id.Kind == EntityKind.Topic)
                 {
-                    pending.Enqueue(new(EntityKind.Subscription, entity.Id, Limit: PageSize));
+                    pending.Enqueue(new(EntityKind.Subscription, entity.Id, Limit: PageSize, IncludeCounts: true));
                 }
             }
             if (page.Continuation is not null)
             {
-                pending.Enqueue(query with { Continuation = page.Continuation });
+                pending.Enqueue(effectiveQuery with { Continuation = page.Continuation });
             }
         }
         return new(rows, [.. pending]);

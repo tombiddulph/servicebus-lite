@@ -86,6 +86,7 @@ public sealed partial class MessageQueue
 
             _sequence = snapshot.LastSequence;
             SeedLastActivity(snapshot.LastActivityUtc);
+            ResetActivityFlushed();
             RefreshScheduledSnapshotLocked();
             Pulse();
         }

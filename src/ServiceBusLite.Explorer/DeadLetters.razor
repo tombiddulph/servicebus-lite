@@ -164,12 +164,30 @@ else if (backlog is { } current)
         try
         {
             var page = await BacklogPage.LoadAsync(Reader, cursor, lifetime.Token);
-            foreach (var row in page.Rows.Where(r => r.Entity.Id.Kind != EntityKind.Topic && r.Counts.DeadLetter > 0))
+            var dlqQueues = page.Rows
+                .Where(r => r.Entity.Id.Kind != EntityKind.Topic && r.Counts.DeadLetter > 0)
+                .Select(r => new DeadLetterQueue(r))
+                .ToArray();
+            if (dlqQueues.Length > 0)
             {
+                using var gate = new SemaphoreSlim(8, 8);
+                await Task.WhenAll(dlqQueues.Select(async queue =>
+                {
+                    await gate.WaitAsync(lifetime.Token);
+                    try
+                    {
+                        if (!lifetime.IsCancellationRequested)
+                        {
+                            await ReadAsync(queue, 0);
+                        }
+                    }
+                    finally
+                    {
+                        gate.Release();
+                    }
+                }));
                 if (lifetime.IsCancellationRequested) return;
-                var queue = new DeadLetterQueue(row);
-                await ReadAsync(queue, 0);
-                queues.Add(queue);
+                queues.AddRange(dlqQueues);
             }
             start = cursor;
             backlog = page;

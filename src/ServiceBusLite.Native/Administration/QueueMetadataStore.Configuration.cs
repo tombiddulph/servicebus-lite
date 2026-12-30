@@ -806,6 +806,45 @@ public sealed partial class QueueMetadataStore
                 topicRemovalCandidates.Add(existing.Name);
             }
 
+            var queueUpdatesByName = queueUpdates.ToDictionary(queue => queue.Name, StringComparer.OrdinalIgnoreCase);
+            var topicUpdatesByName = topicUpdates.ToDictionary(topic => topic.Name, StringComparer.OrdinalIgnoreCase);
+            var proposedNodes = new Dictionary<string, (string Name, bool IsTopic, IReadOnlyList<ForwardingLink> Links)>(
+                existingQueues.Count + queueAdds.Count + existingTopics.Count + topicAdds.Count,
+                StringComparer.OrdinalIgnoreCase);
+            foreach (QueueMetadata queue in existingQueues)
+            {
+                if (queueUpdatesByName.TryGetValue(queue.Name, out QueueMetadata? updatedQueue))
+                {
+                    proposedNodes[updatedQueue.Name] = (updatedQueue.Name, false, ReadQueueForwardLinks(updatedQueue));
+                }
+                else
+                {
+                    proposedNodes[queue.Name] = (queue.Name, false, GetCachedQueueForwardLinks(queue));
+                }
+            }
+
+            foreach (QueueMetadata queue in queueAdds)
+            {
+                proposedNodes[queue.Name] = (queue.Name, false, ReadQueueForwardLinks(queue));
+            }
+
+            foreach (TopicMetadata topic in existingTopics)
+            {
+                if (topicUpdatesByName.TryGetValue(topic.Name, out TopicMetadata? updatedTopic))
+                {
+                    proposedNodes[updatedTopic.Name] = (updatedTopic.Name, true, ReadSubscriptionForwardLinks(updatedTopic));
+                }
+                else
+                {
+                    proposedNodes[topic.Name] = (topic.Name, true, GetCachedTopicForwardLinks(topic));
+                }
+            }
+
+            foreach (TopicMetadata topic in topicAdds)
+            {
+                proposedNodes[topic.Name] = (topic.Name, true, ReadSubscriptionForwardLinks(topic));
+            }
+
             void CheckRemovals(SqliteTransaction? transaction)
             {
                 foreach (string name in queueRemovalCandidates.ToArray())
@@ -829,40 +868,81 @@ public sealed partial class QueueMetadataStore
                     }
                 }
 
-                bool changed;
-                do
+                if (queueRemovalCandidates.Count > 0 || topicRemovalCandidates.Count > 0)
                 {
-                    changed = false;
-                    (List<QueueMetadata> finalQueues, List<TopicMetadata> finalTopics) = BuildProposedTopology(
-                        existingQueues, existingTopics, queueAdds, queueUpdates, topicAdds, topicUpdates,
-                        queueRemovalCandidates, topicRemovalCandidates);
-                    foreach (string name in queueRemovalCandidates.ToArray())
+                    var worklist = new Queue<string>();
+                    foreach (var entry in proposedNodes.Values)
                     {
-                        if (HasInboundForwardingCore(finalQueues, finalTopics, name))
+                        if (entry.Links.Count == 0)
                         {
-                            queueRemovalCandidates.Remove(name);
-                            retained.Add($"queue {name}");
-                            warnings.Add($"Config.json removal of queue '{name}' was skipped because another entity forwards to it.");
-                            changed = true;
+                            continue;
                         }
+
+                        if (entry.IsTopic
+                            ? topicRemovalCandidates.Contains(entry.Name)
+                            : queueRemovalCandidates.Contains(entry.Name))
+                        {
+                            continue;
+                        }
+
+                        worklist.Enqueue(entry.Name);
                     }
 
-                    foreach (string name in topicRemovalCandidates.ToArray())
+                    while (worklist.Count > 0)
                     {
-                        if (HasInboundForwardingCore(finalQueues, finalTopics, name))
+                        string sourceName = worklist.Dequeue();
+                        var source = proposedNodes[sourceName];
+                        for (var index = 0; index < source.Links.Count; index++)
                         {
-                            topicRemovalCandidates.Remove(name);
-                            retained.Add($"topic {name}");
-                            warnings.Add($"Config.json removal of topic '{name}' was skipped because another entity forwards to it.");
-                            changed = true;
+                            var link = source.Links[index];
+                            if (NameEquals(source.Name, link.Target))
+                            {
+                                continue;
+                            }
+
+                            if (queueRemovalCandidates.Remove(link.Target))
+                            {
+                                string targetName = proposedNodes.TryGetValue(link.Target, out var targetNode)
+                                    ? targetNode.Name
+                                    : link.Target;
+                                retained.Add($"queue {targetName}");
+                                warnings.Add($"Config.json removal of queue '{targetName}' was skipped because another entity forwards to it.");
+                                if (targetNode.Links is { Count: > 0 })
+                                {
+                                    worklist.Enqueue(targetName);
+                                }
+                            }
+                            else if (topicRemovalCandidates.Remove(link.Target))
+                            {
+                                string targetName = proposedNodes.TryGetValue(link.Target, out var targetNode)
+                                    ? targetNode.Name
+                                    : link.Target;
+                                retained.Add($"topic {targetName}");
+                                warnings.Add($"Config.json removal of topic '{targetName}' was skipped because another entity forwards to it.");
+                                if (targetNode.Links is { Count: > 0 })
+                                {
+                                    worklist.Enqueue(targetName);
+                                }
+                            }
                         }
                     }
-                } while (changed);
+                }
 
-                (List<QueueMetadata> proposedQueues, List<TopicMetadata> proposedTopics) = BuildProposedTopology(
-                    existingQueues, existingTopics, queueAdds, queueUpdates, topicAdds, topicUpdates,
-                    queueRemovalCandidates, topicRemovalCandidates);
-                ValidateForwardingTopology(proposedQueues, proposedTopics);
+                var survivingNodes = new List<ForwardingNode>(
+                    proposedNodes.Count - queueRemovalCandidates.Count - topicRemovalCandidates.Count);
+                foreach (var entry in proposedNodes.Values)
+                {
+                    if (entry.IsTopic
+                        ? topicRemovalCandidates.Contains(entry.Name)
+                        : queueRemovalCandidates.Contains(entry.Name))
+                    {
+                        continue;
+                    }
+
+                    survivingNodes.Add(new ForwardingNode(entry.Name, entry.Links));
+                }
+
+                ValidateForwardingNodes(survivingNodes);
             }
 
             CheckRemovals(null);
@@ -977,12 +1057,14 @@ public sealed partial class QueueMetadataStore
             foreach (var topic in topicAdds.Concat(topicUpdates))
             {
                 _topics[topic.Name] = topic;
+                SetForwardingEntry(topic.Name, isTopic: true, proposedNodes[topic.Name].Links);
                 _versions.Remove(topic.Name);
             }
 
             // Publish the persisted timestamp only after commit, before rearming the idle timer.
             foreach (var queue in queueAdds.Concat(queueUpdates))
             {
+                SetForwardingEntry(queue.Name, isTopic: false, proposedNodes[queue.Name].Links);
                 _versions.Remove(queue.Name);
                 EntityTouched?.Invoke(queue.Name, null, appliedAt);
             }
@@ -991,6 +1073,7 @@ public sealed partial class QueueMetadataStore
             {
                 RemoveLiveTopic?.Invoke(name, static () => true);
                 _topics.Remove(name);
+                RemoveForwardingEntry(name);
                 _versions.Remove(name);
                 TopicRemoved?.Invoke(name);
                 removed.Add($"topic {name}");
@@ -999,6 +1082,7 @@ public sealed partial class QueueMetadataStore
             foreach (string name in queueRemovalCandidates)
             {
                 RemoveLiveQueue?.Invoke(name, static () => true);
+                RemoveForwardingEntry(name);
                 _versions.Remove(name);
                 Removed?.Invoke(name);
                 removed.Add($"queue {name}");
@@ -1034,45 +1118,5 @@ public sealed partial class QueueMetadataStore
         }
 
         return new ConfigurationReloadResult(true, added, updated, removed, retained, warnings);
-    }
-
-    private static (List<QueueMetadata> Queues, List<TopicMetadata> Topics) BuildProposedTopology(
-        List<QueueMetadata> existingQueues,
-        List<TopicMetadata> existingTopics,
-        List<QueueMetadata> queueAdds,
-        List<QueueMetadata> queueUpdates,
-        List<TopicMetadata> topicAdds,
-        List<TopicMetadata> topicUpdates,
-        HashSet<string> queueRemovals,
-        HashSet<string> topicRemovals)
-    {
-        var queueUpdatesByName = queueUpdates.ToDictionary(queue => queue.Name, StringComparer.OrdinalIgnoreCase);
-        var topicUpdatesByName = topicUpdates.ToDictionary(topic => topic.Name, StringComparer.OrdinalIgnoreCase);
-        var queues = new List<QueueMetadata>(existingQueues.Count + queueAdds.Count);
-        foreach (QueueMetadata queue in existingQueues)
-        {
-            if (queueRemovals.Contains(queue.Name))
-            {
-                continue;
-            }
-
-            queues.Add(queueUpdatesByName.TryGetValue(queue.Name, out QueueMetadata? updated) ? updated : queue);
-        }
-
-        queues.AddRange(queueAdds);
-
-        var topics = new List<TopicMetadata>(existingTopics.Count + topicAdds.Count);
-        foreach (TopicMetadata topic in existingTopics)
-        {
-            if (topicRemovals.Contains(topic.Name))
-            {
-                continue;
-            }
-
-            topics.Add(topicUpdatesByName.TryGetValue(topic.Name, out TopicMetadata? updated) ? updated : topic);
-        }
-
-        topics.AddRange(topicAdds);
-        return (queues, topics);
     }
 }

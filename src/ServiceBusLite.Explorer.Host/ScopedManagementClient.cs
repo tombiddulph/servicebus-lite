@@ -19,6 +19,8 @@ internal sealed class ScopedManagementClient : IManagementReader, IMessageSender
 {
     private readonly LocalManagementClientOptions _options;
     private readonly Lock _gate = new();
+    private readonly SemaphoreSlim _connectGate = new(1, 1);
+    private readonly CancellationTokenSource _lifetime = new();
     private readonly List<IReceiveSession> _sessions = [];
     private readonly HashSet<ScopedRemovalSession> _removals = [];
     private LocalManagementClient? _client;
@@ -123,6 +125,13 @@ internal sealed class ScopedManagementClient : IManagementReader, IMessageSender
 
     public LocalMetricSnapshot GetMetrics(int windowMinutes = 1) =>
         RunSync(client => client.GetMetrics(windowMinutes));
+
+    public LocalMetricSnapshot GetMetrics(LocalMetricsQuery query) =>
+        RunSync(client => client.GetMetrics(query));
+
+    public Task<LocalMetricSnapshot> GetMetricsAsync(LocalMetricsQuery query,
+        CancellationToken cancellationToken = default) =>
+        RunAsync(cancellationToken, (client, ct) => client.GetMetricsAsync(query, ct));
 
     public ActivityStatus GetActivityStatus() => RunSync(client => client.GetActivityStatus());
 
@@ -258,7 +267,119 @@ internal sealed class ScopedManagementClient : IManagementReader, IMessageSender
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            return _client ??= Connect();
+            if (_client is not null)
+            {
+                return _client;
+            }
+        }
+
+        _connectGate.Wait();
+        try
+        {
+            lock (_gate)
+            {
+                ObjectDisposedException.ThrowIf(_disposed, this);
+                if (_client is not null)
+                {
+                    return _client;
+                }
+            }
+
+            LocalManagementClient connected;
+            try
+            {
+                connected = LocalManagementClient.ConnectAsync(_options, _lifetime.Token)
+                    .GetAwaiter().GetResult();
+            }
+            catch (OperationCanceledException) when (_lifetime.IsCancellationRequested)
+            {
+                throw new ObjectDisposedException(nameof(ScopedManagementClient));
+            }
+
+            lock (_gate)
+            {
+                if (_disposed)
+                {
+                    connected.Dispose();
+                    ObjectDisposedException.ThrowIf(true, this);
+                }
+
+                _client = connected;
+                return connected;
+            }
+        }
+        finally
+        {
+            _connectGate.Release();
+        }
+    }
+
+    private async Task<LocalManagementClient> GetClientAsync(CancellationToken cancellationToken)
+    {
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (_client is not null)
+            {
+                return _client;
+            }
+        }
+
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token);
+        try
+        {
+            await _connectGate.WaitAsync(linked.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && _lifetime.IsCancellationRequested)
+        {
+            throw new ObjectDisposedException(nameof(ScopedManagementClient));
+        }
+
+        try
+        {
+            lock (_gate)
+            {
+                ObjectDisposedException.ThrowIf(_disposed, this);
+                if (_client is not null)
+                {
+                    return _client;
+                }
+            }
+
+            LocalManagementClient connected;
+            try
+            {
+                connected = await LocalManagementClient.ConnectAsync(_options, linked.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && _lifetime.IsCancellationRequested)
+            {
+                throw new ObjectDisposedException(nameof(ScopedManagementClient));
+            }
+
+            bool disposeConnected = false;
+            lock (_gate)
+            {
+                if (_disposed)
+                {
+                    disposeConnected = true;
+                }
+                else
+                {
+                    _client = connected;
+                }
+            }
+
+            if (disposeConnected)
+            {
+                await connected.DisposeAsync().ConfigureAwait(false);
+                ObjectDisposedException.ThrowIf(true, this);
+            }
+
+            return connected;
+        }
+        finally
+        {
+            _connectGate.Release();
         }
     }
 
@@ -270,7 +391,7 @@ internal sealed class ScopedManagementClient : IManagementReader, IMessageSender
         cancellationToken.ThrowIfCancellationRequested();
         try
         {
-            var client = GetClient();
+            var client = await GetClientAsync(cancellationToken).ConfigureAwait(false);
             return await action(client, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (LocalChannelErrors.ShouldMap(ex))
@@ -325,6 +446,8 @@ internal sealed class ScopedManagementClient : IManagementReader, IMessageSender
             removals = [.. _removals];
         }
 
+        _lifetime.Cancel();
+
         foreach (var session in sessions)
         {
             try { session.Dispose(); }
@@ -337,11 +460,28 @@ internal sealed class ScopedManagementClient : IManagementReader, IMessageSender
             catch (Exception ex) when (ex is not OutOfMemoryException) { }
         }
 
+        await _connectGate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            lock (_gate)
+            {
+                client ??= _client;
+                _client = null;
+            }
+        }
+        finally
+        {
+            _connectGate.Release();
+        }
+
         if (client is not null)
         {
             try { await client.DisposeAsync().ConfigureAwait(false); }
             catch (Exception ex) when (ex is not OutOfMemoryException) { }
         }
+
+        _connectGate.Dispose();
+        _lifetime.Dispose();
     }
 
     private sealed class ScopedReceiveSession(IReceiveSession inner) : IReceiveSession

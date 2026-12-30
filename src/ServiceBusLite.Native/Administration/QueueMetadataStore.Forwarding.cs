@@ -6,17 +6,154 @@ namespace ServiceBusLite.Administration;
 
 public sealed partial class QueueMetadataStore
 {
+    private readonly record struct ForwardingEntry(
+        string Name,
+        bool IsTopic,
+        IReadOnlyList<ForwardingLink> Links);
+
+    private readonly record struct InboundForwardingRef(
+        string SourceName,
+        bool IsTopic,
+        string Property);
+
+    private readonly Dictionary<string, ForwardingEntry> _forwardingBySource =
+        [with(StringComparer.OrdinalIgnoreCase)];
+
+    private readonly Dictionary<string, List<InboundForwardingRef>> _inboundForwarding =
+        [with(StringComparer.OrdinalIgnoreCase)];
+
+    private void LoadForwardingIndex()
+    {
+        _forwardingBySource.Clear();
+        _inboundForwarding.Clear();
+
+        using (var command = _connection.CreateCommand())
+        {
+            command.CommandText = "SELECT name, description_xml FROM queue_metadata;";
+            using var reader = command.ExecuteReader();
+            while (reader.Read())
+            {
+                var name = reader.GetString(0);
+                var descriptionXml = reader.GetString(1);
+                SetForwardingEntry(name, isTopic: false, ReadQueueForwardLinksLenient(name, descriptionXml));
+            }
+        }
+
+        foreach (var topic in _topics.Values)
+        {
+            SetForwardingEntry(topic.Name, isTopic: true, ReadSubscriptionForwardLinksLenient(topic));
+        }
+    }
+
+    private void RebuildForwardingIndex(
+        IReadOnlyList<MetadataQueueSnapshot> queues,
+        IEnumerable<TopicMetadata> topics)
+    {
+        _forwardingBySource.Clear();
+        _inboundForwarding.Clear();
+
+        foreach (var queue in queues)
+        {
+            SetForwardingEntry(
+                queue.Name,
+                isTopic: false,
+                ReadQueueForwardLinksLenient(queue.Name, queue.DescriptionXml));
+        }
+
+        foreach (var topic in topics)
+        {
+            SetForwardingEntry(topic.Name, isTopic: true, ReadSubscriptionForwardLinksLenient(topic));
+        }
+    }
+
+    private void SetForwardingEntry(string name, bool isTopic, IReadOnlyList<ForwardingLink> links)
+    {
+        if (_forwardingBySource.TryGetValue(name, out var previous))
+        {
+            RemoveInboundLinks(previous.Name, previous.Links);
+        }
+
+        _forwardingBySource[name] = new ForwardingEntry(name, isTopic, links);
+        AddInboundLinks(name, isTopic, links);
+    }
+
+    private void RemoveForwardingEntry(string name)
+    {
+        if (_forwardingBySource.Remove(name, out var previous))
+        {
+            RemoveInboundLinks(previous.Name, previous.Links);
+        }
+    }
+
+    private void AddInboundLinks(string sourceName, bool isTopic, IReadOnlyList<ForwardingLink> links)
+    {
+        for (var index = 0; index < links.Count; index++)
+        {
+            var link = links[index];
+            if (NameEquals(sourceName, link.Target))
+            {
+                continue;
+            }
+
+            if (!_inboundForwarding.TryGetValue(link.Target, out var inbound))
+            {
+                inbound = [];
+                _inboundForwarding[link.Target] = inbound;
+            }
+
+            inbound.Add(new InboundForwardingRef(sourceName, isTopic, link.Property));
+        }
+    }
+
+    private void RemoveInboundLinks(string sourceName, IReadOnlyList<ForwardingLink> links)
+    {
+        for (var index = 0; index < links.Count; index++)
+        {
+            var link = links[index];
+            if (NameEquals(sourceName, link.Target))
+            {
+                continue;
+            }
+
+            if (!_inboundForwarding.TryGetValue(link.Target, out var inbound))
+            {
+                continue;
+            }
+
+            for (var i = inbound.Count - 1; i >= 0; i--)
+            {
+                if (NameEquals(inbound[i].SourceName, sourceName))
+                {
+                    inbound.RemoveAt(i);
+                }
+            }
+
+            if (inbound.Count == 0)
+            {
+                _inboundForwarding.Remove(link.Target);
+            }
+        }
+    }
+
+    private IReadOnlyList<ForwardingLink> GetCachedQueueForwardLinks(QueueMetadata queue) =>
+        _forwardingBySource.TryGetValue(queue.Name, out var entry) && !entry.IsTopic
+            ? entry.Links
+            : ReadQueueForwardLinks(queue);
+
+    private IReadOnlyList<ForwardingLink> GetCachedTopicForwardLinks(TopicMetadata topic) =>
+        _forwardingBySource.TryGetValue(topic.Name, out var entry) && entry.IsTopic
+            ? entry.Links
+            : ReadSubscriptionForwardLinks(topic);
+
     private static void ValidateForwardingTopology(IEnumerable<QueueMetadata> queues, IEnumerable<TopicMetadata> topics)
     {
         var nodes = new List<ForwardingNode>();
-        var queueList = queues.ToList();
-        var topicList = topics.ToList();
-        foreach (var queue in queueList)
+        foreach (var queue in queues)
         {
             nodes.Add(new(queue.Name, ReadQueueForwardLinks(queue)));
         }
 
-        foreach (var topic in topicList)
+        foreach (var topic in topics)
         {
             nodes.Add(new(topic.Name, ReadSubscriptionForwardLinks(topic)));
         }
@@ -24,19 +161,18 @@ public sealed partial class QueueMetadataStore
         ValidateForwardingNodes(nodes);
     }
 
-    private void ValidateNewQueueForwarding(QueueMetadata queue)
+    private void ValidateEntityForwardingUpdate(string entityName, List<ForwardingLink> links)
     {
-        // Adding a distinct name can only introduce missing targets or cycles reachable from it.
-        // A sink needs no existing descriptions. For a forwarder, follow both kinds of links,
-        // including subscriptions and any persisted references back to the new name.
-        var links = ReadQueueForwardLinks(queue);
-        if (links.Count == 0)
+        // Adding or updating a single entity can only introduce missing targets or
+        // cycles reachable from it. Skip graph traversal when the entity has no
+        // outbound links or when its link set is unchanged and all targets exist.
+        if (links.Count == 0 || CanSkipForwardingValidation(entityName, links))
         {
             return;
         }
 
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { queue.Name };
-        var nodes = new List<ForwardingNode> { new(queue.Name, links) };
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { entityName };
+        var nodes = new List<ForwardingNode> { new(entityName, links) };
         for (var index = 0; index < nodes.Count; index++)
         {
             foreach (var link in nodes[index].Links)
@@ -46,18 +182,53 @@ public sealed partial class QueueMetadataStore
                     continue;
                 }
 
-                if (_topics.TryGetValue(link.Target, out var topic))
+                if (_forwardingBySource.TryGetValue(link.Target, out var target))
                 {
-                    nodes.Add(new(topic.Name, ReadSubscriptionForwardLinks(topic)));
-                }
-                else if (Get(link.Target) is { } target)
-                {
-                    nodes.Add(new(target.Name, ReadQueueForwardLinks(target)));
+                    nodes.Add(new(target.Name, target.Links));
                 }
                 // Leave missing nodes absent so the shared validator reports the source and property.
             }
         }
+
         ValidateForwardingNodes(nodes);
+    }
+
+    private bool CanSkipForwardingValidation(string entityName, List<ForwardingLink> links)
+    {
+        if (!_forwardingBySource.TryGetValue(entityName, out var existing) ||
+            !LinksEqual(existing.Links, links))
+        {
+            return false;
+        }
+
+        for (var index = 0; index < links.Count; index++)
+        {
+            if (!_forwardingBySource.ContainsKey(links[index].Target))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool LinksEqual(IReadOnlyList<ForwardingLink> left, List<ForwardingLink> right)
+    {
+        if (left.Count != right.Count)
+        {
+            return false;
+        }
+
+        for (var index = 0; index < left.Count; index++)
+        {
+            if (!NameEquals(left[index].Target, right[index].Target) ||
+                !string.Equals(left[index].Property, right[index].Property, StringComparison.Ordinal))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private static void ValidateForwardingNodes(List<ForwardingNode> nodes)
@@ -76,139 +247,57 @@ public sealed partial class QueueMetadataStore
         }
     }
 
-    private void ValidateForwardingWith(QueueMetadata? queue = null, string? removeQueue = null,
-        TopicMetadata? topic = null, string? removeTopic = null)
-    {
-        var queues = GetAll()
-            .Where(item => !NameEquals(item.Name, removeQueue) && !NameEquals(item.Name, queue?.Name))
-            .ToList();
-        if (queue is not null)
-        {
-            queues.Add(queue);
-        }
-
-        var topics = _topics.Values
-            .Where(item => !NameEquals(item.Name, removeTopic) && !NameEquals(item.Name, topic?.Name))
-            .ToList();
-        if (topic is not null)
-        {
-            topics.Add(topic);
-        }
-
-        ValidateForwardingTopology(queues, topics);
-    }
-
     internal HashSet<string> GetForwardingTargets()
     {
         lock (_gate)
         {
-            var targets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var queue in GetAll())
-            {
-                AddTargets(queue.Name, ReadQueueForwardLinks(queue));
-            }
-            foreach (var topic in _topics.Values)
-            {
-                AddTargets(topic.Name, ReadSubscriptionForwardLinks(topic));
-            }
-            return targets;
-
-            void AddTargets(string source, List<ForwardingLink> links)
-            {
-                foreach (var link in links)
-                {
-                    if (!NameEquals(source, link.Target))
-                    {
-                        targets.Add(link.Target);
-                    }
-                }
-            }
+            return new HashSet<string>(_inboundForwarding.Keys, StringComparer.OrdinalIgnoreCase);
         }
     }
 
-    private static bool HasInboundForwardingCore(
-        IEnumerable<QueueMetadata> queues,
-        IEnumerable<TopicMetadata> topics,
-        string target)
+    internal bool HasInboundForwarding(string target)
     {
-        foreach (var queue in queues)
+        lock (_gate)
         {
-            if (NameEquals(queue.Name, target))
-            {
-                continue;
-            }
-
-            foreach (var link in ReadQueueForwardLinks(queue))
-            {
-                if (NameEquals(link.Target, target))
-                {
-                    return true;
-                }
-            }
+            return _inboundForwarding.ContainsKey(target);
         }
-
-        foreach (var topic in topics)
-        {
-            if (NameEquals(topic.Name, target))
-            {
-                continue;
-            }
-
-            foreach (var link in ReadSubscriptionForwardLinks(topic))
-            {
-                if (NameEquals(link.Target, target))
-                {
-                    return true;
-                }
-            }
-        }
-
-        return false;
     }
 
-    private static void RejectInboundForwarding(IEnumerable<QueueMetadata> queues, IEnumerable<TopicMetadata> topics,
-        string target, string sourceKind)
+    private void RejectInboundForwarding(string target, string sourceKind)
     {
-        foreach (var queue in queues)
+        if (!_inboundForwarding.TryGetValue(target, out var inbound) || inbound.Count == 0)
         {
-            if (NameEquals(queue.Name, target))
-            {
-                continue;
-            }
+            return;
+        }
 
-            foreach (var link in ReadQueueForwardLinks(queue))
+        // Preserve queue-before-topic reporting order.
+        InboundForwardingRef chosen = inbound[0];
+        if (chosen.IsTopic)
+        {
+            for (var index = 1; index < inbound.Count; index++)
             {
-                if (NameEquals(link.Target, target))
+                if (!inbound[index].IsTopic)
                 {
-                    throw new InvalidOperationException(
-                        $"{sourceKind} '{target}' is the forwarding target of queue '{queue.Name}' ({link.Property}).");
+                    chosen = inbound[index];
+                    break;
                 }
             }
         }
-        foreach (var topic in topics)
-        {
-            if (NameEquals(topic.Name, target))
-            {
-                continue;
-            }
 
-            foreach (var link in ReadSubscriptionForwardLinks(topic))
-            {
-                if (NameEquals(link.Target, target))
-                {
-                    throw new InvalidOperationException(
-                        $"{sourceKind} '{target}' is the forwarding target of topic '{topic.Name}' ({link.Property}).");
-                }
-            }
-        }
+        var kind = chosen.IsTopic ? "topic" : "queue";
+        throw new InvalidOperationException(
+            $"{sourceKind} '{target}' is the forwarding target of {kind} '{chosen.SourceName}' ({chosen.Property}).");
     }
 
-    private static List<ForwardingLink> ReadQueueForwardLinks(QueueMetadata metadata)
+    private static List<ForwardingLink> ReadQueueForwardLinks(QueueMetadata metadata) =>
+        ReadQueueForwardLinks(metadata.Name, metadata.DescriptionXml);
+
+    private static List<ForwardingLink> ReadQueueForwardLinks(string name, string descriptionXml)
     {
         XElement? root;
         try
         {
-            using var reader = XmlReader.Create(new StringReader(metadata.DescriptionXml), new XmlReaderSettings
+            using var reader = XmlReader.Create(new StringReader(descriptionXml), new XmlReaderSettings
             {
                 DtdProcessing = DtdProcessing.Prohibit,
                 XmlResolver = null
@@ -225,20 +314,32 @@ public sealed partial class QueueMetadataStore
         }
 
         var links = new List<ForwardingLink>();
-        var forwardTo = ParseTarget(ElementValue(root, "ForwardTo"), $"queue '{metadata.Name}' ForwardTo");
+        var forwardTo = ParseTarget(ElementValue(root, "ForwardTo"), $"queue '{name}' ForwardTo");
         if (forwardTo is not null)
         {
             links.Add(new(forwardTo, "ForwardTo"));
         }
 
         var deadLetter = ParseTarget(ElementValue(root, "ForwardDeadLetteredMessagesTo"),
-            $"queue '{metadata.Name}' ForwardDeadLetteredMessagesTo");
+            $"queue '{name}' ForwardDeadLetteredMessagesTo");
         if (deadLetter is not null)
         {
             links.Add(new(deadLetter, "ForwardDeadLetteredMessagesTo"));
         }
 
         return links;
+    }
+
+    private static List<ForwardingLink> ReadQueueForwardLinksLenient(string name, string descriptionXml)
+    {
+        try
+        {
+            return ReadQueueForwardLinks(name, descriptionXml);
+        }
+        catch (ArgumentException)
+        {
+            return [];
+        }
     }
 
     private static List<ForwardingLink> ReadSubscriptionForwardLinks(TopicMetadata topic)
@@ -262,6 +363,18 @@ public sealed partial class QueueMetadataStore
             }
         }
         return links;
+    }
+
+    private static List<ForwardingLink> ReadSubscriptionForwardLinksLenient(TopicMetadata topic)
+    {
+        try
+        {
+            return ReadSubscriptionForwardLinks(topic);
+        }
+        catch (ArgumentException)
+        {
+            return [];
+        }
     }
 
     private static string? ElementValue(XElement root, string localName) =>

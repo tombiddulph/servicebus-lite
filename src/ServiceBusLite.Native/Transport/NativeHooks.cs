@@ -13,7 +13,7 @@ internal sealed record NativeListenerOptions
     public int MaxLinksPerSession { get; init; }
     public int MaxMessageSize { get; init; } = 256 * 1024;
     public int MaxReceiveCredit { get; init; } = 100;
-    public int MaxOutboundInFlight { get; init; } = 100;
+    public int MaxOutboundInFlight { get; init; } = 10_000;
     public TimeSpan ShutdownTimeout { get; init; } = TimeSpan.FromSeconds(5);
     public TimeSpan OperationTimeout { get; init; } = TimeSpan.FromSeconds(30);
     public TimeSpan? IdleTimeout { get; init; }
@@ -152,6 +152,20 @@ internal abstract class NativeDeliveryHook
         NativeLinkHandle link,
         AmqpMessage message,
         CancellationToken cancellationToken);
+
+    public virtual bool SupportsInboundBatch => false;
+
+    public virtual async ValueTask OnInboundBatchAsync(
+        NativeLinkHandle link,
+        IReadOnlyList<AmqpMessage> messages,
+        NativeInboundResult[] results,
+        CancellationToken cancellationToken)
+    {
+        for (int i = 0; i < messages.Count; i++)
+        {
+            results[i] = await OnInboundMessageAsync(link, messages[i], cancellationToken).ConfigureAwait(false);
+        }
+    }
 
     public virtual void OnOutboundCredit(NativeLinkHandle link, bool drain)
     {

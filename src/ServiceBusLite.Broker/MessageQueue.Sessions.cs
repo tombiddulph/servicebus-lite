@@ -30,7 +30,12 @@ public sealed partial class MessageQueue
                 return null;
             }
 
-            var session = existing ?? (_sessions[sessionId] = new SessionEntry { SessionId = sessionId });
+            var session = existing ?? (_sessions[sessionId] = new SessionEntry { SessionId = sessionId, ChangeVersion = ++_changeVersion });
+            if (session.LockOwner is null)
+            {
+                RemoveUnlockedSessionPosition(sessionId);
+            }
+
             var until = AddDuration(now, Options.LockDuration);
             session.LockOwner = owner;
             session.LockedUntil = until;
@@ -55,16 +60,18 @@ public sealed partial class MessageQueue
             ProcessDue();
             var now = _time.GetUtcNow();
             RecordActivity(now);
-            foreach (var position in _sessionPositions)
+            while (_unlockedSessionPositions.Count > 0)
             {
+                var position = _unlockedSessionPositions.Min;
                 var sessionId = position.SessionId;
+                _unlockedSessionPositions.Remove(position);
                 if (_sessions.TryGetValue(sessionId, out var existing) &&
                     existing.LockOwner is not null && existing.LockedUntil > now)
                 {
                     continue;
                 }
 
-                var session = existing ?? (_sessions[sessionId] = new SessionEntry { SessionId = sessionId });
+                var session = existing ?? (_sessions[sessionId] = new SessionEntry { SessionId = sessionId, ChangeVersion = ++_changeVersion });
                 var until = AddDuration(now, Options.LockDuration);
                 session.LockOwner = owner;
                 session.LockedUntil = until;
@@ -100,10 +107,11 @@ public sealed partial class MessageQueue
             var session = _sessions[sessionId];
             session.LockOwner = null;
             session.LockedUntil = null;
+            UpdateUnlockedSessionPosition(sessionId);
             ReleaseSessionMessages(sessionId, abandoned: true);
             CleanupSession(sessionId);
             CompactDeadlines();
-            Pulse();
+            PulseSession(sessionId);
             // Detach has already removed the registration. An idle write failure
             // must not leave a lease behind that no link can release.
             RecordActivity();
@@ -136,6 +144,11 @@ public sealed partial class MessageQueue
             _deadlines.Enqueue(Deadline.ForSession(session), until);
             foreach (var entry in locked)
             {
+                if (_activeCheckpoints is not null)
+                {
+                    RecordEntryMutation(entry);
+                }
+
                 entry.LockedUntil = until;
                 _deadlines.Enqueue(Deadline.ForEntry(DeadlineKind.MessageLock, entry.SequenceNumber), until);
                 Record(entry, LockRenewed);
@@ -195,6 +208,7 @@ public sealed partial class MessageQueue
             {
                 CleanupSession(sessionId);
             }
+            PulseSession(sessionId);
 
             return true;
         }
@@ -338,6 +352,10 @@ public sealed partial class MessageQueue
             return;
         }
 
+        var now = _time.GetUtcNow();
+        List<(Entry Entry, DiagnosticEventKind Kind)>? toActivate = null;
+        List<(Entry Entry, DiagnosticEventKind? Release)>? toDelete = null;
+        List<(Entry Entry, string Reason, string Description, DiagnosticEventKind? Release, bool Expired)>? toDeadLetter = null;
         foreach (var entry in locked.ToArray())
         {
             if (entry.State != MessageState.Locked)
@@ -345,11 +363,9 @@ public sealed partial class MessageQueue
                 continue;
             }
 
-            if (!ExpireReleased(entry, abandoned))
-            {
-                CommitUpdate(entry, MessageState.Active, entry.DeliveryCount, null, null);
-                Record(entry, Abandoned);
-            }
+            ClassifyReleasedLocked(entry, now, abandoned, ref toActivate, ref toDelete, ref toDeadLetter);
         }
+
+        CommitBulkTransitions(toActivate, toDelete, toDeadLetter, recordActivity: false);
     }
 }

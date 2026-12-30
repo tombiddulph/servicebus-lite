@@ -39,7 +39,8 @@ internal sealed partial class NativeRouting
     internal void PublishDue()
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        foreach (NativeTopicRuntime topic in _topics.Values.ToArray())
+        var topics = _topics;
+        foreach (NativeTopicRuntime topic in topics.Values)
         {
             topic.Publisher.PublishDue();
         }
@@ -126,10 +127,51 @@ internal sealed partial class NativeRouting
         }
     }
 
-    private void SetTopicTimer(TimeSpan delay)
+    private void RescheduleTopicSchedulerWithRetry(HashSet<NativeTopicRuntime> failedTopics)
     {
+        if (!_started || _disposed)
+        {
+            return;
+        }
+
         lock (_schedulerSync)
         {
+            if (!_started || _disposed)
+            {
+                return;
+            }
+
+            var topics = _topics;
+            DateTimeOffset earliestOther = DateTimeOffset.MaxValue;
+            foreach (NativeTopicRuntime topic in topics.Values)
+            {
+                if (failedTopics.Contains(topic))
+                {
+                    continue;
+                }
+
+                var (hasScheduled, nextDue) = topic.Scheduled.GetScheduledState();
+                if (hasScheduled && nextDue < earliestOther)
+                {
+                    earliestOther = nextDue;
+                }
+            }
+
+            TimeSpan delay = FailedTopicPublishRetry;
+            if (earliestOther != DateTimeOffset.MaxValue)
+            {
+                TimeSpan wait = earliestOther - _time.GetUtcNow();
+                if (wait < TimeSpan.Zero)
+                {
+                    wait = TimeSpan.Zero;
+                }
+
+                if (wait < delay)
+                {
+                    delay = wait;
+                }
+            }
+
             SetTopicTimerLocked(delay);
         }
     }
@@ -157,27 +199,35 @@ internal sealed partial class NativeRouting
             return;
         }
 
-        bool retryFailedPublish = false;
-        foreach (NativeTopicRuntime topic in _topics.Values.ToArray())
+        DateTimeOffset now = _time.GetUtcNow();
+        HashSet<NativeTopicRuntime>? failedTopics = null;
+        var topics = _topics;
+        foreach (NativeTopicRuntime topic in topics.Values)
         {
+            var (hasScheduled, nextDue) = topic.Scheduled.GetScheduledState();
+            if (!hasScheduled || nextDue > now)
+            {
+                continue;
+            }
+
             try
             {
                 if (!topic.Publisher.TryPublishDue())
                 {
-                    retryFailedPublish = true;
+                    (failedTopics ??= []).Add(topic);
                 }
             }
             catch (Exception ex) when (ex is Microsoft.Data.Sqlite.SqliteException or AmqpException or
                 InvalidDataException or ArgumentException or InvalidOperationException or ObjectDisposedException)
             {
                 // Leave the scheduled row in place for retry after a failed publish.
-                retryFailedPublish = true;
+                (failedTopics ??= []).Add(topic);
             }
         }
 
-        if (retryFailedPublish)
+        if (failedTopics is not null)
         {
-            SetTopicTimer(FailedTopicPublishRetry);
+            RescheduleTopicSchedulerWithRetry(failedTopics);
         }
         else
         {

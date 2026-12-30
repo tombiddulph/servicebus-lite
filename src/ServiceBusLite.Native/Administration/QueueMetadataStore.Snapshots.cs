@@ -165,6 +165,7 @@ public sealed partial class QueueMetadataStore
                     topic.IsConfigurationOwned);
             }
 
+            RebuildForwardingIndex(metadata.Queues, _topics.Values);
             _versions.Clear();
             NamespaceName = metadata.NamespaceName;
         }
@@ -276,6 +277,7 @@ public sealed partial class QueueMetadataStore
             clear.Transaction = transaction;
             clear.CommandText = """
                 DELETE FROM queue_messages;
+                DELETE FROM queue_message_payloads;
                 DELETE FROM queue_sequences;
                 DELETE FROM duplicate_history;
                 DELETE FROM queue_sessions;
@@ -300,14 +302,13 @@ public sealed partial class QueueMetadataStore
                 scheduled_for, state, delivery_count, lock_token, locked_until,
                 dead_letter_reason, dead_letter_description)
             VALUES (
-                $queue, $sequence, $payload, $message_id, $content_type, $correlation_id,
+                $queue, $sequence, X'', $message_id, $content_type, $correlation_id,
                 $subject, $partition_key, $session_id, $ttl, $user_properties, $enqueued_at, $expires_at,
                 $scheduled_for, $state, $delivery_count, NULL, NULL,
                 $dl_reason, $dl_description);
             """;
         AddMessageParameter(insertMessage, "$queue", SqliteType.Text);
         AddMessageParameter(insertMessage, "$sequence", SqliteType.Integer);
-        AddMessageParameter(insertMessage, "$payload", SqliteType.Blob);
         AddMessageParameter(insertMessage, "$message_id", SqliteType.Text);
         AddMessageParameter(insertMessage, "$content_type", SqliteType.Text);
         AddMessageParameter(insertMessage, "$correlation_id", SqliteType.Text);
@@ -323,6 +324,16 @@ public sealed partial class QueueMetadataStore
         AddMessageParameter(insertMessage, "$delivery_count", SqliteType.Integer);
         AddMessageParameter(insertMessage, "$dl_reason", SqliteType.Text);
         AddMessageParameter(insertMessage, "$dl_description", SqliteType.Text);
+
+        using var insertPayload = transaction.Connection!.CreateCommand();
+        insertPayload.Transaction = transaction;
+        insertPayload.CommandText = """
+            INSERT INTO queue_message_payloads (queue_name, sequence_number, payload)
+            VALUES ($queue, $sequence, $payload);
+            """;
+        AddMessageParameter(insertPayload, "$queue", SqliteType.Text);
+        AddMessageParameter(insertPayload, "$sequence", SqliteType.Integer);
+        AddMessageParameter(insertPayload, "$payload", SqliteType.Blob);
 
         using var insertSession = transaction.Connection!.CreateCommand();
         insertSession.Transaction = transaction;
@@ -353,7 +364,6 @@ public sealed partial class QueueMetadataStore
                 var p = insertMessage.Parameters;
                 p["$queue"].Value = queueKey;
                 p["$sequence"].Value = loaded.SequenceNumber;
-                p["$payload"].Value = message.Payload;
                 p["$message_id"].Value = (object?)message.MessageId ?? DBNull.Value;
                 p["$content_type"].Value = (object?)message.ContentType ?? DBNull.Value;
                 p["$correlation_id"].Value = (object?)message.CorrelationId ?? DBNull.Value;
@@ -370,6 +380,14 @@ public sealed partial class QueueMetadataStore
                 p["$dl_reason"].Value = (object?)message.DeadLetterReason ?? DBNull.Value;
                 p["$dl_description"].Value = (object?)message.DeadLetterDescription ?? DBNull.Value;
                 insertMessage.ExecuteNonQuery();
+
+                if (message.Payload.Length > 0)
+                {
+                    insertPayload.Parameters["$queue"].Value = queueKey;
+                    insertPayload.Parameters["$sequence"].Value = loaded.SequenceNumber;
+                    insertPayload.Parameters["$payload"].Value = message.Payload;
+                    insertPayload.ExecuteNonQuery();
+                }
             }
 
             foreach (var session in state.Sessions)

@@ -57,6 +57,14 @@ public sealed class NativeReaderTests
         var counts = await reader.GetCountsAsync(summary.Id with { Name = "ORDERS" }, default);
         Assert.Equal(1, counts.Active);
         Assert.Equal(0, counts.DeadLetter);
+
+        var withoutInline = Assert.Single((await reader.ListEntitiesAsync(new(EntityKind.Queue), default)).Items);
+        Assert.Null(withoutInline.Counts);
+        var withInline = Assert.Single((await reader.ListEntitiesAsync(
+            new(EntityKind.Queue, IncludeCounts: true), default)).Items);
+        Assert.NotNull(withInline.Counts);
+        Assert.Equal(1, withInline.Counts.Active);
+        Assert.Equal(0, withInline.Counts.DeadLetter);
     }
 
     [Fact]

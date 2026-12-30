@@ -187,6 +187,7 @@ public sealed partial class QueueMetadataStore : IDisposable
 
             LoadConfigurationDivergence();
             LoadAdminTopics();
+            LoadForwardingIndex();
         }
         catch
         {
@@ -203,14 +204,15 @@ public sealed partial class QueueMetadataStore : IDisposable
     {
         lock (_gate)
         {
-            if (_topics.ContainsKey(queue.Name) || Get(queue.Name) is not null)
+            if (_topics.ContainsKey(queue.Name) || _forwardingBySource.ContainsKey(queue.Name))
             {
                 return false;
             }
 
+            var links = ReadQueueForwardLinks(queue);
             if (validateForwarding)
             {
-                ValidateNewQueueForwarding(queue);
+                ValidateEntityForwardingUpdate(queue.Name, links);
             }
 
             using var command = _connection.CreateCommand();
@@ -225,6 +227,7 @@ public sealed partial class QueueMetadataStore : IDisposable
                 return false;
             }
 
+            SetForwardingEntry(queue.Name, isTopic: false, links);
             Added?.Invoke(queue);
             return true;
         }
@@ -299,21 +302,42 @@ public sealed partial class QueueMetadataStore : IDisposable
                 finalTopics.Add(desired);
             }
 
-            var effectiveQueues = GetAll().ToList();
-            foreach (var queue in queues)
+            var seededQueueLinks = new Dictionary<string, IReadOnlyList<ForwardingLink>>(
+                queues.Count, StringComparer.OrdinalIgnoreCase);
+            var validationNodes = new List<ForwardingNode>(_forwardingBySource.Count + queues.Count + finalTopics.Count);
+            foreach (var entry in _forwardingBySource.Values)
             {
-                if (!effectiveQueues.Any(existing => NameEquals(existing.Name, queue.Name)))
+                if (entry.IsTopic && desiredTopicNames.Contains(entry.Name))
                 {
-                    effectiveQueues.Add(queue);
+                    continue;
                 }
+
+                validationNodes.Add(new(entry.Name, entry.Links));
             }
 
-            var effectiveTopics = _topics.Values
-                .Where(existing => !desiredTopicNames.Contains(existing.Name))
-                .Concat(finalTopics)
-                .ToList();
-            ValidateForwardingTopology(effectiveQueues, effectiveTopics);
+            foreach (var queue in queues)
+            {
+                if (_forwardingBySource.ContainsKey(queue.Name))
+                {
+                    continue;
+                }
 
+                var links = ReadQueueForwardLinks(queue);
+                seededQueueLinks[queue.Name] = links;
+                validationNodes.Add(new(queue.Name, links));
+            }
+
+            var finalTopicLinks = new List<(TopicMetadata Topic, IReadOnlyList<ForwardingLink> Links)>(finalTopics.Count);
+            foreach (var topic in finalTopics)
+            {
+                var links = ReadSubscriptionForwardLinks(topic);
+                finalTopicLinks.Add((topic, links));
+                validationNodes.Add(new(topic.Name, links));
+            }
+
+            ValidateForwardingNodes(validationNodes);
+
+            var insertedQueues = new List<QueueMetadata>();
             using var transaction = _connection.BeginTransaction();
             try
             {
@@ -359,6 +383,7 @@ public sealed partial class QueueMetadataStore : IDisposable
                     insertDescription.Value = queue.DescriptionXml;
                     insertActivity.Value = seededAt;
                     insert.ExecuteNonQuery();
+                    insertedQueues.Add(queue);
                 }
 
                 foreach (string warning in warnings)
@@ -368,9 +393,18 @@ public sealed partial class QueueMetadataStore : IDisposable
 
                 transaction.Commit();
                 NamespaceName = config.NamespaceName;
-                foreach (var topic in finalTopics)
+                foreach (var queue in insertedQueues)
+                {
+                    SetForwardingEntry(queue.Name, isTopic: false,
+                        seededQueueLinks.TryGetValue(queue.Name, out var links)
+                            ? links
+                            : ReadQueueForwardLinks(queue));
+                }
+
+                foreach (var (topic, links) in finalTopicLinks)
                 {
                     _topics[topic.Name] = topic;
+                    SetForwardingEntry(topic.Name, isTopic: true, links);
                     _versions.Remove(topic.Name);
                 }
 
@@ -454,7 +488,12 @@ public sealed partial class QueueMetadataStore : IDisposable
             {
                 Subscriptions = [.. configuration.Subscriptions, subscription]
             });
-        }, touchedSubscription: subscription.Name);
+        },
+        touchedSubscription: subscription.Name,
+        validateForwarding: subscription.Properties.ForwardTo is not null ||
+            subscription.Properties.ForwardDeadLetteredMessagesTo is not null,
+        incrementalSave: (transaction, existing, updated, nowTicks) =>
+            SaveAddedSubscriptionIncremental(transaction, existing, updated, subscription, nowTicks));
 
     internal TopicMutationResult TryUpdateSubscription(string topicName, SubscriptionConfiguration subscription) =>
         MutateAdminTopic(topicName, configuration =>
@@ -471,7 +510,12 @@ public sealed partial class QueueMetadataStore : IDisposable
             {
                 Subscriptions = Replace(configuration.Subscriptions, index, updated)
             });
-        }, touchedSubscription: subscription.Name);
+        },
+        touchedSubscription: subscription.Name,
+        validateForwarding: subscription.Properties.ForwardTo is not null ||
+            subscription.Properties.ForwardDeadLetteredMessagesTo is not null,
+        incrementalSave: (transaction, _, updated, nowTicks) =>
+            SaveUpdatedSubscriptionIncremental(transaction, updated, subscription.Name, nowTicks));
 
     internal TopicMutationResult TryRemoveSubscription(string topicName, string subscriptionName) =>
         TryRemoveSubscription(topicName, subscriptionName, touchTopicActivity: true);
@@ -489,7 +533,11 @@ public sealed partial class QueueMetadataStore : IDisposable
                 {
                     Subscriptions = [.. configuration.Subscriptions.Where((_, itemIndex) => itemIndex != index)]
                 });
-        }, touchTopicActivity: touchTopicActivity);
+        },
+        touchTopicActivity: touchTopicActivity,
+        validateForwarding: false,
+        incrementalSave: (transaction, existing, _, nowTicks) =>
+            SaveRemovedSubscriptionIncremental(transaction, existing, subscriptionName, nowTicks, touchTopicActivity));
 
     internal TopicMutationResult TryAddRule(string topicName, string subscriptionName, RuleConfiguration rule) =>
         MutateAdminTopic(topicName, configuration => ChangeSubscription(configuration, subscriptionName, subscription =>
@@ -516,7 +564,12 @@ public sealed partial class QueueMetadataStore : IDisposable
             }
 
             return (TopicMutationResult.Success, subscription with { Rules = [.. existingRules, rule] });
-        }), touchedSubscription: subscriptionName);
+        }),
+        touchedSubscription: subscriptionName,
+        validateForwarding: false,
+        updateForwardingLinks: false,
+        incrementalSave: (transaction, existing, updated, nowTicks) =>
+            SaveAddedRuleIncremental(transaction, existing, updated, subscriptionName, rule, nowTicks));
 
     internal TopicMutationResult TryUpdateRule(string topicName, string subscriptionName, RuleConfiguration rule) =>
         MutateAdminTopic(topicName, configuration => ChangeSubscription(configuration, subscriptionName, subscription =>
@@ -528,7 +581,12 @@ public sealed partial class QueueMetadataStore : IDisposable
                 {
                     Rules = Replace(subscription.Rules, index, rule)
                 });
-        }), touchedSubscription: subscriptionName);
+        }),
+        touchedSubscription: subscriptionName,
+        validateForwarding: false,
+        updateForwardingLinks: false,
+        incrementalSave: (transaction, _, updated, nowTicks) =>
+            SaveUpdatedRuleIncremental(transaction, updated, subscriptionName, rule, nowTicks));
 
     internal TopicMutationResult TryRemoveRule(string topicName, string subscriptionName, string ruleName) =>
         MutateAdminTopic(topicName, configuration => ChangeSubscription(configuration, subscriptionName, subscription =>
@@ -551,7 +609,12 @@ public sealed partial class QueueMetadataStore : IDisposable
                 Rules = rules,
                 CreateDefaultRuleWhenEmpty = rules.Length == 0 ? false : subscription.CreateDefaultRuleWhenEmpty
             });
-        }), touchedSubscription: subscriptionName);
+        }),
+        touchedSubscription: subscriptionName,
+        validateForwarding: false,
+        updateForwardingLinks: false,
+        incrementalSave: (transaction, existing, updated, nowTicks) =>
+            SaveRemovedRuleIncremental(transaction, existing, updated, subscriptionName, ruleName, nowTicks));
 
     internal TopicMutationResult TryAddTopic(TopicMetadata topic) => TryAddTopic(topic, validateForwarding: true);
 
@@ -560,14 +623,15 @@ public sealed partial class QueueMetadataStore : IDisposable
         lock (_gate)
             lock (QueueSync)
             {
-                if (_topics.ContainsKey(topic.Name) || Get(topic.Name) is not null)
+                if (_topics.ContainsKey(topic.Name) || _forwardingBySource.ContainsKey(topic.Name))
                 {
                     return TopicMutationResult.AlreadyExists;
                 }
 
+                var links = ReadSubscriptionForwardLinks(topic);
                 if (validateForwarding)
                 {
-                    ValidateForwardingWith(topic: topic);
+                    ValidateEntityForwardingUpdate(topic.Name, links);
                 }
 
                 TopicAdded?.Invoke(topic);
@@ -589,6 +653,7 @@ public sealed partial class QueueMetadataStore : IDisposable
                 }
 
                 _topics.Add(topic.Name, topic);
+                SetForwardingEntry(topic.Name, isTopic: true, links);
                 return TopicMutationResult.Success;
             }
     }
@@ -603,7 +668,12 @@ public sealed partial class QueueMetadataStore : IDisposable
             }
 
             return (TopicMutationResult.Success, configuration with { Properties = topic.Configuration.Properties });
-        }, topic.DescriptionXml);
+        },
+        descriptionXml: topic.DescriptionXml,
+        validateForwarding: false,
+        updateForwardingLinks: false,
+        incrementalSave: (transaction, _, updated, nowTicks) =>
+            SaveUpdatedTopicIncremental(transaction, updated, nowTicks));
 
     internal TopicMutationResult TryRemoveTopic(string name) =>
         RemoveTopicCore(name, configurationRemoval: false);
@@ -624,7 +694,7 @@ public sealed partial class QueueMetadataStore : IDisposable
                 }
 
                 var recordDivergence = !configurationRemoval && existing.IsConfigurationOwned;
-                RejectInboundForwarding(GetAll(), _topics.Values, name, "Topic");
+                RejectInboundForwarding(name, "Topic");
                 DivergenceKey[] divergence = recordDivergence ? [TopicDivergence(name)] : [];
 
                 bool DeleteMetadata()
@@ -650,6 +720,7 @@ public sealed partial class QueueMetadataStore : IDisposable
                 }
 
                 _topics.Remove(name);
+                RemoveForwardingEntry(name);
                 _versions.Remove(name);
                 if (recordDivergence)
                 {
@@ -681,9 +752,10 @@ public sealed partial class QueueMetadataStore : IDisposable
                 throw new InvalidOperationException("EnablePartitioning cannot be changed after the entity is created.");
             }
 
+            var links = ReadQueueForwardLinks(queue);
             if (validateForwarding)
             {
-                ValidateForwardingWith(queue: queue);
+                ValidateEntityForwardingUpdate(queue.Name, links);
             }
             using var command = _connection.CreateCommand();
             var now = Clock.GetUtcNow();
@@ -695,11 +767,12 @@ public sealed partial class QueueMetadataStore : IDisposable
             AddParameters(command, queue);
             command.Parameters.AddWithValue("$activity", now.UtcTicks);
             if (command.ExecuteNonQuery() == 0)
-                {
-                    return false;
-                }
+            {
+                return false;
+            }
 
-                _versions.Remove(queue.Name);
+            SetForwardingEntry(queue.Name, isTopic: false, links);
+            _versions.Remove(queue.Name);
             Updated?.Invoke(queue);
             EntityTouched?.Invoke(queue.Name, null, now);
             return true;
@@ -711,12 +784,12 @@ public sealed partial class QueueMetadataStore : IDisposable
         lock (_gate)
             lock (QueueSync)
             {
-                if (Get(name) is null)
+                if (!_forwardingBySource.TryGetValue(name, out var existing) || existing.IsTopic)
                 {
                     return false;
                 }
 
-                RejectInboundForwarding(GetAll(), _topics.Values, name, "Queue");
+                RejectInboundForwarding(name, "Queue");
                 var removed = RemoveLiveQueue is { } remove
                     ? remove(name, DeleteMetadataAndMessages)
                     : DeleteMetadataAndMessages();
@@ -747,6 +820,7 @@ public sealed partial class QueueMetadataStore : IDisposable
             }
 
             transaction.Commit();
+            RemoveForwardingEntry(name);
             _versions.Remove(name);
             return true;
         }
@@ -1107,7 +1181,10 @@ public sealed partial class QueueMetadataStore : IDisposable
         string? descriptionXml = null,
         bool touchTopicActivity = true,
         string? touchedSubscription = null,
-        bool configurationApply = false)
+        bool configurationApply = false,
+        bool validateForwarding = true,
+        bool updateForwardingLinks = true,
+        Func<SqliteTransaction, TopicMetadata, TopicMetadata, long, bool>? incrementalSave = null)
     {
         lock (_gate)
             lock (QueueSync)
@@ -1133,15 +1210,19 @@ public sealed partial class QueueMetadataStore : IDisposable
                     Configuration = configuration!,
                     DescriptionXml = descriptionXml ?? existing.DescriptionXml
                 };
-                if (!configurationApply)
+                List<ForwardingLink>? links = updateForwardingLinks || validateForwarding || configurationApply
+                    ? ReadSubscriptionForwardLinks(updated)
+                    : null;
+                if (!configurationApply && validateForwarding)
                 {
-                    ValidateForwardingWith(topic: updated);
+                    ValidateEntityForwardingUpdate(updated.Name, links!);
                 }
 
                 var divergence = !configurationApply && existing.IsConfigurationOwned
                     ? ComputeDivergence(existing, updated)
                     : [];
-                var persist = !updated.IsConfigurationOwned || HasAnyDivergence(topicName) || divergence.Count > 0;
+                var alreadyMaterialized = !existing.IsConfigurationOwned || HasAnyDivergence(topicName);
+                var persist = alreadyMaterialized || divergence.Count > 0;
                 var now = Clock.GetUtcNow();
 
                 if (UpdateLiveTopic is { } update)
@@ -1159,6 +1240,10 @@ public sealed partial class QueueMetadataStore : IDisposable
                 }
 
                 _topics[topicName] = updated;
+                if (links is not null)
+                {
+                    SetForwardingEntry(updated.Name, isTopic: true, links);
+                }
                 // A topic delete also deletes its children, and topic TTL can affect every subscription.
                 _versions.Remove(topicName);
                 if (touchTopicActivity)
@@ -1178,14 +1263,389 @@ public sealed partial class QueueMetadataStore : IDisposable
                     using var transaction = persist ? BeginMetadataTransaction() : null;
                     if (transaction is not null)
                     {
-                        SaveTopology(transaction, updated, now.UtcTicks, touchTopicActivity, touchedSubscription);
-                        DeleteChangedSubscriptionRows(transaction, existing, updated);
+                        if (!alreadyMaterialized ||
+                            incrementalSave is null ||
+                            !incrementalSave(transaction, existing, updated, now.UtcTicks))
+                        {
+                            SaveTopology(transaction, updated, now.UtcTicks, touchTopicActivity, touchedSubscription);
+                            DeleteChangedSubscriptionRows(transaction, existing, updated);
+                        }
+
                         SaveDivergence(transaction, divergence);
                     }
 
                     transaction?.Commit();
                 }
             }
+    }
+
+    private static bool TouchAdminTopicActivity(SqliteTransaction transaction, string topicKey, long nowTicks)
+    {
+        using var command = transaction.Connection!.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = """
+            UPDATE admin_topic_metadata
+            SET last_activity_at = MAX(COALESCE(last_activity_at, 0), $activity)
+            WHERE normalized_name = $key;
+            """;
+        command.Parameters.AddWithValue("$key", topicKey);
+        command.Parameters.AddWithValue("$activity", nowTicks);
+        return command.ExecuteNonQuery() > 0;
+    }
+
+    private static bool TouchAdminSubscriptionActivity(
+        SqliteTransaction transaction,
+        string topicKey,
+        string subscriptionKey,
+        long nowTicks)
+    {
+        using var command = transaction.Connection!.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = """
+            UPDATE admin_subscription_metadata
+            SET last_activity_at = MAX(COALESCE(last_activity_at, 0), $activity)
+            WHERE topic_key = $topic AND normalized_name = $key;
+            """;
+        command.Parameters.AddWithValue("$topic", topicKey);
+        command.Parameters.AddWithValue("$key", subscriptionKey);
+        command.Parameters.AddWithValue("$activity", nowTicks);
+        return command.ExecuteNonQuery() > 0;
+    }
+
+    private static bool UpdateAdminSubscriptionMetadata(
+        SqliteTransaction transaction,
+        string topicKey,
+        SubscriptionConfiguration subscription,
+        long nowTicks)
+    {
+        using var command = transaction.Connection!.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = """
+            UPDATE admin_subscription_metadata
+            SET name = $name,
+                description_xml = $description,
+                create_default_rule_when_empty = $default,
+                last_activity_at = MAX(COALESCE(last_activity_at, 0), $activity)
+            WHERE topic_key = $topic AND normalized_name = $key;
+            """;
+        command.Parameters.AddWithValue("$topic", topicKey);
+        command.Parameters.AddWithValue("$key", Normalize(subscription.Name));
+        command.Parameters.AddWithValue("$name", subscription.Name);
+        command.Parameters.AddWithValue("$description", SubscriptionRuleAdministration.SerializeSubscription(subscription));
+        command.Parameters.AddWithValue("$default", subscription.CreateDefaultRuleWhenEmpty ? 1 : 0);
+        command.Parameters.AddWithValue("$activity", nowTicks);
+        return command.ExecuteNonQuery() > 0;
+    }
+
+    private static void InsertAdminSubscription(
+        SqliteTransaction transaction,
+        string topicKey,
+        SubscriptionConfiguration subscription,
+        int ordinal,
+        long activityTicks)
+    {
+        using var command = transaction.Connection!.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = """
+            INSERT INTO admin_subscription_metadata (
+                topic_key, normalized_name, name, description_xml, create_default_rule_when_empty, ordinal, last_activity_at)
+            VALUES ($topic, $key, $name, $description, $default, $ordinal, $activity);
+            """;
+        command.Parameters.AddWithValue("$topic", topicKey);
+        command.Parameters.AddWithValue("$key", Normalize(subscription.Name));
+        command.Parameters.AddWithValue("$name", subscription.Name);
+        command.Parameters.AddWithValue("$description", SubscriptionRuleAdministration.SerializeSubscription(subscription));
+        command.Parameters.AddWithValue("$default", subscription.CreateDefaultRuleWhenEmpty ? 1 : 0);
+        command.Parameters.AddWithValue("$ordinal", ordinal);
+        command.Parameters.AddWithValue("$activity", activityTicks);
+        command.ExecuteNonQuery();
+    }
+
+    private static void InsertAdminRule(
+        SqliteTransaction transaction,
+        string topicKey,
+        string subscriptionKey,
+        RuleConfiguration rule,
+        int ordinal)
+    {
+        using var command = transaction.Connection!.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = """
+            INSERT INTO admin_rule_metadata (
+                topic_key, subscription_key, normalized_name, name, description_xml, ordinal)
+            VALUES ($topic, $subscription, $key, $name, $description, $ordinal);
+            """;
+        command.Parameters.AddWithValue("$topic", topicKey);
+        command.Parameters.AddWithValue("$subscription", subscriptionKey);
+        command.Parameters.AddWithValue("$key", Normalize(rule.Name));
+        command.Parameters.AddWithValue("$name", rule.Name);
+        command.Parameters.AddWithValue("$description", SubscriptionRuleAdministration.SerializeRule(rule));
+        command.Parameters.AddWithValue("$ordinal", ordinal);
+        command.ExecuteNonQuery();
+    }
+
+    private static bool SaveUpdatedTopicIncremental(
+        SqliteTransaction transaction,
+        TopicMetadata updated,
+        long nowTicks)
+    {
+        using var command = transaction.Connection!.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = """
+            UPDATE admin_topic_metadata
+            SET name = $name,
+                description_xml = $description,
+                last_activity_at = MAX(COALESCE(last_activity_at, 0), $activity)
+            WHERE normalized_name = $key;
+            """;
+        command.Parameters.AddWithValue("$key", Normalize(updated.Name));
+        command.Parameters.AddWithValue("$name", updated.Name);
+        command.Parameters.AddWithValue("$description", updated.DescriptionXml);
+        command.Parameters.AddWithValue("$activity", nowTicks);
+        return command.ExecuteNonQuery() > 0;
+    }
+
+    private static bool SaveAddedSubscriptionIncremental(
+        SqliteTransaction transaction,
+        TopicMetadata existing,
+        TopicMetadata updated,
+        SubscriptionConfiguration subscription,
+        long nowTicks)
+    {
+        string topicKey = Normalize(updated.Name);
+        if (!TouchAdminTopicActivity(transaction, topicKey, nowTicks))
+        {
+            return false;
+        }
+
+        int ordinal = updated.Configuration.Subscriptions.Count - 1;
+        InsertAdminSubscription(transaction, topicKey, subscription, ordinal, nowTicks);
+        string subKey = Normalize(subscription.Name);
+        for (int i = 0; i < subscription.Rules.Count; i++)
+        {
+            InsertAdminRule(transaction, topicKey, subKey, subscription.Rules[i], i);
+        }
+
+        DeleteSubscriptionQueueRows(transaction, existing.Name, subscription.Name);
+        return true;
+    }
+
+    private static bool SaveUpdatedSubscriptionIncremental(
+        SqliteTransaction transaction,
+        TopicMetadata updated,
+        string subscriptionName,
+        long nowTicks)
+    {
+        string topicKey = Normalize(updated.Name);
+        int index = IndexOf(updated.Configuration.Subscriptions, subscriptionName, item => item.Name);
+        if (index < 0 || !TouchAdminTopicActivity(transaction, topicKey, nowTicks))
+        {
+            return false;
+        }
+
+        return UpdateAdminSubscriptionMetadata(transaction, topicKey, updated.Configuration.Subscriptions[index], nowTicks);
+    }
+
+    private static bool SaveRemovedSubscriptionIncremental(
+        SqliteTransaction transaction,
+        TopicMetadata existing,
+        string subscriptionName,
+        long nowTicks,
+        bool touchTopicActivity)
+    {
+        string topicKey = Normalize(existing.Name);
+        int removedIndex = IndexOf(existing.Configuration.Subscriptions, subscriptionName, item => item.Name);
+        if (removedIndex < 0)
+        {
+            return false;
+        }
+
+        if (touchTopicActivity && !TouchAdminTopicActivity(transaction, topicKey, nowTicks))
+        {
+            return false;
+        }
+
+        string subKey = Normalize(subscriptionName);
+        using (var deleteRules = transaction.Connection!.CreateCommand())
+        {
+            deleteRules.Transaction = transaction;
+            deleteRules.CommandText = "DELETE FROM admin_rule_metadata WHERE topic_key = $topic AND subscription_key = $sub;";
+            deleteRules.Parameters.AddWithValue("$topic", topicKey);
+            deleteRules.Parameters.AddWithValue("$sub", subKey);
+            deleteRules.ExecuteNonQuery();
+        }
+
+        int deletedSubs;
+        using (var deleteSub = transaction.Connection!.CreateCommand())
+        {
+            deleteSub.Transaction = transaction;
+            deleteSub.CommandText = "DELETE FROM admin_subscription_metadata WHERE topic_key = $topic AND normalized_name = $sub;";
+            deleteSub.Parameters.AddWithValue("$topic", topicKey);
+            deleteSub.Parameters.AddWithValue("$sub", subKey);
+            deletedSubs = deleteSub.ExecuteNonQuery();
+        }
+
+        if (deletedSubs == 0)
+        {
+            return false;
+        }
+
+        using (var shiftOrdinals = transaction.Connection!.CreateCommand())
+        {
+            shiftOrdinals.Transaction = transaction;
+            shiftOrdinals.CommandText = """
+                UPDATE admin_subscription_metadata
+                SET ordinal = ordinal - 1
+                WHERE topic_key = $topic AND ordinal > $ordinal;
+                """;
+            shiftOrdinals.Parameters.AddWithValue("$topic", topicKey);
+            shiftOrdinals.Parameters.AddWithValue("$ordinal", removedIndex);
+            shiftOrdinals.ExecuteNonQuery();
+        }
+
+        DeleteSubscriptionQueueRows(transaction, existing.Name, subscriptionName);
+        return true;
+    }
+
+    private static bool SaveAddedRuleIncremental(
+        SqliteTransaction transaction,
+        TopicMetadata existing,
+        TopicMetadata updated,
+        string subscriptionName,
+        RuleConfiguration rule,
+        long nowTicks)
+    {
+        string topicKey = Normalize(updated.Name);
+        int subIndex = IndexOf(updated.Configuration.Subscriptions, subscriptionName, item => item.Name);
+        if (subIndex < 0 || !TouchAdminTopicActivity(transaction, topicKey, nowTicks))
+        {
+            return false;
+        }
+
+        SubscriptionConfiguration existingSub = existing.Configuration.Subscriptions[subIndex];
+        SubscriptionConfiguration updatedSub = updated.Configuration.Subscriptions[subIndex];
+        string subKey = Normalize(updatedSub.Name);
+        bool materializedDefault = existingSub.Rules.Count == 0 && updatedSub.Rules.Count > 1;
+        bool affectsSubXml = materializedDefault ||
+            rule.Name.Equals(Broker.Routing.Rule.DefaultName, StringComparison.OrdinalIgnoreCase);
+
+        bool subUpdated = affectsSubXml
+            ? UpdateAdminSubscriptionMetadata(transaction, topicKey, updatedSub, nowTicks)
+            : TouchAdminSubscriptionActivity(transaction, topicKey, subKey, nowTicks);
+        if (!subUpdated)
+        {
+            return false;
+        }
+
+        for (int i = existingSub.Rules.Count; i < updatedSub.Rules.Count; i++)
+        {
+            InsertAdminRule(transaction, topicKey, subKey, updatedSub.Rules[i], i);
+        }
+
+        return true;
+    }
+
+    private static bool SaveUpdatedRuleIncremental(
+        SqliteTransaction transaction,
+        TopicMetadata updated,
+        string subscriptionName,
+        RuleConfiguration rule,
+        long nowTicks)
+    {
+        string topicKey = Normalize(updated.Name);
+        int subIndex = IndexOf(updated.Configuration.Subscriptions, subscriptionName, item => item.Name);
+        if (subIndex < 0 || !TouchAdminTopicActivity(transaction, topicKey, nowTicks))
+        {
+            return false;
+        }
+
+        SubscriptionConfiguration updatedSub = updated.Configuration.Subscriptions[subIndex];
+        string subKey = Normalize(updatedSub.Name);
+        bool affectsSubXml = rule.Name.Equals(Broker.Routing.Rule.DefaultName, StringComparison.OrdinalIgnoreCase);
+        bool subUpdated = affectsSubXml
+            ? UpdateAdminSubscriptionMetadata(transaction, topicKey, updatedSub, nowTicks)
+            : TouchAdminSubscriptionActivity(transaction, topicKey, subKey, nowTicks);
+        if (!subUpdated)
+        {
+            return false;
+        }
+
+        using var updateRule = transaction.Connection!.CreateCommand();
+        updateRule.Transaction = transaction;
+        updateRule.CommandText = """
+            UPDATE admin_rule_metadata
+            SET name = $name, description_xml = $description
+            WHERE topic_key = $topic AND subscription_key = $sub AND normalized_name = $key;
+            """;
+        updateRule.Parameters.AddWithValue("$topic", topicKey);
+        updateRule.Parameters.AddWithValue("$sub", subKey);
+        updateRule.Parameters.AddWithValue("$key", Normalize(rule.Name));
+        updateRule.Parameters.AddWithValue("$name", rule.Name);
+        updateRule.Parameters.AddWithValue("$description", SubscriptionRuleAdministration.SerializeRule(rule));
+        return updateRule.ExecuteNonQuery() > 0;
+    }
+
+    private static bool SaveRemovedRuleIncremental(
+        SqliteTransaction transaction,
+        TopicMetadata existing,
+        TopicMetadata updated,
+        string subscriptionName,
+        string ruleName,
+        long nowTicks)
+    {
+        string topicKey = Normalize(updated.Name);
+        int subIndex = IndexOf(updated.Configuration.Subscriptions, subscriptionName, item => item.Name);
+        if (subIndex < 0 || !TouchAdminTopicActivity(transaction, topicKey, nowTicks))
+        {
+            return false;
+        }
+
+        SubscriptionConfiguration existingSub = existing.Configuration.Subscriptions[subIndex];
+        SubscriptionConfiguration updatedSub = updated.Configuration.Subscriptions[subIndex];
+        string subKey = Normalize(updatedSub.Name);
+        bool affectsSubXml = existingSub.CreateDefaultRuleWhenEmpty != updatedSub.CreateDefaultRuleWhenEmpty ||
+            ruleName.Equals(Broker.Routing.Rule.DefaultName, StringComparison.OrdinalIgnoreCase);
+        bool subUpdated = affectsSubXml
+            ? UpdateAdminSubscriptionMetadata(transaction, topicKey, updatedSub, nowTicks)
+            : TouchAdminSubscriptionActivity(transaction, topicKey, subKey, nowTicks);
+        if (!subUpdated)
+        {
+            return false;
+        }
+
+        int removedIndex = IndexOf(existingSub.Rules, ruleName, item => item.Name);
+        if (removedIndex >= 0)
+        {
+            using (var deleteRule = transaction.Connection!.CreateCommand())
+            {
+                deleteRule.Transaction = transaction;
+                deleteRule.CommandText = """
+                    DELETE FROM admin_rule_metadata
+                    WHERE topic_key = $topic AND subscription_key = $sub AND normalized_name = $key;
+                    """;
+                deleteRule.Parameters.AddWithValue("$topic", topicKey);
+                deleteRule.Parameters.AddWithValue("$sub", subKey);
+                deleteRule.Parameters.AddWithValue("$key", Normalize(ruleName));
+                if (deleteRule.ExecuteNonQuery() == 0)
+                {
+                    return false;
+                }
+            }
+
+            using var shiftOrdinals = transaction.Connection!.CreateCommand();
+            shiftOrdinals.Transaction = transaction;
+            shiftOrdinals.CommandText = """
+                UPDATE admin_rule_metadata
+                SET ordinal = ordinal - 1
+                WHERE topic_key = $topic AND subscription_key = $sub AND ordinal > $ordinal;
+                """;
+            shiftOrdinals.Parameters.AddWithValue("$topic", topicKey);
+            shiftOrdinals.Parameters.AddWithValue("$sub", subKey);
+            shiftOrdinals.Parameters.AddWithValue("$ordinal", removedIndex);
+            shiftOrdinals.ExecuteNonQuery();
+        }
+
+        return true;
     }
 
     private static void EnsureActivityColumn(SqliteConnection connection, string table)
@@ -1295,6 +1755,76 @@ public sealed partial class QueueMetadataStore : IDisposable
         {
             ExecuteMonotonicTimestampUpdate(_connection, null, SubscriptionActivitySql, timestamp.UtcTicks,
                 Normalize(topicName), Normalize(subscriptionName));
+        }
+    }
+
+    internal void FlushActivities(
+        IReadOnlyList<(string Name, long Ticks)> queues,
+        IReadOnlyList<(string Name, long Ticks)> topics,
+        IReadOnlyList<(string TopicName, string SubscriptionName, long Ticks)> subscriptions)
+    {
+        if (queues.Count == 0 && topics.Count == 0 && subscriptions.Count == 0)
+        {
+            return;
+        }
+
+        lock (_gate)
+        {
+            using var transaction = BeginMetadataTransaction();
+            if (queues.Count > 0)
+            {
+                using var command = _connection.CreateCommand();
+                command.Transaction = transaction;
+                command.CommandText = QueueActivitySql;
+                var keyParam = command.Parameters.Add("$key", SqliteType.Text);
+                var activityParam = command.Parameters.Add("$activity", SqliteType.Integer);
+                command.Prepare();
+                for (var index = 0; index < queues.Count; index++)
+                {
+                    var (name, ticks) = queues[index];
+                    keyParam.Value = Normalize(name);
+                    activityParam.Value = ticks;
+                    command.ExecuteNonQuery();
+                }
+            }
+
+            if (topics.Count > 0)
+            {
+                using var command = _connection.CreateCommand();
+                command.Transaction = transaction;
+                command.CommandText = TopicActivitySql;
+                var keyParam = command.Parameters.Add("$key", SqliteType.Text);
+                var activityParam = command.Parameters.Add("$activity", SqliteType.Integer);
+                command.Prepare();
+                for (var index = 0; index < topics.Count; index++)
+                {
+                    var (name, ticks) = topics[index];
+                    keyParam.Value = Normalize(name);
+                    activityParam.Value = ticks;
+                    command.ExecuteNonQuery();
+                }
+            }
+
+            if (subscriptions.Count > 0)
+            {
+                using var command = _connection.CreateCommand();
+                command.Transaction = transaction;
+                command.CommandText = SubscriptionActivitySql;
+                var keyParam = command.Parameters.Add("$key", SqliteType.Text);
+                var subscriptionParam = command.Parameters.Add("$subscription", SqliteType.Text);
+                var activityParam = command.Parameters.Add("$activity", SqliteType.Integer);
+                command.Prepare();
+                for (var index = 0; index < subscriptions.Count; index++)
+                {
+                    var (topicName, subscriptionName, ticks) = subscriptions[index];
+                    keyParam.Value = Normalize(topicName);
+                    subscriptionParam.Value = Normalize(subscriptionName);
+                    activityParam.Value = ticks;
+                    command.ExecuteNonQuery();
+                }
+            }
+
+            transaction?.Commit();
         }
     }
 

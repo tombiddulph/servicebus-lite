@@ -284,6 +284,61 @@ public sealed class RoutingSchedulingTests
         Assert.Equal("managed", received.MessageId);
     }
 
+    [Fact]
+    public async Task Scheduled_delivery_skips_unrelated_busy_topic_without_stalling_due_topic()
+    {
+        const string config = """
+            {"UserConfig":{"Namespaces":[{"Name":"local","Topics":[
+              {"Name":"busy","Subscriptions":[{"Name":"all"}]},
+              {"Name":"scheduled","Subscriptions":[{"Name":"all"}]}
+            ]}]}}
+            """;
+        using var store = new ServiceBusLite.Administration.QueueMetadataStore();
+        store.SeedQueues(ServiceBusLite.Broker.Configuration.ConfigJsonParser.Parse(config), Assert.Fail);
+        var registry = new ServiceBusLite.Native.Transport.NativeEntityRegistry();
+        using var routing = new ServiceBusLite.Native.Routing.NativeRouting(
+            store, registry, sharedStorage: null, timeProvider: TimeProvider.System);
+        routing.Start();
+
+        var busyTopic = routing.GetTopic("busy");
+        var scheduledTopic = routing.GetTopic("scheduled");
+
+        // Hold the unrelated busy topic's publisher lock while the scheduled topic's message becomes due.
+        using var holdStarted = new ManualResetEventSlim(false);
+        using var releaseBusy = new ManualResetEventSlim(false);
+        var holder = Task.Run(() =>
+        {
+            lock (busyTopic.Publisher.SyncRoot)
+            {
+                holdStarted.Set();
+                releaseBusy.Wait(TimeSpan.FromSeconds(5));
+            }
+        });
+        Assert.True(holdStarted.Wait(TimeSpan.FromSeconds(2)));
+        try
+        {
+            DateTimeOffset due = DateTimeOffset.UtcNow.AddMilliseconds(25);
+            routing.Publish(
+                "scheduled",
+                RoutingMessages.Encode(messageId: "on-time", scheduledEnqueueTime: due, body: "due"u8.ToArray()));
+
+            MessageQueue sub = scheduledTopic.Subscriptions["all"];
+            DateTimeOffset deadline = DateTimeOffset.UtcNow.AddSeconds(2);
+            while (sub.Count == 0 && DateTimeOffset.UtcNow < deadline)
+            {
+                await Task.Delay(5);
+            }
+
+            ReceivedMessage received = Assert.Single(RoutingMessages.Receive(sub, 1));
+            Assert.Equal("on-time", received.MessageId);
+        }
+        finally
+        {
+            releaseBusy.Set();
+            await holder;
+        }
+    }
+
     private static long CountQueueRows(SqliteConnection connection, string queueName)
     {
         using SqliteCommand command = connection.CreateCommand();

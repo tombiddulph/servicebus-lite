@@ -75,11 +75,172 @@ internal ref struct AmqpDecoder
 
     public int Remaining => _data.Length - _position;
 
+    public byte PeekFormatCode()
+    {
+        Require(1);
+        return _data[_position];
+    }
+
     public byte ReadFormatCode()
     {
         Require(1);
         return _data[_position++];
     }
+
+    public void SkipValue(int depth = 0)
+    {
+        if (depth > MaxDepth)
+        {
+            Fail("AMQP value nesting exceeds the supported depth.");
+        }
+
+        byte formatCode = ReadFormatCode();
+        if (formatCode == Described)
+        {
+            SkipValue(depth + 1);
+            SkipValue(depth + 1);
+            return;
+        }
+
+        switch (formatCode)
+        {
+            case Null:
+            case BooleanTrue:
+            case BooleanFalse:
+            case UInt0:
+            case ULong0:
+            case List0:
+                return;
+            case UByte:
+            case Byte:
+            case SmallUInt:
+            case SmallULong:
+            case SmallInt:
+            case SmallLong:
+            case Boolean:
+                Require(1);
+                _position += 1;
+                return;
+            case UShort:
+            case Short:
+                Require(2);
+                _position += 2;
+                return;
+            case UInt:
+            case Int:
+            case Float:
+            case Char:
+            case Decimal32:
+                Require(4);
+                _position += 4;
+                return;
+            case ULong:
+            case Long:
+            case Double:
+            case TimeStamp:
+            case Decimal64:
+                Require(8);
+                _position += 8;
+                return;
+            case Decimal128:
+            case Uuid:
+                Require(16);
+                _position += 16;
+                return;
+            case Binary8:
+            case String8:
+            case Symbol8:
+            case List8:
+            case Map8:
+            case Array8:
+                {
+                    int size = ReadByte();
+                    Require(size);
+                    _position += size;
+                    return;
+                }
+            case Binary32:
+            case String32:
+            case Symbol32:
+            case List32:
+            case Map32:
+            case Array32:
+                {
+                    int size = ReadLength32();
+                    Require(size);
+                    _position += size;
+                    return;
+                }
+            default:
+                Fail($"Unsupported AMQP format code 0x{formatCode:X2}.");
+                return;
+        }
+    }
+
+    public bool TryReadStringSpan(out ReadOnlySpan<byte> utf8Bytes)
+    {
+        byte formatCode = PeekFormatCode();
+        if (formatCode == String8)
+        {
+            _position++;
+            int length = ReadByte();
+            Require(length);
+            utf8Bytes = _data.Slice(_position, length);
+            _position += length;
+            return true;
+        }
+
+        if (formatCode == String32)
+        {
+            _position++;
+            int length = ReadLength32();
+            Require(length);
+            utf8Bytes = _data.Slice(_position, length);
+            _position += length;
+            return true;
+        }
+
+        utf8Bytes = default;
+        return false;
+    }
+
+    public ReadOnlySpan<byte> ReadDataSpan()
+    {
+        int length = ReadFormatCode() switch
+        {
+            Null => 0,
+            Binary8 => ReadByte(),
+            Binary32 => ReadLength32(),
+            _ => throw new InvalidDataException("AMQP data section must contain binary."),
+        };
+        Require(length);
+        ReadOnlySpan<byte> slice = _data.Slice(_position, length);
+        _position += length;
+        return slice;
+    }
+
+    public bool TryReadMapHeader(out int pairCount, out int endPosition)
+    {
+        byte formatCode = ReadFormatCode();
+        if (formatCode == Null)
+        {
+            pairCount = 0;
+            endPosition = _position;
+            return false;
+        }
+
+        ReadSizeAndCount(formatCode, Map8, Map32, out int count, out int bodyLength);
+        if ((count & 1) != 0)
+        {
+            Fail("AMQP map has an odd item count.");
+        }
+
+        endPosition = BeginContainer(bodyLength);
+        pairCount = count >> 1;
+        return true;
+    }
+
+    public void VerifyContainerEnd(int endPosition) => EndContainer(endPosition);
 
     // Metadata-only consumers still validate the constructor and declared length.
     public void SkipData()
@@ -93,6 +254,326 @@ internal ref struct AmqpDecoder
         };
         Require(length);
         _position += length;
+    }
+
+    public void SkipList()
+    {
+        byte code = ReadFormatCode();
+        if (code == Null)
+        {
+            return;
+        }
+
+        if (code == List0)
+        {
+            TrackZeroWidth();
+            return;
+        }
+
+        if (code is not (List8 or List32))
+        {
+            Fail("AMQP list section must be a list.");
+        }
+
+        ReadSizeAndCount(code, List8, List32, out _, out int bodyLength);
+        Require(bodyLength);
+        _position += bodyLength;
+    }
+
+    public void SkipMap()
+    {
+        byte code = ReadFormatCode();
+        if (code == Null)
+        {
+            return;
+        }
+
+        if (code is not (Map8 or Map32))
+        {
+            Fail("AMQP map section must be a map.");
+        }
+
+        ReadSizeAndCount(code, Map8, Map32, out int count, out int bodyLength);
+        if ((count & 1) != 0)
+        {
+            Fail("AMQP map has an odd item count.");
+        }
+
+        Require(bodyLength);
+        _position += bodyLength;
+    }
+
+    public AmqpSectionKind ReadSectionDescriptor()
+    {
+        byte code = ReadFormatCode();
+        if (code == SmallULong)
+        {
+            return SectionKindFromCode(ReadByte());
+        }
+
+        if (code == ULong)
+        {
+            return SectionKindFromCode(ReadUInt64());
+        }
+
+        object? descriptor = ReadValueWithFormatCode(code, null, 1);
+        return descriptor switch
+        {
+            AmqpSymbol { Value: { } name } when TrySectionKindFromName(name, out AmqpSectionKind matched) => matched,
+            _ => throw new InvalidDataException("AMQP message section has an unknown descriptor."),
+        };
+    }
+
+    public AmqpMessageParser.HeaderFields ReadHeaderFields(int depth)
+    {
+        if (depth > MaxDepth)
+        {
+            Fail("AMQP value nesting exceeds the supported depth.");
+        }
+
+        byte code = ReadFormatCode();
+        if (code == Null)
+        {
+            return default;
+        }
+
+        if (code == List0)
+        {
+            TrackZeroWidth();
+            return default;
+        }
+
+        if (code is not (List8 or List32))
+        {
+            Fail("AMQP header section must be a list.");
+        }
+
+        ReadSizeAndCount(code, List8, List32, out int count, out int bodyLength);
+        int end = BeginContainer(bodyLength);
+        bool? durable = null;
+        byte? priority = null;
+        uint? ttl = null;
+        bool? firstAcquirer = null;
+        uint? deliveryCount = null;
+        uint mask = 0;
+
+        for (int index = 0; index < count; index++)
+        {
+            switch (index)
+            {
+                case 0:
+                    durable = ReadOptionalHeaderBool(0);
+                    if (durable.HasValue)
+                    {
+                        mask |= 1u << 0;
+                    }
+
+                    break;
+                case 1:
+                    priority = ReadOptionalHeaderUByte(1);
+                    if (priority.HasValue)
+                    {
+                        mask |= 1u << 1;
+                    }
+
+                    break;
+                case 2:
+                    ttl = ReadOptionalHeaderUInt(2);
+                    if (ttl.HasValue)
+                    {
+                        mask |= 1u << 2;
+                    }
+
+                    break;
+                case 3:
+                    firstAcquirer = ReadOptionalHeaderBool(3);
+                    if (firstAcquirer.HasValue)
+                    {
+                        mask |= 1u << 3;
+                    }
+
+                    break;
+                case 4:
+                    deliveryCount = ReadOptionalHeaderUInt(4);
+                    if (deliveryCount.HasValue)
+                    {
+                        mask |= 1u << 4;
+                    }
+
+                    break;
+                default:
+                    _ = ReadValue(depth + 1);
+                    break;
+            }
+        }
+
+        EndContainer(end);
+        return new AmqpMessageParser.HeaderFields(durable, priority, ttl, firstAcquirer, deliveryCount, mask);
+    }
+
+    public Dictionary<string, object?> ReadApplicationPropertiesMap(int depth)
+    {
+        if (depth > MaxDepth)
+        {
+            Fail("AMQP value nesting exceeds the supported depth.");
+        }
+
+        byte formatCode = ReadFormatCode();
+        if (formatCode == Null)
+        {
+            return [with(StringComparer.Ordinal)];
+        }
+
+        if (formatCode is not (Map8 or Map32))
+        {
+            Fail("AMQP application-properties section must be a map.");
+        }
+
+        ReadSizeAndCount(formatCode, Map8, Map32, out int count, out int bodyLength);
+        if ((count & 1) != 0)
+        {
+            Fail("AMQP map has an odd item count.");
+        }
+
+        int end = BeginContainer(bodyLength);
+        if (depth + 1 > MaxDepth && count > 0)
+        {
+            Fail("AMQP value nesting exceeds the supported depth.");
+        }
+
+        int initialCapacity = Math.Min(count >> 1, bodyLength >> 1);
+        var result = new Dictionary<string, object?>(initialCapacity, StringComparer.Ordinal);
+        for (int index = 0; index < count; index += 2)
+        {
+            byte keyCode = ReadFormatCode();
+            string key;
+            if (keyCode == String8)
+            {
+                key = ReadString(ReadByte());
+            }
+            else if (keyCode == String32)
+            {
+                key = ReadString(ReadLength32());
+            }
+            else
+            {
+                Fail("AMQP application-properties keys must be strings.");
+                return result;
+            }
+
+            object? value = ReadValue(depth + 1);
+            result[key] = value;
+        }
+
+        EndContainer(end);
+        return result;
+    }
+
+    private bool? ReadOptionalHeaderBool(int fieldIndex)
+    {
+        byte code = ReadFormatCode();
+        switch (code)
+        {
+            case Null:
+                return null;
+            case BooleanTrue:
+                TrackZeroWidth();
+                return true;
+            case BooleanFalse:
+                TrackZeroWidth();
+                return false;
+            case Boolean:
+                return ReadByte() != 0;
+            default:
+                Fail($"AMQP section field {fieldIndex} has an invalid type.");
+                return null;
+        }
+    }
+
+    private byte? ReadOptionalHeaderUByte(int fieldIndex)
+    {
+        byte code = ReadFormatCode();
+        switch (code)
+        {
+            case Null:
+                return null;
+            case UByte:
+                return ReadByte();
+            default:
+                Fail($"AMQP section field {fieldIndex} has an invalid type.");
+                return null;
+        }
+    }
+
+    private uint? ReadOptionalHeaderUInt(int fieldIndex)
+    {
+        byte code = ReadFormatCode();
+        switch (code)
+        {
+            case Null:
+                return null;
+            case UInt0:
+                TrackZeroWidth();
+                return 0u;
+            case SmallUInt:
+                return ReadByte();
+            case UInt:
+                return ReadUInt32();
+            default:
+                Fail($"AMQP section field {fieldIndex} has an invalid type.");
+                return null;
+        }
+    }
+
+    private static AmqpSectionKind SectionKindFromCode(ulong code) => code switch
+    {
+        0x70 => AmqpSectionKind.Header,
+        0x71 => AmqpSectionKind.DeliveryAnnotations,
+        0x72 => AmqpSectionKind.MessageAnnotations,
+        0x73 => AmqpSectionKind.Properties,
+        0x74 => AmqpSectionKind.ApplicationProperties,
+        0x75 => AmqpSectionKind.Data,
+        0x76 => AmqpSectionKind.AmqpSequence,
+        0x77 => AmqpSectionKind.AmqpValue,
+        0x78 => AmqpSectionKind.Footer,
+        _ => throw new InvalidDataException("AMQP message section has an unknown descriptor."),
+    };
+
+    private static bool TrySectionKindFromName(string name, out AmqpSectionKind kind)
+    {
+        switch (name)
+        {
+            case "amqp:header:list":
+                kind = AmqpSectionKind.Header;
+                return true;
+            case "amqp:delivery-annotations:map":
+                kind = AmqpSectionKind.DeliveryAnnotations;
+                return true;
+            case "amqp:message-annotations:map":
+                kind = AmqpSectionKind.MessageAnnotations;
+                return true;
+            case "amqp:properties:list":
+                kind = AmqpSectionKind.Properties;
+                return true;
+            case "amqp:application-properties:map":
+                kind = AmqpSectionKind.ApplicationProperties;
+                return true;
+            case "amqp:data:binary":
+                kind = AmqpSectionKind.Data;
+                return true;
+            case "amqp:amqp-sequence:list":
+                kind = AmqpSectionKind.AmqpSequence;
+                return true;
+            case "amqp:amqp-value:*":
+                kind = AmqpSectionKind.AmqpValue;
+                return true;
+            case "amqp:footer:map":
+                kind = AmqpSectionKind.Footer;
+                return true;
+            default:
+                kind = default;
+                return false;
+        }
     }
 
     public object? ReadValue() => ReadValue(0);

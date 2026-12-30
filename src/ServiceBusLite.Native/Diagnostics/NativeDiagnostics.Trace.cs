@@ -39,10 +39,12 @@ internal sealed partial class NativeDiagnostics
                 snapshot.MissingThrough));
         }
 
-        List<PublicationGroup> groups = GroupEvents(query.SnapshotPosition is { } position
-            ? [.. snapshot.Events.Where(item => item.Cursor.Position <= position)]
-            : snapshot.Events);
-        List<PublicationGroup> matches = FilterMatches(groups, query, normalizedTraceId);
+        IReadOnlyList<DiagnosticEvent> allEvents = snapshot.Events;
+        int scopedCount = CountEventsThrough(allEvents, query.SnapshotPosition);
+        HashSet<Guid> candidateRoots = FindCandidateRoots(allEvents, scopedCount, query, normalizedTraceId);
+        List<PublicationGroup> matches = candidateRoots.Count == 0
+            ? []
+            : FilterMatches(MaterializeGroups(allEvents, scopedCount, candidateRoots), query, normalizedTraceId);
 
         if (matches.Count == 0)
         {
@@ -139,17 +141,17 @@ internal sealed partial class NativeDiagnostics
         var relatedMatches = new List<(PublicationGroup Group, List<TraceLinkEvidence> Evidence)>();
         if (target.CorrelationIds.Count > 0 || target.TraceIds.Count > 0)
         {
-            foreach (PublicationGroup other in groups)
+            HashSet<Guid>? relatedRoots = FindRelatedRoots(allEvents, scopedCount, target);
+            if (relatedRoots is { Count: > 0 })
             {
-                if (other.PublicationId == target.PublicationId)
+                List<PublicationGroup> relatedGroups = MaterializeGroups(allEvents, scopedCount, relatedRoots);
+                foreach (PublicationGroup other in relatedGroups)
                 {
-                    continue;
-                }
-
-                List<TraceLinkEvidence>? evidence = BuildEvidence(target, other);
-                if (evidence is { Count: > 0 })
-                {
-                    relatedMatches.Add((other, evidence));
+                    List<TraceLinkEvidence>? evidence = BuildEvidence(target, other);
+                    if (evidence is { Count: > 0 })
+                    {
+                        relatedMatches.Add((other, evidence));
+                    }
                 }
             }
         }
@@ -305,18 +307,176 @@ internal sealed partial class NativeDiagnostics
         }
     }
 
-    private static List<PublicationGroup> GroupEvents(IReadOnlyList<DiagnosticEvent> events)
+    private static int CountEventsThrough(IReadOnlyList<DiagnosticEvent> events, long? snapshotPosition)
     {
-        var byRoot = new Dictionary<Guid, PublicationGroup>();
-        var ordered = new List<PublicationGroup>();
-        foreach (DiagnosticEvent item in events)
+        if (snapshotPosition is not { } maxPosition)
         {
+            return events.Count;
+        }
+
+        int low = 0;
+        int high = events.Count;
+        while (low < high)
+        {
+            int mid = low + ((high - low) >> 1);
+            if (events[mid].Cursor.Position <= maxPosition)
+            {
+                low = mid + 1;
+            }
+            else
+            {
+                high = mid;
+            }
+        }
+
+        return low;
+    }
+
+    private static HashSet<Guid> FindCandidateRoots(
+        IReadOnlyList<DiagnosticEvent> events,
+        int count,
+        MessageTraceQuery query,
+        string? normalizedTraceId)
+    {
+        var roots = new HashSet<Guid>();
+        if (query.PublicationId is { } publicationId)
+        {
+            for (int i = 0; i < count; i++)
+            {
+                DiagnosticEvent item = events[i];
+                if (item.Kind == DiagnosticEventKind.FaultInjected)
+                {
+                    continue;
+                }
+
+                DiagnosticMessage message = item.Message;
+                if (message.RootInstanceId == publicationId || message.InstanceId == publicationId)
+                {
+                    roots.Add(message.RootInstanceId);
+                }
+            }
+
+            return roots;
+        }
+
+        if (query.SequenceNumber is { } sequence)
+        {
+            string? entityPath = query.EntityPath?.Trim();
+            for (int i = 0; i < count; i++)
+            {
+                DiagnosticEvent item = events[i];
+                if (item.Kind != DiagnosticEventKind.FaultInjected &&
+                    item.SequenceNumber == sequence &&
+                    string.Equals(item.EntityPath, entityPath, StringComparison.OrdinalIgnoreCase))
+                {
+                    roots.Add(item.Message.RootInstanceId);
+                }
+            }
+
+            return roots;
+        }
+
+        if (query.MessageId is { } messageId)
+        {
+            for (int i = 0; i < count; i++)
+            {
+                DiagnosticEvent item = events[i];
+                if (item.Kind != DiagnosticEventKind.FaultInjected &&
+                    string.Equals(item.Message.MessageId, messageId, StringComparison.Ordinal))
+                {
+                    roots.Add(item.Message.RootInstanceId);
+                }
+            }
+
+            return roots;
+        }
+
+        if (query.CorrelationId is { } correlationId)
+        {
+            for (int i = 0; i < count; i++)
+            {
+                DiagnosticEvent item = events[i];
+                if (item.Kind != DiagnosticEventKind.FaultInjected &&
+                    string.Equals(item.Message.CorrelationId, correlationId, StringComparison.Ordinal))
+                {
+                    roots.Add(item.Message.RootInstanceId);
+                }
+            }
+
+            return roots;
+        }
+
+        if (normalizedTraceId is not null)
+        {
+            for (int i = 0; i < count; i++)
+            {
+                DiagnosticEvent item = events[i];
+                if (item.Kind != DiagnosticEventKind.FaultInjected &&
+                    string.Equals(item.Message.TraceId, normalizedTraceId, StringComparison.Ordinal))
+                {
+                    roots.Add(item.Message.RootInstanceId);
+                }
+            }
+        }
+
+        return roots;
+    }
+
+    private static HashSet<Guid>? FindRelatedRoots(
+        IReadOnlyList<DiagnosticEvent> events,
+        int count,
+        PublicationGroup target)
+    {
+        HashSet<Guid>? relatedRoots = null;
+        bool hasCorrelations = target.CorrelationIds.Count > 0;
+        bool hasTraces = target.TraceIds.Count > 0;
+        Guid targetRoot = target.PublicationId;
+
+        for (int i = 0; i < count; i++)
+        {
+            DiagnosticEvent item = events[i];
+            if (item.Kind == DiagnosticEventKind.FaultInjected)
+            {
+                continue;
+            }
+
+            DiagnosticMessage message = item.Message;
+            if (message.RootInstanceId == targetRoot)
+            {
+                continue;
+            }
+
+            if ((hasCorrelations && message.CorrelationId is { Length: > 0 } cid && target.CorrelationIds.Contains(cid)) ||
+                (hasTraces && message.TraceId is { Length: > 0 } tid && target.TraceIds.ContainsKey(tid)))
+            {
+                (relatedRoots ??= []).Add(message.RootInstanceId);
+            }
+        }
+
+        return relatedRoots;
+    }
+
+    private static List<PublicationGroup> MaterializeGroups(
+        IReadOnlyList<DiagnosticEvent> events,
+        int count,
+        HashSet<Guid> rootIds)
+    {
+        var byRoot = new Dictionary<Guid, PublicationGroup>(rootIds.Count);
+        var ordered = new List<PublicationGroup>(rootIds.Count);
+        for (int i = 0; i < count; i++)
+        {
+            DiagnosticEvent item = events[i];
             if (item.Kind == DiagnosticEventKind.FaultInjected)
             {
                 continue;
             }
 
             Guid rootId = item.Message.RootInstanceId;
+            if (!rootIds.Contains(rootId))
+            {
+                continue;
+            }
+
             if (!byRoot.TryGetValue(rootId, out PublicationGroup? group))
             {
                 group = new PublicationGroup(rootId);

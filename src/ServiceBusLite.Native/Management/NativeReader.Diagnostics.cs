@@ -30,4 +30,11 @@ internal sealed partial class NativeReader
 
     public LocalMetricSnapshot GetMetrics(int windowMinutes = 1) =>
         host.DiagnosticsSource.GetMetrics(windowMinutes);
+
+    public LocalMetricSnapshot GetMetrics(LocalMetricsQuery query) =>
+        host.DiagnosticsSource.GetMetrics(query);
+
+    public Task<LocalMetricSnapshot> GetMetricsAsync(LocalMetricsQuery query,
+        CancellationToken cancellationToken = default) =>
+        host.DiagnosticsSource.GetMetricsAsync(query, cancellationToken);
 }

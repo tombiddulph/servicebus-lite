@@ -130,35 +130,285 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
         {
             result = EnqueueInbound(link, message, fault);
         }
-        catch (SqliteException exception)
+        catch (Exception exception) when (exception is SqliteException or AmqpException or ObjectDisposedException or InvalidDataException or InvalidOperationException or ArgumentException)
         {
-            result = NativeInboundResult.Reject(new AmqpException(StorageError(exception)));
-        }
-        catch (AmqpException exception)
-        {
-            result = NativeInboundResult.Reject(exception);
-        }
-        catch (ObjectDisposedException)
-        {
-            result = NativeInboundResult.Reject(new AmqpException(
-                new Error { Condition = AmqpErrorCode.NotFound }));
-        }
-        catch (InvalidDataException)
-        {
-            result = NativeInboundResult.Reject(new AmqpException(
-                AmqpErrorCode.DecodeError, "Malformed message or batch."));
-        }
-        catch (Exception exception) when (exception is InvalidOperationException or ArgumentException)
-        {
-            result = NativeInboundResult.Reject(new AmqpException(new Error
-            {
-                Condition = AmqpErrorCode.InvalidField,
-                Description = "The message cannot be forwarded to its target.",
-            }));
+            result = MapInboundException(exception);
         }
 
         return result;
     }
+
+    public override bool SupportsInboundBatch => true;
+
+    public override async ValueTask OnInboundBatchAsync(
+        NativeLinkHandle link,
+        IReadOnlyList<AmqpMessage> messages,
+        NativeInboundResult[] results,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(link);
+        ArgumentNullException.ThrowIfNull(messages);
+        ArgumentNullException.ThrowIfNull(results);
+
+        int count = messages.Count;
+        if (count == 0)
+        {
+            return;
+        }
+
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            var shuttingDown = NativeInboundResult.Reject(
+                new AmqpException(AmqpErrorCode.ConnectionForced, "The delivery hook is shutting down."));
+            for (int i = 0; i < count; i++)
+            {
+                results[i] = shuttingDown;
+            }
+
+            return;
+        }
+
+        if (cancellationToken.IsCancellationRequested)
+        {
+            var released = NativeInboundResult.Release();
+            for (int i = 0; i < count; i++)
+            {
+                results[i] = released;
+            }
+
+            return;
+        }
+
+        if (link.Entity is not { } entity || entity.IsDeadLetter)
+        {
+            var notFound = NativeInboundResult.Reject(new AmqpException(new Error
+            {
+                Condition = AmqpErrorCode.NotFound,
+                Description = link.Entity is { } missing
+                    ? $"The messaging entity '{missing.EntityName}' could not be found."
+                    : "The messaging entity could not be found.",
+            }));
+            for (int i = 0; i < count; i++)
+            {
+                results[i] = notFound;
+            }
+
+            return;
+        }
+
+        // Preserve exact fault-injection and topic publishing behavior sequentially.
+        if (Faults is not null || (Routing is { } routing && routing.IsTopicBinding(entity, out _)))
+        {
+            for (int i = 0; i < count; i++)
+            {
+                results[i] = await OnInboundMessageAsync(link, messages[i], cancellationToken).ConfigureAwait(false);
+            }
+
+            return;
+        }
+
+        MessageQueue queue = entity.Queue;
+        bool captureBodies = queue.History is { CaptureBodies: true };
+        var combinedBatch = new List<(MessageQueue Queue, BrokerMessage Message, DateTimeOffset? ScheduledFor)>(count);
+        var pendingTransfers = new List<(int MessageIndex, int Start, int Length)>(count);
+        List<NativeOperation?>? pendingOperations = null;
+
+        void FlushPending()
+        {
+            if (combinedBatch.Count == 0)
+            {
+                return;
+            }
+
+            try
+            {
+                MessageQueue.EnqueueBatch(combinedBatch);
+                for (int j = 0; j < pendingTransfers.Count; j++)
+                {
+                    results[pendingTransfers[j].MessageIndex] = NativeInboundResult.Accept();
+                    if (pendingOperations is not null && pendingOperations[j] is { } op)
+                    {
+                        op.Succeed();
+                        op.Dispose();
+                    }
+                }
+            }
+            catch (Exception exception) when (pendingTransfers.Count > 1 && exception is InvalidOperationException or ArgumentException)
+            {
+                // Isolate per-transfer queue/forwarding errors so valid transfers still commit.
+                for (int j = 0; j < pendingTransfers.Count; j++)
+                {
+                    (int messageIndex, int start, int length) = pendingTransfers[j];
+                    NativeOperation? op = pendingOperations?[j];
+                    try
+                    {
+                        MessageQueue.EnqueueBatch(combinedBatch.GetRange(start, length));
+                        results[messageIndex] = NativeInboundResult.Accept();
+                        op?.Succeed();
+                    }
+                    catch (Exception itemException) when (itemException is SqliteException or AmqpException or ObjectDisposedException or InvalidDataException or InvalidOperationException or ArgumentException)
+                    {
+                        results[messageIndex] = MapInboundException(itemException);
+                    }
+                    finally
+                    {
+                        op?.Dispose();
+                    }
+                }
+            }
+            catch (Exception exception) when (exception is SqliteException or AmqpException or ObjectDisposedException or InvalidDataException or InvalidOperationException or ArgumentException)
+            {
+                NativeInboundResult failure = MapInboundException(exception);
+                for (int j = 0; j < pendingTransfers.Count; j++)
+                {
+                    results[pendingTransfers[j].MessageIndex] = failure;
+                    pendingOperations?[j]?.Dispose();
+                }
+            }
+            finally
+            {
+                combinedBatch.Clear();
+                pendingTransfers.Clear();
+                pendingOperations?.Clear();
+            }
+        }
+
+        try
+        {
+            for (int i = 0; i < count; i++)
+            {
+                if (cancellationToken.IsCancellationRequested)
+                {
+                    FlushPending();
+                    for (int k = i; k < count; k++)
+                    {
+                        results[k] = NativeInboundResult.Release();
+                    }
+
+                    return;
+                }
+
+                AmqpMessage message = messages[i];
+                if (message.State is TransactionalState)
+                {
+                    FlushPending();
+                    results[i] = await OnInboundMessageAsync(link, message, cancellationToken).ConfigureAwait(false);
+                    continue;
+                }
+
+                NativeOperation? operation = NativeTelemetry.StartOperation(
+                    "publish",
+                    deferTrace: true,
+                    targetKind: "queue",
+                    targetIdentity: queue.Name);
+                int startOffset = combinedBatch.Count;
+                try
+                {
+                    byte[] encoded = ReadEncodedMessage(message);
+                    uint format = message.MessageFormat ?? AmqpMessageCodec.MessageFormat;
+                    IReadOnlyList<BrokerMessage> decoded = AmqpMessageCodec.DecodeOwnedSend(encoded, format);
+                    if (captureBodies)
+                    {
+                        decoded = [.. decoded.Select(item => NativeReader.StoredQueueMessage(queue, item))];
+                    }
+
+                    if (decoded.Count == 0)
+                    {
+                        throw new InvalidDataException("The AMQP batch must contain at least one message.");
+                    }
+
+                    operation?.StartTrace(decoded);
+
+                    NativeInboundResult? rejection = null;
+                    foreach (BrokerMessage item in decoded)
+                    {
+                        if (PartitionKeyValidation.Exception(item.PartitionKey, item.SessionId, requireSessionMatch: true) is { } partitionError)
+                        {
+                            rejection = NativeInboundResult.Reject(partitionError);
+                            break;
+                        }
+
+                        if (queue.RequiresSession && string.IsNullOrWhiteSpace(item.SessionId))
+                        {
+                            rejection = NativeInboundResult.Reject(new AmqpException(new Error
+                            {
+                                Condition = AmqpErrorCode.InvalidField,
+                                Description = "SessionId is required when sending to a session-enabled entity.",
+                            }));
+                            break;
+                        }
+
+                        combinedBatch.Add((queue, item, QueueSendValidation.EffectiveSchedule(queue, item)));
+                    }
+
+                    if (rejection is { } rejected)
+                    {
+                        if (combinedBatch.Count > startOffset)
+                        {
+                            combinedBatch.RemoveRange(startOffset, combinedBatch.Count - startOffset);
+                        }
+
+                        results[i] = rejected;
+                        operation?.Dispose();
+                        continue;
+                    }
+
+                    pendingTransfers.Add((i, startOffset, combinedBatch.Count - startOffset));
+                    if (pendingOperations is not null || operation is not null)
+                    {
+                        if (pendingOperations is null)
+                        {
+                            pendingOperations = [with(count)];
+                            for (int pad = 0; pad < pendingTransfers.Count - 1; pad++)
+                            {
+                                pendingOperations.Add(null);
+                            }
+                        }
+
+                        pendingOperations.Add(operation);
+                    }
+                }
+                catch (Exception exception) when (exception is SqliteException or AmqpException or ObjectDisposedException or InvalidDataException or InvalidOperationException or ArgumentException)
+                {
+                    if (combinedBatch.Count > startOffset)
+                    {
+                        combinedBatch.RemoveRange(startOffset, combinedBatch.Count - startOffset);
+                    }
+
+                    results[i] = MapInboundException(exception);
+                    operation?.Dispose();
+                }
+            }
+
+            FlushPending();
+        }
+        finally
+        {
+            if (pendingOperations is not null)
+            {
+                foreach (NativeOperation? op in pendingOperations)
+                {
+                    op?.Dispose();
+                }
+            }
+        }
+    }
+
+    private static NativeInboundResult MapInboundException(Exception exception) => exception switch
+    {
+        SqliteException sqlite => NativeInboundResult.Reject(new AmqpException(StorageError(sqlite))),
+        AmqpException amqp => NativeInboundResult.Reject(amqp),
+        ObjectDisposedException => NativeInboundResult.Reject(new AmqpException(
+            new Error { Condition = AmqpErrorCode.NotFound })),
+        InvalidDataException => NativeInboundResult.Reject(new AmqpException(
+            AmqpErrorCode.DecodeError, "Malformed message or batch.")),
+        InvalidOperationException or ArgumentException => NativeInboundResult.Reject(new AmqpException(new Error
+        {
+            Condition = AmqpErrorCode.InvalidField,
+            Description = "The message cannot be forwarded to its target.",
+        })),
+        _ => NativeInboundResult.Reject(exception),
+    };
 
     public override void OnOutboundCredit(NativeLinkHandle link, bool drain)
     {
@@ -195,6 +445,13 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
         ArgumentNullException.ThrowIfNull(delivery);
         if (!_links.TryGetValue(link.Id, out DeliveryLink? state))
         {
+            return;
+        }
+
+        if (delivery.Settled && state.Mode == ReceiveMode.ReceiveAndDelete)
+        {
+            // Settle-on-send links report local send completion through the
+            // same disposition callback; there is no peer disposition to ack.
             return;
         }
 
@@ -673,6 +930,7 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
         }
 
         long version = 0;
+        string? waitSessionId = null;
         bool needWait = false;
         bool sessionLockLost = false;
         bool delayStarted = false;
@@ -708,6 +966,63 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
 
             while (link.CanDeliver && link.LinkCredit > 0 && link.HasOutboundCapacity())
             {
+                if (!state.IsSession && Faults is null)
+                {
+                    int available = (int)Math.Min(link.LinkCredit, (uint)link.AvailableOutboundCapacity);
+                    if (available <= 0)
+                    {
+                        break;
+                    }
+
+                    if (available > 1)
+                    {
+                        IReadOnlyList<ReceivedMessage> batch;
+                        try
+                        {
+                            using (MessageQueue.AcquireLock(state.Queue))
+                            {
+                                version = state.Queue.ChangeVersion;
+                                batch = state.Queue.ReceiveBatchForDelivery(state.Mode, Math.Min(available, 256));
+                            }
+                        }
+                        catch (ObjectDisposedException)
+                        {
+                            return;
+                        }
+
+                        if (batch.Count == 0)
+                        {
+                            needWait = allowWait && link.CanDeliver && link.LinkCredit > 0 && link.HasOutboundCapacity();
+                            break;
+                        }
+
+                        bool stopBatch = false;
+                        for (int i = 0; i < batch.Count; i++)
+                        {
+                            if (!link.CanDeliver)
+                            {
+                                ReleaseUndeliveredBatch(state, batch, i);
+                                stopBatch = true;
+                                break;
+                            }
+
+                            if (!SendDelivery(state, batch[i], injectedFault: null))
+                            {
+                                ReleaseUndeliveredBatch(state, batch, i + 1);
+                                stopBatch = true;
+                                break;
+                            }
+                        }
+
+                        if (stopBatch)
+                        {
+                            break;
+                        }
+
+                        continue;
+                    }
+                }
+
                 ReceivedMessage? received = null;
                 bool empty = false;
                 try
@@ -734,6 +1049,7 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
                         }
                         else
                         {
+                            waitSessionId = result.Lease?.SessionId;
                             empty = true;
                         }
                     }
@@ -840,7 +1156,7 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
 
         if (needWait)
         {
-            EnsureWait(state, version);
+            EnsureWait(state, version, waitSessionId);
         }
     }
 
@@ -928,9 +1244,10 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
         }
 
         string? lockToken = received.LockToken;
-        string tagKey = TagKey(delivery.DeliveryTag);
+        string? tagKey = null;
         if (lockToken is not null)
         {
+            tagKey = TagKey(delivery.DeliveryTag);
             state.Outstanding.Add(tagKey, new Outstanding(state.Queue, lockToken, received.Message));
         }
 
@@ -949,13 +1266,54 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
             return true;
         }
 
-        if (lockToken is not null)
+        if (lockToken is not null && tagKey is not null)
         {
             state.Outstanding.Remove(tagKey);
         }
 
         ReleaseUndelivered(state, received, delivery);
         return false;
+    }
+
+    private static void ReleaseUndeliveredBatch(DeliveryLink state, IReadOnlyList<ReceivedMessage> batch, int startIndex)
+    {
+        if (startIndex >= batch.Count)
+        {
+            return;
+        }
+
+        if (state.Mode == ReceiveMode.PeekLock)
+        {
+            var tokens = new List<string>(batch.Count - startIndex);
+            for (int i = startIndex; i < batch.Count; i++)
+            {
+                if (batch[i].LockToken is { } lockToken)
+                {
+                    tokens.Add(lockToken);
+                }
+            }
+
+            if (tokens.Count == 0)
+            {
+                return;
+            }
+
+            try
+            {
+                state.Queue.ReleaseLocks(tokens);
+            }
+            catch (Exception exception) when (exception is ObjectDisposedException or InvalidOperationException or SqliteException)
+            {
+                // The entity or link is already shutting down.
+            }
+
+            return;
+        }
+
+        for (int i = startIndex; i < batch.Count; i++)
+        {
+            ReleaseUndelivered(state, batch[i], delivery: null);
+        }
     }
 
     private static void ReleaseUndelivered(DeliveryLink state, ReceivedMessage received, AmqpMessage? delivery)
@@ -980,7 +1338,7 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
         }
     }
 
-    private void EnsureWait(DeliveryLink state, long version)
+    private void EnsureWait(DeliveryLink state, long version, string? sessionId)
     {
         lock (state.WaitGate)
         {
@@ -996,15 +1354,22 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
 
             var cts = CancellationTokenSource.CreateLinkedTokenSource(state.Link.Closed);
             state.WaitCts = cts;
-            _ = WaitAndPumpAsync(state, version, cts);
+            _ = WaitAndPumpAsync(state, version, sessionId, cts);
         }
     }
 
-    private async Task WaitAndPumpAsync(DeliveryLink state, long version, CancellationTokenSource cts)
+    private async Task WaitAndPumpAsync(DeliveryLink state, long version, string? sessionId, CancellationTokenSource cts)
     {
         try
         {
-            await state.Queue.WaitForChangeAsync(version, timeout: null, cts.Token).ConfigureAwait(false);
+            if (sessionId is not null)
+            {
+                await state.Queue.WaitForSessionChangeAsync(sessionId, version, timeout: null, cts.Token).ConfigureAwait(false);
+            }
+            else
+            {
+                await state.Queue.WaitForChangeAsync(version, timeout: null, cts.Token).ConfigureAwait(false);
+            }
         }
         catch (OperationCanceledException)
         {

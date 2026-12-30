@@ -1,5 +1,13 @@
 namespace ServiceBusLite.Broker.Diagnostics;
 
+/// <summary>O(1) snapshot of retained diagnostic bounds and capture settings.</summary>
+public readonly record struct DiagnosticBounds(
+    Guid BrokerInstanceId,
+    long Latest,
+    long MissingThrough,
+    bool Enabled,
+    int BodyByteBudget);
+
 /// <summary>
 /// One history per broker lifetime. Positions start at one and survive clear and disable.
 /// Expiration runs on access. Readers take bounded metadata snapshots and never hold a subscription.
@@ -203,6 +211,23 @@ public sealed class DiagnosticHistory
             }
 
             return new(events, new(BrokerInstanceId, start + count - 1), gap, changed, _enabled);
+        }
+    }
+
+    /// <summary>Returns current retained bounds and capture settings in O(1) without copying events.</summary>
+    public DiagnosticBounds GetBounds()
+    {
+        var now = _time.GetUtcNow();
+        lock (_sync)
+        {
+            Expire(now);
+            long missingThrough = _first - 1;
+            return new DiagnosticBounds(
+                BrokerInstanceId,
+                Math.Max(_last, missingThrough),
+                missingThrough,
+                _enabled,
+                _bodyByteBudget);
         }
     }
 

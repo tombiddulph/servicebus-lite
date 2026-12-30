@@ -49,12 +49,15 @@ public sealed class Message
     // Payload rewrites and storage clones deliberately do not inherit this hint.
     internal sealed record SendSchedule(DateTimeOffset? Time);
     internal SendSchedule? ParsedSchedule { get; init; }
+    internal object? ParsedEnvelope { get; init; }
+    // When true, UserProperties is an immutable broker-owned dictionary that may be shared across stored copies.
+    internal bool SharedUserProperties { get; init; }
 
     public Message()
     {
     }
 
-    private Message(Message source, bool clonePayload)
+    private Message(Message source, bool clonePayload, bool cloneUserProperties)
     {
         _payloadMemory = clonePayload ? source.PayloadMemory.ToArray() : source.PayloadMemory;
 
@@ -65,14 +68,31 @@ public sealed class Message
         PartitionKey = source.PartitionKey;
         SessionId = source.SessionId;
         TimeToLive = source.TimeToLive;
-        UserProperties = source.UserProperties.ToDictionary(
-            property => property.Key,
-            property => property.Value is byte[] bytes ? bytes.ToArray() : property.Value);
+        UserProperties = !cloneUserProperties && source.SharedUserProperties
+            ? source.UserProperties
+            : CloneUserProperties(source.UserProperties);
+        SharedUserProperties = !cloneUserProperties && source.SharedUserProperties;
         DeadLetterReason = source.DeadLetterReason;
         DeadLetterDescription = source.DeadLetterDescription;
         FlowId = source.FlowId;
         FlowStarted = source.FlowStarted;
         BranchId = source.BranchId;
+    }
+
+    private static Dictionary<string, object?> CloneUserProperties(Dictionary<string, object?> source)
+    {
+        if (source.Count == 0)
+        {
+            return [with(StringComparer.Ordinal)];
+        }
+
+        var copy = new Dictionary<string, object?>(source.Count, StringComparer.Ordinal);
+        foreach (KeyValuePair<string, object?> property in source)
+        {
+            copy.Add(property.Key, property.Value is byte[] bytes ? bytes.ToArray() : property.Value);
+        }
+
+        return copy;
     }
 
     public byte[] Payload
@@ -91,7 +111,8 @@ public sealed class Message
         init => _payloadMemory = value;
     }
 
-    internal Message Clone(bool clonePayload) => new(this, clonePayload);
+    internal Message Clone(bool clonePayload, bool cloneUserProperties = true) =>
+        new(this, clonePayload, cloneUserProperties);
 
     internal Message WithPayload(ReadOnlyMemory<byte> payload, Dictionary<string, object?> userProperties)
     {
@@ -114,6 +135,7 @@ public sealed class Message
         SessionId = SessionId,
         TimeToLive = TimeToLive,
         UserProperties = userProperties,
+        SharedUserProperties = ReferenceEquals(userProperties, UserProperties) && SharedUserProperties,
         PublishTopic = publishTopic,
         CopyRule = copyRule,
         TopicCopy = topicCopy,

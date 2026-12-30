@@ -15,11 +15,11 @@ internal static class ManagementApi
         reads.MapGet("/antiforgery", (HttpContext context, IAntiforgery antiforgery) =>
             Results.Json(new AntiforgeryResponse(antiforgery.GetAndStoreTokens(context).RequestToken),
                 ManagementApiJsonContext.Default.AntiforgeryResponse));
-        reads.MapGet("/namespace", async (IManagementReader reader, CancellationToken ct) =>
-            Results.Json(await reader.GetBrokerAsync(ct), ManagementApiJsonContext.Default.BrokerSummary));
+        reads.MapGet("/namespace", async (SharedManagementClient client, CancellationToken ct) =>
+            Results.Json(await client.GetBrokerAsync(ct), ManagementApiJsonContext.Default.BrokerSummary));
         if ((capabilities & LocalManagementCapabilities.EntityManager) != 0)
         {
-            reads.MapGet("/entity", async (HttpRequest request, IEntityManager manager, CancellationToken ct) =>
+            reads.MapGet("/entity", async (HttpRequest request, SharedManagementClient client, CancellationToken ct) =>
             {
                 var q = request.Query;
                 CheckFields(q, "kind", "name", "topic");
@@ -31,35 +31,35 @@ internal static class ManagementApi
 
                 var target = new EntityTarget(kind, Required(q, "name"),
                     kind == EntityKind.Subscription ? Required(q, "topic") : null);
-                return Results.Json(await manager.GetAsync(target, ct), ManagementApiJsonContext.Default.EntitySnapshot);
+                return Results.Json(await client.GetEntityAsync(target, ct), ManagementApiJsonContext.Default.EntitySnapshot);
             });
         }
         if ((capabilities & LocalManagementCapabilities.RuleManager) != 0)
         {
-            reads.MapGet("/rules", async (HttpRequest request, IRuleManager rules, CancellationToken ct) =>
+            reads.MapGet("/rules", async (HttpRequest request, SharedManagementClient client, CancellationToken ct) =>
             {
                 var q = request.Query;
                 CheckFields(q, "topic", "subscription");
                 var target = new EntityTarget(EntityKind.Subscription, Required(q, "subscription"), Required(q, "topic"));
-                return Results.Json(await rules.GetAsync(target, ct), ManagementApiJsonContext.Default.RuleSet);
+                return Results.Json(await client.GetRulesAsync(target, ct), ManagementApiJsonContext.Default.RuleSet);
             });
         }
         if ((capabilities & LocalManagementCapabilities.Snapshots) != 0)
         {
-            reads.MapGet("/snapshots", async (ISnapshotManager snapshots, CancellationToken ct) =>
-                Results.Json(await snapshots.ListSnapshotsAsync(ct), ManagementApiJsonContext.Default.SnapshotList));
+            reads.MapGet("/snapshots", async (SharedManagementClient client, CancellationToken ct) =>
+                Results.Json(await client.ListSnapshotsAsync(ct), ManagementApiJsonContext.Default.SnapshotList));
         }
         if ((capabilities & LocalManagementCapabilities.FaultInjection) != 0)
         {
-            reads.MapGet("/faults", (IFaultManager faults) =>
-                Results.Json(faults.GetRules(), ManagementApiJsonContext.Default.FaultRuleSet));
+            reads.MapGet("/faults", async (SharedManagementClient client, CancellationToken ct) =>
+                Results.Json(await client.GetFaultRulesAsync(ct), ManagementApiJsonContext.Default.FaultRuleSet));
         }
         if ((capabilities & LocalManagementCapabilities.ManualClock) != 0)
         {
-            reads.MapGet("/clock", (IBrokerClockManager clock) =>
-                Results.Json(clock.GetClock(), ManagementApiJsonContext.Default.BrokerClockStatus));
+            reads.MapGet("/clock", async (SharedManagementClient client, CancellationToken ct) =>
+                Results.Json(await client.GetClockAsync(ct), ManagementApiJsonContext.Default.BrokerClockStatus));
         }
-        reads.MapGet("/entities", async (HttpRequest request, IManagementReader reader, CancellationToken ct) =>
+        reads.MapGet("/entities", async (HttpRequest request, SharedManagementClient client, CancellationToken ct) =>
         {
             var q = request.Query;
             CheckFields(q, "kind", "topic", "topicInstanceId", "search", "continuation", "limit", "exactName");
@@ -76,15 +76,15 @@ internal static class ManagementApi
 
             var exactName = q.ContainsKey("exactName") && Boolean(q, "exactName");
             var query = new EntityQuery(kind, parent, q["search"], q["continuation"], Limit(q), exactName);
-            return Results.Json(await reader.ListEntitiesAsync(query, ct), ManagementApiJsonContext.Default.EntityPage);
+            return Results.Json(await client.ListEntitiesAsync(query, ct), ManagementApiJsonContext.Default.EntityPage);
         });
-        reads.MapGet("/counts", async (HttpRequest request, IManagementReader reader, CancellationToken ct) =>
+        reads.MapGet("/counts", async (HttpRequest request, SharedManagementClient client, CancellationToken ct) =>
         {
             CheckFields(request.Query, "kind", "name", "instanceId", "topic");
-            return Results.Json(await reader.GetCountsAsync(Target(request.Query), ct),
+            return Results.Json(await client.GetCountsAsync(Target(request.Query), ct),
                 ManagementApiJsonContext.Default.MessageCounts);
         });
-        reads.MapGet("/messages", async (HttpRequest request, IManagementReader reader, CancellationToken ct) =>
+        reads.MapGet("/messages", async (HttpRequest request, SharedManagementClient client, CancellationToken ct) =>
         {
             var q = request.Query;
             CheckFields(q, "kind", "name", "instanceId", "topic", "subqueue", "state", "fromSequence", "limit");
@@ -97,18 +97,19 @@ internal static class ManagementApi
 
             var query = new MessageQuery(target, Store(q, target), state,
                 q.ContainsKey("fromSequence") ? Number(q, "fromSequence") : 0, Limit(q));
-            return Results.Json(await reader.ListMessagesAsync(query, ct),
+            return Results.Json(await client.ListMessagesAsync(query, ct),
                 ManagementApiJsonContext.Default.MessagePage);
         });
-        reads.MapGet("/message", (HttpRequest request, IManagementReader reader, CancellationToken ct) =>
-            Detail(request.Query, reader, download: false, ct));
-        reads.MapGet("/body", (HttpRequest request, IManagementReader reader, CancellationToken ct) =>
-            Detail(request.Query, reader, download: true, ct));
+        reads.MapGet("/message", (HttpRequest request, SharedManagementClient client, CancellationToken ct) =>
+            Detail(request.Query, client, download: false, ct));
+        reads.MapGet("/body", (HttpRequest request, SharedManagementClient client, CancellationToken ct) =>
+            Detail(request.Query, client, download: true, ct));
         if ((capabilities & LocalManagementCapabilities.Activity) != 0)
         {
-            reads.MapGet("/missing-entities", (IActivityReader activity) =>
-                Results.Json(activity.GetMissingEntities(), ManagementApiJsonContext.Default.MissingEntitiesSnapshot));
-            reads.MapGet("/trace", (HttpRequest request, IActivityReader activity) =>
+            reads.MapGet("/missing-entities", async (SharedManagementClient client, CancellationToken ct) =>
+                Results.Json(await client.GetMissingEntitiesAsync(ct),
+                    ManagementApiJsonContext.Default.MissingEntitiesSnapshot));
+            reads.MapGet("/trace", async (HttpRequest request, SharedManagementClient client, CancellationToken ct) =>
             {
                 var q = request.Query;
                 CheckFields(q, "brokerInstanceId", "entity", "sequenceNumber", "publicationId",
@@ -125,10 +126,10 @@ internal static class ManagementApi
                 int maxCandidates = q.ContainsKey("maxCandidates") ? BoundedInt(q, "maxCandidates", 1, 50) : 25;
                 var query = new MessageTraceQuery(brokerInstanceId, entity, sequenceNumber, publicationId,
                     messageId, correlationId, traceId, maxEvents, maxRelated, maxCandidates);
-                return Results.Json(activity.TraceMessage(query),
+                return Results.Json(await client.TraceMessageAsync(query, ct),
                     ManagementApiJsonContext.Default.MessageTraceResult);
             });
-            reads.MapGet("/dead-letter-history", (HttpRequest request, IActivityReader activity) =>
+            reads.MapGet("/dead-letter-history", async (HttpRequest request, SharedManagementClient client, CancellationToken ct) =>
             {
                 var q = request.Query;
                 CheckFields(q, "brokerInstanceId", "entity", "sequenceNumber", "maxAttempts", "maxEvents", "maxRelated");
@@ -145,11 +146,11 @@ internal static class ManagementApi
                 int maxRelated = q.ContainsKey("maxRelated") ? BoundedInt(q, "maxRelated", 1, 25) : 10;
                 var query = new DeadLetterDeliveryQuery(entity, sequenceNumber, brokerInstanceId,
                     maxAttempts, maxEvents, maxRelated);
-                return Results.Json(activity.GetDeadLetterDeliveryHistory(query),
+                return Results.Json(await client.GetDeadLetterDeliveryHistoryAsync(query, ct),
                     ManagementApiJsonContext.Default.DeadLetterDeliveryHistory);
             });
         }
-        reads.MapGet("/waiting-entities", async (HttpRequest request, IManagementReader reader, CancellationToken ct) =>
+        reads.MapGet("/waiting-entities", async (HttpRequest request, SharedManagementClient client, CancellationToken ct) =>
         {
             var q = request.Query;
             CheckFields(q, "kind", "topic", "search", "includePaused", "includeSessionEntities", "limit");
@@ -161,14 +162,12 @@ internal static class ManagementApi
             var limit = q.ContainsKey("limit") ? WaitingLimit(q) : WaitingEntitiesOperations.DefaultLimit;
             var query = new WaitingEntitiesQuery(kind, topic, search, includePaused, includeSession, limit);
             WaitingEntitiesOperations.Validate(query);
-            var page = reader is IExplorerManagement fast
-                ? await fast.ListWaitingEntitiesAsync(query, ct)
-                : await reader.ListWaitingEntitiesAsync(query, ct);
+            var page = await client.ListWaitingEntitiesAsync(query, ct);
             return Results.Json(page, ManagementApiJsonContext.Default.WaitingEntitiesPage);
         });
     }
 
-    private static async Task<IResult> Detail(IQueryCollection q, IManagementReader reader, bool download, CancellationToken ct)
+    private static async Task<IResult> Detail(IQueryCollection q, SharedManagementClient client, bool download, CancellationToken ct)
     {
         CheckFields(q, "kind", "name", "instanceId", "topic", "subqueue", "sequenceNumber");
         var target = Target(q);
@@ -178,7 +177,7 @@ internal static class ManagementApi
             throw Invalid();
         }
 
-        var detail = await reader.GetMessageAsync(new(target, Store(q, target), sequence), ct);
+        var detail = await client.GetMessageAsync(new(target, Store(q, target), sequence), ct);
         if (detail.Body.Length > 256 * 1024)
         {
             return Error("PayloadTooLarge", 413);
