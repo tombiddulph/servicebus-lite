@@ -29,6 +29,122 @@ public sealed class DuplicateDetectionTests : IDisposable
 
     private string DatabasePath => Path.Combine(_directory, "queues.db");
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void Rejected_forwarded_move_does_not_poison_intermediate_history(bool durable, bool reroute)
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
+        using var store = durable ? new SqliteQueueStore(DatabasePath) : null;
+        using var source = new MessageQueue("a", null, store, null, timeProvider: clock);
+        using var gate = new MessageQueue("b", Detecting(), store, null, timeProvider: clock);
+        using var target = new MessageQueue("c", Detecting(TimeSpan.FromMinutes(1)), store, null, timeProvider: clock);
+        using var open = new MessageQueue("d", null, store, null, timeProvider: clock);
+        Assert.True(target.Enqueue(MessageHelpers.New("m1")) > 0);
+        Assert.True(source.Enqueue(MessageHelpers.New("m1")) > 0);
+        source.UpdateOptions(new QueueOptions { ForwardTo = "b" });
+        var destination = target;
+        source.Forwarder = (_, message, scheduled, _) =>
+            [(destination, destination.AppendDuplicateCheck(gate.AppendDuplicateCheck(message)), scheduled)];
+
+        Assert.Equal(0, source.DrainForwarding());
+        Assert.Equal(1, source.Count);
+        if (reroute)
+        {
+            destination = open;
+        }
+        else
+        {
+            clock.Advance(TimeSpan.FromMinutes(2));
+        }
+        Assert.Equal(1, source.DrainForwarding());
+        Assert.Equal(0, source.Count);
+        Assert.Equal(reroute ? 1 : 2, destination.Count);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void Rejected_dead_letter_move_does_not_poison_intermediate_history(bool durable, bool reroute)
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
+        using var store = durable ? new SqliteQueueStore(DatabasePath) : null;
+        using var source = new MessageQueue("a", new QueueOptions { ForwardDeadLetteredMessagesTo = "b" }, store, null, timeProvider: clock);
+        using var gate = new MessageQueue("b", Detecting(), store, null, timeProvider: clock);
+        using var target = new MessageQueue("c", Detecting(TimeSpan.FromMinutes(1)), store, null, timeProvider: clock);
+        using var open = new MessageQueue("d", null, store, null, timeProvider: clock);
+        Assert.True(target.Enqueue(MessageHelpers.New("m1")) > 0);
+        source.DeadLetterForwarder = (_, message, _, _, _) =>
+            [(target, target.AppendDuplicateCheck(gate.AppendDuplicateCheck(message)), null)];
+        Assert.True(source.Enqueue(MessageHelpers.New("m1")) > 0);
+        var received = source.Receive(ReceiveMode.PeekLock)!;
+        Assert.Equal(SettlementResult.Success, source.DeadLetter(received.LockToken!, "test"));
+        Assert.Equal(1, source.DeadLetterQueue.Count);
+        var destination = reroute ? open : target;
+        if (!reroute)
+        {
+            clock.Advance(TimeSpan.FromMinutes(2));
+        }
+        gate.UpdateOptions(new QueueOptions { RequiresDuplicateDetection = true, DuplicateDetectionHistoryTimeWindow = TimeSpan.FromMinutes(10), ForwardTo = "destination" });
+        gate.Forwarder = (_, message, scheduled, _) => [(destination, destination.AppendDuplicateCheck(message), scheduled)];
+        Assert.True(MessageQueue.EnqueueBatch([(gate, MessageHelpers.New("m1"), null)])[0] > 0);
+        Assert.Equal(reroute ? 1 : 2, destination.Count);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Successful_branch_commits_intermediate_history(bool durable)
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
+        using var store = durable ? new SqliteQueueStore(DatabasePath) : null;
+        using var source = new MessageQueue("a", null, store, null, timeProvider: clock);
+        using var gate = new MessageQueue("b", Detecting(), store, null, timeProvider: clock);
+        using var duplicate = new MessageQueue("c", Detecting(), store, null, timeProvider: clock);
+        using var open = new MessageQueue("d", null, store, null, timeProvider: clock);
+        Assert.True(duplicate.Enqueue(MessageHelpers.New("m1")) > 0);
+        Assert.True(source.Enqueue(MessageHelpers.New("m1")) > 0);
+        source.UpdateOptions(new QueueOptions { ForwardTo = "b" });
+        source.Forwarder = (_, message, scheduled, _) =>
+        {
+            var intermediate = gate.AppendDuplicateCheck(message);
+            return [(duplicate, duplicate.AppendDuplicateCheck(intermediate), scheduled), (open, intermediate, scheduled)];
+        };
+        Assert.Equal(1, source.DrainForwarding());
+        Assert.Equal(0, source.Count);
+        Assert.Equal(1, duplicate.Count);
+        Assert.Equal(1, open.Count);
+        Assert.Equal(0, gate.Enqueue(MessageHelpers.New("m1")));
+    }
+
+    [Fact]
+    public void Revert_evicts_restored_expired_entry_after_intervening_drain()
+    {
+        var history = new DuplicateHistory();
+        var t0 = DateTimeOffset.UnixEpoch;
+        for (int i = 0; i < 20; i++)
+        {
+            Assert.True(history.TryAccept("q", $"expired-{i}", t0, t0.AddSeconds(1)));
+        }
+
+        Assert.True(history.TryAccept("q", "target", t0, t0.AddSeconds(2)));
+        var now = t0.AddSeconds(3);
+        var replacement = now.AddMinutes(5);
+        Assert.True(history.TryAccept("q", "target", now, replacement, out var previous));
+        Assert.Equal(t0.AddSeconds(2), previous);
+
+        // Drain the remaining initial heap records while the replacement is active.
+        Assert.True(history.TryAccept("q", "intervening", now, replacement));
+        history.Revert("q", "target", replacement, previous);
+
+        Assert.True(history.TryAccept("q", "after-revert", now, replacement));
+        Assert.DoesNotContain(("q", "target"), history.Capture().Entries.Keys);
+    }
+
     [Fact]
     public void History_prunes_out_of_order_expiries_and_rebuilds_after_clear_and_restore()
     {
