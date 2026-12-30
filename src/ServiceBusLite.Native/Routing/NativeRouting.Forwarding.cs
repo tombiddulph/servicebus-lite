@@ -17,7 +17,7 @@ internal sealed partial class NativeRouting
     internal void ConfigureQueueForwarding(MessageQueue queue)
     {
         ArgumentNullException.ThrowIfNull(queue);
-        queue.Forwarder = ForwardQueueMessage;
+        queue.SetVersionedForwarder(ForwardQueueMessage);
         queue.DeadLetterForwarder = TryForwardDeadLetter;
     }
 
@@ -230,7 +230,7 @@ internal sealed partial class NativeRouting
         HashSet<string> path)
     {
         var topics = _topics;
-        Dictionary<string, NativeEntityBinding> bindings = SnapshotBindings();
+        IReadOnlyDictionary<string, NativeEntityBinding> bindings = _registry.BindingsByName;
         if (bindings.TryGetValue(target, out NativeEntityBinding? binding) &&
             binding.RootQueue.TopicName is null &&
             binding.AllowSend &&
@@ -242,7 +242,7 @@ internal sealed partial class NativeRouting
             }
 
             MessageQueue queue = binding.RootQueue;
-            if (!path.Add("queue:" + queue.Name))
+            if (!path.Add(queue.LockKey))
             {
                 throw new InvalidOperationException($"Forwarding cycle detected at '{queue.Name}'.");
             }
@@ -302,7 +302,7 @@ internal sealed partial class NativeRouting
                 {
                     // Siblings inherit the same ancestors but may visit the same downstream entities.
                     var branch = new HashSet<string>(path, path.Comparer);
-                    if (!branch.Add("queue:" + item.Queue.Name))
+                    if (!branch.Add(item.Queue.LockKey))
                     {
                         throw new InvalidOperationException($"Forwarding cycle detected at '{item.Queue.Name}'.");
                     }
@@ -368,7 +368,7 @@ internal sealed partial class NativeRouting
 
     private void CollectForwardingQueues(string target, HashSet<string> path, HashSet<MessageQueue> queues)
     {
-        Dictionary<string, NativeEntityBinding> bindings = SnapshotBindings();
+        IReadOnlyDictionary<string, NativeEntityBinding> bindings = _registry.BindingsByName;
         var topics = _topics;
         if (bindings.TryGetValue(target, out NativeEntityBinding? binding) &&
             binding.RootQueue.TopicName is null)
@@ -376,7 +376,7 @@ internal sealed partial class NativeRouting
             if (binding.AllowSend && !binding.IsDeadLetter)
             {
                 MessageQueue queue = binding.RootQueue;
-                if (!path.Add("queue:" + queue.Name))
+                if (!path.Add(queue.LockKey))
                 {
                     return;
                 }
@@ -475,7 +475,7 @@ internal sealed partial class NativeRouting
         }
 
         var seen = new HashSet<MessageQueue>(ReferenceEqualityComparer.Instance);
-        Dictionary<string, NativeEntityBinding> bindings = SnapshotBindings();
+        IReadOnlyDictionary<string, NativeEntityBinding> bindings = _registry.BindingsByName;
         var topics = _topics;
         while (pending.Count > 0)
         {
@@ -521,16 +521,5 @@ internal sealed partial class NativeRouting
                 }
             }
         }
-    }
-
-    private Dictionary<string, NativeEntityBinding> SnapshotBindings()
-    {
-        var result = new Dictionary<string, NativeEntityBinding>(StringComparer.OrdinalIgnoreCase);
-        foreach (NativeEntityBinding binding in _registry.Snapshot())
-        {
-            result[binding.EntityName] = binding;
-        }
-
-        return result;
     }
 }

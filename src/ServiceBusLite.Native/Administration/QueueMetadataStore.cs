@@ -187,6 +187,7 @@ public sealed partial class QueueMetadataStore : IDisposable
 
             LoadConfigurationDivergence();
             LoadAdminTopics();
+            LoadForwardingIndex();
         }
         catch
         {
@@ -203,14 +204,15 @@ public sealed partial class QueueMetadataStore : IDisposable
     {
         lock (_gate)
         {
-            if (_topics.ContainsKey(queue.Name) || Get(queue.Name) is not null)
+            if (_topics.ContainsKey(queue.Name) || _forwardingBySource.ContainsKey(queue.Name))
             {
                 return false;
             }
 
+            var links = ReadQueueForwardLinks(queue);
             if (validateForwarding)
             {
-                ValidateNewQueueForwarding(queue);
+                ValidateEntityForwardingUpdate(queue.Name, links);
             }
 
             using var command = _connection.CreateCommand();
@@ -225,6 +227,7 @@ public sealed partial class QueueMetadataStore : IDisposable
                 return false;
             }
 
+            SetForwardingEntry(queue.Name, isTopic: false, links);
             Added?.Invoke(queue);
             return true;
         }
@@ -299,21 +302,42 @@ public sealed partial class QueueMetadataStore : IDisposable
                 finalTopics.Add(desired);
             }
 
-            var effectiveQueues = GetAll().ToList();
-            foreach (var queue in queues)
+            var seededQueueLinks = new Dictionary<string, IReadOnlyList<ForwardingLink>>(
+                queues.Count, StringComparer.OrdinalIgnoreCase);
+            var validationNodes = new List<ForwardingNode>(_forwardingBySource.Count + queues.Count + finalTopics.Count);
+            foreach (var entry in _forwardingBySource.Values)
             {
-                if (!effectiveQueues.Any(existing => NameEquals(existing.Name, queue.Name)))
+                if (entry.IsTopic && desiredTopicNames.Contains(entry.Name))
                 {
-                    effectiveQueues.Add(queue);
+                    continue;
                 }
+
+                validationNodes.Add(new(entry.Name, entry.Links));
             }
 
-            var effectiveTopics = _topics.Values
-                .Where(existing => !desiredTopicNames.Contains(existing.Name))
-                .Concat(finalTopics)
-                .ToList();
-            ValidateForwardingTopology(effectiveQueues, effectiveTopics);
+            foreach (var queue in queues)
+            {
+                if (_forwardingBySource.ContainsKey(queue.Name))
+                {
+                    continue;
+                }
 
+                var links = ReadQueueForwardLinks(queue);
+                seededQueueLinks[queue.Name] = links;
+                validationNodes.Add(new(queue.Name, links));
+            }
+
+            var finalTopicLinks = new List<(TopicMetadata Topic, IReadOnlyList<ForwardingLink> Links)>(finalTopics.Count);
+            foreach (var topic in finalTopics)
+            {
+                var links = ReadSubscriptionForwardLinks(topic);
+                finalTopicLinks.Add((topic, links));
+                validationNodes.Add(new(topic.Name, links));
+            }
+
+            ValidateForwardingNodes(validationNodes);
+
+            var insertedQueues = new List<QueueMetadata>();
             using var transaction = _connection.BeginTransaction();
             try
             {
@@ -359,6 +383,7 @@ public sealed partial class QueueMetadataStore : IDisposable
                     insertDescription.Value = queue.DescriptionXml;
                     insertActivity.Value = seededAt;
                     insert.ExecuteNonQuery();
+                    insertedQueues.Add(queue);
                 }
 
                 foreach (string warning in warnings)
@@ -368,9 +393,18 @@ public sealed partial class QueueMetadataStore : IDisposable
 
                 transaction.Commit();
                 NamespaceName = config.NamespaceName;
-                foreach (var topic in finalTopics)
+                foreach (var queue in insertedQueues)
+                {
+                    SetForwardingEntry(queue.Name, isTopic: false,
+                        seededQueueLinks.TryGetValue(queue.Name, out var links)
+                            ? links
+                            : ReadQueueForwardLinks(queue));
+                }
+
+                foreach (var (topic, links) in finalTopicLinks)
                 {
                     _topics[topic.Name] = topic;
+                    SetForwardingEntry(topic.Name, isTopic: true, links);
                     _versions.Remove(topic.Name);
                 }
 
@@ -560,14 +594,15 @@ public sealed partial class QueueMetadataStore : IDisposable
         lock (_gate)
             lock (QueueSync)
             {
-                if (_topics.ContainsKey(topic.Name) || Get(topic.Name) is not null)
+                if (_topics.ContainsKey(topic.Name) || _forwardingBySource.ContainsKey(topic.Name))
                 {
                     return TopicMutationResult.AlreadyExists;
                 }
 
+                var links = ReadSubscriptionForwardLinks(topic);
                 if (validateForwarding)
                 {
-                    ValidateForwardingWith(topic: topic);
+                    ValidateEntityForwardingUpdate(topic.Name, links);
                 }
 
                 TopicAdded?.Invoke(topic);
@@ -589,6 +624,7 @@ public sealed partial class QueueMetadataStore : IDisposable
                 }
 
                 _topics.Add(topic.Name, topic);
+                SetForwardingEntry(topic.Name, isTopic: true, links);
                 return TopicMutationResult.Success;
             }
     }
@@ -624,7 +660,7 @@ public sealed partial class QueueMetadataStore : IDisposable
                 }
 
                 var recordDivergence = !configurationRemoval && existing.IsConfigurationOwned;
-                RejectInboundForwarding(GetAll(), _topics.Values, name, "Topic");
+                RejectInboundForwarding(name, "Topic");
                 DivergenceKey[] divergence = recordDivergence ? [TopicDivergence(name)] : [];
 
                 bool DeleteMetadata()
@@ -650,6 +686,7 @@ public sealed partial class QueueMetadataStore : IDisposable
                 }
 
                 _topics.Remove(name);
+                RemoveForwardingEntry(name);
                 _versions.Remove(name);
                 if (recordDivergence)
                 {
@@ -681,9 +718,10 @@ public sealed partial class QueueMetadataStore : IDisposable
                 throw new InvalidOperationException("EnablePartitioning cannot be changed after the entity is created.");
             }
 
+            var links = ReadQueueForwardLinks(queue);
             if (validateForwarding)
             {
-                ValidateForwardingWith(queue: queue);
+                ValidateEntityForwardingUpdate(queue.Name, links);
             }
             using var command = _connection.CreateCommand();
             var now = Clock.GetUtcNow();
@@ -695,11 +733,12 @@ public sealed partial class QueueMetadataStore : IDisposable
             AddParameters(command, queue);
             command.Parameters.AddWithValue("$activity", now.UtcTicks);
             if (command.ExecuteNonQuery() == 0)
-                {
-                    return false;
-                }
+            {
+                return false;
+            }
 
-                _versions.Remove(queue.Name);
+            SetForwardingEntry(queue.Name, isTopic: false, links);
+            _versions.Remove(queue.Name);
             Updated?.Invoke(queue);
             EntityTouched?.Invoke(queue.Name, null, now);
             return true;
@@ -711,12 +750,12 @@ public sealed partial class QueueMetadataStore : IDisposable
         lock (_gate)
             lock (QueueSync)
             {
-                if (Get(name) is null)
+                if (!_forwardingBySource.TryGetValue(name, out var existing) || existing.IsTopic)
                 {
                     return false;
                 }
 
-                RejectInboundForwarding(GetAll(), _topics.Values, name, "Queue");
+                RejectInboundForwarding(name, "Queue");
                 var removed = RemoveLiveQueue is { } remove
                     ? remove(name, DeleteMetadataAndMessages)
                     : DeleteMetadataAndMessages();
@@ -747,6 +786,7 @@ public sealed partial class QueueMetadataStore : IDisposable
             }
 
             transaction.Commit();
+            RemoveForwardingEntry(name);
             _versions.Remove(name);
             return true;
         }
@@ -1133,9 +1173,10 @@ public sealed partial class QueueMetadataStore : IDisposable
                     Configuration = configuration!,
                     DescriptionXml = descriptionXml ?? existing.DescriptionXml
                 };
+                var links = ReadSubscriptionForwardLinks(updated);
                 if (!configurationApply)
                 {
-                    ValidateForwardingWith(topic: updated);
+                    ValidateEntityForwardingUpdate(updated.Name, links);
                 }
 
                 var divergence = !configurationApply && existing.IsConfigurationOwned
@@ -1159,6 +1200,7 @@ public sealed partial class QueueMetadataStore : IDisposable
                 }
 
                 _topics[topicName] = updated;
+                SetForwardingEntry(updated.Name, isTopic: true, links);
                 // A topic delete also deletes its children, and topic TTL can affect every subscription.
                 _versions.Remove(topicName);
                 if (touchTopicActivity)
@@ -1295,6 +1337,76 @@ public sealed partial class QueueMetadataStore : IDisposable
         {
             ExecuteMonotonicTimestampUpdate(_connection, null, SubscriptionActivitySql, timestamp.UtcTicks,
                 Normalize(topicName), Normalize(subscriptionName));
+        }
+    }
+
+    internal void FlushActivities(
+        IReadOnlyList<(string Name, long Ticks)> queues,
+        IReadOnlyList<(string Name, long Ticks)> topics,
+        IReadOnlyList<(string TopicName, string SubscriptionName, long Ticks)> subscriptions)
+    {
+        if (queues.Count == 0 && topics.Count == 0 && subscriptions.Count == 0)
+        {
+            return;
+        }
+
+        lock (_gate)
+        {
+            using var transaction = BeginMetadataTransaction();
+            if (queues.Count > 0)
+            {
+                using var command = _connection.CreateCommand();
+                command.Transaction = transaction;
+                command.CommandText = QueueActivitySql;
+                var keyParam = command.Parameters.Add("$key", SqliteType.Text);
+                var activityParam = command.Parameters.Add("$activity", SqliteType.Integer);
+                command.Prepare();
+                for (var index = 0; index < queues.Count; index++)
+                {
+                    var (name, ticks) = queues[index];
+                    keyParam.Value = Normalize(name);
+                    activityParam.Value = ticks;
+                    command.ExecuteNonQuery();
+                }
+            }
+
+            if (topics.Count > 0)
+            {
+                using var command = _connection.CreateCommand();
+                command.Transaction = transaction;
+                command.CommandText = TopicActivitySql;
+                var keyParam = command.Parameters.Add("$key", SqliteType.Text);
+                var activityParam = command.Parameters.Add("$activity", SqliteType.Integer);
+                command.Prepare();
+                for (var index = 0; index < topics.Count; index++)
+                {
+                    var (name, ticks) = topics[index];
+                    keyParam.Value = Normalize(name);
+                    activityParam.Value = ticks;
+                    command.ExecuteNonQuery();
+                }
+            }
+
+            if (subscriptions.Count > 0)
+            {
+                using var command = _connection.CreateCommand();
+                command.Transaction = transaction;
+                command.CommandText = SubscriptionActivitySql;
+                var keyParam = command.Parameters.Add("$key", SqliteType.Text);
+                var subscriptionParam = command.Parameters.Add("$subscription", SqliteType.Text);
+                var activityParam = command.Parameters.Add("$activity", SqliteType.Integer);
+                command.Prepare();
+                for (var index = 0; index < subscriptions.Count; index++)
+                {
+                    var (topicName, subscriptionName, ticks) = subscriptions[index];
+                    keyParam.Value = Normalize(topicName);
+                    subscriptionParam.Value = Normalize(subscriptionName);
+                    activityParam.Value = ticks;
+                    command.ExecuteNonQuery();
+                }
+            }
+
+            transaction?.Commit();
         }
     }
 

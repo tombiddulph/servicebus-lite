@@ -34,6 +34,7 @@ public sealed partial class MessageQueue
             }
         }
 
+        HashSet<string>? path = null;
         foreach (var item in batch)
         {
             if (item.Message.PublishTopic is not null)
@@ -54,7 +55,16 @@ public sealed partial class MessageQueue
                 throw new InvalidOperationException($"Queue '{item.Queue.Name}' has forwarding enabled but no local router is available.");
             }
 
-            var path = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "queue:" + item.Queue.Name };
+            if (path is null)
+            {
+                path = [with(StringComparer.OrdinalIgnoreCase)];
+            }
+            else
+            {
+                path.Clear();
+            }
+
+            path.Add(item.Queue.LockKey);
             foreach (var target in forwarder(item.Queue, message, item.ScheduledFor, path))
             {
                 if (target.Queue._store != item.Queue._store)
@@ -97,42 +107,89 @@ public sealed partial class MessageQueue
 
         while (true)
         {
+            var versionBefore = Volatile.Read(ref s_forwardingVersion);
+            var canSkipVerify = true;
+            for (var index = 0; index < batch.Count; index++)
+            {
+                var queue = batch[index].Queue;
+                if (!string.IsNullOrEmpty(queue.Options.ForwardTo) && !queue.UsesVersionedForwarding)
+                {
+                    canSkipVerify = false;
+                    break;
+                }
+            }
+
             List<RoutedTarget> preview = null!;
+            DiagnosticBatch previewCaptured;
             try
             {
-                DiagnosticBatch.Capture(() => preview = ExpandForwarding(batch));
+                previewCaptured = DiagnosticBatch.Capture(() => preview = ExpandForwarding(batch));
             }
-            finally
+            catch
             {
                 RestoreFlow();
+                throw;
             }
 
             var queues = new List<MessageQueue>(batch.Count + preview.Count + 8);
-            foreach (var item in batch)
+            for (var index = 0; index < batch.Count; index++)
             {
-                queues.Add(item.Queue);
+                queues.Add(batch[index].Queue);
             }
-            foreach (var item in preview)
+
+            for (var index = 0; index < preview.Count; index++)
             {
+                var item = preview[index];
                 queues.Add(item.Queue);
                 for (var hop = item.Message.ForwardedThrough; hop is not null; hop = hop.Previous)
                 {
                     queues.Add(hop.Queue);
+                    if (!hop.Queue.UsesVersionedForwarding)
+                    {
+                        canSkipVerify = false;
+                    }
                 }
             }
+
             if (extra is not null)
             {
                 queues.AddRange(extra);
             }
 
-            var scope = AcquireLocks(queues);
+            QueueLockScope scope;
             try
             {
-                // A route may have changed after the preview. Verification can
-                // reject the message as well as discover a new destination.
+                scope = AcquireLocks(queues);
+            }
+            catch
+            {
+                RestoreFlow();
+                throw;
+            }
+
+            try
+            {
+                if (canSkipVerify &&
+                    Volatile.Read(ref s_forwardingVersion) == versionBefore &&
+                    AllInScope(scope, preview))
+                {
+                    var hasOuterBatch = DiagnosticBatch.Current is not null;
+                    previewCaptured.Publish();
+                    if (!hasOuterBatch)
+                    {
+                        previewCaptured.NotifyObservers();
+                    }
+
+                    return (scope, preview);
+                }
+
+                RestoreFlow();
+
+                // A route may have changed after the preview (or an unversioned
+                // custom forwarder was invoked). Re-verify under the acquired locks.
                 List<RoutedTarget> expanded = null!;
                 var captured = DiagnosticBatch.Capture(() => expanded = ExpandForwarding(batch));
-                if (expanded.All(item => scope.Contains(item.Queue) && ContainsPath(scope, item.Message)))
+                if (AllInScope(scope, expanded))
                 {
                     var hasOuterBatch = DiagnosticBatch.Current is not null;
                     captured.Publish();
@@ -154,6 +211,20 @@ public sealed partial class MessageQueue
             }
 
             scope.Dispose();
+        }
+
+        static bool AllInScope(QueueLockScope scope, List<RoutedTarget> items)
+        {
+            for (var index = 0; index < items.Count; index++)
+            {
+                var item = items[index];
+                if (!scope.Contains(item.Queue) || !ContainsPath(scope, item.Message))
+                {
+                    return false;
+                }
+            }
+
+            return true;
         }
 
         static bool ContainsPath(QueueLockScope scope, Message message)

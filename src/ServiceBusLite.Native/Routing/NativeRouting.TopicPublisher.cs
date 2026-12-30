@@ -73,7 +73,11 @@ internal sealed class NativeTopicPublisher
     internal Action CaptureConfiguration()
     {
         var previous = _state;
-        return () => _state = previous;
+        return () =>
+        {
+            _state = previous;
+            MessageQueue.BumpRoutingVersion();
+        };
     }
 
     private static (bool Required, TimeSpan Window) DuplicateSettings(TopicConfiguration configuration)
@@ -104,6 +108,7 @@ internal sealed class NativeTopicPublisher
             // Keep the old routes and queues usable if the metadata transaction fails.
             commit();
             _state = new(routes, duplicate.Required, duplicate.Window, ValidatesPartitionPair(configuration), _state.Deleted);
+            MessageQueue.BumpRoutingVersion();
         }
     }
 
@@ -112,6 +117,7 @@ internal sealed class NativeTopicPublisher
         lock (_sync)
         {
             _state = new([], false, _state.DuplicateWindow, _state.ValidatePartitionPair, true);
+            MessageQueue.BumpRoutingVersion();
             _scheduled.DuplicateHistory.Clear();
         }
     }

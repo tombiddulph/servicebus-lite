@@ -165,6 +165,7 @@ public sealed partial class QueueMetadataStore
                     topic.IsConfigurationOwned);
             }
 
+            RebuildForwardingIndex(metadata.Queues, _topics.Values);
             _versions.Clear();
             NamespaceName = metadata.NamespaceName;
         }

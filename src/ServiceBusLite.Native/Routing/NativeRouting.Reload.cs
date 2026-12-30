@@ -196,6 +196,7 @@ internal sealed partial class NativeRouting
                     }
 
                     _routing._topics = _previous;
+                    MessageQueue.BumpRoutingVersion();
                 }
             }
             finally

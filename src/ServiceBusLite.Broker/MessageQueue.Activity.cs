@@ -19,10 +19,19 @@ public sealed partial class MessageQueue
     private const long NoSettlement = -1;
     private long _lastActivityTicks;
     private long _lastFailedDetachTicks;
+    private long _lastFlushedActivityTicks = long.MinValue;
     private long _lastSettlementTicks = NoSettlement;
     private int _activeLinks;
 
     internal volatile Action<SqliteTransaction, long>? ActivityWriter;
+
+    internal long LastFlushedActivityTicks => Interlocked.Read(ref (_parent ?? this)._lastFlushedActivityTicks);
+
+    internal void MarkActivityFlushed(long ticks) =>
+        AdvanceTicks(ref (_parent ?? this)._lastFlushedActivityTicks, ticks);
+
+    internal void ResetActivityFlushed() =>
+        Interlocked.Exchange(ref (_parent ?? this)._lastFlushedActivityTicks, long.MinValue);
 
     internal DateTimeOffset LastActivityUtc
     {
