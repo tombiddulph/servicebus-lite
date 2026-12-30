@@ -90,6 +90,7 @@ public sealed partial class AmqpHost
         {
             lock (Store.QueueSync)
             {
+                using var publishers = Routing.AcquirePublisherLocks();
                 var roots = _queues.GetLiveRootQueues();
                 using var scope = MessageQueue.AcquireLocks(roots);
                 return _queues.WithStorageExclusive(() =>
@@ -120,9 +121,11 @@ public sealed partial class AmqpHost
         {
             lock (Store.QueueSync)
             {
-                var roots = _queues.GetLiveRootQueues();
-                using (var scope = MessageQueue.AcquireLocks(roots))
+                string[] deletedEntityNames;
+                using (Routing.AcquirePublisherLocks())
                 {
+                    var roots = _queues.GetLiveRootQueues();
+                    using var scope = MessageQueue.AcquireLocks(roots);
                     // Keep the live runtime intact and writers paused until the replacement commits.
                     _queues.WithStorageExclusive(() =>
                     {
@@ -138,7 +141,14 @@ public sealed partial class AmqpHost
 
                     _transactions.RollbackAllLocked();
                     _sessions.InvalidateForRestore();
-                    _queues.DisposeRuntimeForRestore(roots);
+                    deletedEntityNames = _queues.DisposeRuntimeForRestore(roots);
+                }
+
+                // Invoke Registry.Delete after releasing MessageQueue._sync and Publisher.SyncRoot
+                // so link-close callbacks cannot invert lock order or write stale activity.
+                for (int i = 0; i < deletedEntityNames.Length; i++)
+                {
+                    Registry.Delete(deletedEntityNames[i]);
                 }
 
                 _queues.RebuildRuntimeAfterRestore(snapshot.Queues);

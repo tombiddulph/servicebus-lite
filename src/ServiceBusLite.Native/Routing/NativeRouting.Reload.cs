@@ -19,6 +19,9 @@ internal sealed partial class NativeRouting
         private readonly Dictionary<string, NativeTopicRuntime> _previous;
         private readonly List<Lock> _publishers = [];
         private readonly QueueLockScope _queues;
+        private readonly HashSet<Guid> _lockedQueueIds = [];
+        private readonly List<Lock> _addedQueues = [];
+        private QueueLockScope? _drainExtraQueues;
         private readonly List<MessageQueue> _backlogs = [];
         private readonly List<MessageQueue.TransactionCheckpoint> _checkpoints = [];
         private bool _committed;
@@ -35,7 +38,7 @@ internal sealed partial class NativeRouting
             _previous = routing._topics;
             try
             {
-                foreach (var topic in _previous.Values)
+                foreach (var topic in _previous.Values.OrderBy(topic => topic.Name, StringComparer.OrdinalIgnoreCase))
                 {
                     LockPublisher(topic.Publisher);
                 }
@@ -58,6 +61,17 @@ internal sealed partial class NativeRouting
         {
             publisher.SyncRoot.Enter();
             _publishers.Add(publisher.SyncRoot);
+        }
+
+        internal void LockQueue(MessageQueue queue)
+        {
+            if (_queues.Contains(queue) || !_lockedQueueIds.Add(queue.LockId))
+            {
+                return;
+            }
+
+            queue.SyncRoot.Enter();
+            _addedQueues.Add(queue.SyncRoot);
         }
 
         internal void StageOptions(MessageQueue queue, QueueOptions options)
@@ -91,6 +105,21 @@ internal sealed partial class NativeRouting
             if (_backlogs.Count == 0)
             {
                 return;
+            }
+
+            var unlocked = new List<MessageQueue>();
+            foreach (var binding in _routing._registry.Snapshot())
+            {
+                var root = binding.RootQueue;
+                if (!_queues.Contains(root) && !_lockedQueueIds.Contains(root.LockId))
+                {
+                    unlocked.Add(root);
+                }
+            }
+
+            if (unlocked.Count > 0)
+            {
+                _drainExtraQueues = MessageQueue.AcquireLocks(unlocked);
             }
 
             var closure = _routing.CollectForwardingClosure(
@@ -196,7 +225,7 @@ internal sealed partial class NativeRouting
                     }
 
                     _routing._topics = _previous;
-                    MessageQueue.BumpRoutingVersion();
+                    _routing._registry.RoutingVersion.Bump();
                 }
             }
             finally
@@ -207,6 +236,8 @@ internal sealed partial class NativeRouting
                 }
 
                 _changes = _routing._registry.EndReload();
+                _drainExtraQueues?.Dispose();
+                ReleaseAddedQueues();
                 _queues.Dispose();
                 ReleasePublishers();
                 if (_committed)
@@ -222,6 +253,14 @@ internal sealed partial class NativeRouting
         {
             _diagnostics?.NotifyObservers();
             _routing._registry.PublishReload(_changes!);
+        }
+
+        private void ReleaseAddedQueues()
+        {
+            for (int i = _addedQueues.Count - 1; i >= 0; i--)
+            {
+                _addedQueues[i].Exit();
+            }
         }
 
         private void ReleasePublishers()

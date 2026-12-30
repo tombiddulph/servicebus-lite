@@ -61,6 +61,7 @@ internal sealed class NativeEntityRegistry
 
     internal IReadOnlyDictionary<string, NativeEntityBinding> BindingsByName => _bindingsByName;
     internal long TopologyVersion => Volatile.Read(ref _topologyVersion);
+    internal RoutingVersion RoutingVersion { get; } = new();
 
     internal event Action<NativeEntityChange>? Changed;
 
@@ -157,7 +158,7 @@ internal sealed class NativeEntityRegistry
             };
             _bindingsByName = updatedBindings;
             Interlocked.Increment(ref _topologyVersion);
-            MessageQueue.BumpRoutingVersion();
+            RoutingVersion.Bump();
             change = new NativeEntityChange(
                 NativeEntityChangeKind.Added,
                 normalized,
@@ -201,7 +202,7 @@ internal sealed class NativeEntityRegistry
             });
             MessagingStatus currentStatus = entry.Binding.RootQueue.Options.Status;
             Interlocked.Increment(ref _topologyVersion);
-            MessageQueue.BumpRoutingVersion();
+            RoutingVersion.Bump();
             change = new NativeEntityChange(
                 NativeEntityChangeKind.Updated,
                 entry.Binding.EntityName,
@@ -219,7 +220,7 @@ internal sealed class NativeEntityRegistry
     internal void NotifyUpdated(NativeEntityBinding binding, MessagingStatus previous)
     {
         Interlocked.Increment(ref _topologyVersion);
-        MessageQueue.BumpRoutingVersion();
+        RoutingVersion.Bump();
         Notify(new NativeEntityChange(NativeEntityChangeKind.Updated, binding.EntityName,
             binding.Generation, binding, binding, previous, binding.RootQueue.Options.Status));
     }
@@ -249,7 +250,7 @@ internal sealed class NativeEntityRegistry
             updatedBindings.Remove(normalized);
             _bindingsByName = updatedBindings;
             Interlocked.Increment(ref _topologyVersion);
-            MessageQueue.BumpRoutingVersion();
+            RoutingVersion.Bump();
             change = new NativeEntityChange(
                 NativeEntityChangeKind.Deleted,
                 entry.Binding.EntityName,

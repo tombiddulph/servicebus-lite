@@ -41,6 +41,7 @@ internal sealed class NativeTopicPublisher
     private readonly Lock _sync = new();
     private readonly string _name;
     private readonly MessageQueue _scheduled;
+    private readonly RoutingVersion _routingVersion;
     private volatile TopicState _state;
 
     internal NativeTopicPublisher(
@@ -49,7 +50,8 @@ internal sealed class NativeTopicPublisher
         IReadOnlyDictionary<string, MessageQueue> subscriptions,
         IReadOnlyList<(SubscriptionConfiguration Subscription, SubscriptionRouter Router)> routes,
         TopicConfiguration configuration,
-        SqlOptions? sqlOptions = null)
+        SqlOptions? sqlOptions = null,
+        RoutingVersion? routingVersion = null)
     {
         ArgumentNullException.ThrowIfNull(scheduled);
         ArgumentNullException.ThrowIfNull(subscriptions);
@@ -57,6 +59,7 @@ internal sealed class NativeTopicPublisher
         ArgumentNullException.ThrowIfNull(configuration);
         _name = name;
         _scheduled = scheduled;
+        _routingVersion = routingVersion ?? scheduled.RoutingVersion;
         var effectiveSqlOptions = sqlOptions ?? new SqlOptions();
         var duplicate = DuplicateSettings(configuration);
         var queues = subscriptions.ToDictionary(
@@ -105,7 +108,7 @@ internal sealed class NativeTopicPublisher
         return () =>
         {
             _state = previous;
-            MessageQueue.BumpRoutingVersion();
+            _routingVersion.Bump();
         };
     }
 
@@ -147,7 +150,7 @@ internal sealed class NativeTopicPublisher
                 duplicate.Window,
                 ValidatesPartitionPair(configuration),
                 _state.Deleted);
-            MessageQueue.BumpRoutingVersion();
+            _routingVersion.Bump();
         }
     }
 
@@ -164,7 +167,7 @@ internal sealed class NativeTopicPublisher
                 _state.DuplicateWindow,
                 _state.ValidatePartitionPair,
                 true);
-            MessageQueue.BumpRoutingVersion();
+            _routingVersion.Bump();
             _scheduled.DuplicateHistory.Clear();
         }
     }
@@ -675,88 +678,92 @@ internal sealed class NativeTopicPublisher
                 ref multiMatches,
                 out TopicRoutingIndex.IndexedRuleEntry singleMatch);
 
-            if (matchCount == 0)
+            if (matchCount >= 0)
             {
-                return;
-            }
-
-            if (matchCount == 1)
-            {
-                SubscriptionEntry sub = state.Subscriptions[singleMatch.SubscriptionIndex];
-                EmitMatchedRule(
-                    sub,
-                    singleMatch.Rule,
-                    envelope,
-                    encoded,
-                    sharedWireProperties,
-                    ref propertyCache,
-                    baseMessageId,
-                    baseContentType,
-                    baseCorrelationId,
-                    baseSubject,
-                    basePartitionKey,
-                    baseSessionId,
-                    baseTimeToLive,
-                    checks,
-                    body,
-                    scheduledFor,
-                    flowId,
-                    parentBranchId,
-                    diagnosticParent,
-                    prepared);
-                return;
-            }
-
-            SortByGlobalOrder(multiMatches!);
-            int currentSub = -1;
-            bool emittedActionless = false;
-            for (int i = 0; i < multiMatches!.Count; i++)
-            {
-                TopicRoutingIndex.IndexedRuleEntry entry = multiMatches[i];
-                if (entry.SubscriptionIndex != currentSub)
+                if (matchCount == 0)
                 {
-                    currentSub = entry.SubscriptionIndex;
-                    emittedActionless = false;
+                    return;
                 }
 
-                if (entry.Rule.Action is null)
+                if (matchCount == 1)
                 {
-                    if (emittedActionless)
+                    SubscriptionEntry sub = state.Subscriptions[singleMatch.SubscriptionIndex];
+                    EmitMatchedRule(
+                        sub,
+                        singleMatch.Rule,
+                        envelope,
+                        encoded,
+                        sharedWireProperties,
+                        ref propertyCache,
+                        baseMessageId,
+                        baseContentType,
+                        baseCorrelationId,
+                        baseSubject,
+                        basePartitionKey,
+                        baseSessionId,
+                        baseTimeToLive,
+                        checks,
+                        body,
+                        scheduledFor,
+                        flowId,
+                        parentBranchId,
+                        diagnosticParent,
+                        prepared);
+                    return;
+                }
+
+                SortByGlobalOrder(multiMatches!);
+                int currentSub = -1;
+                bool emittedActionless = false;
+                for (int i = 0; i < multiMatches!.Count; i++)
+                {
+                    TopicRoutingIndex.IndexedRuleEntry entry = multiMatches[i];
+                    if (entry.SubscriptionIndex != currentSub)
                     {
-                        continue;
+                        currentSub = entry.SubscriptionIndex;
+                        emittedActionless = false;
                     }
 
-                    emittedActionless = true;
+                    if (entry.Rule.Action is null)
+                    {
+                        if (emittedActionless)
+                        {
+                            continue;
+                        }
+
+                        emittedActionless = true;
+                    }
+
+                    SubscriptionEntry sub = state.Subscriptions[entry.SubscriptionIndex];
+                    EmitMatchedRule(
+                        sub,
+                        entry.Rule,
+                        envelope,
+                        encoded,
+                        sharedWireProperties,
+                        ref propertyCache,
+                        baseMessageId,
+                        baseContentType,
+                        baseCorrelationId,
+                        baseSubject,
+                        basePartitionKey,
+                        baseSessionId,
+                        baseTimeToLive,
+                        checks,
+                        body,
+                        scheduledFor,
+                        flowId,
+                        parentBranchId,
+                        diagnosticParent,
+                        prepared);
                 }
 
-                SubscriptionEntry sub = state.Subscriptions[entry.SubscriptionIndex];
-                EmitMatchedRule(
-                    sub,
-                    entry.Rule,
-                    envelope,
-                    encoded,
-                    sharedWireProperties,
-                    ref propertyCache,
-                    baseMessageId,
-                    baseContentType,
-                    baseCorrelationId,
-                    baseSubject,
-                    basePartitionKey,
-                    baseSessionId,
-                    baseTimeToLive,
-                    checks,
-                    body,
-                    scheduledFor,
-                    flowId,
-                    parentBranchId,
-                    diagnosticParent,
-                    prepared);
+                return;
             }
-
-            return;
         }
 
-        // Full fallback path when diagnostic History capture is active.
+        // Full fallback path when diagnostic History capture is active or case-colliding
+        // application properties require exact per-rule evaluation.
         CaseInsensitivePropertyDictionary fallbackSys = propertyCache.GetSystem();
         CaseInsensitivePropertyDictionary fallbackApp = propertyCache.GetApplication();
         bool fallbackHasNormalized = propertyCache.HasNormalizedAppProps;

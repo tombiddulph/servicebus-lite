@@ -179,7 +179,9 @@ public sealed partial class MessageQueue
 
         while (true)
         {
-            var versionBefore = Volatile.Read(ref s_forwardingVersion);
+            RoutingVersion? sharedVersion = null;
+            long sharedVersionBefore = 0;
+            List<(RoutingVersion Version, long Value)>? multiVersions = null;
             var canSkipVerify = true;
             for (var index = 0; index < batch.Count; index++)
             {
@@ -187,7 +189,31 @@ public sealed partial class MessageQueue
                 if (!string.IsNullOrEmpty(queue.Options.ForwardTo) && !queue.UsesVersionedForwarding)
                 {
                     canSkipVerify = false;
-                    break;
+                }
+
+                var version = queue._routingVersion;
+                if (sharedVersion is null)
+                {
+                    sharedVersion = version;
+                    sharedVersionBefore = version.Value;
+                }
+                else if (!ReferenceEquals(sharedVersion, version))
+                {
+                    multiVersions ??= [(sharedVersion, sharedVersionBefore)];
+                    var seen = false;
+                    for (var v = 0; v < multiVersions.Count; v++)
+                    {
+                        if (ReferenceEquals(multiVersions[v].Version, version))
+                        {
+                            seen = true;
+                            break;
+                        }
+                    }
+
+                    if (!seen)
+                    {
+                        multiVersions.Add((version, version.Value));
+                    }
                 }
             }
 
@@ -216,7 +242,8 @@ public sealed partial class MessageQueue
                 for (var hop = item.Message.ForwardedThrough; hop is not null; hop = hop.Previous)
                 {
                     queues.Add(hop.Queue);
-                    if (!hop.Queue.UsesVersionedForwarding)
+                    if (!hop.Queue.UsesVersionedForwarding ||
+                        !IsVersionTracked(hop.Queue._routingVersion, sharedVersion, multiVersions))
                     {
                         canSkipVerify = false;
                     }
@@ -242,8 +269,9 @@ public sealed partial class MessageQueue
             try
             {
                 if (canSkipVerify &&
-                    Volatile.Read(ref s_forwardingVersion) == versionBefore &&
-                    AllInScope(scope, preview))
+                    VersionsUnchanged(sharedVersion, sharedVersionBefore, multiVersions) &&
+                    AllInScope(scope, preview) &&
+                    UntrackedTerminalsStable(preview, sharedVersion, multiVersions))
                 {
                     var hasOuterBatch = DiagnosticBatch.Current is not null;
                     previewCaptured.Publish();
@@ -304,6 +332,72 @@ public sealed partial class MessageQueue
             for (var hop = message.ForwardedThrough; hop is not null; hop = hop.Previous)
             {
                 if (!scope.Contains(hop.Queue))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        static bool IsVersionTracked(
+            RoutingVersion version,
+            RoutingVersion? sharedVersion,
+            List<(RoutingVersion Version, long Value)>? multiVersions)
+        {
+            if (multiVersions is null)
+            {
+                return ReferenceEquals(version, sharedVersion);
+            }
+
+            for (var index = 0; index < multiVersions.Count; index++)
+            {
+                if (ReferenceEquals(multiVersions[index].Version, version))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        static bool VersionsUnchanged(
+            RoutingVersion? sharedVersion,
+            long sharedVersionBefore,
+            List<(RoutingVersion Version, long Value)>? multiVersions)
+        {
+            if (multiVersions is null)
+            {
+                return sharedVersion is null || sharedVersion.Value == sharedVersionBefore;
+            }
+
+            for (var index = 0; index < multiVersions.Count; index++)
+            {
+                var (version, before) = multiVersions[index];
+                if (version.Value != before)
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        static bool UntrackedTerminalsStable(
+            List<RoutedTarget> items,
+            RoutingVersion? sharedVersion,
+            List<(RoutingVersion Version, long Value)>? multiVersions)
+        {
+            for (var index = 0; index < items.Count; index++)
+            {
+                var item = items[index];
+                if (item.Message.PublishTopic is not null)
+                {
+                    continue;
+                }
+
+                if (!IsVersionTracked(item.Queue._routingVersion, sharedVersion, multiVersions) &&
+                    !string.IsNullOrEmpty(item.Queue.Options.ForwardTo))
                 {
                     return false;
                 }

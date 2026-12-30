@@ -6,7 +6,6 @@ namespace ServiceBusLite.Broker;
 [SuppressMessage("Naming", "CA1711:Identifiers should not have incorrect suffix", Justification = "MessageQueue is the domain concept: a logical Service Bus queue.")]
 public sealed partial class MessageQueue : IDisposable
 {
-    private static long s_forwardingVersion;
     private readonly Lock _sync;
     private readonly string _lockKey;
     private readonly Guid _lockId;
@@ -22,6 +21,7 @@ public sealed partial class MessageQueue : IDisposable
     private bool _disposed;
     private readonly DuplicateHistory _duplicateHistory = new();
     private volatile QueueOptions _options;
+    private volatile RoutingVersion _routingVersion = new();
     private ForwardingRouter? _forwarder;
     private DeadLetterForwardingRouter? _deadLetterForwarder;
 
@@ -106,7 +106,7 @@ public sealed partial class MessageQueue : IDisposable
 
     public QueueOptions Options => _options;
 
-    internal static void BumpRoutingVersion() => Interlocked.Increment(ref s_forwardingVersion);
+    public RoutingVersion RoutingVersion => _routingVersion;
 
     internal bool UsesVersionedForwarding { get; private set; }
 
@@ -118,15 +118,25 @@ public sealed partial class MessageQueue : IDisposable
         {
             _forwarder = value;
             UsesVersionedForwarding = false;
-            BumpRoutingVersion();
+            _routingVersion.Bump();
         }
     }
 
-    internal void SetVersionedForwarder(ForwardingRouter forwarder)
+    internal void SetVersionedForwarder(ForwardingRouter? forwarder, RoutingVersion? routingVersion = null)
     {
         _forwarder = forwarder;
-        UsesVersionedForwarding = true;
-        BumpRoutingVersion();
+        UsesVersionedForwarding = forwarder is not null;
+        if (routingVersion is not null)
+        {
+            var previous = _routingVersion;
+            _routingVersion = routingVersion;
+            if (!ReferenceEquals(previous, routingVersion))
+            {
+                previous.Bump();
+            }
+        }
+
+        _routingVersion.Bump();
     }
 
     /// <summary>Broker routing for messages dead-lettered by an entity with <see cref="QueueOptions.ForwardDeadLetteredMessagesTo"/>.</summary>
@@ -136,7 +146,7 @@ public sealed partial class MessageQueue : IDisposable
         set
         {
             _deadLetterForwarder = value;
-            BumpRoutingVersion();
+            _routingVersion.Bump();
         }
     }
 
@@ -183,7 +193,7 @@ public sealed partial class MessageQueue : IDisposable
         {
             ThrowIfDisposed();
             _options = QueueOptions.Validate(options);
-            BumpRoutingVersion();
+            _routingVersion.Bump();
             Pulse();
         }
     }
@@ -358,7 +368,7 @@ public sealed partial class MessageQueue : IDisposable
 
             _disposed = true;
             ActivityWriter = null;
-            BumpRoutingVersion();
+            _routingVersion.Bump();
             Pulse();
             if (_ownsStore)
             {

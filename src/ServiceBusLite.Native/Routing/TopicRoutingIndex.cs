@@ -355,6 +355,18 @@ internal sealed class TopicRoutingIndex
         int count = 0;
         singleMatch = default;
 
+        // When application properties contain case-colliding keys (e.g. "color" and "COLOR"),
+        // SQL exact-case lookup precedence cannot be satisfied by case-folded user buckets.
+        // Fall back to direct per-subscription evaluation in NativeTopicPublisher.
+        if (HasUserPropertyIndices)
+        {
+            CaseInsensitivePropertyDictionary appProps = propertyCache.GetApplication();
+            if (appProps.HasCaseCollision)
+            {
+                return -1;
+            }
+        }
+
         // 1. Always-match rules
         for (int i = 0; i < _alwaysMatch.Length; i++)
         {
@@ -452,11 +464,9 @@ internal sealed class TopicRoutingIndex
         ref IndexedRuleEntry singleMatch,
         ref List<IndexedRuleEntry>? multiMatches)
     {
-        bool hasCollision = appProps.HasCaseCollision;
-
         if (_sqlUserStringList is not null)
         {
-            if (hasCollision || _sqlUserStringList.Length <= appProps.Count)
+            if (_sqlUserStringList.Length <= appProps.Count)
             {
                 for (int i = 0; i < _sqlUserStringList.Length; i++)
                 {
@@ -485,7 +495,7 @@ internal sealed class TopicRoutingIndex
 
         if (_sqlUserInt64List is not null)
         {
-            if (hasCollision || _sqlUserInt64List.Length <= appProps.Count)
+            if (_sqlUserInt64List.Length <= appProps.Count)
             {
                 for (int i = 0; i < _sqlUserInt64List.Length; i++)
                 {
@@ -511,7 +521,7 @@ internal sealed class TopicRoutingIndex
 
         if (_sqlUserBoolList is not null)
         {
-            if (hasCollision || _sqlUserBoolList.Length <= appProps.Count)
+            if (_sqlUserBoolList.Length <= appProps.Count)
             {
                 for (int i = 0; i < _sqlUserBoolList.Length; i++)
                 {

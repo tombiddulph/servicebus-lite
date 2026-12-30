@@ -544,6 +544,7 @@ internal sealed class NativeQueues : IDisposable
             {
                 ApplyRestoredState(queue, restoreStates);
                 ApplyRestoredState(queue.DeadLetterQueue, restoreStates);
+                Routing.ActiveReload?.LockQueue(queue);
                 _queues.Add(metadata.Name, Registry.Register(metadata.Name, queue));
             }
             catch
@@ -584,8 +585,11 @@ internal sealed class NativeQueues : IDisposable
         return Storage is { } storage ? storage.WithExclusive(action) : action();
     }
 
-    /// <summary>Disposes the current runtime queues, clears routing, and closes links via registry deletion.</summary>
-    internal void DisposeRuntimeForRestore(IReadOnlyList<MessageQueue> roots)
+    /// <summary>
+    /// Disposes the current runtime queues and clears routing, returning entity names for
+    /// registry deletion after queue and publisher locks are released.
+    /// </summary>
+    internal string[] DisposeRuntimeForRestore(IReadOnlyList<MessageQueue> roots)
     {
         ArgumentNullException.ThrowIfNull(roots);
         lock (_metadata.QueueSync)
@@ -601,10 +605,7 @@ internal sealed class NativeQueues : IDisposable
 
             _queues.Clear();
             Routing.ClearRuntimeForRestore();
-            foreach (var name in names)
-            {
-                Registry.Delete(name);
-            }
+            return names;
         }
     }
 
@@ -713,8 +714,8 @@ internal sealed class NativeQueues : IDisposable
             }
             foreach (var binding in _queues.Values)
             {
-                Registry.Delete(binding.EntityName, binding.Generation);
                 binding.RootQueue.Dispose();
+                Registry.Delete(binding.EntityName, binding.Generation);
             }
             _queues.Clear();
             Routing?.Dispose();

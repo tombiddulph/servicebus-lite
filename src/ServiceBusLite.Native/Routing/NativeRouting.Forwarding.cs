@@ -17,7 +17,7 @@ internal sealed partial class NativeRouting
     internal void ConfigureQueueForwarding(MessageQueue queue)
     {
         ArgumentNullException.ThrowIfNull(queue);
-        queue.SetVersionedForwarder(ForwardQueueMessage);
+        queue.SetVersionedForwarder(ForwardQueueMessage, _registry.RoutingVersion);
         queue.DeadLetterForwarder = TryForwardDeadLetter;
     }
 
