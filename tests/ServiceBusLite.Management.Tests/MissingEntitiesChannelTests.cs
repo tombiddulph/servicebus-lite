@@ -53,7 +53,13 @@ public sealed class MissingEntitiesChannelTests
             Capability = server.Capability
         });
 
+        using var cancelled = new CancellationTokenSource();
+        cancelled.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => client.GetMissingEntitiesAsync(cancelled.Token));
+
         MissingEntitiesSnapshot snapshot = client.GetMissingEntities();
+        var response = await client.GetMissingEntitiesAsync(CancellationToken.None);
+        Assert.Equal(snapshot.Items, response.Items);
         Assert.True(snapshot.IsTruncated);
         Assert.Equal(128, snapshot.Capacity);
         Assert.Equal(2, snapshot.Items.Count);
