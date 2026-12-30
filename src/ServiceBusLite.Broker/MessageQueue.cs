@@ -1,22 +1,9 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Security.Cryptography;
-using Microsoft.Data.Sqlite;
 using ServiceBusLite.Broker.Diagnostics;
 using static ServiceBusLite.Broker.Diagnostics.DiagnosticEventKind;
 
 namespace ServiceBusLite.Broker;
-
-internal readonly record struct QueueActivity(MessageQueue Queue, long Ticks)
-{
-    internal void Write(SqliteTransaction transaction)
-    {
-        // A delayed link callback can outlive deletion and recreation under the same
-        // name. Read this generation's writer inside the transaction; disposal clears it.
-        Queue.ActivityWriter?.Invoke(transaction, Ticks);
-    }
-
-    internal void Publish() => Queue.AdvanceActivity(Ticks);
-}
 
 [SuppressMessage("Naming", "CA1711:Identifiers should not have incorrect suffix", Justification = "MessageQueue is the domain concept: a logical Service Bus queue.")]
 public sealed partial class MessageQueue : IDisposable
@@ -37,12 +24,7 @@ public sealed partial class MessageQueue : IDisposable
     private volatile QueueOptions _options;
     private readonly HashSet<TaskCompletionSource> _waiters = [];
     private static readonly TimeSpan MaxWait = TimeSpan.FromDays(20);
-    private const long NoSettlement = -1;
     private long _changeVersion;
-    private long _lastActivityTicks;
-    private long _lastFailedDetachTicks;
-    private long _lastSettlementTicks = NoSettlement;
-    private int _activeLinks;
 
     public MessageQueue(string name, QueueOptions? options = null, TimeProvider? timeProvider = null)
         : this(name, options, timeProvider, null, null, null)
@@ -119,151 +101,6 @@ public sealed partial class MessageQueue : IDisposable
     internal Guid InstanceId { get; } = Guid.NewGuid();
     internal TimeProvider Clock => _time;
     internal DuplicateHistory DuplicateHistory => _duplicateHistory;
-    internal DateTimeOffset LastActivityUtc
-    {
-        get
-        {
-            var target = _parent ?? this;
-            return new DateTimeOffset(Math.Max(Interlocked.Read(ref target._lastActivityTicks),
-                Interlocked.Read(ref target._lastFailedDetachTicks)), TimeSpan.Zero);
-        }
-    }
-    internal DateTimeOffset? LastSettledAtUtc =>
-        Interlocked.Read(ref _lastSettlementTicks) is var ticks && ticks >= 0
-            ? new DateTimeOffset(ticks, TimeSpan.Zero)
-            : null;
-    internal bool HasActiveLinks => Volatile.Read(ref (_parent ?? this)._activeLinks) > 0;
-    internal int ActiveLinkCount => Volatile.Read(ref (_parent ?? this)._activeLinks);
-
-    internal void RecordSettlement(DateTimeOffset? at = null)
-    {
-        var ticks = (at ?? _time.GetUtcNow()).UtcTicks;
-        while (true)
-        {
-            var current = Interlocked.Read(ref _lastSettlementTicks);
-            if (ticks <= current)
-            {
-                return;
-            }
-
-            if (Interlocked.CompareExchange(ref _lastSettlementTicks, ticks, current) == current)
-            {
-                return;
-            }
-        }
-    }
-
-    internal void SeedLastActivity(DateTimeOffset lastActivity)
-    {
-        var target = _parent ?? this;
-        Interlocked.Exchange(ref target._lastActivityTicks, lastActivity.ToUniversalTime().UtcTicks);
-    }
-
-    internal volatile Action<SqliteTransaction, long>? ActivityWriter;
-
-    private QueueActivity? PrepareActivity(long ticks) =>
-        ActivityWriter is not null && ticks > Interlocked.Read(ref _lastActivityTicks)
-            ? new QueueActivity(this, ticks) : null;
-
-    internal void RecordActivity(DateTimeOffset? at = null)
-    {
-        var target = _parent ?? this;
-        var ticks = (at ?? target._time.GetUtcNow()).UtcTicks;
-        if (target.PrepareActivity(ticks) is { } activity)
-        {
-            target._store!.PersistActivity(activity);
-            return;
-        }
-        target.AdvanceActivity(ticks);
-    }
-
-    internal void AdvanceActivity(long ticks) => AdvanceTicks(ref (_parent ?? this)._lastActivityTicks, ticks);
-
-    private static void AdvanceTicks(ref long field, long ticks)
-    {
-        while (true)
-        {
-            var current = Interlocked.Read(ref field);
-            if (ticks <= current)
-            {
-                return;
-            }
-
-            if (Interlocked.CompareExchange(ref field, ticks, current) == current)
-            {
-                return;
-            }
-        }
-    }
-
-    private void RecordVolatileActivity()
-    {
-        var root = _parent ?? this;
-        if (root.ActivityWriter is null)
-        {
-            root.AdvanceActivity(root._time.GetUtcNow().UtcTicks);
-        }
-    }
-
-    internal void LinkOpened()
-    {
-        var target = _parent ?? this;
-        // Serialize new links with the final emptiness check and entity deletion.
-        lock (target._sync)
-        {
-            Interlocked.Increment(ref target._activeLinks);
-            target.RecordActivity();
-        }
-    }
-
-    internal void LinkClosed()
-    {
-        var target = _parent ?? this;
-        try
-        {
-            target.RecordDetachActivity();
-        }
-        finally
-        {
-            Interlocked.Decrement(ref target._activeLinks);
-        }
-    }
-
-    internal void RecordDetachActivity()
-    {
-        var target = _parent ?? this;
-        var now = target._time.GetUtcNow();
-        try
-        {
-            target.RecordActivity(now);
-        }
-        catch (Exception ex) when (ex is SqliteException or InvalidOperationException)
-        {
-            // Detach cannot be undone. Preserve the idle window for the sweep to
-            // flush, but let another operation at this same tick retry the write.
-            AdvanceTicks(ref target._lastFailedDetachTicks, now.UtcTicks);
-            throw;
-        }
-    }
-
-    internal bool IsAutoDeleteDue(DateTimeOffset now)
-    {
-        var target = _parent ?? this;
-        var window = target.Options.AutoDeleteOnIdle;
-        if (!Configuration.AutoDeleteOnIdlePolicy.IsEnabled(window) || target.HasActiveLinks)
-        {
-            return false;
-        }
-
-        var last = target.LastActivityUtc;
-        return now - last >= window;
-    }
-
-    /// <summary>Optional broker-lifetime history shared by related queues and their dead letters.</summary>
-    public DiagnosticHistory? History { get; init; }
-
-    /// <summary>Optional broker-lifetime flow tracer shared by related queues and their dead letters.</summary>
-    internal MessageFlowTracker? FlowTracker { get; init; }
     internal string? TopicName { get; init; }
 
     /// <summary>Optional notification used by the host to re-arm scheduled topic delivery.</summary>
@@ -453,44 +290,6 @@ public sealed partial class MessageQueue : IDisposable
     /// past (or <see cref="DateTimeOffset.MinValue"/>) annotation is routed and forwarded as an
     /// immediate send rather than a scheduled one.
     /// </summary>
-    internal static void StartFlow(MessageQueue queue, Message message)
-    {
-        if (queue.FlowTracker is not { } tracker)
-        {
-            return;
-        }
-
-        if (message.FlowId is not { } flowId)
-        {
-            flowId = MessageFlowTracker.NewFlowId();
-            message.FlowId = flowId;
-        }
-
-        Guid branchId = message.BranchId ??= flowId;
-        if (message.FlowStarted)
-        {
-            return;
-        }
-
-        message.FlowStarted = true;
-        tracker.Record(new MessageFlowRecord(
-            flowId,
-            MessageFlowStepKind.Published,
-            message.MessageId,
-            message.CorrelationId,
-            null,
-            queue.TopicName ?? queue.Name,
-            queue.TopicName,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            BranchId: branchId,
-            Subject: message.Subject));
-    }
-
     internal static DateTimeOffset? EffectiveSchedule(DateTimeOffset? scheduledFor, DateTimeOffset now) =>
         scheduledFor is { } schedule && schedule > now ? schedule : null;
 
@@ -664,67 +463,6 @@ public sealed partial class MessageQueue : IDisposable
             }
 
             return EnqueueBatchLocked(batch, expanded, source, consumed);
-        }
-    }
-
-    // Collect the actual path, including pre-expanded routes, before opening the
-    // store transaction. No registry lookup or queue lock is needed inside it.
-    private Dictionary<MessageQueue, QueueActivity>? PrepareBatchActivity(
-        IReadOnlyList<(MessageQueue Queue, Message Message, DateTimeOffset? ScheduledFor)> targets,
-        MessageQueue? source,
-        IReadOnlyList<(MessageQueue Queue, Message Message, DateTimeOffset? ScheduledFor)>? batch = null)
-    {
-        Dictionary<MessageQueue, QueueActivity>? updates = null;
-        long? batchTicks = null;
-        void Collect(MessageQueue queue)
-        {
-            var root = queue.RootQueue;
-            root.ThrowIfDisposed();
-            if (root._store != _store)
-            {
-                throw new InvalidOperationException("A forwarded batch must share one store.");
-            }
-            if (root.ActivityWriter is not null && updates?.ContainsKey(root) != true &&
-                root.PrepareActivity(batchTicks ??= _time.GetUtcNow().UtcTicks) is { } update)
-            {
-                (updates ??= []).Add(root, update);
-            }
-        }
-
-        if (source is not null)
-        {
-            Collect(source);
-        }
-        if (batch is not null)
-        {
-            for (var index = 0; index < batch.Count; index++)
-            {
-                Collect(batch[index].Queue);
-            }
-        }
-        for (var index = 0; index < targets.Count; index++)
-        {
-            var item = targets[index];
-            Collect(item.Queue);
-            for (var hop = item.Message.ForwardedThrough; hop is not null; hop = hop.Previous)
-            {
-                Collect(hop.Queue);
-            }
-        }
-        return updates;
-    }
-
-    private static void RecordVolatilePath(
-        IReadOnlyList<(MessageQueue Queue, Message Message, DateTimeOffset? ScheduledFor)> targets)
-    {
-        for (var index = 0; index < targets.Count; index++)
-        {
-            var item = targets[index];
-            item.Queue.RecordVolatileActivity();
-            for (var hop = item.Message.ForwardedThrough; hop is not null; hop = hop.Previous)
-            {
-                hop.Queue.RecordVolatileActivity();
-            }
         }
     }
 
@@ -905,6 +643,13 @@ public sealed partial class MessageQueue : IDisposable
                 }
             }
 
+            var routingOptions = new RoutedDiagnosticOptions(
+                history,
+                redriveParent,
+                redriveSource,
+                MoveKind: null,
+                RecordQueueBody: true,
+                RecordUnmatched: true);
             var recordedSuppressions = new HashSet<int>();
             for (var index = 0; index < expanded.Count; index++)
             {
@@ -919,142 +664,17 @@ public sealed partial class MessageQueue : IDisposable
                     {
                         var droppedMessage = expanded[index].Message;
                         var identity = droppedMessage.DiagnosticIdentity ??
-                            (droppedMessage.DiagnosticParent is { } parent
-                                ? CreateDiagnosticChild(parent, droppedMessage)
-                                : CreateDiagnosticMessage(droppedMessage));
+                            CreateDiagnosticIdentity(droppedMessage.DiagnosticParent, droppedMessage);
                         history.Record(DuplicateSuppressed, identity, probes[probe].Context.Key);
                     }
                     continue;
                 }
 
                 var (queue, message, due) = expanded[index];
-                if (message.PublishTopic is { } topic)
-                {
-                    if (message.ForwardHops.Count > 0)
-                    {
-                        recorded ??= [];
-                        var prior = RecordForwardChain(history, message, message.ForwardHops,
-                            publication ?? redriveParent, recorded, redriveSource);
-                        var topicIdentity = message.DiagnosticIdentity ?? CreateDiagnosticChild(prior, message);
-                        if (recorded.Add(topicIdentity.InstanceId))
-                        {
-                            var lastHop = message.ForwardHops[^1];
-                            history.Record(lastHop.IsDeadLetter ? DeadLetterForwarded : Forwarded,
-                                topicIdentity, topic, body: message.DiagnosticBody,
-                                sourceEntityPath: lastHop.SourceEntityPath);
-                        }
-
-                        publication = topicIdentity;
-                    }
-                    else
-                    {
-                        publication = message.DiagnosticIdentity ??
-                            (redriveParent is not null
-                                ? CreateDiagnosticChild(redriveParent, message)
-                                : CreateDiagnosticMessage(message));
-                        if (recorded is null || recorded.Add(publication.InstanceId))
-                        {
-                            history.Record(Published, publication, topic, body: message.DiagnosticBody,
-                                sourceEntityPath: redriveSource);
-                        }
-                    }
-                    if (message.DiagnosticUnmatched)
-                    {
-                        history.Record(Unmatched, publication, topic);
-                    }
-                }
-                else if (message.ForwardHops.Count > 0)
-                {
-                    recorded ??= [];
-                    var prior = RecordForwardChain(history, message, message.ForwardHops,
-                        publication ?? redriveParent, recorded, redriveSource);
-                    var entry = entries[index]!;
-                    entry.Identity = CreateDiagnosticChild(prior, entry.Message);
-                    var lastHop = message.ForwardHops[^1];
-                    queue.Record(entry, lastHop.IsDeadLetter ? DeadLetterForwarded : Forwarded,
-                        body: message.DiagnosticBody, sourceEntityPath: lastHop.SourceEntityPath);
-                }
-                else if (message.CopyRule is { } rule && (message.DiagnosticParent ?? publication) is { } parent)
-                {
-                    var entry = entries[index]!;
-                    entry.Identity = CreateDiagnosticChild(parent, entry.Message);
-                    queue.Record(entry, Copied, rule, body: message.DiagnosticBody);
-                }
-                else
-                {
-                    var entry = entries[index]!;
-                    entry.Identity ??= message.DiagnosticIdentity ??
-                        (redriveParent is not null
-                            ? CreateDiagnosticChild(redriveParent, entry.Message)
-                            : CreateDiagnosticMessage(entry.Message));
-                    queue.Record(entry, due.HasValue ? Scheduled : Published, body: message.DiagnosticBody,
-                        sourceEntityPath: redriveSource);
-                }
+                RecordRoutedTarget(routingOptions, queue, message, due, entries[index], ref publication, ref recorded);
             }
         }
         return sequences;
-    }
-
-    internal static DiagnosticMessage CreateDiagnosticMessage(Message message)
-    {
-        var trace = DiagnosticTraceContext.Extract(message.UserProperties);
-        return new DiagnosticMessage(message.MessageId, message.CorrelationId, message.Subject,
-            trace?.TraceId, trace?.Source);
-    }
-
-    internal static DiagnosticMessage CreateDiagnosticChild(DiagnosticMessage parent, Message message) =>
-        parent.CreateCopy(message.MessageId, message.CorrelationId, message.Subject);
-
-    private static DiagnosticMessage RecordForwardChain(
-        DiagnosticHistory history,
-        Message message,
-        IReadOnlyList<DiagnosticForwardHop> hops,
-        DiagnosticMessage? fallbackPublication,
-        HashSet<Guid> recorded,
-        string? fallbackSourceEntityPath = null)
-    {
-        var firstHop = hops[0];
-        DiagnosticMessage current;
-        if (firstHop.CopyRule is { } copyRule)
-        {
-            var parent = message.DiagnosticParent ?? fallbackPublication;
-            current = firstHop.StepIdentity ?? (parent is not null
-                ? CreateDiagnosticChild(parent, message)
-                : CreateDiagnosticMessage(message));
-            if (recorded.Add(current.InstanceId))
-            {
-                history.Record(Copied, current, firstHop.SourceEntityPath, ruleName: copyRule,
-                    body: message.DiagnosticBody);
-            }
-        }
-        else
-        {
-            var parent = message.DiagnosticParent ?? fallbackPublication;
-            current = firstHop.StepIdentity ?? (parent is not null
-                ? CreateDiagnosticChild(parent, message)
-                : CreateDiagnosticMessage(message));
-            if (recorded.Add(current.InstanceId))
-            {
-                history.Record(Published, current, firstHop.SourceEntityPath, body: message.DiagnosticBody,
-                    sourceEntityPath: fallbackSourceEntityPath);
-            }
-        }
-
-        for (var i = 0; i < hops.Count - 1; i++)
-        {
-            var hop = hops[i];
-            var next = hops[i + 1].StepIdentity ?? CreateDiagnosticChild(current, message);
-            if (recorded.Add(next.InstanceId))
-            {
-                history.Record(hop.IsDeadLetter ? DeadLetterForwarded : Forwarded,
-                    next, hop.TargetEntityPath, body: message.DiagnosticBody,
-                    sourceEntityPath: hop.SourceEntityPath);
-            }
-
-            current = next;
-        }
-
-        return current;
     }
 
     internal void PublishDue(Func<Message, List<(MessageQueue Queue, Message Message, DateTimeOffset? ScheduledFor)>> route)
@@ -2744,78 +2364,37 @@ public sealed partial class MessageQueue : IDisposable
         var history = History;
         if (history is not null)
         {
-            var recorded = new HashSet<Guid>();
+            HashSet<Guid>? recorded = [];
             if (sourceEntry.Identity is { } srcId)
             {
                 recorded.Add(srcId.InstanceId);
             }
 
             DiagnosticMessage? publication = sourceEntry.Identity;
+            var routingOptions = new RoutedDiagnosticOptions(
+                history,
+                RedriveParent: null,
+                SourceEntityPath: Name,
+                MoveKind: deadLetter ? DeadLetterForwarded : Forwarded,
+                RecordQueueBody: false,
+                RecordUnmatched: false);
             var entryCursor = 0;
             for (var targetIdx = 0; targetIdx < targets.Count; targetIdx++)
             {
-                var (queue, message, _) = targets[targetIdx];
-                if (message.PublishTopic is { } topic)
+                var (queue, message, due) = targets[targetIdx];
+                Entry? entry = null;
+                if (message.PublishTopic is null)
                 {
-                    if (message.ForwardHops.Count > 0)
+                    var currentEntryIndex = entryCursor++;
+                    if (!acceptedTargetIndices.Contains(currentEntryIndex))
                     {
-                        var prior = RecordForwardChain(history, message, message.ForwardHops, publication, recorded);
-                        var topicIdentity = message.DiagnosticIdentity ?? CreateDiagnosticChild(prior, message);
-                        if (recorded.Add(topicIdentity.InstanceId))
-                        {
-                            var lastHop = message.ForwardHops[^1];
-                            history.Record(lastHop.IsDeadLetter ? DeadLetterForwarded : Forwarded,
-                                topicIdentity, topic, body: message.DiagnosticBody,
-                                sourceEntityPath: lastHop.SourceEntityPath);
-                        }
-
-                        publication = topicIdentity;
-                    }
-                    else
-                    {
-                        var topicIdentity = message.DiagnosticIdentity ??
-                            (publication is not null ? CreateDiagnosticChild(publication, message) : CreateDiagnosticMessage(message));
-                        if (recorded.Add(topicIdentity.InstanceId))
-                        {
-                            history.Record(deadLetter ? DeadLetterForwarded : Forwarded,
-                                topicIdentity, topic, body: message.DiagnosticBody,
-                                sourceEntityPath: Name);
-                        }
-
-                        publication = topicIdentity;
+                        continue;
                     }
 
-                    continue;
+                    entry = targetEntryByIndex[targetIdx]!;
                 }
 
-                var currentEntryIndex = entryCursor++;
-                if (!acceptedTargetIndices.Contains(currentEntryIndex))
-                {
-                    continue;
-                }
-
-                var entry = targetEntryByIndex[targetIdx]!;
-                if (message.ForwardHops.Count > 0)
-                {
-                    var prior = RecordForwardChain(history, message, message.ForwardHops, publication, recorded);
-                    entry.Identity = CreateDiagnosticChild(prior, entry.Message);
-                    var lastHop = message.ForwardHops[^1];
-                    queue.Record(entry, lastHop.IsDeadLetter ? DeadLetterForwarded : Forwarded,
-                        sourceEntityPath: lastHop.SourceEntityPath);
-                }
-                else if (message.CopyRule is { } rule && (message.DiagnosticParent ?? publication) is { } copyParent)
-                {
-                    entry.Identity = CreateDiagnosticChild(copyParent, entry.Message);
-                    queue.Record(entry, Copied, rule);
-                }
-                else
-                {
-                    var parentIdentity = message.DiagnosticParent ?? publication;
-                    entry.Identity = parentIdentity is not null
-                        ? CreateDiagnosticChild(parentIdentity, entry.Message)
-                        : CreateDiagnosticMessage(entry.Message);
-                    queue.Record(entry, deadLetter ? DeadLetterForwarded : Forwarded, sourceEntityPath: Name);
-                }
+                RecordRoutedTarget(routingOptions, queue, message, due, entry, ref publication, ref recorded);
             }
         }
         else if (FlowTracker is not null)
@@ -2911,102 +2490,6 @@ public sealed partial class MessageQueue : IDisposable
         {
             Record(entry, kind);
         }
-    }
-
-    private void Record(Entry entry, DiagnosticEventKind kind, string? rule = null, bool nextAttempt = false,
-        long? sequence = null, byte[]? body = null, string? reason = null, string? detail = null, bool recordFlow = true,
-        string? sourceEntityPath = null)
-    {
-        if (History is null && FlowTracker is null)
-        {
-            return;
-        }
-
-        entry.Identity ??= CreateDiagnosticMessage(entry.Message);
-        if (History is { } history)
-        {
-            var attempt = entry.PriorAttempts + entry.DeliveryCount + (nextAttempt ? 1 : 0);
-            history.Record(kind, entry.Identity, TopicName ?? Name, sequence ?? entry.SequenceNumber,
-                attempt == 0 ? null : attempt, rule, body, sourceEntityPath: sourceEntityPath);
-        }
-
-        if (recordFlow)
-        {
-            RecordFlow(entry, kind, rule, sequence, reason, detail);
-        }
-    }
-
-    private void RecordFlow(Entry entry, DiagnosticEventKind kind, string? rule, long? sequence,
-        string? reason, string? detail)
-    {
-        if (FlowTracker is not { } tracker || MapFlowKind(kind) is not { } flowKind)
-        {
-            return;
-        }
-
-        Message message = entry.Message;
-        if (message.FlowId is not { } flowId)
-        {
-            flowId = MessageFlowTracker.NewFlowId();
-            message.FlowId = flowId;
-            message.FlowStarted = true;
-        }
-
-        Guid branchId = message.BranchId ??= flowId;
-        tracker.Record(new MessageFlowRecord(
-            flowId,
-            flowKind,
-            message.MessageId,
-            message.CorrelationId,
-            IsDeadLetterQueue ? RootQueue.Name : null,
-            TopicName ?? Name,
-            TopicName,
-            null,
-            kind is DiagnosticEventKind.Copied ? rule : null,
-            null,
-            sequence ?? entry.SequenceNumber,
-            reason ?? message.DeadLetterReason,
-            detail ?? message.DeadLetterDescription,
-            BranchId: branchId,
-            Subject: message.Subject));
-    }
-
-    private static MessageFlowStepKind? MapFlowKind(DiagnosticEventKind kind) => kind switch
-    {
-        Published => MessageFlowStepKind.Enqueued,
-        Copied => MessageFlowStepKind.Enqueued,
-        Forwarded => MessageFlowStepKind.Enqueued,
-        DeadLetterForwarded => MessageFlowStepKind.Enqueued,
-        Scheduled => MessageFlowStepKind.Scheduled,
-        Activated => MessageFlowStepKind.Activated,
-        Cancelled => MessageFlowStepKind.Cancelled,
-        Delivered => MessageFlowStepKind.Received,
-        LockRenewed => MessageFlowStepKind.LockRenewed,
-        Abandoned => MessageFlowStepKind.Abandoned,
-        LockExpired => MessageFlowStepKind.LockExpired,
-        Deferred => MessageFlowStepKind.Deferred,
-        DeferredRetrieved => MessageFlowStepKind.DeferredRetrieved,
-        Completed => MessageFlowStepKind.Completed,
-        ReceivedAndDeleted => MessageFlowStepKind.ReceivedAndDeleted,
-        Expired => MessageFlowStepKind.Expired,
-        DeadLettered => MessageFlowStepKind.DeadLettered,
-        Removed => MessageFlowStepKind.Removed,
-        _ => null,
-    };
-
-    private void RecordRemovals()
-    {
-        if (History is null)
-        {
-            return;
-        }
-
-        foreach (var entry in _orderedMessages)
-        {
-            Record(entry, Removed);
-        }
-
-        _deadLetterQueue?.RecordRemovals();
     }
 
     /// <summary>Removes all messages, including the dead-letter queue, from memory and durable storage.</summary>
