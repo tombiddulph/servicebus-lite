@@ -453,24 +453,7 @@ internal sealed partial class NativeReader(
                 throw new ManagementException(ManagementError.InvalidRequest, "Scheduling is disabled for this entity.");
             }
 
-            if (key.Entity.Kind == EntityKind.Queue)
-            {
-                return Commit(() => queue.CancelScheduled(key.SequenceNumber));
-            }
-
-            // CancelScheduled runs queue activation; only PublishDue may activate topic publications.
-            bool Pending() => queue.Inspect(MessageState.Scheduled, key.SequenceNumber, maxMessages: 1,
-                exact: true, includePayload: false).Messages.Count != 0;
-            if (!Pending())
-            {
-                return false;
-            }
-
-            return Commit(() =>
-            {
-                queue.CancelScheduledBatch([key.SequenceNumber]);
-                return !Pending();
-            });
+            return Commit(() => queue.CancelScheduled(key.SequenceNumber));
         }, cancellationToken);
         if (!cancelled)
         {
