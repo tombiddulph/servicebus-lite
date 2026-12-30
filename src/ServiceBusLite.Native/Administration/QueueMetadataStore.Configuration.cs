@@ -1046,9 +1046,9 @@ public sealed partial class QueueMetadataStore
             }
             else
             {
-                using var transaction = _connection.BeginTransaction();
-                Persist(transaction);
-                transaction.Commit();
+                using var scope = BeginWriteTransaction();
+                Persist(scope.Transaction!);
+                scope.Commit();
             }
 
             // Only irreversible operations remain. Keep existing generations, locks

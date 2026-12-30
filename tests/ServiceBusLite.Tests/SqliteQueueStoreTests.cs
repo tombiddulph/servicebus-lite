@@ -458,15 +458,19 @@ public sealed class SqliteQueueStoreTests : IDisposable
         using (var reader = columns.ExecuteReader())
         {
             var types = new Dictionary<string, string>();
+            var defaults = new Dictionary<string, string?>();
             while (reader.Read())
             {
-                types[reader.GetString(1)] = reader.GetString(2);
+                string name = reader.GetString(1);
+                types[name] = reader.GetString(2);
+                defaults[name] = reader.IsDBNull(4) ? null : reader.GetString(4);
             }
             Assert.Equal("INTEGER", types["enqueued_at"]);
             Assert.Equal("INTEGER", types["expires_at"]);
             Assert.Equal("INTEGER", types["scheduled_for"]);
             Assert.Equal("INTEGER", types["locked_until"]);
             Assert.Equal("TEXT", types["session_id"]);
+            Assert.Equal("X''", defaults["payload"]);
         }
 
         using var verifySessions = verify.CreateCommand();
@@ -914,6 +918,179 @@ public sealed class SqliteQueueStoreTests : IDisposable
         using var reopened = new MessageQueue("orders", DatabasePath, options, clock);
         Assert.Equal(new QueueCounts(0, 2, 0, 0), reopened.Inspect(maxMessages: 0).Counts);
         Assert.Equal(["msg-0", "msg-1"], [.. reopened.Inspect(MessageState.Locked).Messages.Select(m => m.MessageId!)]);
+    }
+
+    [Fact]
+    public async Task Concurrent_writes_sharing_SqliteWriteGate_complete_without_busy_errors_and_cleanup_on_dispose()
+    {
+        const int storeIterations = 400;
+        const int metadataIterations = 600;
+        const int batchIterations = 250;
+        string nonNormalizedPath = Path.Combine(_directory, ".", "queues.db");
+        DateTimeOffset now = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+
+        Assert.False(SqliteWriteGate.IsTracked(DatabasePath));
+
+        using var store = new SqliteQueueStore(DatabasePath);
+        Assert.True(SqliteWriteGate.IsTracked(DatabasePath));
+        Assert.True(SqliteWriteGate.IsTracked(nonNormalizedPath));
+
+        using var secondLease = SqliteWriteGate.Acquire(nonNormalizedPath);
+        using var secondConnection = new SqliteConnection(new SqliteConnectionStringBuilder
+        {
+            DataSource = nonNormalizedPath,
+            Mode = SqliteOpenMode.ReadWriteCreate,
+            Pooling = false,
+            DefaultTimeout = SqliteQueueStore.BusyTimeoutSeconds,
+        }.ToString());
+        secondConnection.Open();
+        using (var setup = secondConnection.CreateCommand())
+        {
+            SqliteQueueStore.ConfigureBusyTimeout(setup);
+            using (secondLease.EnterScope())
+            {
+                SqliteQueueStore.ConfigureWal(setup, SqliteSynchronousMode.Normal);
+                setup.CommandText = """
+                    CREATE TABLE IF NOT EXISTS external_metadata (
+                        key TEXT PRIMARY KEY,
+                        counter INTEGER NOT NULL
+                    ) WITHOUT ROWID;
+                    INSERT INTO external_metadata (key, counter) VALUES ('orders', 0);
+                    """;
+                setup.ExecuteNonQuery();
+            }
+        }
+
+        using var startGate = new ManualResetEventSlim(false);
+        var storeWriter = Task.Run(() =>
+        {
+            startGate.Wait();
+            for (int i = 0; i < storeIterations; i++)
+            {
+                PersistedMessage persisted = PersistedMessageCodec.ToPersisted(new MessageQueue.Entry
+                {
+                    Message = MessageWithProperties($"store-{i}", sessionId: $"s-{i % 4}"),
+                    EnqueuedTime = now.AddMilliseconds(i),
+                });
+                long seq = store.Insert("ORDERS", persisted);
+                store.UpdateLifecycle("ORDERS", seq, MessageState.Locked, 1, $"lock-{i}", now.AddSeconds(30));
+                store.SaveSession("ORDERS", $"s-{i % 4}", [(byte)(i & 0xFF)], now.AddMilliseconds(i));
+                store.Delete("ORDERS", seq);
+            }
+        });
+
+        var batchAndExclusiveWriter = Task.Run(() =>
+        {
+            startGate.Wait();
+            for (int i = 0; i < batchIterations; i++)
+            {
+                PersistedMessage persisted = PersistedMessageCodec.ToPersisted(new MessageQueue.Entry
+                {
+                    Message = MessageHelpers.New($"batch-{i}"),
+                    EnqueuedTime = now.AddMilliseconds(i),
+                });
+                store.RunInTransaction(() =>
+                {
+                    StoreBatchResult result = store.InsertBatch(
+                        [],
+                        [new StoreBatchInsert("BATCH", persisted, ProbeIndex: null)]);
+                    Assert.Single(result.Sequences);
+                });
+
+                if (i % 25 == 0)
+                {
+                    // Verify re-entrant acquisition on the same thread while holding WithExclusive.
+                    int entered = store.WithExclusive(() =>
+                    {
+                        using (secondLease.EnterScope())
+                        {
+                            Assert.True(secondLease.IsHeldByCurrentThread);
+                            return 1;
+                        }
+                    });
+                    Assert.Equal(1, entered);
+                }
+            }
+        });
+
+        var metadataWriter = Task.Run(() =>
+        {
+            startGate.Wait();
+            using var update = secondConnection.CreateCommand();
+            update.CommandText = "UPDATE external_metadata SET counter = counter + 1 WHERE key = 'orders';";
+            for (int i = 0; i < metadataIterations; i++)
+            {
+                using (secondLease.EnterScope())
+                {
+                    using var transaction = secondConnection.BeginTransaction();
+                    update.Transaction = transaction;
+                    update.ExecuteNonQuery();
+                    transaction.Commit();
+                }
+            }
+        });
+
+        startGate.Set();
+        await Task.WhenAll(storeWriter, batchAndExclusiveWriter, metadataWriter).WaitAsync(TimeSpan.FromSeconds(30));
+
+        Assert.Equal(batchIterations, store.Load("BATCH").Count);
+        Assert.Empty(store.Load("ORDERS"));
+
+        using (var verify = secondConnection.CreateCommand())
+        {
+            verify.CommandText = "SELECT counter FROM external_metadata WHERE key = 'orders';";
+            Assert.Equal((long)metadataIterations, (long)verify.ExecuteScalar()!);
+        }
+
+        // Disposing the first holder keeps the path tracked until the second lease is also disposed.
+        store.Dispose();
+        Assert.True(SqliteWriteGate.IsTracked(DatabasePath));
+
+        secondConnection.Dispose();
+        secondLease.Dispose();
+        secondLease.Dispose(); // Idempotent double-dispose must not underflow ref-count.
+        Assert.False(SqliteWriteGate.IsTracked(DatabasePath));
+        Assert.False(SqliteWriteGate.IsTracked(nonNormalizedPath));
+    }
+
+    [Fact]
+    public void External_exclusive_lock_without_SqliteWriteGate_surfaces_sqlite_busy_after_timeout()
+    {
+        DateTimeOffset now = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        using var store = new SqliteQueueStore(DatabasePath);
+        PersistedMessage initial = PersistedMessageCodec.ToPersisted(new MessageQueue.Entry
+        {
+            Message = MessageHelpers.New("initial"),
+            EnqueuedTime = now,
+        });
+        Assert.Equal(1L, store.Insert("ORDERS", initial));
+
+        using var external = new SqliteConnection(new SqliteConnectionStringBuilder
+        {
+            DataSource = DatabasePath,
+            Pooling = false,
+        }.ToString());
+        external.Open();
+
+        using (var begin = external.CreateCommand())
+        {
+            begin.CommandText = "BEGIN EXCLUSIVE;";
+            begin.ExecuteNonQuery();
+        }
+
+        try
+        {
+            SqliteException ex = Assert.Throws<SqliteException>(() => store.Insert("ORDERS", initial));
+            Assert.Equal(5, ex.SqliteErrorCode);
+        }
+        finally
+        {
+            using var rollback = external.CreateCommand();
+            rollback.CommandText = "ROLLBACK;";
+            rollback.ExecuteNonQuery();
+        }
+
+        Assert.Equal(2L, store.Insert("ORDERS", initial));
     }
 
     private long CountDuplicateHistory()

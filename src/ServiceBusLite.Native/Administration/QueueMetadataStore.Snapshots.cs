@@ -84,73 +84,76 @@ public sealed partial class QueueMetadataStore
         ArgumentNullException.ThrowIfNull(queueStates);
         lock (_gate)
         {
-            using var transaction = _connection.BeginTransaction();
-            try
+            using (var scope = BeginWriteTransaction())
             {
-                using (var clear = _connection.CreateCommand())
-                {
-                    clear.Transaction = transaction;
-                    clear.CommandText = """
-                        DELETE FROM queue_metadata;
-                        DELETE FROM admin_rule_metadata;
-                        DELETE FROM admin_subscription_metadata;
-                        DELETE FROM admin_topic_metadata;
-                        """;
-                    clear.ExecuteNonQuery();
-                }
-
-                WriteConfigurationDivergence(transaction, metadata.Divergence);
-
-                using (var insertQueue = _connection.CreateCommand())
-                {
-                    insertQueue.Transaction = transaction;
-                    insertQueue.CommandText = """
-                        INSERT INTO queue_metadata (normalized_name, name, description_xml, last_activity_at)
-                        VALUES ($key, $name, $description, $activity);
-                        """;
-                    insertQueue.Parameters.Add("$key", SqliteType.Text);
-                    insertQueue.Parameters.Add("$name", SqliteType.Text);
-                    insertQueue.Parameters.Add("$description", SqliteType.Text);
-                    insertQueue.Parameters.Add("$activity", SqliteType.Integer);
-                    foreach (var queue in metadata.Queues)
-                    {
-                        insertQueue.Parameters["$key"].Value = Normalize(queue.Name);
-                        insertQueue.Parameters["$name"].Value = queue.Name;
-                        insertQueue.Parameters["$description"].Value = queue.DescriptionXml;
-                        insertQueue.Parameters["$activity"].Value =
-                            ActivityTicks(queueStates, Normalize(queue.Name), queue.LastActivity);
-                        insertQueue.ExecuteNonQuery();
-                    }
-                }
-
-                foreach (var topic in metadata.Topics)
-                {
-                    if (topic.IsConfigurationOwned && !HasSnapshotDivergence(metadata.Divergence, topic.Name))
-                    {
-                        continue;
-                    }
-
-                    SaveRestoredTopic(transaction, topic, queueStates);
-                }
-
-                if (DatabasePath is not null)
-                {
-                    RestoreQueueTables(transaction, queueStates, metadata.Duplicates);
-                }
-
-                transaction.Commit();
-            }
-            catch
-            {
+                var transaction = scope.Transaction!;
                 try
                 {
-                    transaction.Rollback();
+                    using (var clear = _connection.CreateCommand())
+                    {
+                        clear.Transaction = transaction;
+                        clear.CommandText = """
+                            DELETE FROM queue_metadata;
+                            DELETE FROM admin_rule_metadata;
+                            DELETE FROM admin_subscription_metadata;
+                            DELETE FROM admin_topic_metadata;
+                            """;
+                        clear.ExecuteNonQuery();
+                    }
+
+                    WriteConfigurationDivergence(transaction, metadata.Divergence);
+
+                    using (var insertQueue = _connection.CreateCommand())
+                    {
+                        insertQueue.Transaction = transaction;
+                        insertQueue.CommandText = """
+                            INSERT INTO queue_metadata (normalized_name, name, description_xml, last_activity_at)
+                            VALUES ($key, $name, $description, $activity);
+                            """;
+                        insertQueue.Parameters.Add("$key", SqliteType.Text);
+                        insertQueue.Parameters.Add("$name", SqliteType.Text);
+                        insertQueue.Parameters.Add("$description", SqliteType.Text);
+                        insertQueue.Parameters.Add("$activity", SqliteType.Integer);
+                        foreach (var queue in metadata.Queues)
+                        {
+                            insertQueue.Parameters["$key"].Value = Normalize(queue.Name);
+                            insertQueue.Parameters["$name"].Value = queue.Name;
+                            insertQueue.Parameters["$description"].Value = queue.DescriptionXml;
+                            insertQueue.Parameters["$activity"].Value =
+                                ActivityTicks(queueStates, Normalize(queue.Name), queue.LastActivity);
+                            insertQueue.ExecuteNonQuery();
+                        }
+                    }
+
+                    foreach (var topic in metadata.Topics)
+                    {
+                        if (topic.IsConfigurationOwned && !HasSnapshotDivergence(metadata.Divergence, topic.Name))
+                        {
+                            continue;
+                        }
+
+                        SaveRestoredTopic(transaction, topic, queueStates);
+                    }
+
+                    if (DatabasePath is not null)
+                    {
+                        RestoreQueueTables(transaction, queueStates, metadata.Duplicates);
+                    }
+
+                    scope.Commit();
                 }
                 catch
                 {
-                }
+                    try
+                    {
+                        transaction.Rollback();
+                    }
+                    catch
+                    {
+                    }
 
-                throw;
+                    throw;
+                }
             }
 
             ApplyConfigurationSnapshot(metadata.Divergence, metadata.AppliedQueueDescriptions,

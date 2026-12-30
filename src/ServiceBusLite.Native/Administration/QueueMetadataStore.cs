@@ -15,6 +15,7 @@ public sealed partial class QueueMetadataStore : IDisposable
         "http://schemas.microsoft.com/netservices/2010/10/servicebus/connect";
     private static readonly SearchValues<char> InvalidEntityNameCharacters = CreateInvalidEntityNameCharacters();
     private readonly Lock _gate = new();
+    private readonly Broker.SqliteWriteGate.Lease? _writeGate;
     private readonly SqliteConnection _connection;
     private FileStream? _writerLease;
     internal SqlOptions SqlOptions { get; }
@@ -115,74 +116,78 @@ public sealed partial class QueueMetadataStore : IDisposable
         }
         DatabasePath = databasePath == ":memory:" ? null : databasePath;
 
+        _writeGate = DatabasePath is null ? null : Broker.SqliteWriteGate.Acquire(DatabasePath);
         _connection = new SqliteConnection(new SqliteConnectionStringBuilder
         {
             DataSource = databasePath ?? ":memory:",
             Mode = SqliteOpenMode.ReadWriteCreate,
-            Pooling = false
+            Pooling = false,
+            DefaultTimeout = Broker.SqliteQueueStore.BusyTimeoutSeconds,
         }.ToString());
         try
         {
             _connection.Open();
             using var command = _connection.CreateCommand();
-            if (DatabasePath is not null)
+            Broker.SqliteQueueStore.ConfigureBusyTimeout(command);
+            using (EnterWriteGate())
             {
-                Broker.SqliteQueueStore.ConfigureWal(command, sqliteSynchronous);
-            }
-            command.CommandText = "PRAGMA busy_timeout=5000;";
-            command.ExecuteNonQuery();
+                if (DatabasePath is not null)
+                {
+                    Broker.SqliteQueueStore.ConfigureWal(command, sqliteSynchronous);
+                }
 
-            command.CommandText = """
-                CREATE TABLE IF NOT EXISTS queue_metadata (
-                    normalized_name TEXT PRIMARY KEY,
-                    name TEXT NOT NULL,
-                    description_xml TEXT NOT NULL,
-                    last_activity_at INTEGER
-                ) WITHOUT ROWID;
+                command.CommandText = """
+                    CREATE TABLE IF NOT EXISTS queue_metadata (
+                        normalized_name TEXT PRIMARY KEY,
+                        name TEXT NOT NULL,
+                        description_xml TEXT NOT NULL,
+                        last_activity_at INTEGER
+                    ) WITHOUT ROWID;
 
-                CREATE TABLE IF NOT EXISTS admin_topic_metadata (
-                    normalized_name TEXT PRIMARY KEY,
-                    name TEXT NOT NULL,
-                    description_xml TEXT NOT NULL,
-                    last_activity_at INTEGER
-                ) WITHOUT ROWID;
+                    CREATE TABLE IF NOT EXISTS admin_topic_metadata (
+                        normalized_name TEXT PRIMARY KEY,
+                        name TEXT NOT NULL,
+                        description_xml TEXT NOT NULL,
+                        last_activity_at INTEGER
+                    ) WITHOUT ROWID;
 
-                CREATE TABLE IF NOT EXISTS admin_subscription_metadata (
-                    topic_key TEXT NOT NULL,
-                    normalized_name TEXT NOT NULL,
-                    name TEXT NOT NULL,
-                    description_xml TEXT NOT NULL,
-                    create_default_rule_when_empty INTEGER NOT NULL,
-                    ordinal INTEGER NOT NULL,
-                    last_activity_at INTEGER,
-                    PRIMARY KEY (topic_key, normalized_name)
-                ) WITHOUT ROWID;
+                    CREATE TABLE IF NOT EXISTS admin_subscription_metadata (
+                        topic_key TEXT NOT NULL,
+                        normalized_name TEXT NOT NULL,
+                        name TEXT NOT NULL,
+                        description_xml TEXT NOT NULL,
+                        create_default_rule_when_empty INTEGER NOT NULL,
+                        ordinal INTEGER NOT NULL,
+                        last_activity_at INTEGER,
+                        PRIMARY KEY (topic_key, normalized_name)
+                    ) WITHOUT ROWID;
 
-                CREATE TABLE IF NOT EXISTS admin_rule_metadata (
-                    topic_key TEXT NOT NULL,
-                    subscription_key TEXT NOT NULL,
-                    normalized_name TEXT NOT NULL,
-                    name TEXT NOT NULL,
-                    description_xml TEXT NOT NULL,
-                    ordinal INTEGER NOT NULL,
-                    PRIMARY KEY (topic_key, subscription_key, normalized_name)
-                ) WITHOUT ROWID;
+                    CREATE TABLE IF NOT EXISTS admin_rule_metadata (
+                        topic_key TEXT NOT NULL,
+                        subscription_key TEXT NOT NULL,
+                        normalized_name TEXT NOT NULL,
+                        name TEXT NOT NULL,
+                        description_xml TEXT NOT NULL,
+                        ordinal INTEGER NOT NULL,
+                        PRIMARY KEY (topic_key, subscription_key, normalized_name)
+                    ) WITHOUT ROWID;
 
-                CREATE TABLE IF NOT EXISTS config_diverged (
-                    kind TEXT NOT NULL,
-                    topic_key TEXT NOT NULL,
-                    subscription_key TEXT NOT NULL,
-                    rule_key TEXT NOT NULL,
-                    PRIMARY KEY (kind, topic_key, subscription_key, rule_key)
-                ) WITHOUT ROWID;
-                """;
-            command.ExecuteNonQuery();
-            EnsureActivityColumn(_connection, "queue_metadata");
-            EnsureActivityColumn(_connection, "admin_topic_metadata");
-            EnsureActivityColumn(_connection, "admin_subscription_metadata");
-            if (DatabasePath is not null)
-            {
-                Broker.SqliteQueueStore.EnsureSchema(_connection);
+                    CREATE TABLE IF NOT EXISTS config_diverged (
+                        kind TEXT NOT NULL,
+                        topic_key TEXT NOT NULL,
+                        subscription_key TEXT NOT NULL,
+                        rule_key TEXT NOT NULL,
+                        PRIMARY KEY (kind, topic_key, subscription_key, rule_key)
+                    ) WITHOUT ROWID;
+                    """;
+                command.ExecuteNonQuery();
+                EnsureActivityColumn(_connection, "queue_metadata");
+                EnsureActivityColumn(_connection, "admin_topic_metadata");
+                EnsureActivityColumn(_connection, "admin_subscription_metadata");
+                if (DatabasePath is not null)
+                {
+                    Broker.SqliteQueueStore.EnsureSchema(_connection);
+                }
             }
 
             LoadConfigurationDivergence();
@@ -192,6 +197,7 @@ public sealed partial class QueueMetadataStore : IDisposable
         catch
         {
             _connection.Dispose();
+            _writeGate?.Dispose();
             throw;
         }
     }
@@ -215,16 +221,19 @@ public sealed partial class QueueMetadataStore : IDisposable
                 ValidateEntityForwardingUpdate(queue.Name, links);
             }
 
-            using var command = _connection.CreateCommand();
-            command.CommandText = """
-                INSERT INTO queue_metadata (normalized_name, name, description_xml, last_activity_at)
-                VALUES ($key, $name, $description, $activity) ON CONFLICT(normalized_name) DO NOTHING;
-                """;
-            AddParameters(command, queue);
-            command.Parameters.AddWithValue("$activity", Clock.GetUtcNow().UtcTicks);
-            if (command.ExecuteNonQuery() == 0)
+            using (EnterWriteGate())
             {
-                return false;
+                using var command = _connection.CreateCommand();
+                command.CommandText = """
+                    INSERT INTO queue_metadata (normalized_name, name, description_xml, last_activity_at)
+                    VALUES ($key, $name, $description, $activity) ON CONFLICT(normalized_name) DO NOTHING;
+                    """;
+                AddParameters(command, queue);
+                command.Parameters.AddWithValue("$activity", Clock.GetUtcNow().UtcTicks);
+                if (command.ExecuteNonQuery() == 0)
+                {
+                    return false;
+                }
             }
 
             SetForwardingEntry(queue.Name, isTopic: false, links);
@@ -338,92 +347,102 @@ public sealed partial class QueueMetadataStore : IDisposable
             ValidateForwardingNodes(validationNodes);
 
             var insertedQueues = new List<QueueMetadata>();
-            using var transaction = _connection.BeginTransaction();
-            try
+            var queueWarnings = new List<string>();
+            using (var scope = BeginWriteTransaction())
             {
-                using var select = _connection.CreateCommand();
-                select.Transaction = transaction;
-                select.CommandText = """
-                    SELECT name, description_xml FROM queue_metadata WHERE normalized_name = $key;
-                    """;
-                var key = select.Parameters.Add("$key", SqliteType.Text);
-
-                using var insert = _connection.CreateCommand();
-                insert.Transaction = transaction;
-                insert.CommandText = """
-                    INSERT INTO queue_metadata (normalized_name, name, description_xml, last_activity_at)
-                    VALUES ($key, $name, $description, $activity);
-                    """;
-                var insertKey = insert.Parameters.Add("$key", SqliteType.Text);
-                var insertName = insert.Parameters.Add("$name", SqliteType.Text);
-                var insertDescription = insert.Parameters.Add("$description", SqliteType.Text);
-                var insertActivity = insert.Parameters.Add("$activity", SqliteType.Integer);
-                var seededAt = Clock.GetUtcNow().UtcTicks;
-
-                foreach (var queue in queues)
+                var transaction = scope.Transaction!;
+                try
                 {
-                    key.Value = Normalize(queue.Name);
-                    using var reader = select.ExecuteReader();
-                    if (reader.Read())
+                    using var select = _connection.CreateCommand();
+                    select.Transaction = transaction;
+                    select.CommandText = """
+                        SELECT name, description_xml FROM queue_metadata WHERE normalized_name = $key;
+                        """;
+                    var key = select.Parameters.Add("$key", SqliteType.Text);
+
+                    using var insert = _connection.CreateCommand();
+                    insert.Transaction = transaction;
+                    insert.CommandText = """
+                        INSERT INTO queue_metadata (normalized_name, name, description_xml, last_activity_at)
+                        VALUES ($key, $name, $description, $activity);
+                        """;
+                    var insertKey = insert.Parameters.Add("$key", SqliteType.Text);
+                    var insertName = insert.Parameters.Add("$name", SqliteType.Text);
+                    var insertDescription = insert.Parameters.Add("$description", SqliteType.Text);
+                    var insertActivity = insert.Parameters.Add("$activity", SqliteType.Integer);
+                    var seededAt = Clock.GetUtcNow().UtcTicks;
+
+                    foreach (var queue in queues)
                     {
-                        var existing = new QueueMetadata(reader.GetString(0), reader.GetString(1));
-                        reader.Close();
-                        if (!string.Equals(existing.Name, queue.Name, StringComparison.OrdinalIgnoreCase) ||
-                            !string.Equals(existing.DescriptionXml, queue.DescriptionXml, StringComparison.Ordinal))
+                        key.Value = Normalize(queue.Name);
+                        using var reader = select.ExecuteReader();
+                        if (reader.Read())
                         {
-                            warn($"Configured queue '{queue.Name}' differs from stored metadata; leaving the stored queue unchanged.");
+                            var existing = new QueueMetadata(reader.GetString(0), reader.GetString(1));
+                            reader.Close();
+                            if (!string.Equals(existing.Name, queue.Name, StringComparison.OrdinalIgnoreCase) ||
+                                !string.Equals(existing.DescriptionXml, queue.DescriptionXml, StringComparison.Ordinal))
+                            {
+                                queueWarnings.Add($"Configured queue '{queue.Name}' differs from stored metadata; leaving the stored queue unchanged.");
+                            }
+
+                            continue;
                         }
 
-                        continue;
+                        reader.Close();
+                        insertKey.Value = Normalize(queue.Name);
+                        insertName.Value = queue.Name;
+                        insertDescription.Value = queue.DescriptionXml;
+                        insertActivity.Value = seededAt;
+                        insert.ExecuteNonQuery();
+                        insertedQueues.Add(queue);
                     }
 
-                    reader.Close();
-                    insertKey.Value = Normalize(queue.Name);
-                    insertName.Value = queue.Name;
-                    insertDescription.Value = queue.DescriptionXml;
-                    insertActivity.Value = seededAt;
-                    insert.ExecuteNonQuery();
-                    insertedQueues.Add(queue);
+                    scope.Commit();
                 }
-
-                foreach (string warning in warnings)
+                catch
                 {
-                    warn(warning);
-                }
-
-                transaction.Commit();
-                NamespaceName = config.NamespaceName;
-                foreach (var queue in insertedQueues)
-                {
-                    SetForwardingEntry(queue.Name, isTopic: false,
-                        seededQueueLinks.TryGetValue(queue.Name, out var links)
-                            ? links
-                            : ReadQueueForwardLinks(queue));
-                }
-
-                foreach (var (topic, links) in finalTopicLinks)
-                {
-                    _topics[topic.Name] = topic;
-                    SetForwardingEntry(topic.Name, isTopic: true, links);
-                    _versions.Remove(topic.Name);
-                }
-
-                _appliedQueueDescriptions.Clear();
-                foreach (var queue in queues)
-                {
-                    _appliedQueueDescriptions[queue.Name] = queue.DescriptionXml;
-                }
-
-                _appliedTopicNames.Clear();
-                foreach (var topic in configuredTopics)
-                {
-                    _appliedTopicNames.Add(topic.Name);
+                    transaction.Rollback();
+                    throw;
                 }
             }
-            catch
+
+            foreach (string warning in queueWarnings)
             {
-                transaction.Rollback();
-                throw;
+                warn(warning);
+            }
+
+            foreach (string warning in warnings)
+            {
+                warn(warning);
+            }
+
+            NamespaceName = config.NamespaceName;
+            foreach (var queue in insertedQueues)
+            {
+                SetForwardingEntry(queue.Name, isTopic: false,
+                    seededQueueLinks.TryGetValue(queue.Name, out var links)
+                        ? links
+                        : ReadQueueForwardLinks(queue));
+            }
+
+            foreach (var (topic, links) in finalTopicLinks)
+            {
+                _topics[topic.Name] = topic;
+                SetForwardingEntry(topic.Name, isTopic: true, links);
+                _versions.Remove(topic.Name);
+            }
+
+            _appliedQueueDescriptions.Clear();
+            foreach (var queue in queues)
+            {
+                _appliedQueueDescriptions[queue.Name] = queue.DescriptionXml;
+            }
+
+            _appliedTopicNames.Clear();
+            foreach (var topic in configuredTopics)
+            {
+                _appliedTopicNames.Add(topic.Name);
             }
         }
     }
@@ -638,13 +657,15 @@ public sealed partial class QueueMetadataStore : IDisposable
                 try
                 {
                     var persist = !topic.IsConfigurationOwned || HasAnyDivergence(topic.Name);
-                    using var transaction = persist ? BeginMetadataTransaction() : null;
-                    if (transaction is not null)
+                    if (persist)
                     {
-                        SaveTopology(transaction, topic, Clock.GetUtcNow().UtcTicks, touchTopicActivity: true);
+                        using var scope = BeginMetadataTransaction();
+                        if (scope.Transaction is { } transaction)
+                        {
+                            SaveTopology(transaction, topic, Clock.GetUtcNow().UtcTicks, touchTopicActivity: true);
+                            scope.Commit();
+                        }
                     }
-
-                    transaction?.Commit();
                 }
                 catch
                 {
@@ -699,15 +720,15 @@ public sealed partial class QueueMetadataStore : IDisposable
 
                 bool DeleteMetadata()
                 {
-                    using var transaction = BeginMetadataTransaction();
-                    if (transaction is not null)
+                    using var scope = BeginMetadataTransaction();
+                    if (scope.Transaction is { } transaction)
                     {
                         DeleteTopology(transaction, existing);
                         ClearDivergenceForTopic(transaction, name);
                         SaveDivergence(transaction, divergence);
+                        scope.Commit();
                     }
 
-                    transaction?.Commit();
                     return true;
                 }
 
@@ -757,18 +778,21 @@ public sealed partial class QueueMetadataStore : IDisposable
             {
                 ValidateEntityForwardingUpdate(queue.Name, links);
             }
-            using var command = _connection.CreateCommand();
             var now = Clock.GetUtcNow();
-            command.CommandText = """
-                UPDATE queue_metadata SET name = $name, description_xml = $description,
-                    last_activity_at = MAX(COALESCE(last_activity_at, 0), $activity)
-                WHERE normalized_name = $key;
-                """;
-            AddParameters(command, queue);
-            command.Parameters.AddWithValue("$activity", now.UtcTicks);
-            if (command.ExecuteNonQuery() == 0)
+            using (EnterWriteGate())
             {
-                return false;
+                using var command = _connection.CreateCommand();
+                command.CommandText = """
+                    UPDATE queue_metadata SET name = $name, description_xml = $description,
+                        last_activity_at = MAX(COALESCE(last_activity_at, 0), $activity)
+                    WHERE normalized_name = $key;
+                    """;
+                AddParameters(command, queue);
+                command.Parameters.AddWithValue("$activity", now.UtcTicks);
+                if (command.ExecuteNonQuery() == 0)
+                {
+                    return false;
+                }
             }
 
             SetForwardingEntry(queue.Name, isTopic: false, links);
@@ -803,23 +827,27 @@ public sealed partial class QueueMetadataStore : IDisposable
 
         bool DeleteMetadataAndMessages()
         {
-            using var transaction = _connection.BeginTransaction();
-            using var command = _connection.CreateCommand();
-            command.Transaction = transaction;
-            command.CommandText = "DELETE FROM queue_metadata WHERE normalized_name = $key;";
-            var key = Normalize(name);
-            command.Parameters.AddWithValue("$key", key);
-            if (command.ExecuteNonQuery() == 0)
+            using (var scope = BeginWriteTransaction())
             {
-                return false;
+                var transaction = scope.Transaction!;
+                using var command = _connection.CreateCommand();
+                command.Transaction = transaction;
+                command.CommandText = "DELETE FROM queue_metadata WHERE normalized_name = $key;";
+                var key = Normalize(name);
+                command.Parameters.AddWithValue("$key", key);
+                if (command.ExecuteNonQuery() == 0)
+                {
+                    return false;
+                }
+
+                if (DatabasePath is not null)
+                {
+                    Broker.SqliteQueueStore.DeleteAll(transaction, key, key + "/$DEADLETTERQUEUE");
+                }
+
+                scope.Commit();
             }
 
-            if (DatabasePath is not null)
-            {
-                Broker.SqliteQueueStore.DeleteAll(transaction, key, key + "/$DEADLETTERQUEUE");
-            }
-
-            transaction.Commit();
             RemoveForwardingEntry(name);
             _versions.Remove(name);
             return true;
@@ -832,6 +860,7 @@ public sealed partial class QueueMetadataStore : IDisposable
         {
             using var lease = _writerLease;
             _connection.Dispose();
+            _writeGate?.Dispose();
         }
     }
 
@@ -1008,8 +1037,50 @@ public sealed partial class QueueMetadataStore : IDisposable
         return [.. stored.Select(description => SubscriptionRuleXmlParser.ParseRule(description, SqlOptions))];
     }
 
-    private SqliteTransaction? BeginMetadataTransaction() =>
-        DatabasePath is null ? null : _connection.BeginTransaction();
+    private Broker.SqliteWriteGate.Scope EnterWriteGate() => Broker.SqliteWriteGate.Enter(_writeGate);
+
+    private MetadataTransaction BeginMetadataTransaction() =>
+        new(_writeGate, _connection, beginTransaction: DatabasePath is not null);
+
+    private MetadataTransaction BeginWriteTransaction() =>
+        new(_writeGate, _connection, beginTransaction: true);
+
+    private readonly ref struct MetadataTransaction
+    {
+        private readonly Broker.SqliteWriteGate.Scope _writeScope;
+        internal SqliteTransaction? Transaction { get; }
+
+        internal MetadataTransaction(Broker.SqliteWriteGate.Lease? writeGate, SqliteConnection connection, bool beginTransaction)
+        {
+            _writeScope = Broker.SqliteWriteGate.Enter(writeGate);
+            if (beginTransaction)
+            {
+                try
+                {
+                    Transaction = connection.BeginTransaction();
+                }
+                catch
+                {
+                    _writeScope.Dispose();
+                    throw;
+                }
+            }
+        }
+
+        internal void Commit() => Transaction?.Commit();
+
+        public void Dispose()
+        {
+            try
+            {
+                Transaction?.Dispose();
+            }
+            finally
+            {
+                _writeScope.Dispose();
+            }
+        }
+    }
 
     private static void SaveTopology(
         SqliteTransaction transaction,
@@ -1260,8 +1331,13 @@ public sealed partial class QueueMetadataStore : IDisposable
 
                 void Commit()
                 {
-                    using var transaction = persist ? BeginMetadataTransaction() : null;
-                    if (transaction is not null)
+                    if (!persist)
+                    {
+                        return;
+                    }
+
+                    using var scope = BeginMetadataTransaction();
+                    if (scope.Transaction is { } transaction)
                     {
                         if (!alreadyMaterialized ||
                             incrementalSave is null ||
@@ -1272,9 +1348,8 @@ public sealed partial class QueueMetadataStore : IDisposable
                         }
 
                         SaveDivergence(transaction, divergence);
+                        scope.Commit();
                     }
-
-                    transaction?.Commit();
                 }
             }
     }
@@ -1737,6 +1812,7 @@ public sealed partial class QueueMetadataStore : IDisposable
     {
         lock (_gate)
         {
+            using var writeScope = EnterWriteGate();
             ExecuteMonotonicTimestampUpdate(_connection, null, QueueActivitySql, timestamp.UtcTicks, Normalize(name));
         }
     }
@@ -1745,6 +1821,7 @@ public sealed partial class QueueMetadataStore : IDisposable
     {
         lock (_gate)
         {
+            using var writeScope = EnterWriteGate();
             ExecuteMonotonicTimestampUpdate(_connection, null, TopicActivitySql, timestamp.UtcTicks, Normalize(name));
         }
     }
@@ -1753,6 +1830,7 @@ public sealed partial class QueueMetadataStore : IDisposable
     {
         lock (_gate)
         {
+            using var writeScope = EnterWriteGate();
             ExecuteMonotonicTimestampUpdate(_connection, null, SubscriptionActivitySql, timestamp.UtcTicks,
                 Normalize(topicName), Normalize(subscriptionName));
         }
@@ -1770,7 +1848,8 @@ public sealed partial class QueueMetadataStore : IDisposable
 
         lock (_gate)
         {
-            using var transaction = BeginMetadataTransaction();
+            using var scope = BeginMetadataTransaction();
+            var transaction = scope.Transaction;
             if (queues.Count > 0)
             {
                 using var command = _connection.CreateCommand();
@@ -1824,7 +1903,7 @@ public sealed partial class QueueMetadataStore : IDisposable
                 }
             }
 
-            transaction?.Commit();
+            scope.Commit();
         }
     }
 
@@ -1847,10 +1926,10 @@ public sealed partial class QueueMetadataStore : IDisposable
         var now = Clock.GetUtcNow();
         lock (_gate)
         {
-            using var transaction = BeginMetadataTransaction();
-            ExecuteMonotonicTimestampUpdate(_connection, transaction, SubscriptionActivitySql + TopicActivitySql,
+            using var scope = BeginMetadataTransaction();
+            ExecuteMonotonicTimestampUpdate(_connection, scope.Transaction, SubscriptionActivitySql + TopicActivitySql,
                 now.UtcTicks, Normalize(topicName), Normalize(subscriptionName));
-            transaction?.Commit();
+            scope.Commit();
         }
         EntityTouched?.Invoke(topicName, subscriptionName, now);
         EntityTouched?.Invoke(topicName, null, now);
