@@ -14,7 +14,6 @@ await using var client = new ServiceBusClient(
     $"Endpoint=sb://127.0.0.1:{port};SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;",
     new ServiceBusClientOptions { RetryOptions = { MaxRetries = 0, TryTimeout = TimeSpan.FromSeconds(10) } });
 await using var sender = client.CreateSender("native-smoke");
-await using var receiver = client.CreateReceiver("native-smoke");
 
 await VerifyPeekAsync();
 await VerifyScheduleAndCancelAsync();
@@ -27,6 +26,7 @@ Console.WriteLine(
 
 async Task VerifyPeekAsync()
 {
+    await using var receiver = client.CreateReceiver("native-smoke");
     if (await receiver.PeekMessageAsync(cancellationToken: token) is not null)
     {
         throw new InvalidOperationException("Fresh queue was not empty.");
@@ -85,6 +85,7 @@ async Task VerifyPeekAsync()
 
 async Task VerifyScheduleAndCancelAsync()
 {
+    await using var receiver = client.CreateReceiver("native-smoke");
     var cancelledDue = DateTimeOffset.UtcNow.AddSeconds(5);
     var cancelled = await sender.ScheduleMessageAsync(
         new ServiceBusMessage("canceled") { MessageId = "canceled" }, cancelledDue, token);
@@ -108,9 +109,12 @@ async Task VerifyScheduleAndCancelAsync()
             MessageId = "scheduled",
             ApplicationProperties = { ["kind"] = "timer" }
         }, due, token);
-    if (scheduled <= 0 || await receiver.ReceiveMessageAsync(TimeSpan.FromMilliseconds(250), token) is not null)
+    await using (var earlyCheck = client.CreateReceiver("native-smoke"))
     {
-        throw new InvalidOperationException("Scheduled messages were visible before their due time.");
+        if (scheduled <= 0 || await earlyCheck.ReceiveMessageAsync(TimeSpan.FromMilliseconds(250), token) is not null)
+        {
+            throw new InvalidOperationException("Scheduled messages were visible before their due time.");
+        }
     }
 
     var received = await receiver.ReceiveMessageAsync(TimeSpan.FromSeconds(6), token);
@@ -143,6 +147,7 @@ async Task VerifyScheduleAndCancelAsync()
 
 async Task VerifyDeferredAsync()
 {
+    await using var receiver = client.CreateReceiver("native-smoke");
     await sender.SendMessagesAsync(
     [
         new ServiceBusMessage("deferred-1") { MessageId = "deferred-1" },
@@ -176,9 +181,12 @@ async Task VerifyDeferredAsync()
         await receiver.DeferMessageAsync(message, cancellationToken: token);
     }
 
-    if (await receiver.ReceiveMessageAsync(TimeSpan.FromMilliseconds(250), token) is not null)
+    await using (var hiddenCheck = client.CreateReceiver("native-smoke"))
     {
-        throw new InvalidOperationException("Deferred messages remained visible to receive.");
+        if (await hiddenCheck.ReceiveMessageAsync(TimeSpan.FromMilliseconds(250), token) is not null)
+        {
+            throw new InvalidOperationException("Deferred messages remained visible to receive.");
+        }
     }
 
     var peekedDeferred = await receiver.PeekMessageAsync(held[0].SequenceNumber, token);
@@ -250,6 +258,7 @@ async Task VerifyDeferredAsync()
 
 async Task VerifyRenewAsync()
 {
+    await using var receiver = client.CreateReceiver("native-smoke");
     await sender.SendMessageAsync(new ServiceBusMessage("renew") { MessageId = "renew" }, token);
     var received = await receiver.ReceiveMessageAsync(TimeSpan.FromSeconds(5), token);
     if (received is null || received.Body.ToString() != "renew")
@@ -283,6 +292,7 @@ async Task VerifyRenewAsync()
 
 async Task VerifyDeadLetterAsync()
 {
+    await using var receiver = client.CreateReceiver("native-smoke");
     await sender.SendMessageAsync(new ServiceBusMessage("dead-letter")
     {
         MessageId = "dead-letter",
