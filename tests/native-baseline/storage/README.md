@@ -28,10 +28,11 @@ removes the temporary directory. It checks:
 
 - **Wire BLOB fidelity:** four active messages (text, all byte values, empty,
   and 64 KiB) plus typed user properties. Before reopening it asserts
-  `PRAGMA integrity_check` is `ok`, every `queue_messages.payload` has
-  `typeof(payload) = 'blob'`, and every stored byte matches the expected AMQP
-  wire envelope. After reopening it checks `Inspect`, `Peek`, receive-and-delete,
-  metadata, property types, and payload isolation.
+  `PRAGMA integrity_check` is `ok`, every stored payload (`queue_message_payloads.payload`,
+  or legacy inline `queue_messages.payload`) has `typeof(payload) = 'blob'`,
+  and every stored byte matches the expected AMQP wire envelope. After reopening
+  it checks `Inspect`, `Peek`, receive-and-delete, metadata, property types, and
+  payload isolation.
 - **Locks:** two peek-locked messages survive reopen. One completes with its
   persisted lock token (and rejects token reuse); the other expires exactly at
   its 30 s deadline, rejects the old token with `LockLost`, and redelivers once
