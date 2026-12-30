@@ -1,6 +1,6 @@
 # ServiceBus Lite for Testcontainers
 
-Run a single-container Azure Service Bus emulator in your .NET 10 (LTS) or .NET 11 integration tests with [Testcontainers for .NET](https://dotnet.testcontainers.org/) — no SQL Server sidecar, no EULA acceptance, and no fixed entity quotas. Backed by the headless native image `ghcr.io/tombiddulph/servicebus-lite:0.2.0` (also on Docker Hub as `tombiddulph/servicebus-lite:0.2.0`).
+Run a single-container Azure Service Bus emulator in your .NET 10 (LTS) or .NET 11 integration tests with [Testcontainers for .NET](https://dotnet.testcontainers.org/) — no SQL Server sidecar, no EULA acceptance, and no fixed entity quotas. Backed by the headless native image `ghcr.io/tombiddulph/servicebus-lite:0.3.0-preview.1` (also on Docker Hub as `tombiddulph/servicebus-lite:0.3.0-preview.1`).
 
 > For local development and testing only with synthetic data on a trusted machine; see [SECURITY.md](https://github.com/tombiddulph/servicebus-lite/blob/main/SECURITY.md). This independent project is not affiliated with or endorsed by Microsoft.
 
@@ -9,7 +9,7 @@ Run a single-container Azure Service Bus emulator in your .NET 10 (LTS) or .NET 
 Depends only on `Testcontainers` — bring your own test framework (xUnit, NUnit, MSTest, or TUnit) and Service Bus client SDK.
 
 ```bash
-dotnet add package ServiceBusLite.Testcontainers --version 0.2.0
+dotnet add package ServiceBusLite.Testcontainers --version 0.3.0-preview.1
 dotnet add package Azure.Messaging.ServiceBus --version 7.21.0
 ```
 
@@ -31,7 +31,7 @@ await using var sender = client.CreateSender("invoices");
 await sender.SendMessageAsync(new ServiceBusMessage("hello"));
 ```
 
-By default `ServiceBusLiteBuilder` pulls `ghcr.io/tombiddulph/servicebus-lite:0.2.0`, sets `SERVICEBUSLITE_CONTAINER_BIND=true`, binds dynamic loopback (`127.0.0.1`) host ports for AMQP (`5672`) and HTTP administration (`5300`) on local Docker daemons, and waits until `GET /health` returns HTTP `200` with `{"ready":true}`. Standard Testcontainers `Hostname` resolution and the default Resource Reaper (Ryuk) apply, and the broker creates a default `orders` queue when no `Config.json` is supplied.
+By default `ServiceBusLiteBuilder` pulls `ghcr.io/tombiddulph/servicebus-lite:0.3.0-preview.1`, sets `SERVICEBUSLITE_CONTAINER_BIND=true`, binds dynamic loopback (`127.0.0.1`) host ports for AMQP (`5672`) and HTTP administration (`5300`) on local Docker daemons, and waits until `GET /health` returns HTTP `200` with `{"ready":true}`. Standard Testcontainers `Hostname` resolution and the default Resource Reaper (Ryuk) apply, and the broker creates a default `orders` queue when no `Config.json` is supplied.
 
 ## Key methods
 
