@@ -22,7 +22,7 @@ public sealed partial class MessageQueue
             var messages = new List<LoadedMessage>(_orderedMessages.Count);
             foreach (var entry in _orderedMessages)
             {
-                messages.Add(new LoadedMessage(entry.SequenceNumber, ToPersisted(entry)));
+                messages.Add(new LoadedMessage(entry.SequenceNumber, PersistedMessageCodec.ToPersisted(entry)));
             }
 
             var sessions = new List<PersistedSession>(_sessions.Count);
@@ -63,7 +63,7 @@ public sealed partial class MessageQueue
             foreach (var loaded in snapshot.Messages)
             {
                 var copy = loaded.Message with { Payload = [.. loaded.Message.Payload] };
-                var entry = FromPersisted(new LoadedMessage(loaded.SequenceNumber, copy));
+                var entry = PersistedMessageCodec.FromPersisted(new LoadedMessage(loaded.SequenceNumber, copy));
                 if (entry.State == MessageState.Locked)
                 {
                     entry.State = MessageState.Active;

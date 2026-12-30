@@ -1,9 +1,5 @@
-using System.Buffers;
 using System.Diagnostics.CodeAnalysis;
-using System.Globalization;
 using System.Security.Cryptography;
-using System.Text;
-using System.Text.Json;
 using Microsoft.Data.Sqlite;
 using ServiceBusLite.Broker.Diagnostics;
 using static ServiceBusLite.Broker.Diagnostics.DiagnosticEventKind;
@@ -20,444 +16,6 @@ internal readonly record struct QueueActivity(MessageQueue Queue, long Ticks)
     }
 
     internal void Publish() => Queue.AdvanceActivity(Ticks);
-}
-
-/// <summary>How a receive transfers ownership of a message.</summary>
-public enum ReceiveMode
-{
-    /// <summary>Remove the message before returning it; no settlement.</summary>
-    ReceiveAndDelete,
-
-    /// <summary>Lock the message and return an exclusive token to settle it with.</summary>
-    PeekLock,
-}
-
-/// <summary>Lifecycle state a message is in, as observed by a receiver.</summary>
-public enum MessageState
-{
-    Active,
-    Locked,
-    Deferred,
-    Scheduled,
-}
-
-/// <summary>Outcome of a lock settlement operation.</summary>
-public enum SettlementResult
-{
-    Success,
-    LockLost,
-    InvalidState,
-}
-
-/// <summary>
-/// A message on its way into a queue. The payload is the opaque encoded AMQP body;
-/// system and application properties travel alongside it for routing and filters.
-/// </summary>
-public sealed class Message
-{
-    private ReadOnlyMemory<byte> _payloadMemory;
-
-    // Ingress only. A null cache means the canonical payload must be checked.
-    // Payload rewrites and storage clones deliberately do not inherit this hint.
-    internal sealed record SendSchedule(DateTimeOffset? Time);
-    internal SendSchedule? ParsedSchedule { get; init; }
-
-    public Message()
-    {
-    }
-
-    private Message(Message source, bool clonePayload)
-    {
-        _payloadMemory = clonePayload ? source.PayloadMemory.ToArray() : source.PayloadMemory;
-
-        MessageId = source.MessageId;
-        ContentType = source.ContentType;
-        CorrelationId = source.CorrelationId;
-        Subject = source.Subject;
-        PartitionKey = source.PartitionKey;
-        SessionId = source.SessionId;
-        TimeToLive = source.TimeToLive;
-        UserProperties = source.UserProperties.ToDictionary(
-            property => property.Key,
-            property => property.Value is byte[] bytes ? bytes.ToArray() : property.Value);
-        DeadLetterReason = source.DeadLetterReason;
-        DeadLetterDescription = source.DeadLetterDescription;
-        FlowId = source.FlowId;
-        FlowStarted = source.FlowStarted;
-        BranchId = source.BranchId;
-    }
-
-    public byte[] Payload
-    {
-        get => _payloadMemory.IsEmpty ? [] : _payloadMemory.ToArray();
-        init
-        {
-            ArgumentNullException.ThrowIfNull(value);
-            _payloadMemory = value;
-        }
-    }
-
-    internal ReadOnlyMemory<byte> PayloadMemory
-    {
-        get => _payloadMemory;
-        init => _payloadMemory = value;
-    }
-
-    internal Message Clone(bool clonePayload) => new(this, clonePayload);
-
-    internal Message WithPayload(ReadOnlyMemory<byte> payload, Dictionary<string, object?> userProperties)
-    {
-        ArgumentNullException.ThrowIfNull(userProperties);
-        return new Message
-        {
-            PayloadMemory = payload,
-            MessageId = MessageId,
-            ContentType = ContentType,
-            CorrelationId = CorrelationId,
-            Subject = Subject,
-            PartitionKey = PartitionKey,
-            SessionId = SessionId,
-            TimeToLive = TimeToLive,
-            UserProperties = userProperties,
-            PublishTopic = PublishTopic,
-            CopyRule = CopyRule,
-            TopicCopy = TopicCopy,
-            DiagnosticBody = DiagnosticBody,
-            DiagnosticIdentity = DiagnosticIdentity,
-            DiagnosticParent = DiagnosticParent,
-            ForwardedThrough = ForwardedThrough,
-            ForwardHops = ForwardHops,
-            DuplicateChecks = DuplicateChecks,
-            DeadLetterReason = DeadLetterReason,
-            DeadLetterDescription = DeadLetterDescription,
-            FlowId = FlowId,
-            FlowStarted = FlowStarted,
-            BranchId = BranchId,
-        };
-    }
-
-    public string? MessageId { get; init; }
-    public string? ContentType { get; init; }
-    public string? CorrelationId { get; init; }
-    public string? Subject { get; init; }
-    public string? PartitionKey { get; init; }
-    public string? SessionId { get; init; }
-
-    /// <summary>Message-level TTL. <c>null</c> falls back to the queue default.</summary>
-    public TimeSpan? TimeToLive { get; init; }
-
-    public Dictionary<string, object?> UserProperties { get; init; } = [];
-
-    // Transient inputs, never cloned into a queue entry or persisted.
-    internal string? PublishTopic { get; init; }
-    internal bool DiagnosticUnmatched { get; set; }
-    internal string? CopyRule { get; init; }
-    internal bool TopicCopy { get; init; }
-    internal byte[]? DiagnosticBody { get; init; }
-    internal DiagnosticMessage? DiagnosticIdentity { get; init; }
-    internal DiagnosticMessage? DiagnosticParent { get; init; }
-    // Keep the actual generations through pre-expanded management and transactional sends.
-    // Like duplicate checks, this path belongs to the batch, never to a stored entry.
-    internal sealed record ForwardingSource(MessageQueue Queue, ForwardingSource? Previous);
-    internal ForwardingSource? ForwardedThrough { get; set; }
-
-    internal Message WithForwardingSource(MessageQueue source)
-    {
-        var copy = (Message)MemberwiseClone();
-        copy.ForwardedThrough = new ForwardingSource(source, ForwardedThrough);
-        return copy;
-    }
-
-    internal IReadOnlyList<DiagnosticForwardHop> ForwardHops { get; init; } = [];
-    internal IReadOnlyList<DuplicateCheck> DuplicateChecks { get; init; } = [];
-
-    internal Message WithDiagnosticIdentity(DiagnosticMessage identity) => new()
-    {
-        PayloadMemory = PayloadMemory,
-        MessageId = MessageId,
-        ContentType = ContentType,
-        CorrelationId = CorrelationId,
-        Subject = Subject,
-        PartitionKey = PartitionKey,
-        SessionId = SessionId,
-        TimeToLive = TimeToLive,
-        UserProperties = UserProperties,
-        PublishTopic = PublishTopic,
-        CopyRule = CopyRule,
-        TopicCopy = TopicCopy,
-        DiagnosticBody = DiagnosticBody,
-        DiagnosticIdentity = identity,
-        DiagnosticParent = DiagnosticParent,
-        ForwardedThrough = ForwardedThrough,
-        ForwardHops = ForwardHops,
-        DuplicateChecks = DuplicateChecks,
-        DeadLetterReason = DeadLetterReason,
-        DeadLetterDescription = DeadLetterDescription,
-        FlowId = FlowId,
-        FlowStarted = FlowStarted,
-        BranchId = BranchId
-    };
-
-    internal Message WithForwardHop(DiagnosticForwardHop hop, DiagnosticMessage? diagnosticParent)
-    {
-        var hops = new DiagnosticForwardHop[ForwardHops.Count + 1];
-        for (var index = 0; index < ForwardHops.Count; index++)
-        {
-            hops[index] = ForwardHops[index];
-        }
-
-        hops[^1] = hop;
-        return new Message
-        {
-            PayloadMemory = PayloadMemory,
-            MessageId = MessageId,
-            ContentType = ContentType,
-            CorrelationId = CorrelationId,
-            Subject = Subject,
-            PartitionKey = PartitionKey,
-            SessionId = SessionId,
-            TimeToLive = TimeToLive,
-            UserProperties = UserProperties,
-            PublishTopic = null,
-            CopyRule = null,
-            TopicCopy = false,
-            DiagnosticBody = DiagnosticBody,
-            DiagnosticIdentity = null,
-            DiagnosticParent = diagnosticParent,
-            ForwardedThrough = ForwardedThrough,
-            ForwardHops = hops,
-            DuplicateChecks = DuplicateChecks,
-            DeadLetterReason = DeadLetterReason,
-            DeadLetterDescription = DeadLetterDescription,
-            FlowId = FlowId,
-            FlowStarted = FlowStarted,
-            BranchId = BranchId
-        };
-    }
-
-    internal Message WithDuplicateCheck(DuplicateCheck check)
-    {
-        if (DuplicateChecks.Any(existing => existing.Context.Key == check.Context.Key))
-        {
-            return this;
-        }
-
-        var checks = new DuplicateCheck[DuplicateChecks.Count + 1];
-        for (var index = 0; index < DuplicateChecks.Count; index++)
-        {
-            checks[index] = DuplicateChecks[index];
-        }
-
-        checks[^1] = check;
-        return new Message
-        {
-            PayloadMemory = PayloadMemory,
-            MessageId = MessageId,
-            ContentType = ContentType,
-            CorrelationId = CorrelationId,
-            Subject = Subject,
-            PartitionKey = PartitionKey,
-            SessionId = SessionId,
-            TimeToLive = TimeToLive,
-            UserProperties = UserProperties,
-            PublishTopic = PublishTopic,
-            CopyRule = CopyRule,
-            TopicCopy = TopicCopy,
-            DiagnosticBody = DiagnosticBody,
-            DiagnosticIdentity = DiagnosticIdentity,
-            DiagnosticParent = DiagnosticParent,
-            ForwardedThrough = ForwardedThrough,
-            ForwardHops = ForwardHops,
-            DuplicateChecks = checks,
-            DeadLetterReason = DeadLetterReason,
-            DeadLetterDescription = DeadLetterDescription,
-            FlowId = FlowId,
-            FlowStarted = FlowStarted,
-            BranchId = BranchId
-        };
-    }
-
-    // Set by the dead-letter path so the DLQ can surface the reason.
-    internal string? DeadLetterReason { get; set; }
-    internal string? DeadLetterDescription { get; set; }
-
-    // In-memory correlation state for optional message flow tracing.
-    internal Guid? FlowId { get; set; }
-    internal bool FlowStarted { get; set; }
-    internal Guid? BranchId { get; set; }
-}
-
-/// <summary>Snapshot of a message handed to a receiver, including lock metadata.</summary>
-public sealed class ReceivedMessage
-{
-    internal ReceivedMessage(Message message, long sequenceNumber, int deliveryCount, DateTimeOffset enqueuedTime,
-        DateTimeOffset? expiresAt, MessageState state, string? lockToken, DateTimeOffset? lockedUntil)
-    {
-        Message = message;
-        SequenceNumber = sequenceNumber;
-        DeliveryCount = deliveryCount;
-        EnqueuedTime = enqueuedTime;
-        ExpiresAt = expiresAt;
-        State = state;
-        LockToken = lockToken;
-        LockedUntil = lockedUntil;
-    }
-
-    internal Message Message { get; }
-
-    public byte[] Payload => Message.Payload;
-    internal ReadOnlyMemory<byte> PayloadMemory => Message.PayloadMemory;
-    public string? MessageId => Message.MessageId;
-    public string? ContentType => Message.ContentType;
-    public string? CorrelationId => Message.CorrelationId;
-    public string? Subject => Message.Subject;
-    public string? PartitionKey => Message.PartitionKey;
-    public string? SessionId => Message.SessionId;
-    public IReadOnlyDictionary<string, object?> UserProperties => Message.UserProperties;
-    public string? DeadLetterReason => Message.DeadLetterReason;
-    public string? DeadLetterDescription => Message.DeadLetterDescription;
-
-    public long SequenceNumber { get; }
-    public int DeliveryCount { get; }
-    public DateTimeOffset EnqueuedTime { get; }
-    public DateTimeOffset? ExpiresAt { get; }
-    public MessageState State { get; }
-
-    /// <summary>Exclusive settlement token. <c>null</c> for receive-and-delete and peek.</summary>
-    public string? LockToken { get; }
-
-    /// <summary>UTC deadline after which the lock is lost. <c>null</c> when not locked.</summary>
-    public DateTimeOffset? LockedUntil { get; }
-}
-
-/// <summary>Knobs for a queue's delivery behaviour.</summary>
-public sealed class QueueOptions
-{
-    public Configuration.MessagingStatus Status { get; init; } = Configuration.MessagingStatus.Active;
-
-    /// <summary>Queue TTL ceiling and fallback for messages without their own TTL; <c>null</c> means no expiry.</summary>
-    public TimeSpan? DefaultTimeToLive { get; init; }
-
-    /// <summary>Deliveries before an abandoned/expired lock dead-letters the message.</summary>
-    public int MaxDeliveryCount { get; init; } = 10;
-
-    /// <summary>How long a peek-lock receive holds a message before the lock expires.</summary>
-    public TimeSpan LockDuration { get; init; } = TimeSpan.FromMinutes(1);
-
-    /// <summary>Move TTL-expired messages to the dead-letter queue instead of dropping them.</summary>
-    public bool DeadLetterOnExpiration { get; init; }
-
-    /// <summary>Drop sends whose MessageId was accepted within the duplicate detection window.</summary>
-    public bool RequiresDuplicateDetection { get; init; }
-
-    /// <summary>How long accepted MessageIds are remembered when duplicate detection is enabled.</summary>
-    public TimeSpan DuplicateDetectionHistoryTimeWindow { get; init; } = TimeSpan.FromMinutes(10);
-
-    /// <summary>Local queue or topic that receives messages sent to this entity.</summary>
-    public string? ForwardTo { get; init; }
-
-    /// <summary>Local queue or topic that receives messages dead-lettered by this entity.</summary>
-    public string? ForwardDeadLetteredMessagesTo { get; init; }
-
-    /// <summary>Messages carry a session identifier and are received in ordered, exclusive session leases.</summary>
-    public bool RequiresSession { get; init; }
-
-    /// <summary>Idle duration after which an entity with no activity or attached links is deleted; <see cref="TimeSpan.MaxValue"/> disables auto-deletion.</summary>
-    public TimeSpan AutoDeleteOnIdle { get; init; } = TimeSpan.MaxValue;
-
-    /// <summary>Partitioning compatibility metadata. Partitioning is accepted but not simulated.</summary>
-    public bool EnablePartitioning { get; init; }
-}
-
-internal readonly record struct DiagnosticForwardHop(
-    string SourceEntityPath,
-    string TargetEntityPath,
-    string? CopyRule = null,
-    bool IsDeadLetter = false,
-    DiagnosticMessage? StepIdentity = null);
-
-internal delegate IReadOnlyList<(MessageQueue Queue, Message Message, DateTimeOffset? ScheduledFor)> ForwardingRouter(
-    MessageQueue source, Message message, DateTimeOffset? scheduledFor, HashSet<string> path);
-
-internal delegate IReadOnlyList<(MessageQueue Queue, Message Message, DateTimeOffset? ScheduledFor)> DeadLetterForwardingRouter(
-    MessageQueue source, Message message, string reason, string? description, HashSet<string> path);
-
-/// <summary>An exclusive session lease held by one receiver link.</summary>
-public sealed record SessionAcquisition(string SessionId, DateTimeOffset LockedUntil);
-
-/// <summary>
-/// A single logical, thread-safe in-memory queue. Payloads are opaque bytes (encoded AMQP);
-/// this type owns sequence numbers, locks, delivery counts, TTL and the dead-letter queue.
-/// Due work (scheduled activation, lock and TTL expiry) is processed deterministically on
-/// access — there are no background timers.
-/// </summary>
-internal sealed class QueueLockScope : IDisposable
-{
-    private readonly Lock? _single;
-    private readonly Guid _singleId;
-    private readonly List<Lock>? _locks;
-    private readonly HashSet<Guid>? _ids;
-    private bool _disposed;
-
-    private QueueLockScope(Lock single, Guid singleId)
-    {
-        _single = single;
-        _singleId = singleId;
-    }
-
-    private QueueLockScope(List<Lock> locks, HashSet<Guid> ids)
-    {
-        _locks = locks;
-        _ids = ids;
-    }
-
-    internal static QueueLockScope EnterSingle(Lock sync, Guid id)
-    {
-        var scope = new QueueLockScope(sync, id);
-        sync.Enter();
-        return scope;
-    }
-
-    internal static QueueLockScope Enter(IReadOnlyList<Lock> locks, IReadOnlySet<Guid> ids)
-    {
-        var scope = new QueueLockScope([.. locks], [.. ids]);
-        try
-        {
-            foreach (var item in locks)
-            {
-                item.Enter();
-            }
-            return scope;
-        }
-        catch
-        {
-            scope.Dispose();
-            throw;
-        }
-    }
-
-    internal bool Contains(MessageQueue queue) =>
-        _single is not null ? _singleId == queue.LockId : _ids!.Contains(queue.LockId);
-
-    public void Dispose()
-    {
-        if (_disposed)
-        {
-            return;
-        }
-
-        _disposed = true;
-        if (_single is not null)
-        {
-            _single.Exit();
-            return;
-        }
-
-        for (var index = _locks!.Count - 1; index >= 0; index--)
-        {
-            _locks[index].Exit();
-        }
-    }
 }
 
 [SuppressMessage("Naming", "CA1711:Identifiers should not have incorrect suffix", Justification = "MessageQueue is the domain concept: a logical Service Bus queue.")]
@@ -632,7 +190,7 @@ public sealed partial class MessageQueue : IDisposable
         Name = string.IsNullOrWhiteSpace(name)
             ? throw new ArgumentException("Queue name is required.", nameof(name))
             : name;
-        _options = ValidateOptions(options ?? new QueueOptions());
+        _options = QueueOptions.Validate(options ?? new QueueOptions());
         _time = timeProvider ?? TimeProvider.System;
         _lastActivityTicks = _time.GetUtcNow().UtcTicks;
         _lockKey = lockKey ?? "queue:" + Name;
@@ -650,7 +208,7 @@ public sealed partial class MessageQueue : IDisposable
             {
                 foreach (var loaded in _store.Load(_storageKey))
                 {
-                    TrackRestoredMessage(FromPersisted(loaded));
+                    TrackRestoredMessage(PersistedMessageCodec.FromPersisted(loaded));
                 }
 
                 _sequence = _store.GetLastSequence(_storageKey);
@@ -901,37 +459,9 @@ public sealed partial class MessageQueue : IDisposable
         lock (_sync)
         {
             ThrowIfDisposed();
-            _options = ValidateOptions(options);
+            _options = QueueOptions.Validate(options);
             Pulse();
         }
-    }
-
-    private static QueueOptions ValidateOptions(QueueOptions options)
-    {
-        ArgumentNullException.ThrowIfNull(options);
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(options.MaxDeliveryCount);
-        if (options.LockDuration <= TimeSpan.Zero)
-        {
-            throw new ArgumentOutOfRangeException(nameof(options), "Lock duration must be positive.");
-        }
-
-        if (options.DefaultTimeToLive <= TimeSpan.Zero)
-        {
-            throw new ArgumentOutOfRangeException(nameof(options), "Default TTL must be positive.");
-        }
-
-        if (options.DuplicateDetectionHistoryTimeWindow <= TimeSpan.Zero)
-        {
-            throw new ArgumentOutOfRangeException(nameof(options), "Duplicate detection window must be positive.");
-        }
-
-        if (!Configuration.AutoDeleteOnIdlePolicy.IsValid(options.AutoDeleteOnIdle))
-        {
-            throw new ArgumentOutOfRangeException(nameof(options),
-                "AutoDeleteOnIdle must be at least 5 minutes or TimeSpan.MaxValue.");
-        }
-
-        return options;
     }
 
     public bool IsDeadLetterQueue { get; private init; }
@@ -1082,37 +612,6 @@ public sealed partial class MessageQueue : IDisposable
 
     internal static DateTimeOffset? EffectiveSchedule(DateTimeOffset? scheduledFor, DateTimeOffset now) =>
         scheduledFor is { } schedule && schedule > now ? schedule : null;
-
-    // Deterministic total order for multi-entity operations: (LockKey, LockId), parent and DLQ
-    // share one lock. Callers must not acquire topology, topic or transaction locks afterwards.
-    internal static QueueLockScope AcquireLock(MessageQueue queue) =>
-        QueueLockScope.EnterSingle(queue._sync, queue._lockId);
-
-    internal static QueueLockScope AcquireLocks(IEnumerable<MessageQueue> queues)
-    {
-        if (queues is IReadOnlyCollection<MessageQueue> { Count: 1 } single)
-        {
-            MessageQueue? only = null;
-            foreach (var queue in single)
-            {
-                only = queue;
-                break;
-            }
-
-            if (only is not null)
-            {
-                return AcquireLock(only);
-            }
-        }
-
-        var ordered = queues
-            .GroupBy(queue => (queue._lockKey, queue._lockId))
-            .Select(group => group.First())
-            .OrderBy(queue => queue._lockKey, StringComparer.OrdinalIgnoreCase)
-            .ThenBy(queue => queue._lockId)
-            .ToArray();
-        return QueueLockScope.Enter([.. ordered.Select(queue => queue._sync)], ordered.Select(queue => queue._lockId).ToHashSet());
-    }
 
     internal static long[] EnqueueBatch(IReadOnlyList<(MessageQueue Queue, Message Message, DateTimeOffset? ScheduledFor)> batch) =>
         EnqueueBatch(batch, null, null);
@@ -1418,7 +917,7 @@ public sealed partial class MessageQueue : IDisposable
                 }
 
                 insertRows[index] = persisted.Count;
-                persisted.Add(new StoreBatchInsert(expanded[index].Queue._storageKey, ToPersisted(entry), itemProbes[index]));
+                persisted.Add(new StoreBatchInsert(expanded[index].Queue._storageKey, PersistedMessageCodec.ToPersisted(entry), itemProbes[index]));
             }
         }
 
@@ -3467,7 +2966,7 @@ public sealed partial class MessageQueue : IDisposable
         var sequence = _store is null
             ? ++dlq._sequence
             : _store.MoveToDeadLetter(_storageKey, entry.SequenceNumber, dlq._storageKey,
-                ToDeadLetterPersisted(entry, message, reason, description),
+                PersistedMessageCodec.ToDeadLetterPersisted(entry, message, reason, description),
                 ActivityWriter is null ? null : PrepareActivity(_time.GetUtcNow().UtcTicks));
         RecordVolatileActivity();
 
@@ -3625,7 +3124,7 @@ public sealed partial class MessageQueue : IDisposable
             targetEntryByIndex[targetIdx] = entry;
             targetProbeByIndex[targetIdx] = lastProbe;
             targetEntries.Add((queue, entry, lastProbe));
-            persisted?.Add(new StoreBatchInsert(queue._storageKey, ToPersisted(entry), lastProbe));
+            persisted?.Add(new StoreBatchInsert(queue._storageKey, PersistedMessageCodec.ToPersisted(entry), lastProbe));
         }
         if (targetEntries.Count == 0)
         {
@@ -3887,7 +3386,7 @@ public sealed partial class MessageQueue : IDisposable
         var probe = tracking
             ? new DuplicateProbe(context!.Key, messageId!, now, AddDuration(now, context.Window))
             : null;
-        sequence = _store.Insert(_storageKey, ToPersisted(entry), probe, PrepareActivity(now.UtcTicks));
+        sequence = _store.Insert(_storageKey, PersistedMessageCodec.ToPersisted(entry), probe, PrepareActivity(now.UtcTicks));
         if (sequence == 0)
         {
             return false;
@@ -3924,7 +3423,7 @@ public sealed partial class MessageQueue : IDisposable
         else
         {
             _store?.UpdateLifecycleAndMessage(_storageKey, entry.SequenceNumber,
-                ToPersisted(entry, updatedMessage, state, deliveryCount, lockToken, lockedUntil));
+                PersistedMessageCodec.ToPersisted(entry, updatedMessage, state, deliveryCount, lockToken, lockedUntil));
             entry.Message = updatedMessage;
         }
 
@@ -4121,264 +3620,6 @@ public sealed partial class MessageQueue : IDisposable
     }
 
     private void ThrowIfDisposed() => ObjectDisposedException.ThrowIf(_disposed || _parent?._disposed == true, this);
-
-    private static PersistedMessage ToPersisted(Entry entry) =>
-        ToPersisted(entry, entry.State, entry.DeliveryCount, entry.LockToken, entry.LockedUntil);
-
-    private static PersistedMessage ToPersisted(Entry entry, MessageState state, int deliveryCount, string? lockToken,
-        DateTimeOffset? lockedUntil) =>
-        ToPersisted(entry, entry.Message, state, deliveryCount, lockToken, lockedUntil);
-
-    private static PersistedMessage ToPersisted(Entry entry, Message message, MessageState state, int deliveryCount,
-        string? lockToken, DateTimeOffset? lockedUntil) =>
-        new(
-            message.PayloadMemory.ToArray(),
-            message.MessageId,
-            message.ContentType,
-            message.CorrelationId,
-            message.Subject,
-            message.PartitionKey,
-            message.SessionId,
-            message.TimeToLive?.Ticks,
-            SerializeUserProperties(message.UserProperties),
-            entry.EnqueuedTime,
-            entry.ExpiresAt,
-            entry.ScheduledFor,
-            state,
-            deliveryCount,
-            lockToken,
-            lockedUntil,
-            message.DeadLetterReason,
-            message.DeadLetterDescription);
-
-    private static PersistedMessage ToDeadLetterPersisted(Entry entry, Message message, string reason,
-        string? description) =>
-        new(
-            message.PayloadMemory.ToArray(),
-            message.MessageId,
-            message.ContentType,
-            message.CorrelationId,
-            message.Subject,
-            message.PartitionKey,
-            message.SessionId,
-            message.TimeToLive?.Ticks,
-            SerializeUserProperties(message.UserProperties),
-            entry.EnqueuedTime,
-            null, // DLQ messages never expire
-            null,
-            MessageState.Active,
-            0,
-            null,
-            null,
-            reason,
-            description);
-
-    private static Entry FromPersisted(LoadedMessage loaded)
-    {
-        var message = new Message
-        {
-            PayloadMemory = loaded.Message.Payload,
-            MessageId = loaded.Message.MessageId,
-            ContentType = loaded.Message.ContentType,
-            CorrelationId = loaded.Message.CorrelationId,
-            Subject = loaded.Message.Subject,
-            PartitionKey = loaded.Message.PartitionKey,
-            SessionId = loaded.Message.SessionId,
-            TimeToLive = loaded.Message.TimeToLiveTicks is long ttl ? TimeSpan.FromTicks(ttl) : null,
-            UserProperties = DeserializeUserProperties(loaded.Message.UserPropertiesJson),
-            DeadLetterReason = loaded.Message.DeadLetterReason,
-            DeadLetterDescription = loaded.Message.DeadLetterDescription,
-        };
-        return new Entry
-        {
-            Message = message,
-            SequenceNumber = loaded.SequenceNumber,
-            EnqueuedTime = loaded.Message.EnqueuedAt,
-            ExpiresAt = loaded.Message.ExpiresAt,
-            ScheduledFor = loaded.Message.ScheduledFor,
-            State = loaded.Message.State,
-            DeliveryCount = loaded.Message.DeliveryCount,
-            LockToken = loaded.Message.LockToken,
-            LockedUntil = loaded.Message.LockedUntil,
-        };
-    }
-
-    private static string? SerializeUserProperties(Dictionary<string, object?> properties)
-    {
-        if (properties.Count == 0)
-        {
-            return null;
-        }
-
-        var buffer = new ArrayBufferWriter<byte>();
-        using (var writer = new Utf8JsonWriter(buffer))
-        {
-            writer.WriteStartObject();
-            foreach (var (key, value) in properties)
-            {
-                writer.WritePropertyName(key);
-                WriteProperty(writer, value);
-            }
-            writer.WriteEndObject();
-        }
-
-        return Encoding.UTF8.GetString(buffer.WrittenSpan);
-    }
-
-    private static void WriteProperty(Utf8JsonWriter writer, object? value)
-    {
-        writer.WriteStartArray();
-        switch (value)
-        {
-            case null:
-                writer.WriteStringValue("n");
-                writer.WriteNullValue();
-                break;
-            case string s:
-                writer.WriteStringValue("s");
-                writer.WriteStringValue(s);
-                break;
-            case bool b:
-                writer.WriteStringValue("b");
-                writer.WriteStringValue(b ? "1" : "0");
-                break;
-            case byte[] bytes:
-                writer.WriteStringValue("x");
-                writer.WriteStringValue(Convert.ToBase64String(bytes));
-                break;
-            case Guid g:
-                writer.WriteStringValue("g");
-                writer.WriteStringValue(g.ToString());
-                break;
-            case DateTimeOffset dto:
-                writer.WriteStringValue("t");
-                writer.WriteStringValue(dto.ToString("O", CultureInfo.InvariantCulture));
-                break;
-            case DateTime dt:
-                writer.WriteStringValue("t");
-                writer.WriteStringValue(new DateTimeOffset(dt).ToString("O", CultureInfo.InvariantCulture));
-                break;
-            case ulong ul:
-                writer.WriteStringValue("u");
-                writer.WriteStringValue(ul.ToString(CultureInfo.InvariantCulture));
-                break;
-            case sbyte or byte or short or ushort or int or uint or long:
-                writer.WriteStringValue("i");
-                writer.WriteStringValue(Convert.ToInt64(value, CultureInfo.InvariantCulture).ToString(CultureInfo.InvariantCulture));
-                break;
-            case float or double:
-                writer.WriteStringValue("d");
-                writer.WriteStringValue(Convert.ToDouble(value, CultureInfo.InvariantCulture).ToString("R", CultureInfo.InvariantCulture));
-                break;
-            case decimal m:
-                writer.WriteStringValue("m");
-                writer.WriteStringValue(m.ToString(CultureInfo.InvariantCulture));
-                break;
-            default:
-                // shortcut: uncommon property values use their string form until the broker needs their native types after recovery.
-                writer.WriteStringValue("s");
-                writer.WriteStringValue(Convert.ToString(value, CultureInfo.InvariantCulture));
-                break;
-        }
-        writer.WriteEndArray();
-    }
-
-    private static Dictionary<string, object?> DeserializeUserProperties(string? json)
-    {
-        if (json is null)
-        {
-            return [];
-        }
-
-        var reader = new Utf8JsonReader(Encoding.UTF8.GetBytes(json));
-        if (!reader.Read())
-        {
-            throw new JsonException("User properties must be a JSON object.");
-        }
-
-        if (reader.TokenType == JsonTokenType.Null)
-        {
-            if (reader.Read())
-            {
-                throw new JsonException("Additional content after user properties JSON.");
-            }
-
-            return [];
-        }
-
-        if (reader.TokenType != JsonTokenType.StartObject)
-        {
-            throw new JsonException("User properties must be a JSON object.");
-        }
-
-        var result = new Dictionary<string, object?>();
-        while (reader.Read())
-        {
-            if (reader.TokenType == JsonTokenType.EndObject)
-            {
-                if (reader.Read())
-                {
-                    throw new JsonException("Additional content after user properties JSON.");
-                }
-
-                return result;
-            }
-
-            if (reader.TokenType != JsonTokenType.PropertyName)
-            {
-                throw new JsonException("Expected a property name.");
-            }
-
-            var key = reader.GetString()!;
-            if (!reader.Read() || reader.TokenType != JsonTokenType.StartArray)
-            {
-                throw new JsonException("Expected an encoded property array.");
-            }
-
-            result[key] = DecodeProperty(ReadEncodedProperty(ref reader));
-        }
-
-        throw new JsonException("Unexpected end of user properties JSON.");
-    }
-
-    private static string?[] ReadEncodedProperty(ref Utf8JsonReader reader)
-    {
-        var values = new List<string?>(2);
-        while (reader.Read())
-        {
-            switch (reader.TokenType)
-            {
-                case JsonTokenType.EndArray:
-                    return [.. values];
-                case JsonTokenType.String:
-                    values.Add(reader.GetString());
-                    break;
-                case JsonTokenType.Null:
-                    values.Add(null);
-                    break;
-                default:
-                    throw new JsonException("Encoded property values must be strings or null.");
-            }
-        }
-
-        throw new JsonException("Unterminated encoded property array.");
-    }
-
-    private static object? DecodeProperty(string?[] encoded) => encoded switch
-    {
-        ["n", _] => null,
-        ["s", var v] => v,
-        ["b", "1"] => true,
-        ["b", _] => false,
-        ["i", var v] => long.Parse(v!, CultureInfo.InvariantCulture),
-        ["u", var v] => ulong.Parse(v!, CultureInfo.InvariantCulture),
-        ["d", var v] => double.Parse(v!, CultureInfo.InvariantCulture),
-        ["m", var v] => decimal.Parse(v!, CultureInfo.InvariantCulture),
-        ["x", var v] => Convert.FromBase64String(v!),
-        ["g", var v] => Guid.Parse(v!),
-        ["t", var v] => DateTimeOffset.Parse(v!, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind),
-        _ => encoded.Length > 1 ? encoded[1] : null,
-    };
 
     private static ReceivedMessage ToReceived(Entry entry, MessageState state, string? lockToken, DateTimeOffset? lockedUntil,
         bool clonePayload) =>
