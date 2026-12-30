@@ -34,7 +34,8 @@ internal readonly record struct DiagnosticForwardHop(
     string TargetEntityPath,
     string? CopyRule = null,
     bool IsDeadLetter = false,
-    DiagnosticMessage? StepIdentity = null);
+    DiagnosticMessage? StepIdentity = null,
+    DiagnosticHistory? History = null);
 
 /// <summary>
 /// A message on its way into a queue. The payload is the opaque encoded AMQP body;

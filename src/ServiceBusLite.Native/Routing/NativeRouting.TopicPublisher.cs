@@ -327,12 +327,13 @@ internal sealed class NativeTopicPublisher
         ReadOnlyMemory<byte> encoded = message.PayloadMemory;
         AmqpEnvelope envelope = AmqpMessageParser.Parse(encoded);
         int start = prepared.Count;
+        DiagnosticMessage? prior =
+            NativeRouting.FindLastStepIdentity(message.ForwardHops) ??
+            message.DiagnosticParent ??
+            message.DiagnosticIdentity;
         DiagnosticMessage? topicIdentity = null;
         if (_scheduled.History is not null)
         {
-            DiagnosticMessage? prior = message.ForwardHops.Count > 0
-                ? message.ForwardHops[^1].StepIdentity
-                : message.DiagnosticIdentity ?? message.DiagnosticParent;
             topicIdentity = prior is not null
                 ? MessageQueue.CreateDiagnosticChild(prior, message)
                 : MessageQueue.CreateDiagnosticMessage(message);
@@ -369,7 +370,7 @@ internal sealed class NativeTopicPublisher
             topicCheck: topicCheck,
             flowId: flowId,
             parentBranchId: parentBranchId,
-            diagnosticParent: topicIdentity);
+            diagnosticParent: topicIdentity ?? prior);
         marker.DiagnosticUnmatched = ReferenceEquals(prepared[^1].Message, marker);
         if (message.DeadLetterReason is { } reason)
         {
@@ -509,7 +510,8 @@ internal sealed class NativeTopicPublisher
             ? new DuplicateDetectionContext(
                 _scheduled.DuplicateHistory,
                 _scheduled.Name.ToUpperInvariant(),
-                state.DuplicateWindow)
+                state.DuplicateWindow,
+                _scheduled.History)
             : null;
     }
 

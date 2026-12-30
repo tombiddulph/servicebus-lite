@@ -59,6 +59,13 @@ public sealed partial class MessageQueue
                     throw new InvalidOperationException("A forwarded batch must share one store.");
                 }
 
+                if (item.Message.FlowId is null && target.Message.FlowId is { } mintedFlowId)
+                {
+                    item.Message.FlowId = mintedFlowId;
+                    item.Message.BranchId ??= mintedFlowId;
+                    item.Message.FlowStarted = true;
+                }
+
                 expanded.Add(target);
             }
         }
@@ -69,9 +76,34 @@ public sealed partial class MessageQueue
     private static (QueueLockScope Scope, List<RoutedTarget> Expanded) LockAndExpand(
         IReadOnlyList<RoutedTarget> batch, IEnumerable<MessageQueue>? extra = null)
     {
+        var initialFlow = new (Guid? FlowId, Guid? BranchId, bool FlowStarted)[batch.Count];
+        for (var index = 0; index < batch.Count; index++)
+        {
+            var message = batch[index].Message;
+            initialFlow[index] = (message.FlowId, message.BranchId, message.FlowStarted);
+        }
+
+        void RestoreFlow()
+        {
+            for (var index = 0; index < batch.Count; index++)
+            {
+                var message = batch[index].Message;
+                (message.FlowId, message.BranchId, message.FlowStarted) = initialFlow[index];
+            }
+        }
+
         while (true)
         {
-            var preview = ExpandForwarding(batch);
+            List<RoutedTarget> preview = null!;
+            try
+            {
+                DiagnosticBatch.Capture(() => preview = ExpandForwarding(batch));
+            }
+            finally
+            {
+                RestoreFlow();
+            }
+
             var queues = new List<MessageQueue>(batch.Count + preview.Count + 8);
             foreach (var item in batch)
             {
@@ -95,14 +127,25 @@ public sealed partial class MessageQueue
             {
                 // A route may have changed after the preview. Verification can
                 // reject the message as well as discover a new destination.
-                var expanded = ExpandForwarding(batch);
+                List<RoutedTarget> expanded = null!;
+                var captured = DiagnosticBatch.Capture(() => expanded = ExpandForwarding(batch));
                 if (expanded.All(item => scope.Contains(item.Queue) && ContainsPath(scope, item.Message)))
                 {
+                    var hasOuterBatch = DiagnosticBatch.Current is not null;
+                    captured.Publish();
+                    if (!hasOuterBatch)
+                    {
+                        captured.NotifyObservers();
+                    }
+
                     return (scope, expanded);
                 }
+
+                RestoreFlow();
             }
             catch
             {
+                RestoreFlow();
                 scope.Dispose();
                 throw;
             }
@@ -211,10 +254,7 @@ public sealed partial class MessageQueue
             }
         }
 
-        if (first.History is { } history)
-        {
-            RecordBatchDiagnostics(first, history, batch, plan, commit.Accepted, dropped, consumed);
-        }
+        RecordBatchDiagnostics(first, batch, plan, commit.Accepted, dropped, consumed);
 
         return sequences;
     }
@@ -430,7 +470,7 @@ public sealed partial class MessageQueue
         RecordVolatilePath(targets);
         TrackRemove(sourceSequence);
 
-        RecordMoveSourceDiagnostics(sourceEntry, sourceSequence, reason, description,
+        RecordMoveSourceDiagnostics(sourceEntry, sourceSequence, plan, reason, description,
             release, expired, deadLetter, out var flowId, out var sourceBranchId);
 
         var dropped = ApplyAcceptedEntries(this, plan, commit, flowId, sourceBranchId,
@@ -667,7 +707,7 @@ public sealed partial class MessageQueue
             entry.SequenceNumber = sequence;
             if (flowId is { } movedFlowId)
             {
-                entry.Message.FlowId = movedFlowId;
+                entry.Message.FlowId ??= movedFlowId;
                 entry.Message.BranchId ??= sourceBranchId ?? movedFlowId;
                 entry.Message.FlowStarted = true;
             }

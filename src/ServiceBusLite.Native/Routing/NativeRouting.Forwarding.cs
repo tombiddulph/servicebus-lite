@@ -127,23 +127,40 @@ internal sealed partial class NativeRouting
         }
 
         BrokerMessage forwardedMessage = message.WithForwardingSource(source);
+        DiagnosticMessage? stepIdentity = null;
         if (source.History is not null)
         {
-            DiagnosticMessage stepIdentity = message.ForwardHops.Count > 0 && message.ForwardHops[^1].StepIdentity is { } prior
+            DiagnosticMessage? prior = FindLastStepIdentity(message.ForwardHops);
+            stepIdentity = prior is not null
                 ? MessageQueue.CreateDiagnosticChild(prior, message)
                 : message.DiagnosticParent is { } parent
                     ? MessageQueue.CreateDiagnosticChild(parent, message)
                     : message.DiagnosticIdentity ?? MessageQueue.CreateDiagnosticMessage(message);
-            var hop = new DiagnosticForwardHop(
-                source.Name,
-                target,
-                CopyRule: message.CopyRule,
-                IsDeadLetter: false,
-                StepIdentity: stepIdentity);
-            forwardedMessage = forwardedMessage.WithForwardHop(hop, message.DiagnosticParent);
         }
 
+        var hop = new DiagnosticForwardHop(
+            source.Name,
+            target,
+            CopyRule: message.CopyRule,
+            IsDeadLetter: false,
+            StepIdentity: stepIdentity,
+            History: source.History);
+        forwardedMessage = forwardedMessage.WithForwardHop(hop, message.DiagnosticParent);
+
         return ResolveForwarding(forwardedMessage, scheduledFor, target, path);
+    }
+
+    internal static DiagnosticMessage? FindLastStepIdentity(IReadOnlyList<DiagnosticForwardHop> hops)
+    {
+        for (int index = hops.Count - 1; index >= 0; index--)
+        {
+            if (hops[index].StepIdentity is { } identity)
+            {
+                return identity;
+            }
+        }
+
+        return null;
     }
 
     internal IReadOnlyList<(MessageQueue Queue, BrokerMessage Message, DateTimeOffset? ScheduledFor)> TryForwardDeadLetter(
@@ -171,9 +188,8 @@ internal sealed partial class NativeRouting
             DiagnosticMessage? sourceIdentity = source.History is not null
                 ? message.DiagnosticIdentity ?? MessageQueue.CreateDiagnosticMessage(message)
                 : null;
-            IReadOnlyList<DiagnosticForwardHop> deadLetterHops = sourceIdentity is not null
-                ? [new DiagnosticForwardHop(source.Name, target, IsDeadLetter: true, StepIdentity: sourceIdentity)]
-                : [];
+            IReadOnlyList<DiagnosticForwardHop> deadLetterHops =
+                [new DiagnosticForwardHop(source.Name, target, IsDeadLetter: true, StepIdentity: sourceIdentity, History: source.History)];
             var copy = new BrokerMessage
             {
                 PayloadMemory = annotatedPayload,
