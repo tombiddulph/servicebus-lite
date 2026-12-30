@@ -293,4 +293,219 @@ public sealed partial class MessageQueue
 
         _deadLetterQueue?.RecordRemovals();
     }
+
+    private static void RecordBatchDiagnostics(
+        MessageQueue first,
+        DiagnosticHistory history,
+        IReadOnlyList<(MessageQueue Queue, Message Message, DateTimeOffset? ScheduledFor)> batch,
+        in RoutedPlan plan,
+        bool[] accepted,
+        bool[] dropped,
+        Entry? consumed)
+    {
+        DiagnosticMessage? publication = null;
+        DiagnosticMessage? redriveParent = null;
+        string? redriveSource = null;
+        HashSet<Guid>? recorded = null;
+        if (consumed is { State: MessageState.Scheduled })
+        {
+            first.Record(consumed, Activated);
+            publication = consumed.Identity;
+            if (batch.Count == 0 && first.TopicName is not null)
+            {
+                first.Record(consumed, Unmatched);
+            }
+            if (publication is not null)
+            {
+                (recorded ??= []).Add(publication.InstanceId);
+            }
+        }
+        else if (consumed is not null)
+        {
+            first.Record(consumed, Redriven);
+            redriveParent = consumed.Identity;
+            redriveSource = first.Name;
+            if (redriveParent is not null)
+            {
+                (recorded ??= []).Add(redriveParent.InstanceId);
+            }
+        }
+
+        var routingOptions = new RoutedDiagnosticOptions(
+            history,
+            redriveParent,
+            redriveSource,
+            MoveKind: null,
+            RecordQueueBody: true,
+            RecordUnmatched: true);
+        var recordedSuppressions = new HashSet<int>();
+        for (var index = 0; index < plan.Targets.Count; index++)
+        {
+            if (dropped[index])
+            {
+                int probe = plan.ItemProbes[index]!.Value;
+                while (plan.Probes[probe].Probe.DependsOn is { } dependency && !accepted[dependency])
+                {
+                    probe = dependency;
+                }
+                if (recordedSuppressions.Add(probe))
+                {
+                    var droppedMessage = plan.Targets[index].Message;
+                    var identity = droppedMessage.DiagnosticIdentity ??
+                        CreateDiagnosticIdentity(droppedMessage.DiagnosticParent, droppedMessage);
+                    history.Record(DuplicateSuppressed, identity, plan.Probes[probe].Context.Key);
+                }
+                continue;
+            }
+
+            var (queue, message, due) = plan.Targets[index];
+            RecordRoutedTarget(routingOptions, queue, message, due, plan.Entries[index], ref publication, ref recorded);
+        }
+    }
+
+    private void RecordMoveSourceDiagnostics(
+        Entry sourceEntry,
+        long sourceSequence,
+        string? reason,
+        string? description,
+        DiagnosticEventKind? release,
+        bool expired,
+        bool deadLetter,
+        out Guid? flowId,
+        out Guid? sourceBranchId)
+    {
+        flowId = null;
+        sourceBranchId = null;
+        if (FlowTracker is { } tracker)
+        {
+            flowId = sourceEntry.Message.FlowId ??= MessageFlowTracker.NewFlowId();
+            sourceBranchId = sourceEntry.Message.BranchId ??= flowId.Value;
+            sourceEntry.Message.FlowStarted = true;
+            if (deadLetter)
+            {
+                tracker.Record(new MessageFlowRecord(
+                    flowId.Value,
+                    MessageFlowStepKind.DeadLettered,
+                    sourceEntry.Message.MessageId,
+                    sourceEntry.Message.CorrelationId,
+                    null,
+                    Name,
+                    TopicName,
+                    null,
+                    null,
+                    null,
+                    sourceSequence,
+                    reason,
+                    description,
+                    BranchId: sourceBranchId,
+                    Subject: sourceEntry.Message.Subject));
+            }
+        }
+
+        if (History is not null)
+        {
+            sourceEntry.Identity ??= CreateDiagnosticMessage(sourceEntry.Message);
+        }
+
+        if (deadLetter)
+        {
+            Record(sourceEntry, DeadLettered, sequence: sourceSequence, reason: reason, detail: description,
+                recordFlow: false);
+            if (release.HasValue)
+            {
+                Record(sourceEntry, release.Value, sequence: sourceSequence);
+            }
+
+            if (expired)
+            {
+                Record(sourceEntry, Expired, sequence: sourceSequence);
+            }
+        }
+        else
+        {
+            Record(sourceEntry, Removed, sequence: sourceSequence);
+        }
+    }
+
+    private void RecordDeadLetterForwardedFlow(
+        MessageQueue queue,
+        Entry entry,
+        Guid forwardedFlowId,
+        Guid? sourceBranchId,
+        string? reason,
+        string? description)
+    {
+        if ((queue.FlowTracker ?? FlowTracker) is not { } targetTracker)
+        {
+            return;
+        }
+
+        Guid targetBranchId = entry.Message.BranchId ?? sourceBranchId ?? forwardedFlowId;
+        Guid? parentBranchId = targetBranchId == sourceBranchId ? null : sourceBranchId;
+        targetTracker.Record(new MessageFlowRecord(
+            forwardedFlowId,
+            MessageFlowStepKind.DeadLetterForwarded,
+            entry.Message.MessageId,
+            entry.Message.CorrelationId,
+            Name,
+            queue.Name,
+            queue.TopicName,
+            null,
+            null,
+            null,
+            entry.SequenceNumber,
+            reason,
+            description,
+            BranchId: targetBranchId,
+            ParentBranchId: parentBranchId,
+            Subject: entry.Message.Subject));
+    }
+
+    private void RecordMoveTargetDiagnostics(
+        Entry sourceEntry,
+        in RoutedPlan plan,
+        bool[] dropped,
+        bool deadLetter)
+    {
+        var history = History;
+        if (history is not null)
+        {
+            HashSet<Guid>? recorded = [];
+            if (sourceEntry.Identity is { } srcId)
+            {
+                recorded.Add(srcId.InstanceId);
+            }
+
+            DiagnosticMessage? publication = sourceEntry.Identity;
+            var routingOptions = new RoutedDiagnosticOptions(
+                history,
+                RedriveParent: null,
+                SourceEntityPath: Name,
+                MoveKind: deadLetter ? DeadLetterForwarded : Forwarded,
+                RecordQueueBody: false,
+                RecordUnmatched: false);
+            for (var index = 0; index < plan.Targets.Count; index++)
+            {
+                if (dropped[index])
+                {
+                    continue;
+                }
+
+                var (queue, message, due) = plan.Targets[index];
+                RecordRoutedTarget(routingOptions, queue, message, due, plan.Entries[index], ref publication, ref recorded);
+            }
+        }
+        else if (FlowTracker is not null)
+        {
+            for (var index = 0; index < plan.Targets.Count; index++)
+            {
+                if (dropped[index] || plan.Entries[index] is not { } entry)
+                {
+                    continue;
+                }
+
+                plan.Targets[index].Queue.Record(entry, entry.State == MessageState.Scheduled ? Scheduled : Published);
+            }
+        }
+    }
 }
