@@ -195,7 +195,7 @@ Pass metadata `target` (`kind`, `name`, plus `topic` for subscriptions) and `ver
 
 ## Errors
 
-Responses set `Cache-Control: no-store`. Check HTTP status first (host/origin rejections may have an empty body). Never auto-retry writes after a disconnect or `Uncertain`.
+Responses set `Cache-Control: no-store`. Check HTTP status first (host/origin rejections may have an empty body). A write can take effect even if the local client or broker times out before acknowledgement. Inspect the destination before retrying. Never auto-retry writes after a disconnect or `Uncertain`.
 
 | HTTP | Code | Action |
 | --- | --- | --- |

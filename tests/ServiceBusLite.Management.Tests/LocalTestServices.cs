@@ -24,6 +24,7 @@ internal sealed class LocalTestServices : IManagementReader, IMessageSender, IRe
     public Func<SendRequest, RoutingPreviewOptions, RoutingPreview>? PreviewHandler { get; set; }
     public List<MessageKey> Cancels { get; } = [];
     public List<RedriveRequest> Redrives { get; } = [];
+    public Func<Task>? BeforeAcknowledgement { get; set; }
     public bool BlockSends { get; set; }
     public TaskCompletionSource SendEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public TaskCompletionSource SendCancelled { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -39,6 +40,7 @@ internal sealed class LocalTestServices : IManagementReader, IMessageSender, IRe
     public int MetricsWindow { get; set; }
     public ManualResetEventSlim? MetricsGate { get; set; }
     public TaskCompletionSource MetricsEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public TaskCompletionSource MetricsExited { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public ActivityQuery? LastActivityQuery { get; set; }
     public MessageTraceQuery? LastTraceQuery { get; set; }
     public Func<MessageTraceQuery, MessageTraceResult>? TraceHandler { get; set; }
@@ -103,7 +105,19 @@ internal sealed class LocalTestServices : IManagementReader, IMessageSender, IRe
 
     public async Task<SendResult> SendAsync(SendRequest request, CancellationToken cancellationToken)
     {
-        Sends.Add(request);
+        lock (_gate)
+        {
+            Sends.Add(request);
+        }
+
+        if (BeforeAcknowledgement is { } acknowledge)
+        {
+            SendEntered.TrySetResult();
+            using var registration = cancellationToken.Register(() => SendCancelled.TrySetResult());
+            await acknowledge().ConfigureAwait(false);
+            return new SendResult(request.MessageId ?? "message-1", 1);
+        }
+
         if (BlockSends)
         {
             SendEntered.TrySetResult();
@@ -326,7 +340,8 @@ internal sealed class LocalTestServices : IManagementReader, IMessageSender, IRe
         if (MetricsGate is { } gate)
         {
             MetricsEntered.TrySetResult();
-            gate.Wait(TimeSpan.FromSeconds(5));
+            gate.Wait(TimeSpan.FromSeconds(30));
+            MetricsExited.TrySetResult();
         }
 
         var sample = new LocalMetricSample(ManagementExamples.Now,

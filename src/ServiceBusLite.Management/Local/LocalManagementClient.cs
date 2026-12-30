@@ -170,7 +170,7 @@ public sealed partial class LocalManagementClient : IManagementReader, IAsyncDis
         public LocalOperation Operation { get; } = operation;
         public TaskCompletionSource<LocalFrame> Completion { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
-        public volatile bool Written;
+        public volatile bool TransmissionStarted;
     }
 
     private async Task ReadLoopAsync()
@@ -237,13 +237,21 @@ public sealed partial class LocalManagementClient : IManagementReader, IAsyncDis
 
         foreach (var pending in failed)
         {
-            Exception exception = LocalProtocol.IsMutating(pending.Operation) && pending.Written
-                ? new ManagementException(ManagementError.Uncertain,
-                    "The local management channel closed before the outcome was known.")
-                : new ManagementException(ManagementError.Unavailable,
-                    "The local management channel disconnected.");
-            pending.Completion.TrySetException(exception);
+            pending.Completion.TrySetException(Disconnected(pending));
         }
+    }
+
+    private Exception Disconnected(PendingRequest pending)
+    {
+        if (pending.TransmissionStarted && LocalProtocol.IsMutating(pending.Operation))
+        {
+            return new ManagementException(ManagementError.Uncertain,
+                "The local management channel closed before the outcome was known.");
+        }
+
+        return Volatile.Read(ref _disposed) != 0
+            ? new ObjectDisposedException(nameof(LocalManagementClient))
+            : new ManagementException(ManagementError.Unavailable, "The local management channel disconnected.");
     }
 
     private void RemovePending(long id)
@@ -273,6 +281,7 @@ public sealed partial class LocalManagementClient : IManagementReader, IAsyncDis
         ThrowIfDisposed();
         EnsureCapability(LocalProtocol.RequiredCapability(operation));
         cancellationToken.ThrowIfCancellationRequested();
+        var lifetime = _lifetime.Token;
         var id = Interlocked.Increment(ref _nextId);
         var pending = new PendingRequest(id, operation);
         lock (_gate)
@@ -296,12 +305,19 @@ public sealed partial class LocalManagementClient : IManagementReader, IAsyncDis
         var frame = new LocalFrame(LocalFrameKind.Request, Id: id, Operation: operation, Payload: payload);
         try
         {
-            using var sendTimeout = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+            using var sendTimeout = CancellationTokenSource.CreateLinkedTokenSource(lifetime);
             sendTimeout.CancelAfter(_options.RequestTimeout);
-            await WriteFrameAsync(frame, _maxRequestBytes, sendTimeout.Token).ConfigureAwait(false);
-            pending.Written = true;
+            await WriteFrameAsync(frame, _maxRequestBytes, pending, sendTimeout.Token, cancellationToken)
+                .ConfigureAwait(false);
         }
-        catch (LocalChannelException ex) when (ex.Error == LocalChannelError.FrameTooLarge)
+        catch (OperationCanceledException) when (!pending.TransmissionStarted)
+        {
+            RemovePending(id);
+            cancellationToken.ThrowIfCancellationRequested();
+            ThrowIfDisposed();
+            throw RequestTimeout(pending);
+        }
+        catch (LocalChannelException ex) when (ex.Error is LocalChannelError.FrameTooLarge or LocalChannelError.UnsupportedOperation)
         {
             RemovePending(id);
             throw;
@@ -311,15 +327,20 @@ public sealed partial class LocalManagementClient : IManagementReader, IAsyncDis
         {
             RemovePending(id);
             FaultTransport(ex);
-            ThrowIfDisposed();
-            throw MapTransportFailure(operation, ex);
+            throw Disconnected(pending);
         }
 
-        using var wait = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token);
+        using var wait = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, lifetime);
         wait.CancelAfter(_options.RequestTimeout);
         try
         {
-            return await pending.Completion.Task.WaitAsync(wait.Token).ConfigureAwait(false);
+            var response = await pending.Completion.Task.WaitAsync(wait.Token).ConfigureAwait(false);
+            if (response.ChannelError == LocalChannelError.Timeout)
+            {
+                throw RequestTimeout(pending, response.Message);
+            }
+
+            return response;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -327,27 +348,48 @@ public sealed partial class LocalManagementClient : IManagementReader, IAsyncDis
             await SendCancelBestEffortAsync(id).ConfigureAwait(false);
             throw new OperationCanceledException(cancellationToken);
         }
-        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested)
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested)
         {
             RemovePending(id);
-            ThrowIfDisposed();
-            throw new ManagementException(ManagementError.Unavailable,
-                "The local management channel disconnected.");
+            throw Disconnected(pending);
         }
         catch (OperationCanceledException)
         {
             RemovePending(id);
             await SendCancelBestEffortAsync(id).ConfigureAwait(false);
-            throw new TimeoutException("The local management request timed out.");
+            throw RequestTimeout(pending);
         }
     }
 
-    private async Task WriteFrameAsync(LocalFrame frame, int maxBytes, CancellationToken cancellationToken)
+    private static Exception RequestTimeout(PendingRequest pending, string? message = null) =>
+        pending.TransmissionStarted && LocalProtocol.IsMutating(pending.Operation)
+            ? new ManagementException(ManagementError.Uncertain,
+                "The local management request timed out before the outcome was known.")
+            : new TimeoutException(message ?? "The local management request timed out.");
+
+    private async Task WriteFrameAsync(LocalFrame frame, int maxBytes, PendingRequest? pending,
+        CancellationToken sendTimeout, CancellationToken caller = default)
     {
-        await _writeLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        // A caller may withdraw a queued request. Once writing starts, finish the frame
+        // under the transport deadline so cancellation cannot split it on the wire.
+        using var queued = CancellationTokenSource.CreateLinkedTokenSource(sendTimeout, caller);
+        await _writeLock.WaitAsync(queued.Token).ConfigureAwait(false);
         try
         {
-            await LocalFraming.WriteFrameAsync(_pipe, frame, maxBytes, cancellationToken).ConfigureAwait(false);
+            lock (_gate)
+            {
+                queued.Token.ThrowIfCancellationRequested();
+                if (_faulted is not null || Volatile.Read(ref _disposed) != 0)
+                {
+                    // FaultTransport or DisposeAsync owns completion. Never transmit a
+                    // request that the caller can already consider undispatched.
+                    return;
+                }
+
+                pending?.TransmissionStarted = true;
+            }
+
+            await LocalFraming.WriteFrameAsync(_pipe, frame, maxBytes, sendTimeout).ConfigureAwait(false);
         }
         finally
         {
@@ -366,7 +408,7 @@ public sealed partial class LocalManagementClient : IManagementReader, IAsyncDis
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(1));
         try
         {
-            await WriteFrameAsync(frame, LocalManagementChannel.MaxHandshakeBytes, timeout.Token)
+            await WriteFrameAsync(frame, LocalManagementChannel.MaxHandshakeBytes, null, timeout.Token)
                 .ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is IOException or ObjectDisposedException or OperationCanceledException or
@@ -374,21 +416,6 @@ public sealed partial class LocalManagementClient : IManagementReader, IAsyncDis
         {
             // Cancellation is best effort. The server also cancels when the connection closes.
         }
-    }
-
-    private static Exception MapTransportFailure(LocalOperation operation, Exception exception)
-    {
-        if (exception is LocalChannelException channelException &&
-            channelException.Error is LocalChannelError.FrameTooLarge or LocalChannelError.UnsupportedOperation)
-        {
-            return exception;
-        }
-
-        return LocalProtocol.IsMutating(operation)
-            ? new ManagementException(ManagementError.Uncertain,
-                "The local management channel closed before the outcome was known.")
-            : new ManagementException(ManagementError.Unavailable,
-                "The local management channel is not available.");
     }
 
     private static void EnsureSuccess(LocalFrame frame)
@@ -418,8 +445,6 @@ public sealed partial class LocalManagementClient : IManagementReader, IAsyncDis
             message ?? "The local management channel is busy."),
         LocalChannelError.UnsupportedOperation => new NotSupportedException(
             message ?? "The operation is not available on this channel."),
-        LocalChannelError.Timeout => new TimeoutException(
-            message ?? "The local management operation timed out."),
         LocalChannelError.Unavailable => new ManagementException(ManagementError.Unavailable,
             message ?? "The local management channel is not available."),
         _ => new LocalChannelException(error, message ?? "The local management channel failed.")
@@ -468,19 +493,7 @@ public sealed partial class LocalManagementClient : IManagementReader, IAsyncDis
             return;
         }
 
-        List<PendingRequest> pending;
-        lock (_gate)
-        {
-            _faulted ??= new ObjectDisposedException(nameof(LocalManagementClient));
-            pending = [.. _pending.Values];
-            _pending.Clear();
-        }
-
-        foreach (var request in pending)
-        {
-            request.Completion.TrySetException(new ObjectDisposedException(nameof(LocalManagementClient)));
-        }
-
+        FaultTransport(new ObjectDisposedException(nameof(LocalManagementClient)));
         _lifetime.Cancel();
         try
         {

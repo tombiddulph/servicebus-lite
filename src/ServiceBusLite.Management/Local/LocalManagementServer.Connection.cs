@@ -354,23 +354,24 @@ public sealed partial class LocalManagementServer
 
         private async Task ExecuteRequestAsync(PendingRequest pending, JsonElement? payload, CancellationToken connectionToken)
         {
+            Task? abandoned = null;
             try
             {
+                var token = pending.Cancellation.Token;
                 var dispatch = Task.Run(
-                    () => _server.DispatchAsync(pending.Operation, payload, _owner, pending.Cancellation.Token),
-                    CancellationToken.None);
+                    () => _server.DispatchAsync(pending.Operation, payload, _owner, token), token);
                 JsonElement? result;
                 try
                 {
-                    result = await dispatch.WaitAsync(pending.Cancellation.Token).ConfigureAwait(false);
+                    result = await dispatch.WaitAsync(token).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException)
                 {
-                    _ = ObserveAsync(dispatch);
+                    abandoned = dispatch;
                     throw;
                 }
 
-                pending.Cancellation.Token.ThrowIfCancellationRequested();
+                token.ThrowIfCancellationRequested();
                 await SendResponseAsync(pending.Id, result, connectionToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (pending.PeerCancelled || connectionToken.IsCancellationRequested ||
@@ -418,24 +419,33 @@ public sealed partial class LocalManagementServer
             }
             finally
             {
+                // Shutdown waits only for the response path. A handler that ignores
+                // cancellation still owns its slot and token until it actually exits.
+                _ = ReleaseRequestAsync(pending, abandoned);
+            }
+        }
+
+        private async Task ReleaseRequestAsync(PendingRequest pending, Task? abandoned)
+        {
+            try
+            {
+                if (abandoned is not null)
+                {
+                    await abandoned.ConfigureAwait(false);
+                }
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                // Observe late failures without sending a second response.
+            }
+            finally
+            {
                 lock (_gate)
                 {
                     _pending.Remove(pending.Id);
                 }
 
                 pending.Cancellation.Dispose();
-            }
-        }
-
-        private static async Task ObserveAsync(Task task)
-        {
-            try
-            {
-                await task.ConfigureAwait(false);
-            }
-            catch (Exception ex) when (ex is not OutOfMemoryException)
-            {
-                // The timed-out request already completed; observe late failures.
             }
         }
 
@@ -498,15 +508,6 @@ public sealed partial class LocalManagementServer
             {
                 pending = [.. _pending.Values];
                 _pending.Clear();
-            }
-
-            foreach (var request in pending)
-            {
-                try
-                {
-                    request.Cancellation.Cancel();
-                }
-                catch (ObjectDisposedException) { }
             }
 
             if (pending.Length > 0)
