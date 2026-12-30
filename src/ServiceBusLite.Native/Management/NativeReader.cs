@@ -41,7 +41,7 @@ internal sealed partial class NativeReader(
             throw Invalid();
         }
 
-        var page = WithBroker(() =>
+        var result = WithBroker(() =>
         {
             IEnumerable<EntitySummary> entities;
             if (query.Parent is { } parent)
@@ -62,16 +62,38 @@ internal sealed partial class NativeReader(
                     .Select(binding => Describe(binding.RootQueue, binding.RootQueue.Name, null, false));
             }
 
-            return entities.Where(e => (query.ExactName
+            var page = entities.Where(e => (query.ExactName
                         ? e.Id.Name.Equals(query.Search, StringComparison.OrdinalIgnoreCase)
                         : e.Id.Name.Contains(query.Search ?? "", StringComparison.OrdinalIgnoreCase))
                     && StringComparer.OrdinalIgnoreCase.Compare(e.Id.Name, query.Continuation) > 0)
                 .OrderBy(e => e.Id.Name, StringComparer.OrdinalIgnoreCase)
                 .Take(query.Limit + 1).ToArray();
+            var hasMore = page.Length > query.Limit;
+            var items = hasMore ? page[..^1] : page;
+            if (query.IncludeCounts && items.Length > 0)
+            {
+                for (int i = 0; i < items.Length; i++)
+                {
+                    if (items[i].Id.InstanceId == Guid.Empty)
+                    {
+                        continue;
+                    }
+
+                    try
+                    {
+                        var queue = Resolve(items[i].Id);
+                        items[i] = items[i] with { Counts = ReadCounts(items[i].Id, queue) };
+                    }
+                    catch (ManagementException)
+                    {
+                        // Entity may have disappeared concurrently; leave Counts null.
+                    }
+                }
+            }
+
+            return hasMore ? new EntityPage(items, items[^1].Id.Name) : new EntityPage(items);
         }, cancellationToken);
-        return Task.FromResult(page.Length <= query.Limit
-            ? new EntityPage(page)
-            : new EntityPage(page[..^1], page[^2].Id.Name));
+        return Task.FromResult(result);
     }
 
     private EntitySummary DescribeTopic(TopicMetadata topic)
@@ -167,50 +189,51 @@ internal sealed partial class NativeReader(
     }
 
     public Task<MessageCounts> GetCountsAsync(EntityId entity, CancellationToken cancellationToken) =>
-        Task.FromResult(WithBroker(() =>
+        Task.FromResult(WithBroker(() => ReadCounts(entity, Resolve(entity)), cancellationToken));
+
+    private MessageCounts ReadCounts(EntityId entity, MessageQueue queue)
+    {
+        QueueCounts counts;
+        int dead;
+        DateTimeOffset? oldestActive;
+        DateTimeOffset? lastSettled;
+        bool requiresSession;
+        string status;
+        using (var queueScope = LockForwardingClosure(queue))
         {
-            var queue = Resolve(entity);
-            QueueCounts counts;
-            int dead;
-            DateTimeOffset? oldestActive;
-            DateTimeOffset? lastSettled;
-            bool requiresSession;
-            string status;
-            using (var queueScope = LockForwardingClosure(queue))
+            try
             {
-                try
-                {
-                    counts = queue.Inspect(maxMessages: 0).Counts;
-                    dead = entity.Kind == EntityKind.Topic ? 0 : queue.DeadLetterQueue.Inspect(maxMessages: 0).Counts.Total;
-                    oldestActive = entity.Kind == EntityKind.Topic ? null : queue.OldestActiveEnqueuedAtUtc;
-                    lastSettled = entity.Kind == EntityKind.Topic ? null : queue.LastSettledAtUtc;
-                    requiresSession = queue.RequiresSession;
-                    status = queue.Options.Status.ToString();
-                }
-                catch (ObjectDisposedException)
-                {
-                    throw Stale();
-                }
+                counts = queue.Inspect(maxMessages: 0).Counts;
+                dead = entity.Kind == EntityKind.Topic ? 0 : queue.DeadLetterQueue.Inspect(maxMessages: 0).Counts.Total;
+                oldestActive = entity.Kind == EntityKind.Topic ? null : queue.OldestActiveEnqueuedAtUtc;
+                lastSettled = entity.Kind == EntityKind.Topic ? null : queue.LastSettledAtUtc;
+                requiresSession = queue.RequiresSession;
+                status = queue.Options.Status.ToString();
             }
-
-            var observedAt = clock.GetUtcNow();
-            if (entity.Kind == EntityKind.Topic)
+            catch (ObjectDisposedException)
             {
-                return new MessageCounts(counts.Active, counts.Locked, counts.Deferred, counts.Scheduled, dead,
-                    observedAt, Status: status);
+                throw Stale();
             }
+        }
 
-            var receivers = host.Listener.GetReceiverSummary(queue.InstanceId);
+        var observedAt = clock.GetUtcNow();
+        if (entity.Kind == EntityKind.Topic)
+        {
             return new MessageCounts(counts.Active, counts.Locked, counts.Deferred, counts.Scheduled, dead,
-                observedAt,
-                AttachedReceivers: receivers.AttachedReceivers,
-                SessionReceivers: receivers.SessionReceivers,
-                AvailableCredit: receivers.AvailableCredit,
-                OldestActiveEnqueuedAt: oldestActive,
-                LastSettledAt: lastSettled,
-                RequiresSession: requiresSession,
-                Status: status);
-        }, cancellationToken));
+                observedAt, Status: status);
+        }
+
+        var receivers = host.Listener.GetReceiverSummary(queue.InstanceId);
+        return new MessageCounts(counts.Active, counts.Locked, counts.Deferred, counts.Scheduled, dead,
+            observedAt,
+            AttachedReceivers: receivers.AttachedReceivers,
+            SessionReceivers: receivers.SessionReceivers,
+            AvailableCredit: receivers.AvailableCredit,
+            OldestActiveEnqueuedAt: oldestActive,
+            LastSettledAt: lastSettled,
+            RequiresSession: requiresSession,
+            Status: status);
+    }
 
     public Task<MessagePage> ListMessagesAsync(MessageQuery query, CancellationToken cancellationToken)
     {

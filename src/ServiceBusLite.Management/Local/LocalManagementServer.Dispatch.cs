@@ -156,9 +156,12 @@ public sealed partial class LocalManagementServer
     private JsonElement? GetMetrics(JsonElement? payload)
     {
         var request = LocalPayload.DecodeRequired(payload, LocalManagementJsonContext.Default.LocalMetricsRequest);
-        LocalValidation.ValidateWindow(request.WindowMinutes);
-        return LocalPayload.Encode(_metricReader!.GetMetrics(request.WindowMinutes),
-            LocalManagementJsonContext.Default.LocalMetricSnapshot);
+        LocalValidation.Validate(request);
+        var snapshot = request.ScopeFiltered || request.SinceUtc is not null
+            ? _metricReader!.GetMetrics(new Diagnostics.LocalMetricsQuery(
+                request.WindowMinutes, request.EntityScope, request.ScopeFiltered, request.SinceUtc))
+            : _metricReader!.GetMetrics(request.WindowMinutes);
+        return LocalPayload.Encode(snapshot, LocalManagementJsonContext.Default.LocalMetricSnapshot);
     }
 
     private JsonElement? GetActivityStatus() =>

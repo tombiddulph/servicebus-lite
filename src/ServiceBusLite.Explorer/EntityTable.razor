@@ -142,7 +142,7 @@
     {
         previous.Clear();
         if (kind == EntityKind.Topic) sort = "Name A–Z";
-        return LoadAsync(new(kind, kind == EntityKind.Subscription ? Topic : null, filter, Limit: 20));
+        return LoadAsync(new(kind, kind == EntityKind.Subscription ? Topic : null, filter, Limit: 20, IncludeCounts: true));
     }
 
     private Task NextAsync()
@@ -168,10 +168,13 @@
             if (!ReferenceEquals(query, current)) return;
             foreach (var item in page.Items)
             {
-                MessageCounts? counts;
-                try { counts = await Reader.GetCountsAsync(item.Id, default); }
-                catch (ManagementException) { counts = null; }
-                if (!ReferenceEquals(query, current)) return;
+                MessageCounts? counts = item.Counts;
+                if (counts is null)
+                {
+                    try { counts = await Reader.GetCountsAsync(item.Id, default); }
+                    catch (ManagementException) { counts = null; }
+                    if (!ReferenceEquals(query, current)) return;
+                }
                 rows.Add((item, counts));
             }
             next = page.Continuation;

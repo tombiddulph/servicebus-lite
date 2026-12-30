@@ -125,6 +125,8 @@ public sealed class ExplorerHostServer : IAsyncDisposable
             builder.Configuration.Sources.Clear();
             // Hosting diagnostics include the SignalR connection token in request URLs.
             builder.Logging.AddFilter("Microsoft.AspNetCore.Hosting.Diagnostics", LogLevel.Warning);
+            builder.Logging.AddFilter("Microsoft.AspNetCore.Routing", LogLevel.Warning);
+            builder.Logging.AddFilter("Microsoft.AspNetCore.Http.Result", LogLevel.Warning);
             builder.AddExplorer(capabilities, options.LocalManagement);
             builder.WebHost.ConfigureKestrel(kestrel =>
             {
@@ -145,13 +147,12 @@ public sealed class ExplorerHostServer : IAsyncDisposable
             }
 
             app.UseRouting();
-            app.MapGet("/health", async (HttpContext context) =>
+            app.MapGet("/health", async (HttpContext context, SharedManagementClient client) =>
             {
                 var ready = false;
                 try
                 {
-                    var reader = context.RequestServices.GetRequiredService<IManagementReader>();
-                    ready = (await reader.GetBrokerAsync(context.RequestAborted).ConfigureAwait(false)).Ready;
+                    ready = (await client.GetBrokerAsync(context.RequestAborted).ConfigureAwait(false)).Ready;
                 }
                 catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)
                 {

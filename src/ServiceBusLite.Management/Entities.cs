@@ -12,7 +12,7 @@ public sealed record EntityId(EntityKind Kind, string Name, Guid InstanceId, str
 
 public sealed record EntitySummary(EntityId Id, bool ConfigurationOwned, bool CanEdit, bool CanSend, bool CanReceive,
     EntitySettings? Settings = null, bool RequiresSession = false, string? ForwardTo = null,
-    string? ForwardDeadLetteredMessagesTo = null);
+    string? ForwardDeadLetteredMessagesTo = null, MessageCounts? Counts = null);
 
 /// <summary>Null values leave stored settings unchanged. Status names are case-sensitive and depend on the entity kind.</summary>
 public sealed record EntitySettings(TimeSpan? DefaultTimeToLive = null, int? MaxDeliveryCount = null,
@@ -20,7 +20,7 @@ public sealed record EntitySettings(TimeSpan? DefaultTimeToLive = null, int? Max
 
 /// <summary>Subscriptions are scoped to one parent topic. The continuation is opaque to callers.</summary>
 public sealed record EntityQuery(EntityKind Kind, EntityId? Parent = null, string? Search = null,
-    string? Continuation = null, int Limit = 100, bool ExactName = false);
+    string? Continuation = null, int Limit = 100, bool ExactName = false, bool IncludeCounts = false);
 
 public sealed record EntityPage(IReadOnlyList<EntitySummary> Items, string? Continuation = null);
 

@@ -91,7 +91,21 @@ internal sealed partial class NativeDiagnostics : IActivityReader, IActivityCapt
         return _missingEntities.GetSnapshot();
     }
 
-    public LocalMetricSnapshot GetMetrics(int windowMinutes = 1)
+    public LocalMetricSnapshot GetMetrics(int windowMinutes = 1) =>
+        GetSampler().Snapshot(windowMinutes);
+
+    public LocalMetricSnapshot GetMetrics(LocalMetricsQuery query) =>
+        GetSampler().Snapshot(query);
+
+    public Task<LocalMetricSnapshot> GetMetricsAsync(LocalMetricsQuery query,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(query);
+        cancellationToken.ThrowIfCancellationRequested();
+        return Task.FromResult(GetMetrics(query));
+    }
+
+    private LocalMetricSampler GetSampler()
     {
         EnsureNotDisposed();
         if (_isReady is not null && !_isReady())
@@ -99,14 +113,12 @@ internal sealed partial class NativeDiagnostics : IActivityReader, IActivityCapt
             throw new ManagementException(ManagementError.Unavailable, "Broker is not ready.");
         }
 
-        LocalMetricSampler sampler;
         lock (_gate)
         {
             EnsureNotDisposed();
-            sampler = _sampler ??= new LocalMetricSampler(_source.Read, _timeProvider, _listenForOperations);
+            return _sampler ??= new LocalMetricSampler(
+                _source.Read, _timeProvider, _listenForOperations, History.BrokerInstanceId);
         }
-
-        return sampler.Snapshot(windowMinutes);
     }
 
     public ActivityStatus GetActivityStatus()

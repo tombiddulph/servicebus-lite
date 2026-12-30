@@ -103,6 +103,25 @@ internal static class LocalValidation
         }
     }
 
+    public static void Validate(LocalMetricsRequest? request)
+    {
+        if (request is null)
+        {
+            throw Invalid();
+        }
+
+        ValidateWindow(request.WindowMinutes);
+        if (request.EntityScope is not null)
+        {
+            if (!request.ScopeFiltered)
+            {
+                throw Invalid();
+            }
+
+            Validate(request.EntityScope);
+        }
+    }
+
     public static void Validate(ActivityQuery? query)
     {
         if (query is null || query.Through < 0 || query.Entity is not { Length: <= 512 } ||

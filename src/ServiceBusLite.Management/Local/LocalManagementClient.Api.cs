@@ -52,11 +52,25 @@ public sealed partial class LocalManagementClient : IMessageSender, IRedrive, IR
     public LocalMetricSnapshot GetMetrics(int windowMinutes = 1) =>
         GetMetricsAsync(windowMinutes, CancellationToken.None).GetAwaiter().GetResult();
 
+    public LocalMetricSnapshot GetMetrics(LocalMetricsQuery query)
+    {
+        ArgumentNullException.ThrowIfNull(query);
+        return GetMetricsAsync(query, CancellationToken.None).GetAwaiter().GetResult();
+    }
+
     public Task<LocalMetricSnapshot> GetMetricsAsync(int windowMinutes, CancellationToken cancellationToken) =>
-        InvokeAsync(LocalOperation.GetMetrics,
-            LocalPayload.Encode(new LocalMetricsRequest(windowMinutes),
+        GetMetricsAsync(new LocalMetricsQuery(windowMinutes), cancellationToken);
+
+    public Task<LocalMetricSnapshot> GetMetricsAsync(LocalMetricsQuery query,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(query);
+        return InvokeAsync(LocalOperation.GetMetrics,
+            LocalPayload.Encode(
+                new LocalMetricsRequest(query.WindowMinutes, query.EntityScope, query.ScopeFiltered, query.SinceUtc),
                 LocalManagementJsonContext.Default.LocalMetricsRequest),
             LocalManagementJsonContext.Default.LocalMetricSnapshot, cancellationToken);
+    }
 
     public ActivityStatus GetActivityStatus() =>
         GetActivityStatusAsync(CancellationToken.None).GetAwaiter().GetResult();

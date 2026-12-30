@@ -71,7 +71,11 @@ internal sealed record LocalExportResponse(byte[] Json,
     [property: JsonNumberHandling(JsonNumberHandling.WriteAsString | JsonNumberHandling.AllowReadingFromString)]
     IReadOnlyList<long> Stale);
 
-internal sealed record LocalMetricsRequest(int WindowMinutes);
+internal sealed record LocalMetricsRequest(
+    int WindowMinutes,
+    EntityId? EntityScope = null,
+    bool ScopeFiltered = false,
+    DateTimeOffset? SinceUtc = null);
 
 internal sealed record LocalCapturedBodyRequest(Guid BrokerInstanceId,
     [property: JsonNumberHandling(JsonNumberHandling.WriteAsString | JsonNumberHandling.AllowReadingFromString)]

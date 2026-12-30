@@ -18,6 +18,7 @@ public static class ExplorerHosting
     {
         builder.WebHost.UseStaticWebAssets();
         builder.Services.Configure<KeyManagementOptions>(options => options.XmlRepository = new SessionKeys());
+        builder.Services.AddSingleton(_ => new SharedManagementClient(localOptions));
         builder.Services.AddScoped(_ => new ScopedManagementClient(localOptions));
         builder.Services.AddScoped<ReaderOnlyManagement>();
         builder.Services.AddScoped<IManagementReader>(services =>
