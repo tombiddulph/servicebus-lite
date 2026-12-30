@@ -138,6 +138,178 @@ internal static class AmqpEncoder
         return writer.WrittenSpan.ToArray();
     }
 
+    private static ReadOnlySpan<byte> SequenceNumberKeyBytes => "x-opt-sequence-number"u8;
+    private static ReadOnlySpan<byte> EnqueuedTimeKeyBytes => "x-opt-enqueued-time"u8;
+    private static ReadOnlySpan<byte> LockedUntilKeyBytes => "x-opt-locked-until"u8;
+    private static ReadOnlySpan<byte> MessageStateKeyBytes => "x-opt-message-state"u8;
+
+    /// <summary>
+    /// Writes a canonical AMQP delivery Header section (all 5 fields, always ending
+    /// with delivery-count) directly into a caller-provided buffer (at least 20 bytes).
+    /// </summary>
+    internal static int WriteDeliveryHeader(
+        Span<byte> destination,
+        bool? durable,
+        byte? priority,
+        uint? ttl,
+        bool? firstAcquirer,
+        uint deliveryCount)
+    {
+        destination[0] = Described;
+        destination[1] = SmallULong;
+        destination[2] = (byte)HeaderCode;
+        destination[3] = List8;
+        // destination[4] = size (1 + bodyLen), filled below
+        destination[5] = 5;
+        int pos = 6;
+
+        // Field 0: durable
+        destination[pos++] = durable is { } d ? (d ? BooleanTrue : BooleanFalse) : Null;
+
+        // Field 1: priority
+        if (priority is { } p)
+        {
+            destination[pos++] = UByte;
+            destination[pos++] = p;
+        }
+        else
+        {
+            destination[pos++] = Null;
+        }
+
+        // Field 2: ttl
+        if (ttl is { } t)
+        {
+            pos = WriteUIntSpan(destination, pos, t);
+        }
+        else
+        {
+            destination[pos++] = Null;
+        }
+
+        // Field 3: first-acquirer
+        destination[pos++] = firstAcquirer is { } fa ? (fa ? BooleanTrue : BooleanFalse) : Null;
+
+        // Field 4: delivery-count (always present)
+        pos = WriteUIntSpan(destination, pos, deliveryCount);
+
+        destination[4] = (byte)(1 + (pos - 6));
+        return pos;
+    }
+
+    /// <summary>
+    /// Writes the broker-only delivery MessageAnnotations map section directly into a
+    /// caller-provided buffer (at least 160 bytes) when the stored message has no
+    /// pre-existing MessageAnnotations section.
+    /// </summary>
+    internal static int WriteDeliveryMessageAnnotations(
+        Span<byte> destination,
+        long sequenceNumber,
+        DateTime enqueuedTimeUtc,
+        DateTime? lockedUntilUtc,
+        int wireState)
+    {
+        destination[0] = Described;
+        destination[1] = SmallULong;
+        destination[2] = (byte)MessageAnnotationsCode;
+        destination[3] = Map8;
+        // destination[4] = size (1 + bodyLen), filled below
+        destination[5] = lockedUntilUtc.HasValue ? (byte)8 : (byte)6;
+        int pos = 6;
+
+        // x-opt-sequence-number -> long
+        pos = WriteAsciiSymbolSpan(destination, pos, SequenceNumberKeyBytes);
+        pos = WriteLongSpan(destination, pos, sequenceNumber);
+
+        // x-opt-enqueued-time -> timestamp
+        pos = WriteAsciiSymbolSpan(destination, pos, EnqueuedTimeKeyBytes);
+        pos = WriteTimestampSpan(destination, pos, enqueuedTimeUtc);
+
+        // x-opt-locked-until -> timestamp (optional)
+        if (lockedUntilUtc is { } locked)
+        {
+            pos = WriteAsciiSymbolSpan(destination, pos, LockedUntilKeyBytes);
+            pos = WriteTimestampSpan(destination, pos, locked);
+        }
+
+        // x-opt-message-state -> int
+        pos = WriteAsciiSymbolSpan(destination, pos, MessageStateKeyBytes);
+        pos = WriteIntSpan(destination, pos, wireState);
+
+        destination[4] = (byte)(1 + (pos - 6));
+        return pos;
+    }
+
+    private static int WriteAsciiSymbolSpan(Span<byte> destination, int pos, ReadOnlySpan<byte> ascii)
+    {
+        destination[pos++] = Symbol8;
+        destination[pos++] = (byte)ascii.Length;
+        ascii.CopyTo(destination[pos..]);
+        return pos + ascii.Length;
+    }
+
+    private static int WriteUIntSpan(Span<byte> destination, int pos, uint value)
+    {
+        if (value == 0)
+        {
+            destination[pos++] = UInt0;
+        }
+        else if (value <= byte.MaxValue)
+        {
+            destination[pos++] = SmallUInt;
+            destination[pos++] = (byte)value;
+        }
+        else
+        {
+            destination[pos++] = UInt;
+            BinaryPrimitives.WriteUInt32BigEndian(destination.Slice(pos, 4), value);
+            pos += 4;
+        }
+
+        return pos;
+    }
+
+    private static int WriteIntSpan(Span<byte> destination, int pos, int value)
+    {
+        if (value is >= sbyte.MinValue and <= sbyte.MaxValue)
+        {
+            destination[pos++] = SmallInt;
+            destination[pos++] = unchecked((byte)(sbyte)value);
+        }
+        else
+        {
+            destination[pos++] = Int;
+            BinaryPrimitives.WriteUInt32BigEndian(destination.Slice(pos, 4), unchecked((uint)value));
+            pos += 4;
+        }
+
+        return pos;
+    }
+
+    private static int WriteLongSpan(Span<byte> destination, int pos, long value)
+    {
+        if (value is >= sbyte.MinValue and <= sbyte.MaxValue)
+        {
+            destination[pos++] = SmallLong;
+            destination[pos++] = unchecked((byte)(sbyte)value);
+        }
+        else
+        {
+            destination[pos++] = Long;
+            BinaryPrimitives.WriteUInt64BigEndian(destination.Slice(pos, 8), unchecked((ulong)value));
+            pos += 8;
+        }
+
+        return pos;
+    }
+
+    private static int WriteTimestampSpan(Span<byte> destination, int pos, DateTime value)
+    {
+        destination[pos++] = TimeStamp;
+        BinaryPrimitives.WriteUInt64BigEndian(destination.Slice(pos, 8), unchecked((ulong)ToMilliseconds(value)));
+        return pos + 8;
+    }
+
     public static void WriteHeader(IBufferWriter<byte> writer, AmqpHeader header)
     {
         int fieldCount = HighestHeaderField(header) + 1;

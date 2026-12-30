@@ -1097,23 +1097,49 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
         }
     }
 
+    private const int MaxInboundBatchSize = 100;
+
     private async Task RunInboundWorkerAsync(LinkState state, Channel<AmqpMessage> channel)
     {
         ChannelReader<AmqpMessage> reader = channel.Reader;
+        List<AmqpMessage>? batch = null;
+        NativeInboundResult[]? results = null;
+        bool supportsBatch = state.DeliveryHook is { SupportsInboundBatch: true };
         try
         {
             while (await reader.WaitToReadAsync().ConfigureAwait(false))
             {
-                while (reader.TryRead(out AmqpMessage? message))
+                while (reader.TryRead(out AmqpMessage? first))
                 {
                     if (state.Handle.IsClosed || state.ClosedCts.IsCancellationRequested)
                     {
-                        state.Handle.CompleteInbound(message);
-                        message.Dispose();
+                        state.Handle.CompleteInbound(first);
+                        first.Dispose();
                         continue;
                     }
 
-                    await ProcessInboundDeliveryAsync(state, message).ConfigureAwait(false);
+                    if (!supportsBatch || !reader.TryRead(out AmqpMessage? second))
+                    {
+                        await ProcessInboundDeliveryAsync(state, first).ConfigureAwait(false);
+                        continue;
+                    }
+
+                    batch ??= [with(16)];
+                    batch.Clear();
+                    batch.Add(first);
+                    batch.Add(second);
+                    while (batch.Count < MaxInboundBatchSize && reader.TryRead(out AmqpMessage? next))
+                    {
+                        batch.Add(next);
+                    }
+
+                    if (results is null || results.Length < batch.Count)
+                    {
+                        results = new NativeInboundResult[batch.Count];
+                    }
+
+                    await ProcessInboundBatchAsync(state, batch, results).ConfigureAwait(false);
+                    batch.Clear();
                 }
             }
         }
@@ -1128,6 +1154,94 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
                 state.Handle.CompleteInbound(leftover);
                 leftover.Dispose();
             }
+        }
+    }
+
+    private async Task ProcessInboundBatchAsync(
+        LinkState state,
+        List<AmqpMessage> messages,
+        NativeInboundResult[] results)
+    {
+        NativeLinkHandle handle = state.Handle;
+        int count = messages.Count;
+        try
+        {
+            if (state.Entity is { } entity)
+            {
+                if (!handle.IsAuthorized)
+                {
+                    FillResults(results, count, NativeInboundResult.Reject(new AmqpException(Unauthorized())));
+                }
+                else if (!_registry.IsCurrent(entity))
+                {
+                    FillResults(results, count, NativeInboundResult.Reject(new AmqpException(NotFoundError(entity.EntityName))));
+                }
+                else if (!entity.CanSend)
+                {
+                    FillResults(results, count, NativeInboundResult.Reject(new AmqpException(DisabledError())));
+                }
+                else if (state.DeliveryHook is { } hook)
+                {
+                    await hook.OnInboundBatchAsync(handle, messages, results, state.ClosedCts.Token).ConfigureAwait(false);
+                }
+                else
+                {
+                    FillResults(results, count, NativeInboundResult.Release());
+                }
+            }
+            else if (state.DeliveryHook is { } hook)
+            {
+                await hook.OnInboundBatchAsync(handle, messages, results, state.ClosedCts.Token).ConfigureAwait(false);
+            }
+            else
+            {
+                FillResults(results, count, NativeInboundResult.Release());
+            }
+        }
+        catch (OperationCanceledException) when (state.ClosedCts.IsCancellationRequested)
+        {
+            FillResults(results, count, NativeInboundResult.Release());
+        }
+        catch (Exception exception)
+        {
+            FillResults(results, count, NativeInboundResult.Reject(exception));
+        }
+
+        for (int i = 0; i < count; i++)
+        {
+            AmqpMessage message = messages[i];
+            NativeInboundResult result = results[i];
+            if (i < count - 1 && result.Outcome == NativeInboundOutcome.Accept)
+            {
+                result = result with { Batchable = true };
+            }
+            else if (i == count - 1 && result.Batchable)
+            {
+                result = result with { Batchable = false };
+            }
+
+            try
+            {
+                handle.SettleInbound(message, result);
+            }
+            catch (Exception exception) when (exception is AmqpException or InvalidOperationException or ObjectDisposedException or ArgumentException)
+            {
+                // The peer detached or the connection closed while the delivery was being processed.
+            }
+            finally
+            {
+                message.Dispose();
+            }
+        }
+
+        MaybeCloseWhenIdle(state);
+    }
+
+    private static void FillResults(NativeInboundResult[] results, int count, NativeInboundResult value)
+    {
+        for (int i = 0; i < count; i++)
+        {
+            results[i] = value;
         }
     }
 
