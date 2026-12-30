@@ -103,7 +103,7 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
                 new AmqpException(AmqpErrorCode.ConnectionForced, "The delivery hook is shutting down."));
         }
 
-        if (cancellationToken.IsCancellationRequested)
+        if (cancellationToken.IsCancellationRequested || link.IsClosedForInbound)
         {
             return NativeInboundResult.Release();
         }
@@ -121,6 +121,22 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
                 catch (OperationCanceledException)
                 {
                     return NativeInboundResult.Release();
+                }
+
+                if (Volatile.Read(ref _disposed) != 0)
+                {
+                    return NativeInboundResult.Reject(
+                        new AmqpException(AmqpErrorCode.ConnectionForced, "The delivery hook is shutting down."));
+                }
+
+                if (cancellationToken.IsCancellationRequested || link.IsClosedForInbound)
+                {
+                    return NativeInboundResult.Release();
+                }
+
+                if (ValidateSendAccess(link, sendEntity) is { } accessRejection)
+                {
+                    return accessRejection;
                 }
             }
         }
@@ -168,7 +184,7 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
             return;
         }
 
-        if (cancellationToken.IsCancellationRequested)
+        if (cancellationToken.IsCancellationRequested || link.IsClosedForInbound)
         {
             var released = NativeInboundResult.Release();
             for (int i = 0; i < count; i++)
@@ -201,6 +217,25 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
         {
             for (int i = 0; i < count; i++)
             {
+                if (Volatile.Read(ref _disposed) != 0)
+                {
+                    results[i] = NativeInboundResult.Reject(
+                        new AmqpException(AmqpErrorCode.ConnectionForced, "The delivery hook is shutting down."));
+                    continue;
+                }
+
+                if (cancellationToken.IsCancellationRequested || link.IsClosedForInbound)
+                {
+                    results[i] = NativeInboundResult.Release();
+                    continue;
+                }
+
+                if (i > 0 && ValidateSendAccess(link, entity) is { } accessRejection)
+                {
+                    results[i] = accessRejection;
+                    continue;
+                }
+
                 results[i] = await OnInboundMessageAsync(link, messages[i], cancellationToken).ConfigureAwait(false);
             }
 
@@ -275,9 +310,23 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
 
         try
         {
+            bool awaited = false;
             for (int i = 0; i < count; i++)
             {
-                if (cancellationToken.IsCancellationRequested)
+                if (Volatile.Read(ref _disposed) != 0)
+                {
+                    FlushPending();
+                    var shuttingDown = NativeInboundResult.Reject(
+                        new AmqpException(AmqpErrorCode.ConnectionForced, "The delivery hook is shutting down."));
+                    for (int k = i; k < count; k++)
+                    {
+                        results[k] = shuttingDown;
+                    }
+
+                    return;
+                }
+
+                if (cancellationToken.IsCancellationRequested || link.IsClosedForInbound)
                 {
                     FlushPending();
                     for (int k = i; k < count; k++)
@@ -288,10 +337,18 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
                     return;
                 }
 
+                if (awaited && ValidateSendAccess(link, entity) is { } accessRejection)
+                {
+                    FlushPending();
+                    results[i] = accessRejection;
+                    continue;
+                }
+
                 AmqpMessage message = messages[i];
                 if (message.State is TransactionalState)
                 {
                     FlushPending();
+                    awaited = true;
                     results[i] = await OnInboundMessageAsync(link, message, cancellationToken).ConfigureAwait(false);
                     continue;
                 }
@@ -394,6 +451,38 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
         }
     }
 
+    private static NativeInboundResult? ValidateSendAccess(NativeLinkHandle link, NativeEntityBinding entity)
+    {
+        if (!link.IsAuthorized)
+        {
+            return NativeInboundResult.Reject(new AmqpException(new Error
+            {
+                Condition = AmqpErrorCode.UnauthorizedAccess,
+                Description = "Unauthorized.",
+            }));
+        }
+
+        if (!link.IsEntityCurrent)
+        {
+            return NativeInboundResult.Reject(new AmqpException(new Error
+            {
+                Condition = AmqpErrorCode.NotFound,
+                Description = $"The messaging entity '{entity.EntityName}' could not be found.",
+            }));
+        }
+
+        if (!entity.CanSend)
+        {
+            return NativeInboundResult.Reject(new AmqpException(new Error
+            {
+                Condition = "com.microsoft:entity-disabled",
+                Description = "The messaging entity is disabled for this operation.",
+            }));
+        }
+
+        return null;
+    }
+
     private static NativeInboundResult MapInboundException(Exception exception) => exception switch
     {
         SqliteException sqlite => NativeInboundResult.Reject(new AmqpException(StorageError(sqlite))),
@@ -426,16 +515,41 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
 
         if (drain)
         {
-            CancelWait(state);
+            lock (state.Gate)
+            {
+                state.DrainActive = true;
+                state.Drained = true;
+                state.PendingAllowWait = false;
+                CancelWait(state);
+            }
+        }
+        else
+        {
+            lock (state.Gate)
+            {
+                if (!state.DrainActive)
+                {
+                    state.Drained = false;
+                }
+            }
         }
 
-        Pump(state, allowWait: !drain);
-
-        if (drain)
+        try
         {
-            // The library clears remaining credit and sends the drain flow as soon
-            // as this callback returns. Never leave an asynchronous waiter behind.
-            CancelWait(state);
+            Pump(state, allowWait: !drain, isDrain: drain);
+        }
+        finally
+        {
+            if (drain)
+            {
+                // The library clears remaining credit and sends the drain flow as soon
+                // as this callback returns. Never leave an asynchronous waiter behind.
+                lock (state.Gate)
+                {
+                    state.DrainActive = false;
+                    CancelWait(state);
+                }
+            }
         }
     }
 
@@ -922,7 +1036,7 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
         return state;
     }
 
-    private void Pump(DeliveryLink state, bool allowWait)
+    private void Pump(DeliveryLink state, bool allowWait, bool isDrain = false)
     {
         if (Volatile.Read(ref _disposed) != 0)
         {
@@ -931,7 +1045,7 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
 
         long version = 0;
         string? waitSessionId = null;
-        bool needWait = false;
+        CancellationTokenSource? waitCts = null;
         bool sessionLockLost = false;
         bool delayStarted = false;
         DelayedDelivery? startedDelay = null;
@@ -939,50 +1053,170 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
         NativeFaultDecision? closeFault = null;
         lock (state.Gate)
         {
-            if (state.Closed || !state.Link.CanDeliver)
+            if (state.Closed)
             {
                 return;
             }
 
-            NativeLinkHandle link = state.Link;
-            if (state.Delayed is { Ready: true } pendingDelayed)
+            // Settle-on-send links can invoke HandleOutboundDisposition -> OnOutboundCredit
+            // synchronously on this same thread before TrySendDelivery returns. Coalesce
+            // re-entrant requests iteratively so FIFO order, credit, and drain flags stay intact.
+            if (state.Pumping)
             {
-                if (!link.CanDeliver || link.LinkCredit == 0 || !link.HasOutboundCapacity())
+                state.PumpAgain = true;
+                if (allowWait && !state.DrainActive && !state.Drained)
                 {
-                    return;
+                    state.PendingAllowWait = true;
                 }
 
-                state.Delayed = null;
-                if (!SendDelivery(state, pendingDelayed.Received, pendingDelayed.Decision))
-                {
-                    return;
-                }
+                return;
             }
 
-            if (state.Delayed is not null)
+            if (!isDrain && state.Drained)
             {
                 return;
             }
 
-            while (link.CanDeliver && link.LinkCredit > 0 && link.HasOutboundCapacity())
+            if (!state.Link.CanDeliver)
             {
-                if (!state.IsSession && Faults is null)
+                return;
+            }
+
+            state.Pumping = true;
+            bool effectiveAllowWait = allowWait && !state.DrainActive && !state.Drained;
+            bool needWait = false;
+            try
+            {
+                while (true)
                 {
-                    int available = (int)Math.Min(link.LinkCredit, (uint)link.AvailableOutboundCapacity);
-                    if (available <= 0)
+                    state.PumpAgain = false;
+                    needWait = false;
+                    NativeLinkHandle link = state.Link;
+
+                    if (state.Closed || !link.CanDeliver)
                     {
                         break;
                     }
 
-                    if (available > 1)
+                    if (state.Delayed is { Ready: true } pendingDelayed)
                     {
-                        IReadOnlyList<ReceivedMessage> batch;
+                        if (!link.CanDeliver || link.LinkCredit == 0 || !link.HasOutboundCapacity())
+                        {
+                            break;
+                        }
+
+                        state.Delayed = null;
+                        if (!SendDelivery(state, pendingDelayed.Received, pendingDelayed.Decision))
+                        {
+                            break;
+                        }
+                    }
+
+                    if (state.Delayed is not null)
+                    {
+                        break;
+                    }
+
+                    bool stopOuter = false;
+                    while (link.CanDeliver && link.LinkCredit > 0 && link.HasOutboundCapacity())
+                    {
+                        if (!state.IsSession && Faults is null)
+                        {
+                            int available = (int)Math.Min(link.LinkCredit, (uint)link.AvailableOutboundCapacity);
+                            if (available <= 0)
+                            {
+                                break;
+                            }
+
+                            if (available > 1)
+                            {
+                                IReadOnlyList<ReceivedMessage> batch;
+                                try
+                                {
+                                    using (MessageQueue.AcquireLock(state.Queue))
+                                    {
+                                        version = state.Queue.ChangeVersion;
+                                        batch = state.Queue.ReceiveBatchForDelivery(state.Mode, Math.Min(available, 256));
+                                    }
+                                }
+                                catch (ObjectDisposedException)
+                                {
+                                    return;
+                                }
+
+                                if (batch.Count == 0)
+                                {
+                                    needWait = effectiveAllowWait && link.CanDeliver && link.LinkCredit > 0 && link.HasOutboundCapacity();
+                                    break;
+                                }
+
+                                bool stopBatch = false;
+                                for (int i = 0; i < batch.Count; i++)
+                                {
+                                    if (!link.CanDeliver)
+                                    {
+                                        ReleaseUndeliveredBatch(state, batch, i);
+                                        stopBatch = true;
+                                        break;
+                                    }
+
+                                    if (!SendDelivery(state, batch[i], injectedFault: null, releaseOnFailure: false))
+                                    {
+                                        ReleaseUndeliveredBatch(state, batch, i);
+                                        stopBatch = true;
+                                        break;
+                                    }
+                                }
+
+                                if (stopBatch)
+                                {
+                                    stopOuter = true;
+                                    break;
+                                }
+
+                                continue;
+                            }
+                        }
+
+                        ReceivedMessage? received = null;
+                        bool empty = false;
                         try
                         {
-                            using (MessageQueue.AcquireLock(state.Queue))
+                            if (state.IsSession)
                             {
-                                version = state.Queue.ChangeVersion;
-                                batch = state.Queue.ReceiveBatchForDelivery(state.Mode, Math.Min(available, 256));
+                                NativeSessionReceiveResult result = _sessions!.TryReceive(link, state.Mode);
+                                version = result.Version;
+                                if (result.Outcome == NativeSessionReceiveOutcome.Inactive)
+                                {
+                                    return;
+                                }
+
+                                if (result.Outcome == NativeSessionReceiveOutcome.LockLost)
+                                {
+                                    sessionLockLost = true;
+                                    break;
+                                }
+
+                                if (result.Outcome == NativeSessionReceiveOutcome.Received &&
+                                    result.Message is not null && result.Lease is not null)
+                                {
+                                    received = result.Message;
+                                }
+                                else
+                                {
+                                    waitSessionId = result.Lease?.SessionId;
+                                    empty = true;
+                                }
+                            }
+                            else
+                            {
+                                using (MessageQueue.AcquireLock(state.Queue))
+                                {
+                                    version = state.Queue.ChangeVersion;
+                                    received = state.Queue.ReceiveForDelivery(state.Mode);
+                                }
+
+                                empty = received is null;
                             }
                         }
                         catch (ObjectDisposedException)
@@ -990,128 +1224,81 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
                             return;
                         }
 
-                        if (batch.Count == 0)
+                        if (empty)
                         {
-                            needWait = allowWait && link.CanDeliver && link.LinkCredit > 0 && link.HasOutboundCapacity();
+                            needWait = effectiveAllowWait && link.CanDeliver && link.LinkCredit > 0 && link.HasOutboundCapacity();
                             break;
                         }
 
-                        bool stopBatch = false;
-                        for (int i = 0; i < batch.Count; i++)
+                        NativeFaultDecision? receiveFault = Faults?.Intercept(FaultOperation.Receive, state.Queue.Name);
+                        bool stopPumping = false;
+                        if (receiveFault is not null)
                         {
-                            if (!link.CanDeliver)
+                            switch (receiveFault.Type)
                             {
-                                ReleaseUndeliveredBatch(state, batch, i);
-                                stopBatch = true;
-                                break;
+                                case FaultType.Latency:
+                                    var delayed = new DelayedDelivery(received!, receiveFault);
+                                    var cts = CancellationTokenSource.CreateLinkedTokenSource(link.Closed);
+                                    state.Delayed = delayed;
+                                    state.DelayCts = cts;
+                                    startedDelay = delayed;
+                                    delayCts = cts;
+                                    delayStarted = true;
+                                    stopPumping = true;
+                                    break;
+                                case FaultType.ServerBusy:
+                                case FaultType.DetachLink:
+                                case FaultType.CloseConnection:
+                                    ReleaseUndelivered(state, received!, delivery: null);
+                                    closeFault = receiveFault;
+                                    stopPumping = true;
+                                    break;
+                                default:
+                                    stopPumping = !SendDelivery(state, received!, receiveFault);
+                                    break;
                             }
-
-                            if (!SendDelivery(state, batch[i], injectedFault: null))
-                            {
-                                ReleaseUndeliveredBatch(state, batch, i + 1);
-                                stopBatch = true;
-                                break;
-                            }
-                        }
-
-                        if (stopBatch)
-                        {
-                            break;
-                        }
-
-                        continue;
-                    }
-                }
-
-                ReceivedMessage? received = null;
-                bool empty = false;
-                try
-                {
-                    if (state.IsSession)
-                    {
-                        NativeSessionReceiveResult result = _sessions!.TryReceive(link, state.Mode);
-                        version = result.Version;
-                        if (result.Outcome == NativeSessionReceiveOutcome.Inactive)
-                        {
-                            return;
-                        }
-
-                        if (result.Outcome == NativeSessionReceiveOutcome.LockLost)
-                        {
-                            sessionLockLost = true;
-                            break;
-                        }
-
-                        if (result.Outcome == NativeSessionReceiveOutcome.Received &&
-                            result.Message is not null && result.Lease is not null)
-                        {
-                            received = result.Message;
                         }
                         else
                         {
-                            waitSessionId = result.Lease?.SessionId;
-                            empty = true;
+                            stopPumping = !SendDelivery(state, received!, injectedFault: null);
                         }
-                    }
-                    else
-                    {
-                        using (MessageQueue.AcquireLock(state.Queue))
+
+                        if (stopPumping)
                         {
-                            version = state.Queue.ChangeVersion;
-                            received = state.Queue.ReceiveForDelivery(state.Mode);
+                            stopOuter = true;
+                            break;
                         }
-
-                        empty = received is null;
                     }
-                }
-                catch (ObjectDisposedException)
-                {
-                    return;
-                }
 
-                if (empty)
-                {
-                    needWait = allowWait && link.CanDeliver && link.LinkCredit > 0 && link.HasOutboundCapacity();
-                    break;
-                }
-
-                NativeFaultDecision? receiveFault = Faults?.Intercept(FaultOperation.Receive, state.Queue.Name);
-                bool stopPumping = false;
-                if (receiveFault is not null)
-                {
-                    switch (receiveFault.Type)
+                    if (stopOuter || sessionLockLost || delayStarted || closeFault is not null)
                     {
-                        case FaultType.Latency:
-                            var delayed = new DelayedDelivery(received!, receiveFault);
-                            var cts = CancellationTokenSource.CreateLinkedTokenSource(link.Closed);
-                            state.Delayed = delayed;
-                            state.DelayCts = cts;
-                            startedDelay = delayed;
-                            delayCts = cts;
-                            delayStarted = true;
-                            stopPumping = true;
-                            break;
-                        case FaultType.ServerBusy:
-                        case FaultType.DetachLink:
-                        case FaultType.CloseConnection:
-                            ReleaseUndelivered(state, received!, delivery: null);
-                            closeFault = receiveFault;
-                            stopPumping = true;
-                            break;
-                        default:
-                            stopPumping = !SendDelivery(state, received!, receiveFault);
-                            break;
+                        break;
                     }
-                }
-                else
-                {
-                    stopPumping = !SendDelivery(state, received!, injectedFault: null);
+
+                    if (!state.PumpAgain)
+                    {
+                        break;
+                    }
+
+                    if (state.PendingAllowWait && !state.DrainActive && !state.Drained)
+                    {
+                        effectiveAllowWait = true;
+                    }
+
+                    state.PendingAllowWait = false;
                 }
 
-                if (stopPumping)
+                if (needWait && effectiveAllowWait && !state.Closed && !state.DrainActive && !state.Drained &&
+                    Volatile.Read(ref _disposed) == 0 && state.Link.CanDeliver && state.Link.LinkCredit > 0)
                 {
-                    break;
+                    waitCts = TryReserveWait(state);
                 }
+            }
+            finally
+            {
+                state.Pumping = false;
+                state.PumpAgain = false;
+                state.PendingAllowWait = false;
             }
         }
 
@@ -1154,9 +1341,9 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
             return;
         }
 
-        if (needWait)
+        if (waitCts is not null)
         {
-            EnsureWait(state, version, waitSessionId);
+            _ = WaitAndPumpAsync(state, version, waitSessionId, waitCts);
         }
     }
 
@@ -1218,7 +1405,11 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
         }
     }
 
-    private static bool SendDelivery(DeliveryLink state, ReceivedMessage received, NativeFaultDecision? injectedFault)
+    private static bool SendDelivery(
+        DeliveryLink state,
+        ReceivedMessage received,
+        NativeFaultDecision? injectedFault,
+        bool releaseOnFailure = true)
     {
         AmqpMessage delivery;
         using (NativeOperation? receive = NativeTelemetry.StartOperation(
@@ -1236,7 +1427,11 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
             }
             catch (Exception exception) when (exception is not (OutOfMemoryException or OperationCanceledException))
             {
-                ReleaseUndelivered(state, received, delivery: null);
+                if (releaseOnFailure)
+                {
+                    ReleaseUndelivered(state, received, delivery: null);
+                }
+
                 return false;
             }
 
@@ -1271,7 +1466,15 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
             state.Outstanding.Remove(tagKey);
         }
 
-        ReleaseUndelivered(state, received, delivery);
+        if (releaseOnFailure)
+        {
+            ReleaseUndelivered(state, received, delivery);
+        }
+        else
+        {
+            delivery.Dispose();
+        }
+
         return false;
     }
 
@@ -1300,7 +1503,7 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
 
             try
             {
-                state.Queue.ReleaseLocks(tokens);
+                state.Queue.RollbackUndeliveredLocks(tokens);
             }
             catch (Exception exception) when (exception is ObjectDisposedException or InvalidOperationException or SqliteException)
             {
@@ -1310,9 +1513,19 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
             return;
         }
 
+        var unsent = new List<ReceivedMessage>(batch.Count - startIndex);
         for (int i = startIndex; i < batch.Count; i++)
         {
-            ReleaseUndelivered(state, batch[i], delivery: null);
+            unsent.Add(batch[i]);
+        }
+
+        try
+        {
+            state.Queue.RestoreUndeliveredDeleted(unsent);
+        }
+        catch (Exception exception) when (exception is ObjectDisposedException or InvalidOperationException or SqliteException)
+        {
+            // The entity or link is already shutting down.
         }
     }
 
@@ -1323,13 +1536,13 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
         {
             if (received.LockToken is { } lockToken)
             {
-                state.Queue.ReleaseLock(lockToken);
+                state.Queue.RollbackUndeliveredLock(lockToken);
             }
             else
             {
-                // Receive-and-delete already removed the entry; put it back if the
-                // link could not accept the delivery (for example just before close).
-                state.Queue.EnqueueOwned(received.Message);
+                // Receive-and-delete already removed the entry; restore it at its original
+                // sequence number without re-running duplicate detection.
+                state.Queue.RestoreUndeliveredDeleted([received]);
             }
         }
         catch (Exception exception) when (exception is ObjectDisposedException or InvalidOperationException or SqliteException)
@@ -1338,23 +1551,24 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
         }
     }
 
-    private void EnsureWait(DeliveryLink state, long version, string? sessionId)
+    private CancellationTokenSource? TryReserveWait(DeliveryLink state)
     {
         lock (state.WaitGate)
         {
-            if (state.Closed || Volatile.Read(ref _disposed) != 0 || state.WaitCts is not null)
+            if (state.Closed || state.DrainActive || state.Drained ||
+                Volatile.Read(ref _disposed) != 0 || state.WaitCts is not null)
             {
-                return;
+                return null;
             }
 
             if (!state.Link.CanDeliver || state.Link.LinkCredit == 0)
             {
-                return;
+                return null;
             }
 
             var cts = CancellationTokenSource.CreateLinkedTokenSource(state.Link.Closed);
             state.WaitCts = cts;
-            _ = WaitAndPumpAsync(state, version, sessionId, cts);
+            return cts;
         }
     }
 
@@ -1362,6 +1576,11 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
     {
         try
         {
+            if (cts.IsCancellationRequested)
+            {
+                return;
+            }
+
             if (sessionId is not null)
             {
                 await state.Queue.WaitForSessionChangeAsync(sessionId, version, timeout: null, cts.Token).ConfigureAwait(false);
@@ -1369,6 +1588,11 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
             else
             {
                 await state.Queue.WaitForChangeAsync(version, timeout: null, cts.Token).ConfigureAwait(false);
+            }
+
+            if (cts.IsCancellationRequested)
+            {
+                return;
             }
         }
         catch (OperationCanceledException)
@@ -1640,6 +1864,11 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
         public DelayedDelivery? Delayed { get; set; }
         public CancellationTokenSource? DelayCts { get; set; }
         public bool Closed { get; set; }
+        public bool Pumping { get; set; }
+        public bool PumpAgain { get; set; }
+        public bool PendingAllowWait { get; set; }
+        public bool DrainActive { get; set; }
+        public bool Drained { get; set; }
     }
 
     private sealed class DelayedDelivery(ReceivedMessage received, NativeFaultDecision decision)

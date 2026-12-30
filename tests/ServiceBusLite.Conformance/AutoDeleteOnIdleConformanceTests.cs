@@ -156,8 +156,8 @@ public sealed class AutoDeleteOnIdleConformanceTests
             }
         }
 
-        // Allow the broker to process the AMQP link detach/close before advancing time.
-        await Task.Delay(200);
+        // Wait deterministically for the broker to finish AMQP link detach/close before advancing time.
+        await WaitForNoActiveLinksAsync(host, "active-q", waitForConnectionsClosed: true);
 
         host.AdvanceTime(TimeSpan.FromMinutes(4));
         Assert.Contains("active-q", await ListQueuesAsync(admin));
@@ -178,14 +178,15 @@ public sealed class AutoDeleteOnIdleConformanceTests
         // Force AMQP sender link attach by sending one message and keeping sender open.
         var sender = client.CreateSender("linked-q");
         await sender.SendMessageAsync(new ServiceBusMessage("hold"));
+        await WaitForActiveLinkAsync(host, "linked-q");
 
         host.AdvanceTime(TimeSpan.FromMinutes(30));
         Assert.Contains("linked-q", await ListQueuesAsync(admin));
 
-        // Detach the sender link and let the broker process the AMQP detach frame;
+        // Detach the sender link and wait deterministically for the broker to finalize detach;
         // idle window restarts at detach time.
         await sender.DisposeAsync();
-        await Task.Delay(200);
+        await WaitForNoActiveLinksAsync(host, "linked-q", waitForConnectionsClosed: false);
         host.AdvanceTime(TimeSpan.FromMinutes(4));
         Assert.Contains("linked-q", await ListQueuesAsync(admin));
 
@@ -563,5 +564,65 @@ public sealed class AutoDeleteOnIdleConformanceTests
         }
 
         return names;
+    }
+
+    private static AmqpHost GetBroker(ServiceBusLiteHost host) =>
+        (AmqpHost)typeof(ServiceBusLiteHost)
+            .GetField("_broker", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .GetValue(host)!;
+
+    private static async Task WaitForActiveLinkAsync(ServiceBusLiteHost host, string queueName)
+    {
+        var broker = GetBroker(host);
+        await WaitUntilAsync(
+            () => broker.Store.ReadRuntimeState?.Invoke(queueName).HasActiveLinks == true,
+            $"active link attach on '{queueName}'"
+        );
+    }
+
+    private static async Task WaitForNoActiveLinksAsync(
+        ServiceBusLiteHost host,
+        string queueName,
+        bool waitForConnectionsClosed)
+    {
+        var broker = GetBroker(host);
+        await WaitUntilAsync(
+            () =>
+            {
+                if (broker.Store.ReadRuntimeState?.Invoke(queueName).HasActiveLinks == true)
+                {
+                    return false;
+                }
+
+                var amqp = broker.GetAmqpSnapshot();
+                if (amqp.Links.Count > 0 || (waitForConnectionsClosed && amqp.Connections.Count > 0))
+                {
+                    return false;
+                }
+
+                var diagnostics = broker.DiagnosticsSource.GetConnections();
+                if (diagnostics.Links.Count > 0 || (waitForConnectionsClosed && diagnostics.Connections.Count > 0))
+                {
+                    return false;
+                }
+
+                return !waitForConnectionsClosed || broker.Snapshot().Links.Count == 0;
+            },
+            $"link detach cleanup on '{queueName}'"
+        );
+    }
+
+    private static async Task WaitUntilAsync(Func<bool> condition, string description)
+    {
+        var deadline = Environment.TickCount64 + (long)Wait.TotalMilliseconds;
+        while (!condition())
+        {
+            if (Environment.TickCount64 >= deadline)
+            {
+                throw new TimeoutException($"Timed out waiting for {description}.");
+            }
+
+            await Task.Delay(10);
+        }
     }
 }

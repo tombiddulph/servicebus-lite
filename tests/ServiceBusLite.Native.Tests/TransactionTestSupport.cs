@@ -56,7 +56,6 @@ internal sealed class TransactionListenerFixture : IDisposable
         X509Certificate2? certificate = null,
         TimeProvider? timeProvider = null)
     {
-        int port = FreePort();
         var registry = new NativeEntityRegistry();
         configure(registry);
         bool ownsTransactions = transactionsFactory is null;
@@ -72,32 +71,27 @@ internal sealed class TransactionListenerFixture : IDisposable
             ? null
             : new NativeCbsEndpoint(grants.Validate, timeProvider ?? TimeProvider.System);
         var events = new ConcurrentQueue<NativeConnectionEvent>();
-        var listener = new NativeListener(new NativeListenerOptions
-        {
-            Port = port,
-            ShutdownTimeout = TimeSpan.FromSeconds(2),
-            OperationTimeout = TimeSpan.FromSeconds(5),
-            TlsCertificate = certificate,
-            TimeProvider = timeProvider ?? TimeProvider.System,
-        }, registry, new NativeListenerHooks
-        {
-            Delivery = delivery,
-            Coordinator = transactions,
-            Grants = grants,
-            Cbs = cbs,
-            ConnectionEvent = events.Enqueue,
-        });
-        listener.Start();
+        (NativeListener listener, int port) = NativeTestPortBinder.StartListener(candidatePort =>
+            new NativeListener(new NativeListenerOptions
+            {
+                Port = candidatePort,
+                ShutdownTimeout = TimeSpan.FromSeconds(2),
+                OperationTimeout = TimeSpan.FromSeconds(5),
+                TlsCertificate = certificate,
+                TimeProvider = timeProvider ?? TimeProvider.System,
+            }, registry, new NativeListenerHooks
+            {
+                Delivery = delivery,
+                Coordinator = transactions,
+                Grants = grants,
+                Cbs = cbs,
+                ConnectionEvent = events.Enqueue,
+            }));
         return new TransactionListenerFixture(
             port, registry, transactions, delivery, listener, cbs, ownsTransactions, events);
     }
 
-    public static int FreePort()
-    {
-        using var listener = new TcpListener(IPAddress.Loopback, 0);
-        listener.Start();
-        return ((IPEndPoint)listener.LocalEndpoint).Port;
-    }
+    public static int FreePort() => NativeTestPortBinder.NextPort();
 
     public void Dispose()
     {
@@ -177,6 +171,9 @@ internal sealed class TransactionTestDeliveryHook : NativeDeliveryHook
             handles.TryRemove(link.Id, out _);
         }
     }
+
+    public int TrackedHandleCount =>
+        _handles.Values.Sum(handles => handles.Count);
 
     public IReadOnlyList<NativeLinkHandle> HandlesForConnection(long connectionId) =>
         _handles.TryGetValue(connectionId, out ConcurrentDictionary<long, NativeLinkHandle>? handles)

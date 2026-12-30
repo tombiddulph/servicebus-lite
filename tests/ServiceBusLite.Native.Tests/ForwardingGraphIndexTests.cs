@@ -122,16 +122,17 @@ public sealed class ForwardingGraphIndexTests
         Assert.Single(trace.Steps, step => step.Kind == MessageFlowStepKind.Enqueued);
 
         // Simulate a concurrent topology bump during preview: LockAndExpand must re-run ExpandForwarding.
+        var routingVersion = new RoutingVersion();
         calls = 0;
         source.SetVersionedForwarder((from, message, scheduledFor, _) =>
         {
             if (++calls == 1)
             {
-                MessageQueue.BumpRoutingVersion();
+                routingVersion.Bump();
             }
 
             return [(target, message.WithForwardingSource(from), scheduledFor)];
-        });
+        }, routingVersion);
 
         MessageQueue.EnqueueBatch([(source, new BrokerMessage { Payload = [2], MessageId = "bumped-pass" }, null)]);
         Assert.Equal(2, calls);
@@ -139,6 +140,55 @@ public sealed class ForwardingGraphIndexTests
         Assert.True(tracker.TryGetTrace("bumped-pass", out var bumpedTrace));
         Assert.Single(bumpedTrace.Steps, step => step.Kind == MessageFlowStepKind.Published);
         Assert.Single(bumpedTrace.Steps, step => step.Kind == MessageFlowStepKind.Enqueued);
+    }
+
+    [Fact]
+    public async Task Versioned_forwarder_is_isolated_from_unrelated_queues_and_registries_bumping_in_parallel()
+    {
+        var clock = new ManualBrokerClock(Start);
+        using var source = new MessageQueue("isolated-source", new QueueOptions { ForwardTo = "isolated-target" }, clock);
+        using var target = new MessageQueue("isolated-target", new QueueOptions(), clock);
+
+        int calls = 0;
+        source.SetVersionedForwarder((from, message, scheduledFor, _) =>
+        {
+            Interlocked.Increment(ref calls);
+            return [(target, message.WithForwardingSource(from), scheduledFor)];
+        });
+
+        using var cts = new CancellationTokenSource();
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var interference = Task.Run(() =>
+        {
+            var otherRegistry = new NativeEntityRegistry();
+            using var otherQueue = new MessageQueue("other-queue", new QueueOptions(), clock);
+            otherRegistry.Register("other-queue", otherQueue);
+            started.SetResult();
+            int i = 0;
+            while (!cts.IsCancellationRequested)
+            {
+                otherQueue.UpdateOptions(new QueueOptions { MaxDeliveryCount = (i++ % 10) + 1 });
+                otherRegistry.RoutingVersion.Bump();
+            }
+        });
+
+        await started.Task;
+        try
+        {
+            for (int iteration = 0; iteration < 50; iteration++)
+            {
+                Volatile.Write(ref calls, 0);
+                MessageQueue.EnqueueBatch([(source, new BrokerMessage { Payload = [(byte)iteration], MessageId = $"iso-{iteration}" }, null)]);
+                Assert.Equal(1, Volatile.Read(ref calls));
+            }
+        }
+        finally
+        {
+            cts.Cancel();
+            await interference;
+        }
+
+        Assert.Equal(50, target.Count);
     }
 
     [Fact]

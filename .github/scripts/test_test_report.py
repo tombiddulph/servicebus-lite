@@ -7,7 +7,8 @@ import unittest
 from test_report import report
 
 
-def trx(method="Example", outcome="Passed", duration="00:00:02.5000000"):
+def trx(method="Example", outcome="Passed", duration="00:00:02.5000000",
+        message="System.Net.Sockets.SocketException : SECRET"):
     return f"""<TestRun xmlns="urn:trx">
       <TestDefinitions><UnitTest id="1" name="SECRET">
         <TestMethod className="ServiceBusLite.Tests.Sample" name="{method}"/>
@@ -15,7 +16,7 @@ def trx(method="Example", outcome="Passed", duration="00:00:02.5000000"):
       <Results>
         <UnitTestResult testId="1" testName="Example(SECRET)" outcome="{outcome}" duration="{duration}">
           <Output><StdOut>SECRET</StdOut><ErrorInfo>
-            <Message>System.Net.Sockets.SocketException : SECRET</Message>
+            <Message>{message}</Message>
             <StackTrace>in /SECRET.cs:line 99</StackTrace>
           </ErrorInfo></Output>
         </UnitTestResult>
@@ -71,3 +72,84 @@ class ReportTests(unittest.TestCase):
             self.assertEqual(result.stdout, "")
             self.assertNotIn("SECRET", result.stderr)
             self.assertNotIn("Traceback", result.stderr)
+
+    def test_expanded_allowlist_diagnostics_without_disclosure(self):
+        cases = (
+            ("InRange", "Assert.InRange() Failure\nRange: (1 - 2)\nActual: SECRET", "Assert.InRange()"),
+            ("Single", "Assert.Single() Failure: SECRET", "Assert.Single()"),
+            ("Empty", "Assert.Empty() Failure: SECRET", "Assert.Empty()"),
+            ("NotEmpty", "Assert.NotEmpty() Failure: SECRET", "Assert.NotEmpty()"),
+            ("Contains", "Assert.Contains() Failure: SECRET", "Assert.Contains()"),
+            ("DoesNotContain", "Assert.DoesNotContain() Failure: SECRET", "Assert.DoesNotContain()"),
+            ("Throws", "Assert.Throws() Failure: SECRET", "Assert.Throws()"),
+            ("ThrowsAsync", "Assert.ThrowsAsync() Failure: SECRET", "Assert.ThrowsAsync()"),
+            ("Same", "Assert.Same() Failure: SECRET", "Assert.Same()"),
+            ("LocalChannel", "ServiceBusLite.Management.Local.LocalChannelException : SECRET",
+             "ServiceBusLite.Management.Local.LocalChannelException"),
+            ("Mcp", "ModelContextProtocol.McpException : SECRET", "ModelContextProtocol.McpException"),
+            ("Disposed", "System.ObjectDisposedException : SECRET", "System.ObjectDisposedException"),
+            ("Http", "System.Net.Http.HttpRequestException : SECRET", "System.Net.Http.HttpRequestException"),
+            ("Arg", "System.ArgumentException : SECRET", "System.ArgumentException"),
+            ("ArgRange", "System.ArgumentOutOfRangeException : SECRET", "System.ArgumentOutOfRangeException"),
+            ("Xunit", "Xunit.Sdk.XunitException : SECRET", "Xunit.Sdk.XunitException"),
+        )
+        for name, message, expected in cases:
+            with self.subTest(expected=expected):
+                path = self.root / f"{name}.trx"
+                path.write_text(trx(method=name, outcome="Failed", message=message))
+                text = report(self.root)
+                self.assertIn(f"`ServiceBusLite.Tests.Sample.{name}` — `{expected}`, line 99", text)
+                self.assertNotIn("SECRET", text)
+                path.unlink()
+
+    def test_service_bus_failure_reason_extraction_without_disclosure(self):
+        for reason in (
+            "ServiceTimeout",
+            "ServiceBusy",
+            "ServiceCommunicationProblem",
+            "MessagingEntityNotFound",
+            "GeneralError",
+            "MessageLockLost",
+            "SessionCannotBeLocked",
+            "QuotaExceeded",
+        ):
+            with self.subTest(reason=reason):
+                path = self.root / f"{reason}.trx"
+                msg = (f"Azure.Messaging.ServiceBus.ServiceBusException : SECRET (SECRET) "
+                       f"({reason}). For troubleshooting see https://SECRET")
+                path.write_text(trx(method=f"Case_{reason}", outcome="Failed", message=msg))
+                text = report(self.root)
+                self.assertIn(
+                    f"`ServiceBusLite.Tests.Sample.Case_{reason}` — "
+                    f"`Azure.Messaging.ServiceBus.ServiceBusException`, `{reason}`, line 99",
+                    text,
+                )
+                self.assertNotIn("SECRET", text)
+                path.unlink()
+
+    def test_service_bus_unknown_reason_and_non_service_bus_exceptions(self):
+        (self.root / "unknown_reason.trx").write_text(
+            trx(
+                method="UnknownReason",
+                outcome="Failed",
+                message="Azure.Messaging.ServiceBus.ServiceBusException : SECRET (SECRET)",
+            )
+        )
+        (self.root / "other_exception.trx").write_text(
+            trx(
+                method="OtherException",
+                outcome="Failed",
+                message="System.InvalidOperationException : SECRET (ServiceTimeout)",
+            )
+        )
+        text = report(self.root)
+        self.assertIn(
+            "`ServiceBusLite.Tests.Sample.UnknownReason` — `Azure.Messaging.ServiceBus.ServiceBusException`, line 99",
+            text,
+        )
+        self.assertIn(
+            "`ServiceBusLite.Tests.Sample.OtherException` — `System.InvalidOperationException`, line 99",
+            text,
+        )
+        self.assertNotIn("ServiceTimeout", text)
+        self.assertNotIn("SECRET", text)

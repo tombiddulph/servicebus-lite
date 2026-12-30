@@ -113,7 +113,10 @@ internal sealed class SqliteQueueStore : IDisposable
 
     private const int DuplicateHistoryPruneInterval = 64;
 
+    internal const int BusyTimeoutSeconds = 5;
+
     private readonly Lock _gate = new();
+    private readonly SqliteWriteGate.Lease _writeGate;
     private readonly SqliteConnection _connection;
     private readonly List<SqliteCommand> _cachedCommands = [];
     private readonly SqliteCommand _allocateSequence;
@@ -146,19 +149,24 @@ internal sealed class SqliteQueueStore : IDisposable
             throw new ArgumentOutOfRangeException(nameof(synchronous));
         }
 
+        _writeGate = SqliteWriteGate.Acquire(databasePath);
         _connection = new SqliteConnection(new SqliteConnectionStringBuilder
         {
             DataSource = databasePath,
             Mode = SqliteOpenMode.ReadWriteCreate,
             Pooling = false,
-            DefaultTimeout = 5,
+            DefaultTimeout = BusyTimeoutSeconds,
         }.ToString());
         try
         {
             _connection.Open();
             using var command = _connection.CreateCommand();
-            ConfigureWal(command, synchronous);
-            EnsureSchema(_connection);
+            ConfigureBusyTimeout(command);
+            using (_writeGate.EnterScope())
+            {
+                ConfigureWal(command, synchronous);
+                EnsureSchema(_connection);
+            }
             _allocateSequence = PrepareCommand("""
                 INSERT INTO queue_sequences(queue_name, last_value)
                 VALUES ($queue, $count)
@@ -354,8 +362,15 @@ internal sealed class SqliteQueueStore : IDisposable
         {
             DisposeCommands();
             _connection.Dispose();
+            _writeGate.Dispose();
             throw;
         }
+    }
+
+    internal static void ConfigureBusyTimeout(SqliteCommand command)
+    {
+        command.CommandText = "PRAGMA busy_timeout=5000;";
+        command.ExecuteNonQuery();
     }
 
     internal static void ConfigureWal(SqliteCommand command, SqliteSynchronousMode synchronous)
@@ -481,7 +496,7 @@ internal sealed class SqliteQueueStore : IDisposable
             CREATE TABLE queue_messages (
                 queue_name TEXT NOT NULL,
                 sequence_number INTEGER NOT NULL,
-                payload BLOB NOT NULL,
+                payload BLOB NOT NULL DEFAULT X'',
                 message_id TEXT,
                 content_type TEXT,
                 correlation_id TEXT,
@@ -579,6 +594,7 @@ internal sealed class SqliteQueueStore : IDisposable
                 throw new InvalidOperationException("A transaction is already active on this store.");
             }
 
+            using var writeScope = _writeGate.EnterScope();
             return action();
         }
     }
@@ -642,6 +658,7 @@ internal sealed class SqliteQueueStore : IDisposable
                 return;
             }
 
+            using var writeScope = _writeGate.EnterScope();
             using var transaction = _connection.BeginTransaction();
             _transaction = transaction;
             try
@@ -682,6 +699,7 @@ internal sealed class SqliteQueueStore : IDisposable
             return action(active);
         }
 
+        using var writeScope = _writeGate.EnterScope();
         using var transaction = _connection.BeginTransaction();
         var result = action(transaction);
         transaction.Commit();
@@ -1010,6 +1028,7 @@ internal sealed class SqliteQueueStore : IDisposable
         lock (_gate)
         {
             var active = _transaction;
+            using var writeScope = active is null ? _writeGate.EnterScope() : default;
             using var owned = active is null ? _connection.BeginTransaction() : null;
             var transaction = active ?? owned!;
             var savepoint = active is not null && keepConsumedWhenNoMessages ? "forward_move" : null;
@@ -1330,6 +1349,7 @@ internal sealed class SqliteQueueStore : IDisposable
     {
         lock (_gate)
         {
+            using var writeScope = _writeGate.EnterScope();
             var command = _saveSession;
             command.Transaction = _transaction;
             command.Parameters[0].Value = queueName;
@@ -1344,6 +1364,7 @@ internal sealed class SqliteQueueStore : IDisposable
     {
         lock (_gate)
         {
+            using var writeScope = _writeGate.EnterScope();
             var command = _deleteSession;
             command.Transaction = _transaction;
             command.Parameters[0].Value = queueName;
@@ -1369,6 +1390,7 @@ internal sealed class SqliteQueueStore : IDisposable
         {
             DisposeCommands();
             _connection.Dispose();
+            _writeGate.Dispose();
         }
     }
 

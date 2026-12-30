@@ -12,9 +12,10 @@ internal sealed class NativeLinkHandle
     private readonly int _maxOutboundInFlight;
     private readonly CancellationToken _closed;
     private readonly Dictionary<string, byte> _outbound = [with(StringComparer.Ordinal)];
+    private readonly HashSet<Delivery> _outboundSettled = [with(ReferenceEqualityComparer.Instance)];
     private readonly Dictionary<AmqpMessage, byte> _inbound = [with(ReferenceEqualityComparer.Instance)];
     private int _outboundSettledInFlight;
-    private bool _closedFlag;
+    private volatile bool _closedFlag;
     private int _closeCalled;
     private long _deliveryCount;
     private long _lastDeliveryTicks;
@@ -66,6 +67,15 @@ internal sealed class NativeLinkHandle
     public bool IsClosed => _closedFlag || _closed.IsCancellationRequested || _link.IsClosing();
     public bool IsOpen => !IsClosed && _link.State == AmqpObjectState.Opened;
     public bool IsPeerClosed => _closedFlag || _closed.IsCancellationRequested;
+    internal bool IsEntityCurrent => Entity is null || _registry.IsCurrent(Entity);
+    internal bool IsLocallyClosed => Volatile.Read(ref _closeCalled) != 0;
+    internal bool IsClosedForInbound =>
+        _closedFlag ||
+        _closed.IsCancellationRequested ||
+        Volatile.Read(ref _closeCalled) != 0 ||
+        _link.TerminalException is not null ||
+        _link.Session?.TerminalException is not null ||
+        _link.Session?.Connection?.TerminalException is not null;
     public uint LinkCredit => _link.LinkCredit;
     public uint Available => _link.Available;
     public CancellationToken Closed => _closed;
@@ -118,6 +128,11 @@ internal sealed class NativeLinkHandle
                     return false;
                 }
 
+                if (!_outboundSettled.Add(message))
+                {
+                    throw new AmqpException(AmqpErrorCode.IllegalState, "The delivery is already in flight.");
+                }
+
                 _outboundSettledInFlight++;
             }
 
@@ -130,7 +145,7 @@ internal sealed class NativeLinkHandle
             {
                 lock (_gate)
                 {
-                    if (_outboundSettledInFlight > 0)
+                    if (_outboundSettled.Remove(message) && _outboundSettledInFlight > 0)
                     {
                         _outboundSettledInFlight--;
                     }
@@ -143,7 +158,7 @@ internal sealed class NativeLinkHandle
             {
                 lock (_gate)
                 {
-                    if (_outboundSettledInFlight > 0)
+                    if (_outboundSettled.Remove(message) && _outboundSettledInFlight > 0)
                     {
                         _outboundSettledInFlight--;
                     }
@@ -216,6 +231,10 @@ internal sealed class NativeLinkHandle
         }
 
         sending.DisposeDelivery(delivery, settled, state);
+        if (settled)
+        {
+            OnOutboundDisposition(delivery);
+        }
     }
 
     public void AcceptMessage(AmqpMessage message, bool batchable = false)
@@ -279,6 +298,7 @@ internal sealed class NativeLinkHandle
     internal void CloseConnection(Exception exception)
     {
         ArgumentNullException.ThrowIfNull(exception);
+        Volatile.Write(ref _closeCalled, 1);
         AmqpConnection? connection = _link.Session?.Connection;
         if (connection is null)
         {
@@ -388,9 +408,13 @@ internal sealed class NativeLinkHandle
         {
             lock (_gate)
             {
-                if (_outboundSettledInFlight > 0)
+                if (_outboundSettled.Remove(delivery))
                 {
-                    _outboundSettledInFlight--;
+                    if (_outboundSettledInFlight > 0)
+                    {
+                        _outboundSettledInFlight--;
+                    }
+
                     return true;
                 }
 
@@ -444,6 +468,7 @@ internal sealed class NativeLinkHandle
         {
             _closedFlag = true;
             _outbound.Clear();
+            _outboundSettled.Clear();
             _outboundSettledInFlight = 0;
             _inbound.Clear();
         }

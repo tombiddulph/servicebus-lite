@@ -123,8 +123,7 @@ public sealed class NativePerformanceFixesTests
 
         using var store = new QueueMetadataStore();
         store.SeedQueues(ConfigJsonParser.Parse(configJson), _ => { });
-        using var host = new AmqpHost(FreePort(), store);
-        host.Start();
+        using AmqpHost host = NativeTestPortBinder.StartHost(port => new AmqpHost(port, store)).Host;
 
         IManagementReader reader = host.CreateManagementReader();
         Assert.IsAssignableFrom<IMessageSearch>(reader);
@@ -306,11 +305,4 @@ public sealed class NativePerformanceFixesTests
         NativeClientRole? clientRole = null,
         DateTimeOffset timestamp = default) =>
         new(kind, connectionId, sessionId, linkId, containerIdHash, null, entityPath, null, clientRole, null, timestamp);
-
-    private static int FreePort()
-    {
-        using var listener = new TcpListener(IPAddress.Loopback, 0);
-        listener.Start();
-        return ((IPEndPoint)listener.LocalEndpoint).Port;
-    }
 }

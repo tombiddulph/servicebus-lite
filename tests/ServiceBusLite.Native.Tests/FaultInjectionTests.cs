@@ -13,6 +13,7 @@ using static ServiceBusLite.Management.FaultType;
 
 namespace ServiceBusLite.Native.Tests;
 
+[Collection("native-telemetry")]
 public sealed class FaultInjectionTests
 {
     private static NativeFaultManager Manager(FaultInjectionOptions options, DiagnosticHistory? history = null,

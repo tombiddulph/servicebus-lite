@@ -36,141 +36,204 @@ internal sealed partial class NativeTransactions
             }
         }
 
-        var roots = new HashSet<MessageQueue>();
+        var seedRoots = new HashSet<MessageQueue>();
         foreach (StagedSend send in transaction.Sends)
         {
             foreach (MessageQueue source in send.SourceQueues)
             {
-                source.CollectTransactionTargets(roots);
+                source.CollectTransactionTargets(seedRoots);
             }
 
             foreach (NativeTransactionSend item in send.Batch)
             {
-                item.Queue.CollectTransactionTargets(roots);
+                item.Queue.CollectTransactionTargets(seedRoots);
                 for (var hop = item.Message.ForwardedThrough; hop is not null; hop = hop.Previous)
                 {
-                    hop.Queue.CollectTransactionTargets(roots);
+                    hop.Queue.CollectTransactionTargets(seedRoots);
                 }
             }
         }
 
         foreach (StagedSettlement settlement in transaction.Settlements)
         {
-            settlement.Queue.CollectTransactionTargets(roots);
+            settlement.Queue.CollectTransactionTargets(seedRoots);
         }
 
-        ExpandForwardingTargets(roots);
-
-        var targets = new HashSet<MessageQueue>();
-        foreach (MessageQueue queue in roots)
+        HashSet<MessageQueue> roots;
+        HashSet<MessageQueue> targets;
+        QueueLockScope queueScope;
+        while (true)
         {
-            queue.CollectTransactionTargets(targets);
-        }
+            var candidateRoots = new HashSet<MessageQueue>(seedRoots);
+            ExpandForwardingTargets(candidateRoots);
 
-        using var queueScope = MessageQueue.AcquireLocks(targets);
-        foreach (MessageQueue queue in roots)
-        {
-            queue.PrepareTransaction();
-        }
-
-        // Validate every settlement (including active session locks) after processing
-        // due expiries and before capturing checkpoints or opening a SQLite transaction.
-        foreach (StagedSettlement settlement in transaction.Settlements)
-        {
-            ValidateSettlementLock(
-                settlement.Queue, settlement.LockToken, settlement.SessionId, settlement.SessionOwner);
-        }
-
-        var checkpoints = new MessageQueue.TransactionCheckpoint[targets.Count];
-        int checkpointCount = 0;
-        try
-        {
-            foreach (MessageQueue queue in targets)
+            var candidateTargets = new HashSet<MessageQueue>();
+            foreach (MessageQueue queue in candidateRoots)
             {
-                checkpoints[checkpointCount++] = queue.CaptureTransactionCheckpoint();
+                queue.CollectTransactionTargets(candidateTargets);
             }
 
-            void Apply()
+            QueueLockScope scope = MessageQueue.AcquireLocks(candidateTargets);
+            try
             {
-                // Apply sends before settlements so any later failure restores the
-                // checkpoints, duplicate history and SQLite transaction together.
-                foreach (StagedSend send in transaction.Sends)
-                {
-                    var batch = new (MessageQueue Queue, BrokerMessage Message, DateTimeOffset? ScheduledFor)[send.Batch.Count];
-                    for (int index = 0; index < send.Batch.Count; index++)
-                    {
-                        NativeTransactionSend item = send.Batch[index];
-                        batch[index] = (item.Queue, item.Message, item.ScheduledFor);
-                    }
+                var verifiedRoots = new HashSet<MessageQueue>(seedRoots);
+                ExpandForwardingTargets(verifiedRoots);
 
-                    MessageQueue.EnqueueBatch(batch);
+                var verifiedTargets = new HashSet<MessageQueue>();
+                foreach (MessageQueue queue in verifiedRoots)
+                {
+                    queue.CollectTransactionTargets(verifiedTargets);
                 }
 
-                foreach (StagedSettlement settlement in transaction.Settlements)
+                if (verifiedTargets.All(scope.Contains))
                 {
-                    ValidateSettlementLock(
-                        settlement.Queue, settlement.LockToken, settlement.SessionId, settlement.SessionOwner);
+                    roots = verifiedRoots;
+                    targets = verifiedTargets;
+                    queueScope = scope;
+                    break;
+                }
+            }
+            catch
+            {
+                scope.Dispose();
+                throw;
+            }
 
-                    SettlementResult result = settlement.Kind switch
-                    {
-                        NativeTransactionSettlementKind.Complete => settlement.Queue.Complete(settlement.LockToken),
-                        NativeTransactionSettlementKind.Abandon => settlement.Queue.Abandon(settlement.LockToken),
-                        NativeTransactionSettlementKind.Defer => settlement.Queue.Defer(settlement.LockToken),
-                        NativeTransactionSettlementKind.DeadLetter => settlement.Queue.DeadLetter(
-                            settlement.LockToken,
-                            settlement.Reason ?? "DeadLettered",
-                            settlement.Description),
-                        _ => SettlementResult.InvalidState,
-                    };
-                    if (result == SettlementResult.LockLost)
-                    {
-                        throw new AmqpException(LockLostError());
-                    }
+            scope.Dispose();
+        }
 
-                    if (result != SettlementResult.Success)
+        using (queueScope)
+        {
+            foreach (MessageQueue queue in roots)
+            {
+                queue.PrepareTransaction();
+            }
+
+            // Re-collect targets after PrepareTransaction so any DeadLetterQueue lazily created
+            // during due processing is included in the checkpoint set (it shares the parent's lock).
+            foreach (MessageQueue queue in roots)
+            {
+                queue.CollectTransactionTargets(targets);
+            }
+
+            // Validate every settlement (including active session locks) after processing
+            // due expiries and before capturing checkpoints or opening a SQLite transaction.
+            foreach (StagedSettlement settlement in transaction.Settlements)
+            {
+                ValidateSettlementLock(
+                    settlement.Queue, settlement.LockToken, settlement.SessionId, settlement.SessionOwner);
+            }
+
+            var checkpoints = new MessageQueue.TransactionCheckpoint[targets.Count];
+            int checkpointCount = 0;
+            try
+            {
+                foreach (MessageQueue queue in targets)
+                {
+                    checkpoints[checkpointCount++] = queue.CaptureTransactionCheckpoint();
+                }
+
+                void Apply()
+                {
+                    // Apply sends before settlements so any later failure restores the
+                    // checkpoints, duplicate history and SQLite transaction together.
+                    foreach (StagedSend send in transaction.Sends)
                     {
-                        throw new AmqpException(new Error
+                        var batch = new (MessageQueue Queue, BrokerMessage Message, DateTimeOffset? ScheduledFor)[send.Batch.Count];
+                        for (int index = 0; index < send.Batch.Count; index++)
                         {
-                            Condition = AmqpErrorCode.IllegalState,
-                            Description = "The message cannot be settled in its current state.",
-                        });
+                            NativeTransactionSend item = send.Batch[index];
+                            batch[index] = (item.Queue, item.Message, item.ScheduledFor);
+                        }
+
+                        MessageQueue.EnqueueBatch(batch);
+                    }
+
+                    foreach (StagedSettlement settlement in transaction.Settlements)
+                    {
+                        ValidateSettlementLock(
+                            settlement.Queue, settlement.LockToken, settlement.SessionId, settlement.SessionOwner);
+
+                        SettlementResult result = settlement.Kind switch
+                        {
+                            NativeTransactionSettlementKind.Complete => settlement.Queue.Complete(settlement.LockToken),
+                            NativeTransactionSettlementKind.Abandon => settlement.Queue.Abandon(settlement.LockToken),
+                            NativeTransactionSettlementKind.Defer => settlement.Queue.Defer(settlement.LockToken),
+                            NativeTransactionSettlementKind.DeadLetter => settlement.Queue.DeadLetter(
+                                settlement.LockToken,
+                                settlement.Reason ?? "DeadLettered",
+                                settlement.Description),
+                            _ => SettlementResult.InvalidState,
+                        };
+                        if (result == SettlementResult.LockLost)
+                        {
+                            throw new AmqpException(LockLostError());
+                        }
+
+                        if (result != SettlementResult.Success)
+                        {
+                            throw new AmqpException(new Error
+                            {
+                                Condition = AmqpErrorCode.IllegalState,
+                                Description = "The message cannot be settled in its current state.",
+                            });
+                        }
                     }
                 }
-            }
 
-            if (_options.MessageStore is { } store)
-            {
-                store.RunInTransaction(Apply);
+                if (_options.MessageStore is { } store)
+                {
+                    store.RunInTransaction(Apply);
+                }
+                else
+                {
+                    Apply();
+                }
             }
-            else
+            catch
             {
-                Apply();
-            }
-        }
-        catch
-        {
-            for (int index = checkpointCount - 1; index >= 0; index--)
-            {
-                MessageQueue.TransactionCheckpoint checkpoint = checkpoints[index];
-                checkpoint.Queue.RestoreTransactionCheckpoint(checkpoint);
-            }
+                for (int index = checkpointCount - 1; index >= 0; index--)
+                {
+                    MessageQueue.TransactionCheckpoint checkpoint = checkpoints[index];
+                    checkpoint.Queue.RestoreTransactionCheckpoint(checkpoint);
+                }
 
-            throw;
-        }
-        finally
-        {
-            for (int index = checkpointCount - 1; index >= 0; index--)
+                throw;
+            }
+            finally
             {
-                checkpoints[index].Dispose();
+                for (int index = checkpointCount - 1; index >= 0; index--)
+                {
+                    checkpoints[index].Dispose();
+                }
             }
         }
     }
 
     private QueueLockScope LockQueueClosure(MessageQueue root)
     {
-        var closure = new HashSet<MessageQueue>();
-        CollectReachableQueues([root], closure);
-        return MessageQueue.AcquireLocks(closure);
+        while (true)
+        {
+            var closure = new HashSet<MessageQueue>();
+            CollectReachableQueues([root], closure);
+            var scope = MessageQueue.AcquireLocks(closure);
+            try
+            {
+                var verified = new HashSet<MessageQueue>();
+                CollectReachableQueues([root], verified);
+                if (verified.All(scope.Contains))
+                {
+                    return scope;
+                }
+            }
+            catch
+            {
+                scope.Dispose();
+                throw;
+            }
+
+            scope.Dispose();
+        }
     }
 
     private void ExpandForwardingTargets(HashSet<MessageQueue> roots)

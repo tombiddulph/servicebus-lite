@@ -87,6 +87,16 @@ public sealed class MetricsPrometheusTests
         Assert.Equal(1, entityInput.Gauges.DeadLetterDepth);
 
         using var prometheus = new NativePrometheusMetrics(source);
+        string before = prometheus.Render();
+        long beforePublishSuccess = ReadMetricCount(
+            before, """servicebuslite_operations_total\{operation="publish",outcome="success"\}""");
+        long beforeReceiveFailure = ReadMetricCount(
+            before, """servicebuslite_operations_total\{operation="receive",outcome="failure"\}""");
+        long beforePublishInfBucket = ReadMetricCount(
+            before, """servicebuslite_operation_duration_seconds_bucket\{operation="publish",outcome="success",le="\+Inf"\}""");
+        long beforePublishCount = ReadMetricCount(
+            before, """servicebuslite_operation_duration_seconds_count\{operation="publish",outcome="success"\}""");
+
         using (var operation = NativeTelemetry.StartOperation("publish", targetKind: "queue", targetIdentity: entity))
         {
             Assert.NotNull(operation);
@@ -125,16 +135,21 @@ public sealed class MetricsPrometheusTests
         }
 
         Assert.Equal("text/plain; version=0.0.4; charset=utf-8", NativePrometheusMetrics.ContentType);
-        Assert.Matches(
-            """servicebuslite_operations_total\{operation="publish",outcome="success"\} 1""", body);
-        Assert.Matches(
-            """servicebuslite_operations_total\{operation="receive",outcome="failure"\} 1""", body);
-        Assert.Matches(
-            """servicebuslite_operation_duration_seconds_bucket\{operation="publish",outcome="success",le="\+Inf"\} 1""",
-            body);
-        Assert.Matches(
-            """servicebuslite_operation_duration_seconds_count\{operation="publish",outcome="success"\} 1""",
-            body);
+        // Parallel tests in other collections can also emit process-wide operations on NativeTelemetry,
+        // so assert monotonic deltas from our baseline rather than assuming process-wide total == 1.
+        long publishSuccess = ReadMetricCount(
+            body, """servicebuslite_operations_total\{operation="publish",outcome="success"\}""");
+        long receiveFailure = ReadMetricCount(
+            body, """servicebuslite_operations_total\{operation="receive",outcome="failure"\}""");
+        long publishInfBucket = ReadMetricCount(
+            body, """servicebuslite_operation_duration_seconds_bucket\{operation="publish",outcome="success",le="\+Inf"\}""");
+        long publishCount = ReadMetricCount(
+            body, """servicebuslite_operation_duration_seconds_count\{operation="publish",outcome="success"\}""");
+        Assert.True(publishSuccess >= beforePublishSuccess + 1);
+        Assert.True(receiveFailure >= beforeReceiveFailure + 1);
+        Assert.True(publishInfBucket >= beforePublishInfBucket + 1);
+        Assert.True(publishCount >= beforePublishCount + 1);
+        Assert.Equal(publishCount, publishInfBucket);
         Assert.Matches("""servicebuslite_messages_sent_total 4""", body);
         Assert.Matches("""servicebuslite_messages_delivered_total 3""", body);
         Assert.Matches("""servicebuslite_messages_completed_total 1""", body);
@@ -224,5 +239,11 @@ public sealed class MetricsPrometheusTests
         Assert.Equal(0, available.Gauges.Connections);
         Assert.Equal(0, available.Gauges.Links);
         Assert.Null(available.Gauges.SqliteBytes);
+    }
+
+    private static long ReadMetricCount(string body, string metricPattern)
+    {
+        Match match = Regex.Match(body, $"^{metricPattern} ([0-9]+)$", RegexOptions.Multiline);
+        return match.Success ? long.Parse(match.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture) : 0;
     }
 }

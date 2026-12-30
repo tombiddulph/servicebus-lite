@@ -140,8 +140,7 @@ public sealed class DeadLetterDeliveryHistoryTests
         var clock = new ManualBrokerClock(new DateTimeOffset(2026, 12, 26, 11, 0, 0, TimeSpan.Zero));
         using var store = new QueueMetadataStore();
         store.SeedQueues(ConfigJsonParser.Parse(configJson), _ => { });
-        using var host = new AmqpHost(FreePort(), store, timeProvider: clock);
-        host.Start();
+        using AmqpHost host = NativeTestPortBinder.StartHost(port => new AmqpHost(port, store, timeProvider: clock)).Host;
 
         var reader = host.CreateManagementReader();
         var activity = (IActivityReader)reader;
@@ -318,12 +317,5 @@ public sealed class DeadLetterDeliveryHistoryTests
         Assert.Equal(ManagementError.StaleTarget,
             Assert.Throws<ManagementException>(() =>
                 diagnostics.GetDeadLetterDeliveryHistory(new DeadLetterDeliveryQuery("orders", 1, Guid.NewGuid()))).Error);
-    }
-
-    private static int FreePort()
-    {
-        using var listener = new TcpListener(IPAddress.Loopback, 0);
-        listener.Start();
-        return ((IPEndPoint)listener.LocalEndpoint).Port;
     }
 }

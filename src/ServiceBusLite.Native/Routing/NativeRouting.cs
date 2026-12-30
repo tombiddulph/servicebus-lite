@@ -135,12 +135,61 @@ internal sealed partial class NativeRouting : IDisposable
         return [.. _topics.Values.OrderBy(topic => topic.Name, StringComparer.OrdinalIgnoreCase)];
     }
 
+    internal PublisherLockScope AcquirePublisherLocks()
+    {
+        IReadOnlyList<NativeTopicRuntime> topics = GetTopics();
+        if (topics.Count == 0)
+        {
+            return new PublisherLockScope([]);
+        }
+
+        var locks = new Lock[topics.Count];
+        int entered = 0;
+        try
+        {
+            for (int i = 0; i < topics.Count; i++)
+            {
+                Lock sync = topics[i].Publisher.SyncRoot;
+                sync.Enter();
+                locks[entered++] = sync;
+            }
+
+            return new PublisherLockScope(locks);
+        }
+        catch
+        {
+            for (int i = entered - 1; i >= 0; i--)
+            {
+                locks[i].Exit();
+            }
+
+            throw;
+        }
+    }
+
+    internal readonly struct PublisherLockScope(Lock[] locks) : IDisposable
+    {
+        public void Dispose()
+        {
+            for (int i = locks.Length - 1; i >= 0; i--)
+            {
+                locks[i].Exit();
+            }
+        }
+    }
+
     internal void ClearRuntimeForRestore()
     {
         lock (_topologySync)
         {
+            foreach (NativeTopicRuntime topic in _topics.Values)
+            {
+                topic.Publisher.MarkDeleted();
+                topic.Scheduled.ScheduleChanged = null;
+            }
+
             _topics = [with(StringComparer.OrdinalIgnoreCase)];
-            MessageQueue.BumpRoutingVersion();
+            _registry.RoutingVersion.Bump();
         }
     }
 
@@ -211,6 +260,7 @@ internal sealed partial class NativeRouting : IDisposable
                 _metadata.ConfigureActivity(queue, configuration.Name, subscription: subscription.Name,
                     topicIdle: configuration.Properties.AutoDeleteOnIdle, exempt: metadata.IsConfigurationOwned);
                 subscriptions.Add(subscription.Name, queue);
+                _reload?.LockQueue(queue);
                 var binding = _registry.Register(queueName, queue, allowSend: false);
                 registrations.Add((queueName, binding.Generation));
                 ApplyRestoredState(queue, restoreStates);
@@ -228,6 +278,7 @@ internal sealed partial class NativeRouting : IDisposable
             }
             _metadata.ConfigureActivity(scheduled, configuration.Name, topic: true, exempt: metadata.IsConfigurationOwned);
             scheduled.ScheduleChanged = RescheduleTopicScheduler;
+            _reload?.LockQueue(scheduled);
             var topicBinding = _registry.Register(configuration.Name, scheduled, allowSend: true);
             registrations.Add((configuration.Name, topicBinding.Generation));
             ApplyRestoredState(scheduled, restoreStates);
@@ -238,7 +289,8 @@ internal sealed partial class NativeRouting : IDisposable
                 subscriptions,
                 routes,
                 configuration,
-                _sqlOptions);
+                _sqlOptions,
+                _registry.RoutingVersion);
             var runtime = new NativeTopicRuntime(
                 configuration,
                 metadata.IsConfigurationOwned,
@@ -251,7 +303,7 @@ internal sealed partial class NativeRouting : IDisposable
                 [configuration.Name] = runtime
             };
             _topics = updated;
-            MessageQueue.BumpRoutingVersion();
+            _registry.RoutingVersion.Bump();
         }
         catch
         {
@@ -261,16 +313,16 @@ internal sealed partial class NativeRouting : IDisposable
                 scheduled.Dispose();
             }
 
+            foreach (MessageQueue queue in subscriptions.Values)
+            {
+                queue.Dispose();
+            }
+
             // A failed registration can normalize to an existing binding. Only
             // undo generations actually registered by this attempt.
             foreach (var (name, generation) in registrations)
             {
                 _registry.Delete(name, generation);
-            }
-
-            foreach (MessageQueue queue in subscriptions.Values)
-            {
-                queue.Dispose();
             }
 
             throw;
@@ -321,6 +373,7 @@ internal sealed partial class NativeRouting : IDisposable
                         loadFromStore: false);
                     try
                     {
+                        _reload?.LockQueue(queue);
                         var binding = _registry.Register(queueName, queue, allowSend: false);
                         added.Add((queue, binding.Generation));
                     }
@@ -348,6 +401,7 @@ internal sealed partial class NativeRouting : IDisposable
                     roots.Add((subscriptions[subscription.Name], GetSubscriptionQueueOptions(configuration, subscription)));
                 }
 
+                List<string>? deletedSubscriptions = null;
                 lock (existing.Publisher.SyncRoot)
                 {
                     using QueueLockScope queueScope = LockForwardingClosure(roots);
@@ -407,7 +461,8 @@ internal sealed partial class NativeRouting : IDisposable
                         }
                         else
                         {
-                            DeleteSubscriptionQueue(removed.Value);
+                            removed.Value.DeleteEntity(static () => true);
+                            (deletedSubscriptions ??= []).Add(removed.Value.Name);
                         }
                     }
 
@@ -421,15 +476,23 @@ internal sealed partial class NativeRouting : IDisposable
                             existing.Publisher)
                     };
                     _topics = updated;
-                    MessageQueue.BumpRoutingVersion();
+                    _registry.RoutingVersion.Bump();
+                }
+
+                if (deletedSubscriptions is not null)
+                {
+                    foreach (string deletedName in deletedSubscriptions)
+                    {
+                        _registry.Delete(deletedName);
+                    }
                 }
             }
             catch
             {
                 foreach (var (queue, generation) in added)
                 {
-                    _registry.Delete(queue.Name, generation);
                     queue.Dispose();
+                    _registry.Delete(queue.Name, generation);
                 }
 
                 throw;
@@ -481,6 +544,7 @@ internal sealed partial class NativeRouting : IDisposable
 
     private bool RemoveRuntime(NativeTopicRuntime topic, Func<bool> commit)
     {
+        string[] deletedNames;
         lock (topic.Publisher.SyncRoot)
         {
             using QueueLockScope scope = MessageQueue.AcquireLocks(
@@ -493,24 +557,34 @@ internal sealed partial class NativeRouting : IDisposable
             var updated = new Dictionary<string, NativeTopicRuntime>(_topics, StringComparer.OrdinalIgnoreCase);
             updated.Remove(topic.Name);
             _topics = updated;
-            MessageQueue.BumpRoutingVersion();
+            _registry.RoutingVersion.Bump();
             topic.Publisher.MarkDeleted();
-            _registry.Delete(topic.Name);
+
+            deletedNames = new string[topic.Subscriptions.Count + 1];
+            int index = 0;
+            deletedNames[index++] = topic.Name;
             foreach (MessageQueue queue in topic.Subscriptions.Values)
             {
-                DeleteSubscriptionQueue(queue);
+                deletedNames[index++] = queue.Name;
+                queue.DeleteEntity(static () => true);
             }
 
             topic.Scheduled.ScheduleChanged = null;
             topic.Scheduled.DeleteEntity(static () => true);
-            return true;
         }
+
+        for (int i = 0; i < deletedNames.Length; i++)
+        {
+            _registry.Delete(deletedNames[i]);
+        }
+
+        return true;
     }
 
     private void DeleteSubscriptionQueue(MessageQueue queue)
     {
-        _registry.Delete(queue.Name);
         queue.DeleteEntity(static () => true);
+        _registry.Delete(queue.Name);
     }
 
     private void ApplyRestoredState(MessageQueue queue, IReadOnlyDictionary<string, MessageQueueSnapshot>? states)
@@ -556,7 +630,7 @@ internal sealed partial class NativeRouting : IDisposable
             TopicName = topicName,
             DeadLetterForwarder = TryForwardDeadLetter
         };
-        queue.SetVersionedForwarder(ForwardQueueMessage);
+        queue.SetVersionedForwarder(ForwardQueueMessage, _registry.RoutingVersion);
         return queue;
     }
 
@@ -669,23 +743,31 @@ internal sealed partial class NativeRouting : IDisposable
             StopSchedulerLocked();
             foreach (NativeTopicRuntime topic in _topics.Values.ToArray())
             {
+                string[] deletedNames;
                 lock (topic.Publisher.SyncRoot)
                 {
                     topic.Publisher.MarkDeleted();
-                    _registry.Delete(topic.Name);
+                    deletedNames = new string[topic.Subscriptions.Count + 1];
+                    int index = 0;
+                    deletedNames[index++] = topic.Name;
                     foreach (MessageQueue queue in topic.Subscriptions.Values)
                     {
-                        _registry.Delete(queue.Name);
+                        deletedNames[index++] = queue.Name;
                         queue.Dispose();
                     }
 
                     topic.Scheduled.ScheduleChanged = null;
                     topic.Scheduled.Dispose();
                 }
+
+                for (int i = 0; i < deletedNames.Length; i++)
+                {
+                    _registry.Delete(deletedNames[i]);
+                }
             }
 
             _topics = [with(StringComparer.OrdinalIgnoreCase)];
-            MessageQueue.BumpRoutingVersion();
+            _registry.RoutingVersion.Bump();
             if (_ownsStorage)
             {
                 _sharedStorage?.Dispose();

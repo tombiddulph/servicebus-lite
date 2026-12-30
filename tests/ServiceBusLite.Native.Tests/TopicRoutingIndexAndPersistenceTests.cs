@@ -114,6 +114,53 @@ public sealed class TopicRoutingIndexAndPersistenceTests
     }
 
     [Fact]
+    public void Indexed_routing_preserves_exact_case_precedence_for_case_colliding_application_properties()
+    {
+        const string config = """
+            {"UserConfig":{"Namespaces":[{"Name":"local","Topics":[{"Name":"colors","Subscriptions":[
+              {"Name":"lower-red","Rules":[
+                {"Name":"r1","Properties":{"FilterType":"Sql","SqlFilter":{"SqlExpression":"color = 'red'"}}}
+              ]},
+              {"Name":"upper-blue","Rules":[
+                {"Name":"r1","Properties":{"FilterType":"Sql","SqlFilter":{"SqlExpression":"COLOR = 'blue'"}}}
+              ]},
+              {"Name":"upper-red","Rules":[
+                {"Name":"r1","Properties":{"FilterType":"Sql","SqlFilter":{"SqlExpression":"COLOR = 'red'"}}}
+              ]}
+            ]}]}]}}
+            """;
+
+        using var indexedFixture = new RoutingFixture(config);
+        using var historyStore = new QueueMetadataStore();
+        historyStore.SeedQueues(ConfigJsonParser.Parse(config), static _ => { });
+        var historyRegistry = new NativeEntityRegistry { History = new DiagnosticHistory() };
+        using var historyRouting = new NativeRouting(historyStore, historyRegistry, sharedStorage: null);
+
+        byte[] wire = RoutingMessages.Encode(
+            messageId: "case-collision-1",
+            applicationProperties: new Dictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["color"] = "red",
+                ["COLOR"] = "blue",
+            });
+
+        indexedFixture.Routing.Publish("colors", wire);
+        historyRouting.Publish("colors", wire);
+
+        NativeTopicRuntime indexedTopic = indexedFixture.Routing.GetTopic("colors");
+        NativeTopicRuntime historyTopic = historyRouting.GetTopic("colors");
+
+        Assert.Equal(1, indexedTopic.Subscriptions["lower-red"].Count);
+        Assert.Equal(1, indexedTopic.Subscriptions["upper-blue"].Count);
+        Assert.Equal(0, indexedTopic.Subscriptions["upper-red"].Count);
+
+        foreach (string subName in indexedTopic.Subscriptions.Keys)
+        {
+            Assert.Equal(historyTopic.Subscriptions[subName].Count, indexedTopic.Subscriptions[subName].Count);
+        }
+    }
+
+    [Fact]
     public void Actionless_fanout_copies_are_isolated_from_action_mutations_and_received_binary_edits()
     {
         using var store = new QueueMetadataStore();

@@ -9,11 +9,35 @@ import xml.etree.ElementTree as ET
 IDENTIFIER = r"[A-Za-z_][A-Za-z0-9_]*"
 DIAGNOSTICS = {
     "System.TimeoutException", "System.InvalidOperationException",
+    "System.ObjectDisposedException", "System.ArgumentException",
+    "System.ArgumentOutOfRangeException", "System.Net.Http.HttpRequestException",
     "System.Net.Sockets.SocketException", "System.OperationCanceledException",
     "System.Threading.Tasks.TaskCanceledException", "System.IO.IOException",
     "Azure.Messaging.ServiceBus.ServiceBusException", "Microsoft.Data.Sqlite.SqliteException",
-    "Xunit.Sdk.EqualException", "Xunit.Sdk.NotNullException", "Xunit.Sdk.NullException",
-    "Assert.Equal()", "Assert.True()", "Assert.False()", "Assert.Null()", "Assert.NotNull()",
+    "ServiceBusLite.Management.Local.LocalChannelException", "ModelContextProtocol.McpException",
+    "Xunit.Sdk.XunitException", "Xunit.Sdk.EqualException", "Xunit.Sdk.NotNullException",
+    "Xunit.Sdk.NullException", "Xunit.Sdk.InRangeException", "Xunit.Sdk.SingleException",
+    "Xunit.Sdk.EmptyException", "Xunit.Sdk.NotEmptyException", "Xunit.Sdk.ContainsException",
+    "Xunit.Sdk.DoesNotContainException", "Xunit.Sdk.ThrowsException", "Xunit.Sdk.FailException",
+    "Assert.Equal()", "Assert.NotEqual()", "Assert.True()", "Assert.False()",
+    "Assert.Null()", "Assert.NotNull()", "Assert.InRange()", "Assert.Single()",
+    "Assert.Empty()", "Assert.NotEmpty()", "Assert.Contains()", "Assert.DoesNotContain()",
+    "Assert.Throws()", "Assert.ThrowsAsync()", "Assert.Same()", "Assert.NotSame()",
+}
+SERVICE_BUS_FAILURE_REASONS = {
+    "GeneralError",
+    "MessageLockLost",
+    "MessageNotFound",
+    "MessageSizeExceeded",
+    "MessagingEntityAlreadyExists",
+    "MessagingEntityDisabled",
+    "MessagingEntityNotFound",
+    "QuotaExceeded",
+    "ServiceBusy",
+    "ServiceCommunicationProblem",
+    "ServiceTimeout",
+    "SessionCannotBeLocked",
+    "SessionLockLost",
 }
 
 
@@ -36,6 +60,11 @@ def diagnostic(result):
     # Only return known labels and numeric locations, never the underlying text.
     label = re.split(r"[:\s]", message.strip(), maxsplit=1)[0]
     details = [f"`{label}`"] if label in DIAGNOSTICS else []
+    if label == "Azure.Messaging.ServiceBus.ServiceBusException":
+        reasons = [reason for reason in re.findall(r"\(([A-Za-z]+)\)", message)
+                   if reason in SERVICE_BUS_FAILURE_REASONS]
+        if reasons:
+            details.append(f"`{reasons[-1]}`")
     line = re.search(r":line ([0-9]{1,7})\b", stack)
     if line:
         details.append(f"line {line[1]}")

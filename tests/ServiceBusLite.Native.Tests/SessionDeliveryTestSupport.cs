@@ -29,32 +29,31 @@ internal sealed class SessionDeliveryFixture : IDisposable
     {
         ArgumentNullException.ThrowIfNull(queue);
         TimeProvider clock = timeProvider ?? TimeProvider.System;
-        Port = SessionDeliveryClient.FreePort();
         var registry = new NativeEntityRegistry();
         Sessions = new NativeSessions(registry, clock);
         Hook = new QueueDeliveryHook(Sessions);
         NativeGrants? grants = security is null ? null : new NativeGrants(security);
         _cbs = grants is null ? null : new NativeCbsEndpoint(grants.Validate, clock);
         Binding = registry.Register(queue.Name, queue);
-        Listener = new NativeListener(
-            new NativeListenerOptions
-            {
-                Port = Port,
-                ShutdownTimeout = TimeSpan.FromSeconds(2),
-                OperationTimeout = SessionDeliveryClient.CallTimeout,
-                TimeProvider = clock,
-                TlsCertificate = tlsCertificate,
-            },
-            registry,
-            new NativeListenerHooks
-            {
-                SessionAttach = Sessions,
-                Delivery = Hook,
-                Grants = grants,
-                Cbs = _cbs,
-                ConnectionEvent = connectionEvent => Events.Enqueue(connectionEvent),
-            });
-        Listener.Start();
+        (Listener, Port) = NativeTestPortBinder.StartListener(candidatePort =>
+            new NativeListener(
+                new NativeListenerOptions
+                {
+                    Port = candidatePort,
+                    ShutdownTimeout = TimeSpan.FromSeconds(2),
+                    OperationTimeout = SessionDeliveryClient.CallTimeout,
+                    TimeProvider = clock,
+                    TlsCertificate = tlsCertificate,
+                },
+                registry,
+                new NativeListenerHooks
+                {
+                    SessionAttach = Sessions,
+                    Delivery = Hook,
+                    Grants = grants,
+                    Cbs = _cbs,
+                    ConnectionEvent = connectionEvent => Events.Enqueue(connectionEvent),
+                }));
     }
 
     internal int Port { get; }

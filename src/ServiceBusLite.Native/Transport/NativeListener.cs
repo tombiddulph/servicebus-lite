@@ -33,8 +33,12 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
     private readonly Dictionary<AmqpConnection, ConnectionState> _connections = [];
     private readonly Dictionary<AmqpSession, SessionState> _sessions = [];
     private readonly Dictionary<AmqpLink, LinkState> _links = [];
+    private readonly HashSet<LinkState> _activeInboundWorkers = [];
+    private readonly HashSet<LinkState> _activeCoordinatorWorkers = [];
     private long _nextId;
     private int _pendingConnections;
+    private int _closingConnections;
+    private int _activeCoordinatorWorkerCount;
     private int _started;
     private int _disposed;
 
@@ -205,15 +209,30 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
             }
 
             _shutdownCts.Cancel();
+            LinkState[] drainingWorkers;
+            LinkState[] coordinatorWorkers;
             lock (_gate)
             {
                 connections = [.. _connections.Values];
                 links = [.. _links.Values];
+                drainingWorkers = [.. _activeInboundWorkers];
+                coordinatorWorkers = [.. _activeCoordinatorWorkers];
             }
 
             foreach (LinkState link in links)
             {
                 CancelSafely(link.ClosedCts);
+            }
+
+            foreach (LinkState worker in drainingWorkers)
+            {
+                CancelSafely(worker.ClosedCts);
+                worker.InboundChannel?.Writer.TryComplete();
+            }
+
+            foreach (LinkState coordinator in coordinatorWorkers)
+            {
+                CancelSafely(coordinator.ClosedCts);
             }
         }
 
@@ -233,7 +252,7 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
         long shutdownStarted = Stopwatch.GetTimestamp();
         lock (_gate)
         {
-            while (_connections.Count > 0)
+            while (_connections.Count > 0 || _closingConnections > 0)
             {
                 double remaining = _options.ShutdownTimeout.TotalMilliseconds -
                     Stopwatch.GetElapsedTime(shutdownStarted).TotalMilliseconds;
@@ -263,8 +282,25 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
 
         CleanupRemainingAfterAbort();
 
+        long workerWaitStarted = Stopwatch.GetTimestamp();
+        TimeSpan workerBudget = _options.ShutdownTimeout > TimeSpan.Zero
+            ? _options.ShutdownTimeout
+            : TimeSpan.FromSeconds(2);
         lock (_gate)
         {
+            while (_activeInboundWorkers.Count > 0 || _activeCoordinatorWorkerCount > 0)
+            {
+                double remaining = workerBudget.TotalMilliseconds -
+                    Stopwatch.GetElapsedTime(workerWaitStarted).TotalMilliseconds;
+                if (remaining <= 0)
+                {
+                    break;
+                }
+
+                int wait = Math.Max(1, (int)Math.Ceiling(Math.Min(remaining, int.MaxValue)));
+                Monitor.Wait(_gate, wait);
+            }
+
             Monitor.PulseAll(_gate);
         }
     }
@@ -787,20 +823,20 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
         link.Opened += OnLinkOpened;
         link.Closed += OnLinkClosed;
 
+        Channel<AmqpMessage>? inboundChannel = null;
         if (localReceiver)
         {
             var receiving = (ReceivingAmqpLink)link;
             if (deliveryHook is not null)
             {
-                var channel = Channel.CreateBounded<AmqpMessage>(new BoundedChannelOptions(_options.MaxReceiveCredit)
+                inboundChannel = Channel.CreateBounded<AmqpMessage>(new BoundedChannelOptions(_options.MaxReceiveCredit)
                 {
                     SingleReader = true,
                     SingleWriter = false,
                     FullMode = BoundedChannelFullMode.Wait,
                 });
-                state.InboundChannel = channel;
+                state.InboundChannel = inboundChannel;
                 receiving.RegisterMessageListener(message => EnqueueInbound(state, message));
-                _ = Task.Run(() => RunInboundWorkerAsync(state, channel));
             }
             else
             {
@@ -821,6 +857,10 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
             if (added)
             {
                 _links.Add(link, state);
+                if (inboundChannel is not null)
+                {
+                    _activeInboundWorkers.Add(state);
+                }
             }
             else
             {
@@ -844,6 +884,16 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
             }
 
             throw closing;
+        }
+
+        if (inboundChannel is not null)
+        {
+            lock (state.Connection.InboundGate)
+            {
+                state.Connection.InboundLinks.Add(state);
+            }
+
+            state.InboundWorkerTask = Task.Run(() => RunInboundWorkerAsync(state, inboundChannel));
         }
 
         return link;
@@ -1072,16 +1122,21 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
 
     private static void EnqueueInbound(LinkState state, AmqpMessage message)
     {
-        if (Volatile.Read(ref state.Opened) == 0 || state.Handle.IsClosed || state.InboundChannel is not { } channel)
+        if (Volatile.Read(ref state.Opened) == 0 ||
+            Volatile.Read(ref state.Closed) != 0 ||
+            state.Handle.IsClosed ||
+            state.InboundChannel is not { } channel)
         {
             message.Dispose();
             return;
         }
 
+        Interlocked.Increment(ref state.InboundEnqueued);
         state.Handle.TrackInbound(message);
         if (!channel.Writer.TryWrite(message))
         {
             state.Handle.CompleteInbound(message);
+            CompleteInboundProgress(state, 1);
             try
             {
                 state.Handle.RejectMessage(
@@ -1111,16 +1166,18 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
             {
                 while (reader.TryRead(out AmqpMessage? first))
                 {
-                    if (state.Handle.IsClosed || state.ClosedCts.IsCancellationRequested)
+                    if (state.Handle.IsClosedForInbound || state.ClosedCts.IsCancellationRequested)
                     {
                         state.Handle.CompleteInbound(first);
                         first.Dispose();
+                        CompleteInboundProgress(state, 1);
                         continue;
                     }
 
                     if (!supportsBatch || !reader.TryRead(out AmqpMessage? second))
                     {
                         await ProcessInboundDeliveryAsync(state, first).ConfigureAwait(false);
+                        CompleteInboundProgress(state, 1);
                         continue;
                     }
 
@@ -1138,8 +1195,10 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
                         results = new NativeInboundResult[batch.Count];
                     }
 
+                    int batchCount = batch.Count;
                     await ProcessInboundBatchAsync(state, batch, results).ConfigureAwait(false);
                     batch.Clear();
+                    CompleteInboundProgress(state, batchCount);
                 }
             }
         }
@@ -1153,8 +1212,136 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
             {
                 state.Handle.CompleteInbound(leftover);
                 leftover.Dispose();
+                CompleteInboundProgress(state, 1);
+            }
+
+            Interlocked.Exchange(ref state.InboundWorkerCompleted, 1);
+            CompleteAllInboundBarriers(state);
+            lock (state.Connection.InboundGate)
+            {
+                state.Connection.InboundLinks.Remove(state);
+            }
+
+            if (Volatile.Read(ref state.Closed) != 0)
+            {
+                state.Handle.MarkClosed();
+                CancelSafely(state.ClosedCts);
+            }
+
+            lock (_gate)
+            {
+                _activeInboundWorkers.Remove(state);
+                Monitor.PulseAll(_gate);
             }
         }
+    }
+
+    private static void CompleteInboundProgress(LinkState state, int count)
+    {
+        Interlocked.Add(ref state.InboundCompleted, count);
+        if (Volatile.Read(ref state.HasInboundBarriers) == 0)
+        {
+            return;
+        }
+
+        List<TaskCompletionSource>? ready = null;
+        lock (state.InboundWaitGate)
+        {
+            long completed = Volatile.Read(ref state.InboundCompleted);
+            if (state.InboundBarriers is { Count: > 0 } barriers)
+            {
+                for (int i = barriers.Count - 1; i >= 0; i--)
+                {
+                    if (completed >= barriers[i].Target)
+                    {
+                        (ready ??= []).Add(barriers[i].Tcs);
+                        barriers.RemoveAt(i);
+                    }
+                }
+
+                if (barriers.Count == 0)
+                {
+                    Volatile.Write(ref state.HasInboundBarriers, 0);
+                }
+            }
+        }
+
+        if (ready is not null)
+        {
+            for (int i = 0; i < ready.Count; i++)
+            {
+                ready[i].TrySetResult();
+            }
+        }
+    }
+
+    private static void CompleteAllInboundBarriers(LinkState state)
+    {
+        List<TaskCompletionSource>? pending = null;
+        lock (state.InboundWaitGate)
+        {
+            if (state.InboundBarriers is { Count: > 0 } barriers)
+            {
+                pending = [.. barriers.Select(item => item.Tcs)];
+                barriers.Clear();
+            }
+
+            Volatile.Write(ref state.HasInboundBarriers, 0);
+        }
+
+        if (pending is not null)
+        {
+            for (int i = 0; i < pending.Count; i++)
+            {
+                pending[i].TrySetResult();
+            }
+        }
+    }
+
+    private static List<Task>? CaptureConnectionInboundBarriers(ConnectionState connection)
+    {
+        LinkState[] links;
+        lock (connection.InboundGate)
+        {
+            if (connection.InboundLinks.Count == 0)
+            {
+                return null;
+            }
+
+            links = [.. connection.InboundLinks];
+        }
+
+        List<Task>? barriers = null;
+        for (int i = 0; i < links.Length; i++)
+        {
+            LinkState link = links[i];
+            long target = Volatile.Read(ref link.InboundEnqueued);
+            if (Volatile.Read(ref link.InboundCompleted) >= target)
+            {
+                continue;
+            }
+
+            lock (link.InboundWaitGate)
+            {
+                Interlocked.Exchange(ref link.HasInboundBarriers, 1);
+                if (Volatile.Read(ref link.InboundCompleted) >= target ||
+                    Volatile.Read(ref link.InboundWorkerCompleted) != 0)
+                {
+                    if (link.InboundBarriers is not { Count: > 0 })
+                    {
+                        Volatile.Write(ref link.HasInboundBarriers, 0);
+                    }
+
+                    continue;
+                }
+
+                var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                (link.InboundBarriers ??= []).Add((target, tcs));
+                (barriers ??= []).Add(tcs.Task);
+            }
+        }
+
+        return barriers;
     }
 
     private async Task ProcessInboundBatchAsync(
@@ -1166,7 +1353,11 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
         int count = messages.Count;
         try
         {
-            if (state.Entity is { } entity)
+            if (handle.IsClosedForInbound || state.ClosedCts.IsCancellationRequested)
+            {
+                FillResults(results, count, NativeInboundResult.Release());
+            }
+            else if (state.Entity is { } entity)
             {
                 if (!handle.IsAuthorized)
                 {
@@ -1210,6 +1401,13 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
         for (int i = 0; i < count; i++)
         {
             AmqpMessage message = messages[i];
+            if (handle.IsClosedForInbound)
+            {
+                handle.CompleteInbound(message);
+                message.Dispose();
+                continue;
+            }
+
             NativeInboundResult result = results[i];
             if (i < count - 1 && result.Outcome == NativeInboundOutcome.Accept)
             {
@@ -1307,7 +1505,128 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
         }
     }
 
-    private static void DispatchEndpointMessage(LinkState state, AmqpMessage message)
+    private void DispatchEndpointMessage(LinkState state, AmqpMessage message)
+    {
+        if (Volatile.Read(ref state.Opened) == 0 || state.Handle.IsClosed)
+        {
+            message.Dispose();
+            return;
+        }
+
+        if (state.Kind == NativeLinkKind.Coordinator)
+        {
+            List<Task>? barriers = CaptureConnectionInboundBarriers(state.Connection);
+            bool startWorker = false;
+            bool queued = false;
+            lock (state.CoordinatorGate)
+            {
+                if (state.CoordinatorDraining || barriers is { Count: > 0 })
+                {
+                    (state.CoordinatorQueue ??= new()).Enqueue((message, barriers));
+                    queued = true;
+                    if (!state.CoordinatorDraining)
+                    {
+                        state.CoordinatorDraining = true;
+                        startWorker = true;
+                    }
+                }
+            }
+
+            if (queued)
+            {
+                if (startWorker)
+                {
+                    lock (_gate)
+                    {
+                        _activeCoordinatorWorkers.Add(state);
+                        _activeCoordinatorWorkerCount++;
+                    }
+
+                    _ = Task.Run(() => RunCoordinatorDrainAsync(state));
+                }
+
+                return;
+            }
+        }
+
+        DispatchEndpointMessageCore(state, message);
+    }
+
+    private async Task RunCoordinatorDrainAsync(LinkState state)
+    {
+        bool normalExit = false;
+        try
+        {
+            while (true)
+            {
+                (AmqpMessage Message, List<Task>? Barriers) item;
+                lock (state.CoordinatorGate)
+                {
+                    if (state.CoordinatorQueue is null || !state.CoordinatorQueue.TryDequeue(out item))
+                    {
+                        state.CoordinatorDraining = false;
+                        normalExit = true;
+                        return;
+                    }
+                }
+
+                if (item.Barriers is { Count: > 0 } barriers)
+                {
+                    try
+                    {
+                        for (int i = 0; i < barriers.Count; i++)
+                        {
+                            await barriers[i].WaitAsync(state.ClosedCts.Token).ConfigureAwait(false);
+                        }
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        item.Message.Dispose();
+                        continue;
+                    }
+                }
+
+                if (Volatile.Read(ref state.Closed) != 0 || state.Handle.IsClosed)
+                {
+                    item.Message.Dispose();
+                    continue;
+                }
+
+                DispatchEndpointMessageCore(state, item.Message);
+            }
+        }
+        finally
+        {
+            if (!normalExit)
+            {
+                lock (state.CoordinatorGate)
+                {
+                    if (state.CoordinatorQueue is { } queue)
+                    {
+                        while (queue.TryDequeue(out var leftover))
+                        {
+                            leftover.Message.Dispose();
+                        }
+                    }
+
+                    state.CoordinatorDraining = false;
+                }
+            }
+
+            lock (_gate)
+            {
+                _activeCoordinatorWorkerCount--;
+                if (!state.CoordinatorDraining)
+                {
+                    _activeCoordinatorWorkers.Remove(state);
+                }
+
+                Monitor.PulseAll(_gate);
+            }
+        }
+    }
+
+    private static void DispatchEndpointMessageCore(LinkState state, AmqpMessage message)
     {
         if (Volatile.Read(ref state.Opened) == 0 || state.Handle.IsClosed)
         {
@@ -1337,9 +1656,32 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
 
     private static void InvokeOutboundCredit(LinkState state, bool drain)
     {
-        if (Volatile.Read(ref state.Opened) == 0 || state.Handle.IsClosed)
+        if (state.Handle.IsClosed)
         {
             return;
+        }
+
+        if (Volatile.Read(ref state.Opened) == 0)
+        {
+            bool deferred = false;
+            lock (state.CreditGate)
+            {
+                if (Volatile.Read(ref state.Opened) == 0)
+                {
+                    state.PendingCredit = true;
+                    if (drain)
+                    {
+                        state.PendingDrain = true;
+                    }
+
+                    deferred = true;
+                }
+            }
+
+            if (deferred)
+            {
+                return;
+            }
         }
 
         if (!state.Handle.IsAuthorized)
@@ -1371,7 +1713,10 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
             state.Handle.Close(Unauthorized());
             return;
         }
-        state.Handle.OnOutboundDisposition(delivery);
+        if (delivery.Settled)
+        {
+            state.Handle.OnOutboundDisposition(delivery);
+        }
         try
         {
             if (state.DeliveryHook is { } deliveryHook)
@@ -1387,6 +1732,11 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
         {
             state.Handle.Close(MapHookException(exception));
             return;
+        }
+
+        if (delivery.Settled)
+        {
+            state.Handle.OnOutboundDisposition(delivery);
         }
 
         bool entityAllowed = state.Entity is null ||
@@ -1530,38 +1880,49 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
                 _sessions.Remove(session.Session);
             }
 
-            Monitor.PulseAll(_gate);
+            _closingConnections++;
         }
 
-        Exception? error = connection.TerminalException;
-        foreach (LinkState link in links)
+        try
         {
-            if (Interlocked.Exchange(ref link.Closed, 1) == 0)
+            Exception? error = connection.TerminalException;
+            foreach (LinkState link in links)
             {
-                FinalizeLinkClose(link, error ?? link.Link.TerminalException);
+                if (Interlocked.Exchange(ref link.Closed, 1) == 0)
+                {
+                    FinalizeLinkClose(link, error ?? link.Link.TerminalException);
+                }
+            }
+
+            foreach (SessionState session in sessions)
+            {
+                if (Interlocked.Exchange(ref session.Closed, 1) == 0)
+                {
+                    EmitSessionClosed(session, error ?? session.Session.TerminalException);
+                }
+            }
+
+            Emit(
+                NativeConnectionEventKind.ConnectionClosed,
+                state.Id,
+                sessionId: null,
+                linkId: null,
+                state.ContainerIdHash,
+                state.RemoteEndpoint,
+                entityPath: null,
+                linkKind: null,
+                clientRole: null,
+                ErrorCondition(error ?? connection.TerminalException),
+                timestamp: _time.GetUtcNow());
+        }
+        finally
+        {
+            lock (_gate)
+            {
+                _closingConnections--;
+                Monitor.PulseAll(_gate);
             }
         }
-
-        foreach (SessionState session in sessions)
-        {
-            if (Interlocked.Exchange(ref session.Closed, 1) == 0)
-            {
-                EmitSessionClosed(session, error ?? session.Session.TerminalException);
-            }
-        }
-
-        Emit(
-            NativeConnectionEventKind.ConnectionClosed,
-            state.Id,
-            sessionId: null,
-            linkId: null,
-            state.ContainerIdHash,
-            state.RemoteEndpoint,
-            entityPath: null,
-            linkKind: null,
-            clientRole: null,
-            ErrorCondition(error ?? connection.TerminalException),
-            timestamp: _time.GetUtcNow());
     }
 
     private void OnSessionOpened(object? sender, EventArgs e)
@@ -1651,7 +2012,7 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
             _links.TryGetValue(link, out state);
         }
 
-        if (state is null || Interlocked.Exchange(ref state.Opened, 1) != 0)
+        if (state is null || Interlocked.Exchange(ref state.Opening, 1) != 0)
         {
             return;
         }
@@ -1678,6 +2039,22 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
             else
             {
                 state.EndpointHook?.OnLinkOpened(state.Handle);
+            }
+
+            bool replayCredit;
+            bool replayDrain;
+            lock (state.CreditGate)
+            {
+                Interlocked.Exchange(ref state.Opened, 1);
+                replayCredit = state.PendingCredit;
+                replayDrain = state.PendingDrain;
+                state.PendingCredit = false;
+                state.PendingDrain = false;
+            }
+
+            if (replayCredit && !state.Handle.IsClosed)
+            {
+                InvokeOutboundCredit(state, replayDrain);
             }
         }
         catch (Exception exception)
@@ -1724,15 +2101,24 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
                 managementEntity.RootQueue.RecordDetachActivity();
             }
         }
-        catch (Exception ex) when (ex is Microsoft.Data.Sqlite.SqliteException or InvalidOperationException)
+        catch (Exception ex) when (ex is Microsoft.Data.Sqlite.SqliteException or InvalidOperationException or ObjectDisposedException)
         {
             // A failed idle timestamp write must not strand the delivery hook or link resources.
             error ??= ex;
         }
 
-        state.Handle.MarkClosed();
-        CancelSafely(state.ClosedCts);
         state.InboundChannel?.Writer.TryComplete();
+        bool cleanInboundDrain = state.LocalReceiver &&
+            state.InboundChannel is not null &&
+            error is null &&
+            Volatile.Read(ref _disposed) == 0 &&
+            !state.Handle.IsLocallyClosed &&
+            Volatile.Read(ref state.InboundWorkerCompleted) == 0;
+        if (!cleanInboundDrain)
+        {
+            state.Handle.MarkClosed();
+            CancelSafely(state.ClosedCts);
+        }
 
         if (Volatile.Read(ref state.HookAttached) != 0)
         {
@@ -1984,6 +2370,8 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
         public string? RemoteEndpoint { get; }
         public string? ContainerIdHash { get; set; }
         public string? DisplayLabel { get; set; }
+        public Lock InboundGate { get; } = new();
+        public List<LinkState> InboundLinks { get; } = [];
         public int Opened;
     }
 
@@ -2064,8 +2452,22 @@ internal sealed class NativeListener : IRuntimeProvider, IDisposable
         public Error? RejectError { get; }
         public DateTimeOffset StartedUtc { get; }
         public Channel<AmqpMessage>? InboundChannel { get; set; }
+        public Task? InboundWorkerTask { get; set; }
+        public long InboundEnqueued;
+        public long InboundCompleted;
+        public int HasInboundBarriers;
+        public int InboundWorkerCompleted;
+        public Lock InboundWaitGate { get; } = new();
+        public List<(long Target, TaskCompletionSource Tcs)>? InboundBarriers { get; set; }
+        public Lock CoordinatorGate { get; } = new();
+        public Queue<(AmqpMessage Message, List<Task>? Barriers)>? CoordinatorQueue { get; set; }
+        public bool CoordinatorDraining { get; set; }
+        public Lock CreditGate { get; } = new();
+        public bool PendingCredit { get; set; }
+        public bool PendingDrain { get; set; }
         public Error? CloseWhenIdleError;
         public int HookAttached;
+        public int Opening;
         public int Opened;
         public int Closed;
         public int ActiveLinkCounted;

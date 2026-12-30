@@ -39,21 +39,20 @@ internal sealed class QueueDeliveryFixture : IDisposable
         int maxMessageSize = AmqpMessageCodec.MaxMessageSize,
         TimeProvider? timeProvider = null)
     {
-        int port = FreePort();
         var registry = new NativeEntityRegistry();
         configure(registry);
         var hook = new QueueDeliveryHook();
-        var listener = new NativeListener(new NativeListenerOptions
-        {
-            Port = port,
-            MaxReceiveCredit = maxReceiveCredit,
-            MaxOutboundInFlight = maxOutboundInFlight,
-            MaxMessageSize = maxMessageSize,
-            OperationTimeout = TimeSpan.FromSeconds(5),
-            ShutdownTimeout = TimeSpan.FromSeconds(2),
-            TimeProvider = timeProvider ?? TimeProvider.System,
-        }, registry, new NativeListenerHooks { Delivery = hook });
-        listener.Start();
+        (NativeListener listener, int port) = NativeTestPortBinder.StartListener(candidatePort =>
+            new NativeListener(new NativeListenerOptions
+            {
+                Port = candidatePort,
+                MaxReceiveCredit = maxReceiveCredit,
+                MaxOutboundInFlight = maxOutboundInFlight,
+                MaxMessageSize = maxMessageSize,
+                OperationTimeout = TimeSpan.FromSeconds(5),
+                ShutdownTimeout = TimeSpan.FromSeconds(2),
+                TimeProvider = timeProvider ?? TimeProvider.System,
+            }, registry, new NativeListenerHooks { Delivery = hook }));
         return new QueueDeliveryFixture(port, registry, hook, listener);
     }
 
@@ -63,12 +62,7 @@ internal sealed class QueueDeliveryFixture : IDisposable
         Hook.Dispose();
     }
 
-    public static int FreePort()
-    {
-        using var listener = new TcpListener(IPAddress.Loopback, 0);
-        listener.Start();
-        return ((IPEndPoint)listener.LocalEndpoint).Port;
-    }
+    public static int FreePort() => NativeTestPortBinder.NextPort();
 }
 
 internal static class QueueDeliveryClient

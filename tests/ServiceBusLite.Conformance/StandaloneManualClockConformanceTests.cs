@@ -21,189 +21,220 @@ public sealed class StandaloneManualClockConformanceTests
     [InlineData(true)]
     public async Task Killed_broker_restarts_on_same_ports_with_expected_storage_state(bool durable)
     {
-        var directory = Directory.CreateTempSubdirectory("sbl-kill-recovery-");
-        var instance = "lc" + Guid.NewGuid().ToString("N")[..12];
-        var amqpPort = FreePort();
-        var adminPort = FreePort();
-        while (adminPort == amqpPort)
+        for (int outerAttempt = 0; ; outerAttempt++)
         {
-            adminPort = FreePort();
-        }
-        var connection =
-            $"Endpoint=sb://127.0.0.1:{amqpPort};SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;";
-        Process StartBroker()
-        {
-            var start = new ProcessStartInfo("dotnet")
+            var directory = Directory.CreateTempSubdirectory("sbl-kill-recovery-");
+            var instance = "lc" + Guid.NewGuid().ToString("N")[..12];
+            var (amqpPort, adminPort) = FreePortPair();
+            var connection =
+                $"Endpoint=sb://127.0.0.1:{amqpPort};SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;";
+            Process StartBroker()
             {
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-            };
-            foreach (
-                var key in start
-                    .Environment.Keys.Where(key =>
-                        key.StartsWith("SERVICEBUSLITE_", StringComparison.OrdinalIgnoreCase)
-                    )
-                    .ToArray()
-            )
-            {
-                start.Environment.Remove(key);
-            }
-            start.ArgumentList.Add(typeof(ServiceBusLite.Native.Program).Assembly.Location);
-            start.Environment["SERVICEBUSLITE_AMQP_PORT"] = amqpPort.ToString(
-                System.Globalization.CultureInfo.InvariantCulture
-            );
-            start.Environment["SERVICEBUSLITE_ADMIN_PORT"] = adminPort.ToString(
-                System.Globalization.CultureInfo.InvariantCulture
-            );
-            start.Environment.Remove("SERVICEBUSLITE_METADATA_PATH");
-            start.Environment["SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED"] = "true";
-            start.Environment[LocalManagementChannel.InstanceEnvironmentVariable] = instance;
-            if (durable)
-            {
-                start.Environment["SERVICEBUSLITE_METADATA_PATH"] = Path.Combine(
-                    directory.FullName,
-                    "broker.db"
+                var start = new ProcessStartInfo("dotnet")
+                {
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                };
+                foreach (
+                    var key in start
+                        .Environment.Keys.Where(key =>
+                            key.StartsWith("SERVICEBUSLITE_", StringComparison.OrdinalIgnoreCase)
+                        )
+                        .ToArray()
+                )
+                {
+                    start.Environment.Remove(key);
+                }
+                start.ArgumentList.Add(typeof(ServiceBusLite.Native.Program).Assembly.Location);
+                start.Environment["SERVICEBUSLITE_AMQP_PORT"] = amqpPort.ToString(
+                    System.Globalization.CultureInfo.InvariantCulture
                 );
-            }
-            return Process.Start(start)!;
-        }
-
-        async Task StopAsync(Process process)
-        {
-            if (!process.HasExited)
-            {
-                process.Kill(entireProcessTree: true);
-                await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
-            }
-        }
-
-        try
-        {
-            using (var first = StartBroker())
-            {
-                try
+                start.Environment["SERVICEBUSLITE_ADMIN_PORT"] = adminPort.ToString(
+                    System.Globalization.CultureInfo.InvariantCulture
+                );
+                start.Environment.Remove("SERVICEBUSLITE_METADATA_PATH");
+                start.Environment["SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED"] = "true";
+                start.Environment[LocalManagementChannel.InstanceEnvironmentVariable] = instance;
+                if (durable)
                 {
-                    await WaitForReadyLineAsync(first.StandardOutput, TimeSpan.FromSeconds(20));
-                    if (durable)
+                    start.Environment["SERVICEBUSLITE_METADATA_PATH"] = Path.Combine(
+                        directory.FullName,
+                        "broker.db"
+                    );
+                }
+                return Process.Start(start)!;
+            }
+
+            async Task StopAsync(Process process)
+            {
+                if (!process.HasExited)
+                {
+                    process.Kill(entireProcessTree: true);
+                    await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
+                }
+            }
+
+            try
+            {
+                using (var first = StartBroker())
+                {
+                    try
                     {
-                        var collision = await Assert.ThrowsAsync<InvalidOperationException>(() =>
-                            ServiceBusLite.Testing.ServiceBusLiteHost.StartAsync(o =>
-                                o.DatabasePath = Path.Combine(directory.FullName, "broker.db")
+                        await WaitForReadyLineAsync(first, TimeSpan.FromSeconds(20));
+                        if (durable)
+                        {
+                            var collision = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                                ServiceBusLite.Testing.ServiceBusLiteHost.StartAsync(o =>
+                                    o.DatabasePath = Path.Combine(directory.FullName, "broker.db")
+                                )
+                            );
+                            Assert.Contains(
+                                "exclusive storage access",
+                                collision.Message,
+                                StringComparison.Ordinal
+                            );
+                        }
+                        await using (
+                            var management = await LocalManagementClient.ConnectAsync(
+                                new LocalManagementClientOptions
+                                {
+                                    Instance = instance,
+                                    ConnectTimeout = TimeSpan.FromSeconds(5),
+                                    RequestTimeout = TimeSpan.FromSeconds(5),
+                                }
                             )
-                        );
-                        Assert.Contains(
-                            "exclusive storage access",
-                            collision.Message,
-                            StringComparison.Ordinal
-                        );
-                    }
-                    await using (
-                        var management = await LocalManagementClient.ConnectAsync(
-                            new LocalManagementClientOptions
-                            {
-                                Instance = instance,
-                                ConnectTimeout = TimeSpan.FromSeconds(5),
-                                RequestTimeout = TimeSpan.FromSeconds(5),
-                            }
                         )
-                    )
-                    {
-                        Assert.True(
-                            (
-                                await management
-                                    .GetBrokerAsync(default)
-                                    .WaitAsync(TimeSpan.FromSeconds(10))
-                            ).Ready
-                        );
-                    }
-                    await using var client = new ServiceBusClient(connection);
-                    await using var sender = client.CreateSender("orders");
-                    await sender
-                        .SendMessageAsync(new ServiceBusMessage("survivor"))
-                        .WaitAsync(TimeSpan.FromSeconds(10));
-                }
-                finally
-                {
-                    await StopAsync(first);
-                }
-            }
-
-            using (var second = StartBroker())
-            {
-                try
-                {
-                    await WaitForReadyLineAsync(second.StandardOutput, TimeSpan.FromSeconds(20));
-                    await using (
-                        var management = await LocalManagementClient.ConnectAsync(
-                            new LocalManagementClientOptions
-                            {
-                                Instance = instance,
-                                ConnectTimeout = TimeSpan.FromSeconds(5),
-                                RequestTimeout = TimeSpan.FromSeconds(5),
-                            }
-                        )
-                    )
-                    {
-                        Assert.True(
-                            (
-                                await management
-                                    .GetBrokerAsync(default)
-                                    .WaitAsync(TimeSpan.FromSeconds(10))
-                            ).Ready
-                        );
-                    }
-                    await using var client = new ServiceBusClient(connection);
-                    await using var receiver = client.CreateReceiver("orders");
-                    var message = await receiver
-                        .ReceiveMessageAsync(TimeSpan.FromSeconds(2))
-                        .WaitAsync(TimeSpan.FromSeconds(10));
-                    if (durable)
-                    {
-                        Assert.NotNull(message);
-                        Assert.Equal("survivor", message.Body.ToString());
-                        await receiver
-                            .CompleteMessageAsync(message)
+                        {
+                            Assert.True(
+                                (
+                                    await management
+                                        .GetBrokerAsync(default)
+                                        .WaitAsync(TimeSpan.FromSeconds(10))
+                                ).Ready
+                            );
+                        }
+                        await using var client = new ServiceBusClient(connection);
+                        await using var sender = client.CreateSender("orders");
+                        await sender
+                            .SendMessageAsync(new ServiceBusMessage("survivor"))
                             .WaitAsync(TimeSpan.FromSeconds(10));
                     }
-                    else
+                    finally
                     {
-                        Assert.Null(message);
+                        await StopAsync(first);
                     }
+                }
 
-                    // SIGTERM follows the normal host shutdown path. The first broker
-                    // was killed, so reaching this point also proves stale discovery
-                    // state did not prevent reuse of this exact management instance.
-                    if (!OperatingSystem.IsWindows())
+                // Restart on the exact same ports. Allow a brief retry if the kernel is still
+                // releasing the killed process's listening socket before falling back to a fresh
+                // attempt on an external ephemeral port steal.
+                Process? second = null;
+                for (int restartAttempt = 0; ; restartAttempt++)
+                {
+                    second = StartBroker();
+                    try
                     {
-                        var signal = new ProcessStartInfo("kill") { UseShellExecute = false };
-                        signal.ArgumentList.Add("-TERM");
-                        signal.ArgumentList.Add(
-                            second.Id.ToString(System.Globalization.CultureInfo.InvariantCulture)
-                        );
-                        using var signalProcess = Process.Start(signal)!;
-                        await signalProcess.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
-                        Assert.Equal(0, signalProcess.ExitCode);
-                        await second.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
-                        Assert.Equal(0, second.ExitCode);
-                        Assert.False(
-                            File.Exists(LocalManagementChannel.GetDescriptorPath(instance))
-                        );
+                        await WaitForReadyLineAsync(second, TimeSpan.FromSeconds(20));
+                        break;
+                    }
+                    catch (StartupBindException) when (restartAttempt < 2)
+                    {
+                        await StopAsync(second);
+                        second.Dispose();
+                        second = null;
+                        await Task.Delay(150);
+                    }
+                    catch
+                    {
+                        await StopAsync(second);
+                        second.Dispose();
+                        second = null;
+                        throw;
                     }
                 }
-                finally
+
+                using (second)
                 {
-                    await StopAsync(second);
+                    try
+                    {
+                        await using (
+                            var management = await LocalManagementClient.ConnectAsync(
+                                new LocalManagementClientOptions
+                                {
+                                    Instance = instance,
+                                    ConnectTimeout = TimeSpan.FromSeconds(5),
+                                    RequestTimeout = TimeSpan.FromSeconds(5),
+                                }
+                            )
+                        )
+                        {
+                            Assert.True(
+                                (
+                                    await management
+                                        .GetBrokerAsync(default)
+                                        .WaitAsync(TimeSpan.FromSeconds(10))
+                                ).Ready
+                            );
+                        }
+                        await using var client = new ServiceBusClient(connection);
+                        await using var receiver = client.CreateReceiver("orders");
+                        var message = await receiver
+                            .ReceiveMessageAsync(TimeSpan.FromSeconds(2))
+                            .WaitAsync(TimeSpan.FromSeconds(10));
+                        if (durable)
+                        {
+                            Assert.NotNull(message);
+                            Assert.Equal("survivor", message.Body.ToString());
+                            await receiver
+                                .CompleteMessageAsync(message)
+                                .WaitAsync(TimeSpan.FromSeconds(10));
+                        }
+                        else
+                        {
+                            Assert.Null(message);
+                        }
+
+                        // SIGTERM follows the normal host shutdown path. The first broker
+                        // was killed, so reaching this point also proves stale discovery
+                        // state did not prevent reuse of this exact management instance.
+                        if (!OperatingSystem.IsWindows())
+                        {
+                            var signal = new ProcessStartInfo("kill") { UseShellExecute = false };
+                            signal.ArgumentList.Add("-TERM");
+                            signal.ArgumentList.Add(
+                                second.Id.ToString(System.Globalization.CultureInfo.InvariantCulture)
+                            );
+                            using var signalProcess = Process.Start(signal)!;
+                            await signalProcess.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
+                            Assert.Equal(0, signalProcess.ExitCode);
+                            await second.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
+                            Assert.Equal(0, second.ExitCode);
+                            Assert.False(
+                                File.Exists(LocalManagementChannel.GetDescriptorPath(instance))
+                            );
+                        }
+                    }
+                    finally
+                    {
+                        await StopAsync(second);
+                    }
                 }
+
+                return;
             }
-        }
-        finally
-        {
-            // A force-killed process cannot remove its own discovery descriptor.
-            // This unique instance belongs only to this test.
-            File.Delete(LocalManagementChannel.GetDescriptorPath(instance));
-            directory.Delete(recursive: true);
+            catch (StartupBindException) when (outerAttempt < 2)
+            {
+                // Another concurrent test grabbed the ephemeral port during the FreePort/kill gap; retry with fresh ports.
+            }
+            finally
+            {
+                // A force-killed process cannot remove its own discovery descriptor.
+                // This unique instance belongs only to this test.
+                DeleteDescriptorSafely(instance);
+                directory.Delete(recursive: true);
+            }
         }
     }
 
@@ -406,79 +437,87 @@ public sealed class StandaloneManualClockConformanceTests
             }
 
             // 2. In-memory --manual-clock with --manual-clock-initial-time and local management works end-to-end.
-            int amqpPort = FreePort();
-            int adminPort = FreePort();
-            string instance = "mc" + Guid.NewGuid().ToString("N")[..12];
             var initialUtc = new DateTimeOffset(2026, 12, 26, 8, 0, 0, TimeSpan.Zero);
-
-            var start = new ProcessStartInfo("dotnet")
+            for (int attempt = 0; ; attempt++)
             {
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-            };
-            start.ArgumentList.Add(nativeDll);
-            start.ArgumentList.Add("--manual-clock");
-            start.ArgumentList.Add("--manual-clock-initial-time");
-            start.ArgumentList.Add(initialUtc.ToString("O"));
-            start.Environment["SERVICEBUSLITE_AMQP_PORT"] = amqpPort.ToString(
-                System.Globalization.CultureInfo.InvariantCulture
-            );
-            start.Environment["SERVICEBUSLITE_ADMIN_PORT"] = adminPort.ToString(
-                System.Globalization.CultureInfo.InvariantCulture
-            );
-            start.Environment["SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED"] = "true";
-            start.Environment[LocalManagementChannel.InstanceEnvironmentVariable] = instance;
+                var (amqpPort, adminPort) = FreePortPair();
+                string instance = "mc" + Guid.NewGuid().ToString("N")[..12];
 
-            using var process = Process.Start(start)!;
-            try
-            {
-                var readyTask = WaitForReadyLineAsync(
-                    process.StandardOutput,
-                    TimeSpan.FromSeconds(20)
-                );
-                await readyTask;
-
-                await using var mgmt = await LocalManagementClient.ConnectAsync(
-                    new LocalManagementClientOptions
-                    {
-                        Instance = instance,
-                        ConnectTimeout = TimeSpan.FromSeconds(5),
-                        RequestTimeout = TimeSpan.FromSeconds(10),
-                    }
-                );
-                Assert.True(mgmt.Capabilities.HasFlag(LocalManagementCapabilities.ManualClock));
-                BrokerSummary brokerSummary = await mgmt.GetBrokerAsync(default);
-                Assert.Equal(BrokerClockMode.Manual, brokerSummary.ClockMode);
-                Assert.Equal(initialUtc, brokerSummary.BrokerUtcNow);
-
-                string connStr =
-                    $"Endpoint=sb://127.0.0.1:{amqpPort};SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;";
-                await using var client = new ServiceBusClient(connStr);
-                await using var sender = client.CreateSender("orders");
-                await using var receiver = client.CreateReceiver("orders");
-
-                await sender.ScheduleMessageAsync(
-                    new ServiceBusMessage("standalone-tomorrow"),
-                    initialUtc.AddDays(1)
-                );
-                Assert.Null(await receiver.ReceiveMessageAsync(TimeSpan.FromMilliseconds(250)));
-
-                BrokerClockStatus advanced = mgmt.Advance(TimeSpan.FromDays(1));
-                Assert.Equal(initialUtc.AddDays(1), advanced.UtcNow);
-
-                ServiceBusReceivedMessage? msg = await receiver.ReceiveMessageAsync(Wait);
-                Assert.NotNull(msg);
-                Assert.Equal("standalone-tomorrow", msg.Body.ToString());
-                await receiver.CompleteMessageAsync(msg);
-            }
-            finally
-            {
-                if (!process.HasExited)
+                var start = new ProcessStartInfo("dotnet")
                 {
-                    process.Kill(entireProcessTree: true);
-                    await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                };
+                start.ArgumentList.Add(nativeDll);
+                start.ArgumentList.Add("--manual-clock");
+                start.ArgumentList.Add("--manual-clock-initial-time");
+                start.ArgumentList.Add(initialUtc.ToString("O"));
+                start.Environment["SERVICEBUSLITE_AMQP_PORT"] = amqpPort.ToString(
+                    System.Globalization.CultureInfo.InvariantCulture
+                );
+                start.Environment["SERVICEBUSLITE_ADMIN_PORT"] = adminPort.ToString(
+                    System.Globalization.CultureInfo.InvariantCulture
+                );
+                start.Environment["SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED"] = "true";
+                start.Environment[LocalManagementChannel.InstanceEnvironmentVariable] = instance;
+
+                using var process = Process.Start(start)!;
+                try
+                {
+                    await WaitForReadyLineAsync(process, TimeSpan.FromSeconds(20));
+
+                    await using var mgmt = await LocalManagementClient.ConnectAsync(
+                        new LocalManagementClientOptions
+                        {
+                            Instance = instance,
+                            ConnectTimeout = TimeSpan.FromSeconds(5),
+                            RequestTimeout = TimeSpan.FromSeconds(10),
+                        }
+                    );
+                    Assert.True(mgmt.Capabilities.HasFlag(LocalManagementCapabilities.ManualClock));
+                    BrokerSummary brokerSummary = await mgmt.GetBrokerAsync(default);
+                    Assert.Equal(BrokerClockMode.Manual, brokerSummary.ClockMode);
+                    Assert.Equal(initialUtc, brokerSummary.BrokerUtcNow);
+
+                    string connStr =
+                        $"Endpoint=sb://127.0.0.1:{amqpPort};SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;";
+                    await using var client = new ServiceBusClient(connStr);
+                    await using var sender = client.CreateSender("orders");
+                    await using var receiver = client.CreateReceiver("orders");
+
+                    await sender.ScheduleMessageAsync(
+                        new ServiceBusMessage("standalone-tomorrow"),
+                        initialUtc.AddDays(1)
+                    );
+                    await using (var emptyCheck = client.CreateReceiver("orders"))
+                    {
+                        Assert.Null(await emptyCheck.ReceiveMessageAsync(TimeSpan.FromMilliseconds(250)));
+                    }
+
+                    BrokerClockStatus advanced = mgmt.Advance(TimeSpan.FromDays(1));
+                    Assert.Equal(initialUtc.AddDays(1), advanced.UtcNow);
+
+                    ServiceBusReceivedMessage? msg = await receiver.ReceiveMessageAsync(Wait);
+                    Assert.NotNull(msg);
+                    Assert.Equal("standalone-tomorrow", msg.Body.ToString());
+                    await receiver.CompleteMessageAsync(msg);
+                    return;
+                }
+                catch (StartupBindException) when (attempt < 2)
+                {
+                    // Concurrent test stole the ephemeral port before startup bind; retry with fresh ports.
+                }
+                finally
+                {
+                    if (!process.HasExited)
+                    {
+                        process.Kill(entireProcessTree: true);
+                        await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
+                    }
+
+                    DeleteDescriptorSafely(instance);
                 }
             }
         }
@@ -488,21 +527,62 @@ public sealed class StandaloneManualClockConformanceTests
         }
     }
 
-    private static async Task WaitForReadyLineAsync(StreamReader stdout, TimeSpan timeout)
+    private sealed class StartupBindException(string message) : InvalidOperationException(message);
+
+    private static async Task WaitForReadyLineAsync(Process process, TimeSpan timeout)
     {
         using var cts = new CancellationTokenSource(timeout);
+        var stderrTask = process.StandardError.ReadToEndAsync();
         while (true)
         {
-            string line = await stdout.ReadLineAsync(cts.Token).ConfigureAwait(false)
-                ?? throw new InvalidOperationException(
-                    "Standalone broker exited before signaling readiness."
+            string? line = await process.StandardOutput.ReadLineAsync(cts.Token).ConfigureAwait(false);
+            if (line is null)
+            {
+                string stderr = await stderrTask.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+                if (IsPortBindFailure(stderr))
+                {
+                    throw new StartupBindException(
+                        $"Standalone broker failed to bind configured ports: {stderr}"
+                    );
+                }
+
+                throw new InvalidOperationException(
+                    $"Standalone broker exited before signaling readiness. Stderr: {stderr}"
                 );
+            }
 
             if (line.Contains("AMQP ready on", StringComparison.Ordinal))
             {
                 return;
             }
         }
+    }
+
+    private static bool IsPortBindFailure(string stderr) =>
+        stderr.Contains("Address already in use", StringComparison.OrdinalIgnoreCase)
+        || stderr.Contains("AddressAlreadyInUse", StringComparison.OrdinalIgnoreCase)
+        || stderr.Contains("Failed to bind", StringComparison.OrdinalIgnoreCase)
+        || stderr.Contains("Only one usage of each socket address", StringComparison.OrdinalIgnoreCase)
+        || stderr.Contains("EADDRINUSE", StringComparison.OrdinalIgnoreCase);
+
+    private static void DeleteDescriptorSafely(string instance)
+    {
+        try
+        {
+            File.Delete(LocalManagementChannel.GetDescriptorPath(instance));
+        }
+        catch (IOException)
+        {
+        }
+    }
+
+    private static (int AmqpPort, int AdminPort) FreePortPair()
+    {
+        using var amqp = new TcpListener(IPAddress.Loopback, 0);
+        amqp.Start();
+        using var admin = new TcpListener(IPAddress.Loopback, 0);
+        admin.Start();
+        return (((IPEndPoint)amqp.LocalEndpoint).Port, ((IPEndPoint)admin.LocalEndpoint).Port);
     }
 
     private static int FreePort()
@@ -553,41 +633,78 @@ public sealed class StandaloneManualClockConformanceTests
                 ? new ManualBrokerClock(initialUtc ?? DateTimeOffset.UtcNow)
                 : TimeProvider.System;
             var store = new QueueMetadataStore { Clock = clock };
-            int amqpPort = FreePort();
-            var host = new AmqpHost(amqpPort, store, timeProvider: clock);
-            host.Start();
-            var admin = await NativeAdministrationServer.StartAsync(store, isReady: () =>
-                host.IsReady
-            );
-            string instance = "sm" + Guid.NewGuid().ToString("N")[..12];
-            var reader = (NativeReader)host.CreateManagementReader(configFile: false);
-            var localServer = await LocalManagementServer.StartAsync(
-                new LocalManagementServerOptions
+            AmqpHost? host = null;
+            NativeAdministrationServer? admin = null;
+            LocalManagementServer? localServer = null;
+            try
+            {
+                int amqpPort;
+                for (var attempt = 0; ; attempt++)
                 {
-                    Enabled = true,
-                    Instance = instance,
-                    Reader = reader,
-                    Sender = reader,
-                    Receiver = reader,
-                    Removal = reader,
-                    ClockManager = host.ClockManager,
+                    amqpPort = FreePort();
+                    host = new AmqpHost(amqpPort, store, timeProvider: clock);
+                    try
+                    {
+                        host.Start();
+                        break;
+                    }
+                    catch (Exception ex) when (attempt < 9 &&
+                        ex.GetBaseException() is SocketException { SocketErrorCode: SocketError.AddressAlreadyInUse })
+                    {
+                        host.Dispose();
+                        host = null;
+                    }
                 }
-            );
-            var management = await LocalManagementClient.ConnectAsync(
-                new LocalManagementClientOptions
+
+                admin = await NativeAdministrationServer.StartAsync(store, isReady: () =>
+                    host.IsReady
+                );
+                string instance = "sm" + Guid.NewGuid().ToString("N")[..12];
+                var reader = (NativeReader)host.CreateManagementReader(configFile: false);
+                localServer = await LocalManagementServer.StartAsync(
+                    new LocalManagementServerOptions
+                    {
+                        Enabled = true,
+                        Instance = instance,
+                        Reader = reader,
+                        Sender = reader,
+                        Receiver = reader,
+                        Removal = reader,
+                        ClockManager = host.ClockManager,
+                    }
+                );
+                var management = await LocalManagementClient.ConnectAsync(
+                    new LocalManagementClientOptions
+                    {
+                        Instance = instance,
+                        Capability = localServer.Capability,
+                    }
+                );
+                return new StandaloneBrokerFixture(
+                    store,
+                    host,
+                    amqpPort,
+                    admin,
+                    localServer,
+                    management
+                );
+            }
+            catch
+            {
+                if (localServer is not null)
                 {
-                    Instance = instance,
-                    Capability = localServer.Capability,
+                    await localServer.DisposeAsync();
                 }
-            );
-            return new StandaloneBrokerFixture(
-                store,
-                host,
-                amqpPort,
-                admin,
-                localServer,
-                management
-            );
+
+                if (admin is not null)
+                {
+                    await admin.DisposeAsync();
+                }
+
+                host?.Dispose();
+                store.Dispose();
+                throw;
+            }
         }
 
         public async ValueTask DisposeAsync()
