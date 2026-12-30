@@ -59,7 +59,23 @@ Use `host.ConnectionString` and `host.AdministrationConnectionString` to wire yo
 - **Virtual time (`InitialTime`):** Omit for the system clock. When set, broker UTC stays frozen until you call `host.AdvanceTime(delta)` (non-negative), which processes due schedules, TTLs, lock deadlines, and duplicate-detection windows. SDK timeouts, automatic renewals, and application code still run on wall time — advance between awaited operations. For standalone brokers, see [Manual broker clock](manual-clock.md).
 - **Topology (`ConfigurationPath`):** Seed from a `Config.json` file. Call `ReloadConfigurationAsync()` to reload deterministically (or set `WatchConfiguration = true` for debounced watching; check `ConfigurationWarnings` on invalid files). Configured topics, subscriptions, and rules are read-only unless `AllowConfigurationEdits = true` (which records runtime divergence in SQLite).
   - Check `Applied` and `Warnings` on the result. Validation and SQLite failures return `Applied = false`; you can retry on the same host. Cancellation still propagates. When `Applied = true`, check `Retained` for entities that could not be removed safely.
-- **Persistence (`DatabasePath`):** Point at a private SQLite file to retain state across host disposal. Open one host at a time and pass `InitialTime` explicitly on restart if using manual time.
+- **Persistence (`DatabasePath`):** Point at a private SQLite file to retain state across host disposal. Pass `InitialTime` explicitly on restart if using manual time.
+
+Only one host can use a database path at a time. The test host, standalone broker and in-process Aspire host acquire the same exclusive `<database>.lock` file before opening SQLite. A competing start throws `InvalidOperationException` with “cannot acquire exclusive storage access” (the standalone broker exits with an error). Dispose the first host before reopening the file, or use a unique path per fixture. Check directory permissions if no other host is running. The lock file remains after disposal; leave it in place while reusing the database. Use a single path to each file and avoid symlink or hard-link aliases.
+
+```csharp
+var fixture = Directory.CreateTempSubdirectory();
+try
+{
+    await using var host = await ServiceBusLiteHost.StartAsync(options =>
+        options.DatabasePath = Path.Combine(fixture.FullName, "broker.db"));
+    await host.Administration.CreateQueueAsync("orders");
+}
+finally
+{
+    fixture.Delete(recursive: true);
+}
+```
 
 ## Compare synthetic routing contracts
 

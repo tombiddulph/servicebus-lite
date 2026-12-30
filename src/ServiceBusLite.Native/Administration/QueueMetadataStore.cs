@@ -16,6 +16,7 @@ public sealed partial class QueueMetadataStore : IDisposable
     private static readonly SearchValues<char> InvalidEntityNameCharacters = CreateInvalidEntityNameCharacters();
     private readonly Lock _gate = new();
     private readonly SqliteConnection _connection;
+    private FileStream? _writerLease;
     internal SqlOptions SqlOptions { get; }
     internal Broker.SqliteSynchronousMode SqliteSynchronous { get; }
     internal string? DatabasePath { get; }
@@ -64,6 +65,39 @@ public sealed partial class QueueMetadataStore : IDisposable
     internal event Action<TopicMetadata>? TopicAdded;
     internal Action<TopicMetadata, Action>? UpdateLiveTopic { get; set; }
     internal event Action<string>? TopicRemoved;
+
+    internal static QueueMetadataStore OpenForHost(string? databasePath, SqlOptions? sqlOptions = null,
+        Broker.SqliteSynchronousMode sqliteSynchronous = Broker.SqliteSynchronousMode.Normal)
+    {
+        if (databasePath is null or ":memory:")
+        {
+            return new QueueMetadataStore(databasePath, sqlOptions, sqliteSynchronous);
+        }
+
+        ArgumentException.ThrowIfNullOrWhiteSpace(databasePath);
+        FileStream lease;
+        try
+        {
+            // Keep the file across restarts. Unlinking on close could let two writers lock different inodes.
+            lease = new FileStream(databasePath + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw new InvalidOperationException(
+                "SQLite error: cannot acquire exclusive storage access. Check file permissions, dispose the other " +
+                "host or choose a unique database path (DatabasePath or SERVICEBUSLITE_METADATA_PATH).", ex);
+        }
+
+        try
+        {
+            return new QueueMetadataStore(databasePath, sqlOptions, sqliteSynchronous) { _writerLease = lease };
+        }
+        catch
+        {
+            lease.Dispose();
+            throw;
+        }
+    }
 
     public QueueMetadataStore(string? databasePath = null, SqlOptions? sqlOptions = null,
         Broker.SqliteSynchronousMode sqliteSynchronous = Broker.SqliteSynchronousMode.Normal)
@@ -722,6 +756,7 @@ public sealed partial class QueueMetadataStore : IDisposable
     {
         lock (_gate)
         {
+            using var lease = _writerLease;
             _connection.Dispose();
         }
     }

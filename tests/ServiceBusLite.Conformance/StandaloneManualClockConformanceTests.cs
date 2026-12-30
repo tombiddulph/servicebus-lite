@@ -86,6 +86,19 @@ public sealed class StandaloneManualClockConformanceTests
                 try
                 {
                     await WaitForReadyLineAsync(first.StandardOutput, TimeSpan.FromSeconds(20));
+                    if (durable)
+                    {
+                        var collision = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                            ServiceBusLite.Testing.ServiceBusLiteHost.StartAsync(o =>
+                                o.DatabasePath = Path.Combine(directory.FullName, "broker.db")
+                            )
+                        );
+                        Assert.Contains(
+                            "exclusive storage access",
+                            collision.Message,
+                            StringComparison.Ordinal
+                        );
+                    }
                     await using (
                         var management = await LocalManagementClient.ConnectAsync(
                             new LocalManagementClientOptions

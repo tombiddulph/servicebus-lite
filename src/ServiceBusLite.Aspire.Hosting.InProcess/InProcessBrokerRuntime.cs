@@ -59,7 +59,7 @@ internal sealed class InProcessBrokerRuntime : IAsyncDisposable
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var store = new QueueMetadataStore(databasePath);
+        var store = QueueMetadataStore.OpenForHost(databasePath);
         try
         {
             var configured = configJson is not null;
@@ -233,6 +233,8 @@ internal sealed class InProcessBrokerRuntime : IAsyncDisposable
             return;
         }
 
+        using var store = _store;
+        using var broker = _broker;
         if (_explorerServer is not null)
         {
             await _explorerServer.DisposeAsync().ConfigureAwait(false);
@@ -244,8 +246,6 @@ internal sealed class InProcessBrokerRuntime : IAsyncDisposable
         }
 
         await _adminServer.DisposeAsync().ConfigureAwait(false);
-        _broker.Dispose();
-        _store.Dispose();
     }
 
     private static Task<LocalManagementServer> StartLocalManagementAsync(

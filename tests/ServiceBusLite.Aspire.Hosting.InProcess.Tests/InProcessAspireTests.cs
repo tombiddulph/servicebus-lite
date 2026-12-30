@@ -433,6 +433,29 @@ public class InProcessAspireTests
     }
 
     [Fact]
+    public async Task InProcess_runtime_holds_sqlite_writer_lease_until_disposed()
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        var path = Path.Combine(directory.FullName, "broker.db");
+        Task<InProcessBrokerRuntime> StartAsync() => InProcessBrokerRuntime.StartAsync(
+            null, path, TimeProvider.System, enableManagementUi: false, _ => { }, CancellationToken.None);
+        try
+        {
+            await using (var runtime = await StartAsync())
+            {
+                var collision = await Assert.ThrowsAsync<InvalidOperationException>(StartAsync);
+                Assert.Contains("exclusive storage access", collision.Message, StringComparison.Ordinal);
+            }
+
+            await using var reopened = await StartAsync();
+        }
+        finally
+        {
+            directory.Delete(true);
+        }
+    }
+
+    [Fact]
     public async Task InProcess_runtime_with_management_ui_runs_concurrent_isolated_explorers_without_dcp()
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
