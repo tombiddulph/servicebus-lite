@@ -440,6 +440,7 @@ public sealed partial class MessageQueue
                     {
                         session.LockOwner = null;
                         session.LockedUntil = null;
+                        UpdateUnlockedSessionPosition(session.SessionId);
                     }
                 }
             }
@@ -458,6 +459,10 @@ public sealed partial class MessageQueue
                     {
                         DeleteExpired(entry, release);
                     }
+                    if (!string.IsNullOrWhiteSpace(entry.Message.SessionId))
+                    {
+                        PulseSession(entry.Message.SessionId);
+                    }
                 }
             }
             if (expiredSessions is not null)
@@ -468,6 +473,7 @@ public sealed partial class MessageQueue
                     {
                         CleanupSession(session.SessionId);
                     }
+                    PulseSession(session.SessionId);
                 }
                 CompactDeadlines();
             }
@@ -482,7 +488,7 @@ public sealed partial class MessageQueue
         {
             RefreshScheduledSnapshotLocked();
         }
-        Pulse();
+        Pulse(broadcastToSessions: false);
     }
 
     private ReceivedMessage? ReceiveNext(ReceiveMode mode, bool clonePayload)

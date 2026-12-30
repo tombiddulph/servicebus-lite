@@ -330,13 +330,14 @@ internal sealed class NativeSessions : NativeSessionAttachHook, IDisposable
         try
         {
             using QueueLockScope scope = MessageQueue.AcquireLock(lease.Queue);
-            long version = lease.Queue.ChangeVersion;
+            long version = lease.Queue.GetSessionChangeVersion(lease.SessionId);
             if (!lease.Queue.ValidateSessionLock(lease.SessionId, lease.Owner))
             {
                 return new NativeSessionReceiveResult(
                     NativeSessionReceiveOutcome.LockLost, lease, null, version);
             }
 
+            version = lease.Queue.GetSessionChangeVersion(lease.SessionId);
             if (!lease.Queue.TryReceiveSessionForDelivery(
                 lease.SessionId, lease.Owner, mode, out ReceivedMessage? received))
             {

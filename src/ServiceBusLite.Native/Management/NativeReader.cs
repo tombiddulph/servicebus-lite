@@ -17,7 +17,7 @@ internal sealed partial class NativeReader(
     AmqpHost host,
     QueueMetadataStore store,
     TimeProvider clock,
-    bool? configFile) : IManagementReader, IMessageSender, IManagementReceiver, IMessageRemoval,
+    bool? configFile) : IManagementReader, IMessageSearch, IMessageSender, IManagementReceiver, IMessageRemoval,
     IRedrive, IRoutingPreview, IActivityReader, IActivityCapture, IMetricReader, ISnapshotManager
 {
     private static readonly string BrokerVersion = typeof(NativeReader).Assembly

@@ -91,23 +91,75 @@ public sealed partial class MessageQueue
     private int DeleteActiveBeforeLocked(SortedSet<Entry> source, int maxMessages, DateTimeOffset beforeEnqueueTime,
         string? sessionId)
     {
-        var selected = new List<long>(Math.Min(maxMessages, source.Count));
-        foreach (var entry in source)
+        List<long> selected;
+        if (sessionId is null)
         {
-            if (entry.EnqueuedTime >= beforeEnqueueTime)
+            if (_activeByEnqueuedTime.Min is not { } earliest || earliest.EnqueuedTime >= beforeEnqueueTime)
             {
-                continue;
+                return 0;
             }
 
-            if (sessionId is not null && entry.Message.SessionId != sessionId)
+            var byTime = new List<long>(Math.Min(maxMessages, _activeByEnqueuedTime.Count));
+            var moreThanMax = false;
+            foreach (var entry in _activeByEnqueuedTime)
             {
-                continue;
+                if (entry.EnqueuedTime >= beforeEnqueueTime)
+                {
+                    break;
+                }
+
+                if (byTime.Count == maxMessages)
+                {
+                    moreThanMax = true;
+                    break;
+                }
+
+                byTime.Add(entry.SequenceNumber);
             }
 
-            selected.Add(entry.SequenceNumber);
-            if (selected.Count == maxMessages)
+            if (!moreThanMax)
             {
-                break;
+                byTime.Sort();
+                selected = byTime;
+            }
+            else
+            {
+                selected = [with(Math.Min(maxMessages, source.Count))];
+                foreach (var entry in source)
+                {
+                    if (entry.EnqueuedTime >= beforeEnqueueTime)
+                    {
+                        continue;
+                    }
+
+                    selected.Add(entry.SequenceNumber);
+                    if (selected.Count == maxMessages)
+                    {
+                        break;
+                    }
+                }
+            }
+        }
+        else
+        {
+            selected = [with(Math.Min(maxMessages, source.Count))];
+            foreach (var entry in source)
+            {
+                if (entry.EnqueuedTime >= beforeEnqueueTime)
+                {
+                    continue;
+                }
+
+                if (entry.Message.SessionId != sessionId)
+                {
+                    continue;
+                }
+
+                selected.Add(entry.SequenceNumber);
+                if (selected.Count == maxMessages)
+                {
+                    break;
+                }
             }
         }
 
@@ -126,7 +178,7 @@ public sealed partial class MessageQueue
 
         if (removed.Count > 0)
         {
-            Pulse();
+            PulseSession(sessionId);
         }
 
         return removed.Count;

@@ -27,6 +27,7 @@ public sealed partial class MessageQueue
         public DateTimeOffset? StateUpdatedAt { get; set; }
         public string? LockOwner { get; set; }
         public DateTimeOffset? LockedUntil { get; set; }
+        public long ChangeVersion { get; set; }
     }
 
     private enum DeadlineKind
@@ -109,9 +110,13 @@ public sealed partial class MessageQueue
     private readonly Dictionary<long, Entry> _messages = [];
     private readonly SortedSet<Entry> _orderedMessages = [with(EntrySequenceComparer.Instance)];
     private readonly SortedSet<Entry> _activeMessages = [with(EntrySequenceComparer.Instance)];
+    private readonly SortedSet<Entry> _lockedMessages = [with(EntrySequenceComparer.Instance)];
+    private readonly SortedSet<Entry> _deferredMessages = [with(EntrySequenceComparer.Instance)];
+    private readonly SortedSet<Entry> _scheduledMessages = [with(EntrySequenceComparer.Instance)];
     private readonly SortedSet<Entry> _activeByEnqueuedTime = [with(EntryEnqueuedTimeComparer.Instance)];
+    private readonly Dictionary<string, SortedSet<Entry>> _messagesBySession = [with(StringComparer.Ordinal)];
     private readonly Dictionary<string, SortedSet<Entry>> _activeBySession = [with(StringComparer.Ordinal)];
-    private readonly SortedSet<SessionPosition> _sessionPositions = [with(SessionPositionComparer.Instance)];
+    private readonly SortedSet<SessionPosition> _unlockedSessionPositions = [with(SessionPositionComparer.Instance)];
     private readonly Dictionary<string, int> _sessionMessageCounts = [with(StringComparer.Ordinal)];
     private readonly Dictionary<string, Entry> _lockedByToken = [with(StringComparer.Ordinal)];
     private readonly Dictionary<string, SortedSet<Entry>> _lockedBySession = [with(StringComparer.Ordinal)];
@@ -162,6 +167,7 @@ public sealed partial class MessageQueue
     {
         _messages.Add(entry.SequenceNumber, entry);
         _orderedMessages.Add(entry);
+        AddSessionMessage(entry);
         _stateCounts[(int)entry.State]++;
         AddStateIndex(entry);
         IncrementSessionCount(entry);
@@ -175,7 +181,7 @@ public sealed partial class MessageQueue
         {
             RefreshScheduledSnapshotLocked();
         }
-        Pulse();
+        PulseSession(entry.Message.SessionId);
     }
 
     private Entry? TrackRemove(long sequenceNumber)
@@ -187,6 +193,7 @@ public sealed partial class MessageQueue
 
         var wasScheduled = entry.State == MessageState.Scheduled;
         _orderedMessages.Remove(entry);
+        RemoveSessionMessage(entry);
         RemoveStateIndex(entry);
         _stateCounts[(int)entry.State]--;
         DecrementSessionCount(entry);
@@ -194,7 +201,7 @@ public sealed partial class MessageQueue
         if (wasScheduled)
         {
             RefreshScheduledSnapshotLocked();
-            Pulse();
+            PulseSession(entry.Message.SessionId);
         }
         return entry;
     }
@@ -229,7 +236,7 @@ public sealed partial class MessageQueue
         }
         if (state == MessageState.Active)
         {
-            Pulse();
+            PulseSession(entry.Message.SessionId);
         }
     }
 
@@ -243,7 +250,14 @@ public sealed partial class MessageQueue
                 AddSessionActive(entry);
                 break;
             case MessageState.Locked:
+                _lockedMessages.Add(entry);
                 AddLockedIndex(entry);
+                break;
+            case MessageState.Deferred:
+                _deferredMessages.Add(entry);
+                break;
+            case MessageState.Scheduled:
+                _scheduledMessages.Add(entry);
                 break;
             default:
                 break;
@@ -260,10 +274,69 @@ public sealed partial class MessageQueue
                 RemoveSessionActive(entry);
                 break;
             case MessageState.Locked:
+                _lockedMessages.Remove(entry);
                 RemoveLockedIndex(entry);
+                break;
+            case MessageState.Deferred:
+                _deferredMessages.Remove(entry);
+                break;
+            case MessageState.Scheduled:
+                _scheduledMessages.Remove(entry);
                 break;
             default:
                 break;
+        }
+    }
+
+    private void AddSessionMessage(Entry entry)
+    {
+        if (entry.Message.SessionId is not { } sessionId || string.IsNullOrWhiteSpace(sessionId))
+        {
+            return;
+        }
+
+        if (!_messagesBySession.TryGetValue(sessionId, out var entries))
+        {
+            entries = [with(EntrySequenceComparer.Instance)];
+            _messagesBySession.Add(sessionId, entries);
+        }
+
+        entries.Add(entry);
+    }
+
+    private void RemoveSessionMessage(Entry entry)
+    {
+        if (entry.Message.SessionId is not { } sessionId || string.IsNullOrWhiteSpace(sessionId) ||
+            !_messagesBySession.TryGetValue(sessionId, out var entries))
+        {
+            return;
+        }
+
+        entries.Remove(entry);
+        if (entries.Count == 0)
+        {
+            _messagesBySession.Remove(sessionId);
+        }
+    }
+
+    private bool IsSessionLocked(string sessionId) =>
+        _sessions.TryGetValue(sessionId, out var session) && session.LockOwner is not null;
+
+    private void RemoveUnlockedSessionPosition(string sessionId)
+    {
+        if (_activeBySession.TryGetValue(sessionId, out var entries) && entries.Min is { } first)
+        {
+            _unlockedSessionPositions.Remove(new SessionPosition(first.SequenceNumber, sessionId));
+        }
+    }
+
+    private void UpdateUnlockedSessionPosition(string sessionId)
+    {
+        if (!IsSessionLocked(sessionId) &&
+            _activeBySession.TryGetValue(sessionId, out var entries) &&
+            entries.Min is { } first)
+        {
+            _unlockedSessionPositions.Add(new SessionPosition(first.SequenceNumber, sessionId));
         }
     }
 
@@ -278,14 +351,25 @@ public sealed partial class MessageQueue
         {
             entries = [with(EntrySequenceComparer.Instance)];
             _activeBySession.Add(sessionId, entries);
-        }
-        else if (entries.Min is { } previousFirst)
-        {
-            _sessionPositions.Remove(new SessionPosition(previousFirst.SequenceNumber, sessionId));
+            entries.Add(entry);
+            if (!IsSessionLocked(sessionId))
+            {
+                _unlockedSessionPositions.Add(new SessionPosition(entry.SequenceNumber, sessionId));
+            }
+            return;
         }
 
+        var previousFirst = entries.Min;
         entries.Add(entry);
-        _sessionPositions.Add(new SessionPosition(entries.Min!.SequenceNumber, sessionId));
+        var nextFirst = entries.Min!;
+        if (!IsSessionLocked(sessionId) && (previousFirst is null || nextFirst.SequenceNumber != previousFirst.SequenceNumber))
+        {
+            if (previousFirst is not null)
+            {
+                _unlockedSessionPositions.Remove(new SessionPosition(previousFirst.SequenceNumber, sessionId));
+            }
+            _unlockedSessionPositions.Add(new SessionPosition(nextFirst.SequenceNumber, sessionId));
+        }
     }
 
     private void RemoveSessionActive(Entry entry)
@@ -296,18 +380,25 @@ public sealed partial class MessageQueue
             return;
         }
 
-        if (entries.Min is { } previousFirst)
-        {
-            _sessionPositions.Remove(new SessionPosition(previousFirst.SequenceNumber, sessionId));
-        }
+        var previousFirst = entries.Min;
         entries.Remove(entry);
+        var locked = IsSessionLocked(sessionId);
         if (entries.Count == 0)
         {
             _activeBySession.Remove(sessionId);
+            if (!locked && previousFirst is not null)
+            {
+                _unlockedSessionPositions.Remove(new SessionPosition(previousFirst.SequenceNumber, sessionId));
+            }
         }
-        else if (entries.Min is { } nextFirst)
+        else if (entries.Min is { } nextFirst && !locked &&
+                 (previousFirst is null || nextFirst.SequenceNumber != previousFirst.SequenceNumber))
         {
-            _sessionPositions.Add(new SessionPosition(nextFirst.SequenceNumber, sessionId));
+            if (previousFirst is not null)
+            {
+                _unlockedSessionPositions.Remove(new SessionPosition(previousFirst.SequenceNumber, sessionId));
+            }
+            _unlockedSessionPositions.Add(new SessionPosition(nextFirst.SequenceNumber, sessionId));
         }
     }
 
@@ -604,9 +695,13 @@ public sealed partial class MessageQueue
         _messages.Clear();
         _orderedMessages.Clear();
         _activeMessages.Clear();
+        _lockedMessages.Clear();
+        _deferredMessages.Clear();
+        _scheduledMessages.Clear();
         _activeByEnqueuedTime.Clear();
+        _messagesBySession.Clear();
         _activeBySession.Clear();
-        _sessionPositions.Clear();
+        _unlockedSessionPositions.Clear();
         _sessionMessageCounts.Clear();
         _lockedByToken.Clear();
         _lockedBySession.Clear();

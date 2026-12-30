@@ -75,11 +75,172 @@ internal ref struct AmqpDecoder
 
     public int Remaining => _data.Length - _position;
 
+    public byte PeekFormatCode()
+    {
+        Require(1);
+        return _data[_position];
+    }
+
     public byte ReadFormatCode()
     {
         Require(1);
         return _data[_position++];
     }
+
+    public void SkipValue(int depth = 0)
+    {
+        if (depth > MaxDepth)
+        {
+            Fail("AMQP value nesting exceeds the supported depth.");
+        }
+
+        byte formatCode = ReadFormatCode();
+        if (formatCode == Described)
+        {
+            SkipValue(depth + 1);
+            SkipValue(depth + 1);
+            return;
+        }
+
+        switch (formatCode)
+        {
+            case Null:
+            case BooleanTrue:
+            case BooleanFalse:
+            case UInt0:
+            case ULong0:
+            case List0:
+                return;
+            case UByte:
+            case Byte:
+            case SmallUInt:
+            case SmallULong:
+            case SmallInt:
+            case SmallLong:
+            case Boolean:
+                Require(1);
+                _position += 1;
+                return;
+            case UShort:
+            case Short:
+                Require(2);
+                _position += 2;
+                return;
+            case UInt:
+            case Int:
+            case Float:
+            case Char:
+            case Decimal32:
+                Require(4);
+                _position += 4;
+                return;
+            case ULong:
+            case Long:
+            case Double:
+            case TimeStamp:
+            case Decimal64:
+                Require(8);
+                _position += 8;
+                return;
+            case Decimal128:
+            case Uuid:
+                Require(16);
+                _position += 16;
+                return;
+            case Binary8:
+            case String8:
+            case Symbol8:
+            case List8:
+            case Map8:
+            case Array8:
+                {
+                    int size = ReadByte();
+                    Require(size);
+                    _position += size;
+                    return;
+                }
+            case Binary32:
+            case String32:
+            case Symbol32:
+            case List32:
+            case Map32:
+            case Array32:
+                {
+                    int size = ReadLength32();
+                    Require(size);
+                    _position += size;
+                    return;
+                }
+            default:
+                Fail($"Unsupported AMQP format code 0x{formatCode:X2}.");
+                return;
+        }
+    }
+
+    public bool TryReadStringSpan(out ReadOnlySpan<byte> utf8Bytes)
+    {
+        byte formatCode = PeekFormatCode();
+        if (formatCode == String8)
+        {
+            _position++;
+            int length = ReadByte();
+            Require(length);
+            utf8Bytes = _data.Slice(_position, length);
+            _position += length;
+            return true;
+        }
+
+        if (formatCode == String32)
+        {
+            _position++;
+            int length = ReadLength32();
+            Require(length);
+            utf8Bytes = _data.Slice(_position, length);
+            _position += length;
+            return true;
+        }
+
+        utf8Bytes = default;
+        return false;
+    }
+
+    public ReadOnlySpan<byte> ReadDataSpan()
+    {
+        int length = ReadFormatCode() switch
+        {
+            Null => 0,
+            Binary8 => ReadByte(),
+            Binary32 => ReadLength32(),
+            _ => throw new InvalidDataException("AMQP data section must contain binary."),
+        };
+        Require(length);
+        ReadOnlySpan<byte> slice = _data.Slice(_position, length);
+        _position += length;
+        return slice;
+    }
+
+    public bool TryReadMapHeader(out int pairCount, out int endPosition)
+    {
+        byte formatCode = ReadFormatCode();
+        if (formatCode == Null)
+        {
+            pairCount = 0;
+            endPosition = _position;
+            return false;
+        }
+
+        ReadSizeAndCount(formatCode, Map8, Map32, out int count, out int bodyLength);
+        if ((count & 1) != 0)
+        {
+            Fail("AMQP map has an odd item count.");
+        }
+
+        endPosition = BeginContainer(bodyLength);
+        pairCount = count >> 1;
+        return true;
+    }
+
+    public void VerifyContainerEnd(int endPosition) => EndContainer(endPosition);
 
     // Metadata-only consumers still validate the constructor and declared length.
     public void SkipData()

@@ -23,7 +23,6 @@ internal sealed partial class NativeDiagnostics : IActivityReader, IActivityCapt
     private readonly NativeMissingEntityTracker _missingEntities;
     private LocalMetricSampler? _sampler;
     private NativePrometheusMetrics? _prometheus;
-    private long _lastPosition;
     private int _disposed;
 
     internal NativeDiagnostics(
@@ -124,24 +123,9 @@ internal sealed partial class NativeDiagnostics : IActivityReader, IActivityCapt
     public ActivityStatus GetActivityStatus()
     {
         EnsureNotDisposed();
-        var history = History;
-        var cursor = new DiagnosticCursor(history.BrokerInstanceId, Interlocked.Read(ref _lastPosition));
-        // Bound catch-up even if producers continuously fill the 10,000-event ring.
-        for (int i = 0; i < 40; i++)
-        {
-            var page = history.ReadAfter(cursor, 256);
-            cursor = page.Next;
-            if (page.Events.Count < 256)
-            {
-                break;
-            }
-        }
-        Interlocked.Exchange(ref _lastPosition, cursor.Position);
-        var head = history.ReadAfter(limit: 1);
-        var missing = head.Gap?.Last ?? 0;
-        var budget = history.BodyByteBudget;
-        return new(history.BrokerInstanceId, Math.Max(cursor.Position, missing), missing, head.Enabled,
-            budget > 0, budget > 0 ? budget : DiagnosticHistory.MaxBodyByteBudget);
+        DiagnosticBounds bounds = History.GetBounds();
+        return new(bounds.BrokerInstanceId, bounds.Latest, bounds.MissingThrough, bounds.Enabled,
+            bounds.BodyByteBudget > 0, bounds.BodyByteBudget > 0 ? bounds.BodyByteBudget : DiagnosticHistory.MaxBodyByteBudget);
     }
 
     public ActivityPage ReadActivity(ActivityQuery query)

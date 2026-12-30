@@ -1,11 +1,24 @@
+using System.Buffers;
+using System.Text.Unicode;
 using Microsoft.Azure.Amqp.Encoding;
 
 namespace ServiceBusLite.Native.Codec;
+
+internal enum AmqpSearchBodyResult
+{
+    Match,
+    NoMatch,
+    NonText,
+    Oversized,
+}
 
 /// <summary>Parses and strictly validates one AMQP 1.0 message.</summary>
 internal static class AmqpMessageParser
 {
     private const byte Described = 0x00;
+
+    private static readonly SearchValues<byte> NonAsciiOrInvalidControlBytes = CreateNonAsciiOrInvalidControlBytes();
+    private static readonly SearchValues<byte> InvalidAsciiControlBytes = CreateInvalidAsciiControlBytes();
 
     internal readonly record struct HeaderFields(
         bool? Durable,
@@ -255,6 +268,305 @@ internal static class AmqpMessageParser
             }
         }
         return null;
+    }
+
+    internal static AmqpSearchBodyResult InspectForSearch(
+        ReadOnlySpan<byte> payload,
+        bool checkProperty,
+        ReadOnlySpan<byte> utf8PropertyName,
+        Func<object?, bool>? propertyMatches,
+        bool checkBody,
+        bool hasValidTerm,
+        ReadOnlySpan<byte> utf8Term,
+        int maxBodyBytes)
+    {
+        if (payload.Length is 0 or > AmqpMessageCodec.MaxMessageSize)
+        {
+            throw new InvalidDataException("Encoded AMQP message size is invalid.");
+        }
+
+        var decoder = new AmqpDecoder(payload);
+        bool propertyChecked = !checkProperty;
+        bool propertyMatched = !checkProperty;
+
+        while (decoder.Remaining > 0)
+        {
+            AmqpSectionKind kind = ReadSectionKind(ref decoder);
+            switch (kind)
+            {
+                case AmqpSectionKind.Header:
+                case AmqpSectionKind.DeliveryAnnotations:
+                case AmqpSectionKind.MessageAnnotations:
+                case AmqpSectionKind.Properties:
+                    decoder.SkipValue(1);
+                    break;
+
+                case AmqpSectionKind.ApplicationProperties:
+                    if (!checkProperty)
+                    {
+                        decoder.SkipValue(1);
+                    }
+                    else
+                    {
+                        propertyChecked = true;
+                        propertyMatched = MatchApplicationProperty(ref decoder, utf8PropertyName, propertyMatches!);
+                        if (!propertyMatched)
+                        {
+                            return AmqpSearchBodyResult.NoMatch;
+                        }
+
+                        if (!checkBody)
+                        {
+                            return AmqpSearchBodyResult.Match;
+                        }
+                    }
+                    break;
+
+                case AmqpSectionKind.Data:
+                    if (!propertyChecked)
+                    {
+                        return AmqpSearchBodyResult.NoMatch;
+                    }
+
+                    if (!checkBody)
+                    {
+                        return AmqpSearchBodyResult.Match;
+                    }
+
+                    return MatchDataBody(payload, ref decoder, hasValidTerm, utf8Term, maxBodyBytes);
+
+                case AmqpSectionKind.AmqpValue:
+                    if (!propertyChecked)
+                    {
+                        return AmqpSearchBodyResult.NoMatch;
+                    }
+
+                    if (!checkBody)
+                    {
+                        return AmqpSearchBodyResult.Match;
+                    }
+
+                    if (!decoder.TryReadStringSpan(out ReadOnlySpan<byte> stringUtf8))
+                    {
+                        return AmqpSearchBodyResult.NonText;
+                    }
+
+                    if (stringUtf8.Length > maxBodyBytes)
+                    {
+                        return AmqpSearchBodyResult.Oversized;
+                    }
+
+                    return ScanUtf8Body(stringUtf8, hasValidTerm, utf8Term);
+
+                case AmqpSectionKind.AmqpSequence:
+                    if (!propertyChecked)
+                    {
+                        return AmqpSearchBodyResult.NoMatch;
+                    }
+
+                    return checkBody ? AmqpSearchBodyResult.NonText : AmqpSearchBodyResult.Match;
+
+                case AmqpSectionKind.Footer:
+                    if (!propertyChecked)
+                    {
+                        return AmqpSearchBodyResult.NoMatch;
+                    }
+
+                    return checkBody ? AmqpSearchBodyResult.NonText : AmqpSearchBodyResult.Match;
+
+                default:
+                    throw new InvalidDataException("Unknown AMQP message section.");
+            }
+        }
+
+        if (!propertyMatched)
+        {
+            return AmqpSearchBodyResult.NoMatch;
+        }
+
+        return checkBody ? AmqpSearchBodyResult.NonText : AmqpSearchBodyResult.Match;
+    }
+
+    private static bool MatchApplicationProperty(
+        ref AmqpDecoder decoder,
+        ReadOnlySpan<byte> utf8PropertyName,
+        Func<object?, bool> propertyMatches)
+    {
+        if (!decoder.TryReadMapHeader(out int pairCount, out int endPosition))
+        {
+            return false;
+        }
+
+        bool found = false;
+        object? matchedValue = null;
+        for (int i = 0; i < pairCount; i++)
+        {
+            if (!decoder.TryReadStringSpan(out ReadOnlySpan<byte> keySpan))
+            {
+                throw new InvalidDataException("AMQP application-properties keys must be strings.");
+            }
+
+            if (keySpan.SequenceEqual(utf8PropertyName))
+            {
+                matchedValue = decoder.ReadValue(1);
+                found = true;
+            }
+            else
+            {
+                decoder.SkipValue(1);
+            }
+        }
+
+        decoder.VerifyContainerEnd(endPosition);
+        return found && propertyMatches(matchedValue);
+    }
+
+    private static AmqpSearchBodyResult MatchDataBody(
+        ReadOnlySpan<byte> payload,
+        ref AmqpDecoder decoder,
+        bool hasValidTerm,
+        ReadOnlySpan<byte> utf8Term,
+        int maxBodyBytes)
+    {
+        ReadOnlySpan<byte> first = decoder.ReadDataSpan();
+        int totalLength = first.Length;
+        if (totalLength > maxBodyBytes)
+        {
+            return AmqpSearchBodyResult.Oversized;
+        }
+
+        // Fast path: single Data section (99.9%+ of messages) — scan zero-copy in place.
+        if (decoder.Remaining == 0)
+        {
+            return ScanUtf8Body(first, hasValidTerm, utf8Term);
+        }
+
+        AmqpSectionKind nextKind = ReadSectionKind(ref decoder);
+        if (nextKind != AmqpSectionKind.Data)
+        {
+            return ScanUtf8Body(first, hasValidTerm, utf8Term);
+        }
+
+        // Rare multi-Data section path: collect slice ranges up to maxBodyBytes, then combine via ArrayPool.
+        ReadOnlySpan<byte> second = decoder.ReadDataSpan();
+        totalLength += second.Length;
+        if (totalLength > maxBodyBytes)
+        {
+            return AmqpSearchBodyResult.Oversized;
+        }
+
+        var extraRanges = new List<(int Start, int Length)>
+        {
+            (decoder.Position - second.Length, second.Length),
+        };
+
+        while (decoder.Remaining > 0)
+        {
+            AmqpSectionKind kind = ReadSectionKind(ref decoder);
+            if (kind != AmqpSectionKind.Data)
+            {
+                break;
+            }
+
+            ReadOnlySpan<byte> chunk = decoder.ReadDataSpan();
+            totalLength += chunk.Length;
+            if (totalLength > maxBodyBytes)
+            {
+                return AmqpSearchBodyResult.Oversized;
+            }
+
+            extraRanges.Add((decoder.Position - chunk.Length, chunk.Length));
+        }
+
+        byte[] rented = ArrayPool<byte>.Shared.Rent(totalLength);
+        try
+        {
+            first.CopyTo(rented);
+            int offset = first.Length;
+            foreach ((int start, int length) in extraRanges)
+            {
+                payload.Slice(start, length).CopyTo(rented.AsSpan(offset, length));
+                offset += length;
+            }
+
+            return ScanUtf8Body(rented.AsSpan(0, totalLength), hasValidTerm, utf8Term);
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(rented);
+        }
+    }
+
+    private static AmqpSearchBodyResult ScanUtf8Body(
+        ReadOnlySpan<byte> bodySpan,
+        bool hasValidTerm,
+        ReadOnlySpan<byte> utf8Term)
+    {
+        if (!bodySpan.ContainsAny(NonAsciiOrInvalidControlBytes))
+        {
+            return hasValidTerm && bodySpan.IndexOf(utf8Term) >= 0
+                ? AmqpSearchBodyResult.Match
+                : AmqpSearchBodyResult.NoMatch;
+        }
+
+        if (bodySpan.ContainsAny(InvalidAsciiControlBytes))
+        {
+            return AmqpSearchBodyResult.NonText;
+        }
+
+        if (!Utf8.IsValid(bodySpan))
+        {
+            return AmqpSearchBodyResult.NonText;
+        }
+
+        ReadOnlySpan<byte> scan = bodySpan;
+        while (true)
+        {
+            int pos = scan.IndexOf((byte)0xC2);
+            if (pos < 0)
+            {
+                break;
+            }
+
+            if (scan[pos + 1] <= 0x9F)
+            {
+                return AmqpSearchBodyResult.NonText;
+            }
+
+            scan = scan[(pos + 2)..];
+        }
+
+        return hasValidTerm && bodySpan.IndexOf(utf8Term) >= 0
+            ? AmqpSearchBodyResult.Match
+            : AmqpSearchBodyResult.NoMatch;
+    }
+
+    private static SearchValues<byte> CreateNonAsciiOrInvalidControlBytes()
+    {
+        var bytes = new List<byte>();
+        for (int b = 0; b <= 0xFF; b++)
+        {
+            if (b is >= 0x7F or (< 0x20 and not (0x09 or 0x0A or 0x0D)))
+            {
+                bytes.Add((byte)b);
+            }
+        }
+
+        return SearchValues.Create(bytes.ToArray());
+    }
+
+    private static SearchValues<byte> CreateInvalidAsciiControlBytes()
+    {
+        var bytes = new List<byte>();
+        for (int b = 0; b <= 0x7F; b++)
+        {
+            if (b is 0x7F or (< 0x20 and not (0x09 or 0x0A or 0x0D)))
+            {
+                bytes.Add((byte)b);
+            }
+        }
+
+        return SearchValues.Create(bytes.ToArray());
     }
 
     private static AmqpSectionKind ReadSectionKind(ref AmqpDecoder decoder)

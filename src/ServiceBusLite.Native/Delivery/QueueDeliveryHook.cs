@@ -930,6 +930,7 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
         }
 
         long version = 0;
+        string? waitSessionId = null;
         bool needWait = false;
         bool sessionLockLost = false;
         bool delayStarted = false;
@@ -991,6 +992,7 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
                         }
                         else
                         {
+                            waitSessionId = result.Lease?.SessionId;
                             empty = true;
                         }
                     }
@@ -1097,7 +1099,7 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
 
         if (needWait)
         {
-            EnsureWait(state, version);
+            EnsureWait(state, version, waitSessionId);
         }
     }
 
@@ -1238,7 +1240,7 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
         }
     }
 
-    private void EnsureWait(DeliveryLink state, long version)
+    private void EnsureWait(DeliveryLink state, long version, string? sessionId)
     {
         lock (state.WaitGate)
         {
@@ -1254,15 +1256,22 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
 
             var cts = CancellationTokenSource.CreateLinkedTokenSource(state.Link.Closed);
             state.WaitCts = cts;
-            _ = WaitAndPumpAsync(state, version, cts);
+            _ = WaitAndPumpAsync(state, version, sessionId, cts);
         }
     }
 
-    private async Task WaitAndPumpAsync(DeliveryLink state, long version, CancellationTokenSource cts)
+    private async Task WaitAndPumpAsync(DeliveryLink state, long version, string? sessionId, CancellationTokenSource cts)
     {
         try
         {
-            await state.Queue.WaitForChangeAsync(version, timeout: null, cts.Token).ConfigureAwait(false);
+            if (sessionId is not null)
+            {
+                await state.Queue.WaitForSessionChangeAsync(sessionId, version, timeout: null, cts.Token).ConfigureAwait(false);
+            }
+            else
+            {
+                await state.Queue.WaitForChangeAsync(version, timeout: null, cts.Token).ConfigureAwait(false);
+            }
         }
         catch (OperationCanceledException)
         {

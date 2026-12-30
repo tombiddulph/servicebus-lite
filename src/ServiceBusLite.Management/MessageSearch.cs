@@ -30,6 +30,13 @@ public sealed record MessageSearchPage(IReadOnlyList<MessageSummary> Items,
     long? NextSequence,
     int Scanned, int Stale, int NonText, int Oversized);
 
+/// <summary>Optional fast search implementation that inspects stored messages in place.</summary>
+public interface IMessageSearch
+{
+    Task<MessageSearchPage> SearchMessagesAsync(MessageSearchQuery query, long fromSequence,
+        CancellationToken cancellationToken);
+}
+
 public static class MessageSearchOperations
 {
     public const int MaxResults = 50;
@@ -47,6 +54,11 @@ public static class MessageSearchOperations
             query.PropertyName is "" || query.BodyContains is { Length: 0 or > 256 })
         {
             throw new ManagementException(ManagementError.InvalidRequest, "Invalid search filters.");
+        }
+
+        if (reader is IMessageSearch fastSearch)
+        {
+            return await fastSearch.SearchMessagesAsync(query, fromSequence, cancellationToken).ConfigureAwait(false);
         }
 
         var matches = new List<MessageSummary>();
