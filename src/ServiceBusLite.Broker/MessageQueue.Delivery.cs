@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using Microsoft.Data.Sqlite;
 using ServiceBusLite.Broker.Diagnostics;
 using static ServiceBusLite.Broker.Diagnostics.DiagnosticEventKind;
 
@@ -303,6 +304,328 @@ public sealed partial class MessageQueue
     internal SettlementResult ReleaseLock(string lockToken) =>
         AbandonCore(lockToken, updatedMessage: null, recordSettlement: false);
 
+    internal SettlementResult RollbackUndeliveredLock(string lockToken)
+    {
+        lock (_sync)
+        {
+            ProcessDue();
+            if (!TryFindLocked(lockToken, out var entry))
+            {
+                return SettlementResult.LockLost;
+            }
+
+            if (!ExpireReleased(entry, abandoned: false))
+            {
+                int restoredDeliveryCount = Math.Max(0, entry.DeliveryCount - 1);
+                CommitUpdate(entry, MessageState.Active, restoredDeliveryCount, null, null);
+            }
+
+            return SettlementResult.Success;
+        }
+    }
+
+    internal void RollbackUndeliveredLocks(IReadOnlyList<string> lockTokens)
+    {
+        ArgumentNullException.ThrowIfNull(lockTokens);
+        if (lockTokens.Count == 0)
+        {
+            return;
+        }
+
+        if (lockTokens.Count == 1)
+        {
+            RollbackUndeliveredLock(lockTokens[0]);
+            return;
+        }
+
+        lock (_sync)
+        {
+            ProcessDue();
+            var now = _time.GetUtcNow();
+            HashSet<Entry>? seen = null;
+            List<(Entry Entry, int RestoredDeliveryCount)>? toActivate = null;
+            List<(Entry Entry, DiagnosticEventKind? Release)>? toDelete = null;
+            List<(Entry Entry, string Reason, string Description, DiagnosticEventKind? Release, bool Expired)>? toDeadLetter = null;
+            for (var i = 0; i < lockTokens.Count; i++)
+            {
+                if (!TryFindLocked(lockTokens[i], out var entry) || !(seen ??= []).Add(entry))
+                {
+                    continue;
+                }
+
+                if (entry.ExpiresAt is DateTimeOffset expiresAt && expiresAt <= now)
+                {
+                    if (!IsDeadLetterQueue && Options.DeadLetterOnExpiration)
+                    {
+                        (toDeadLetter ??= []).Add((entry, "MessageTimeToLiveExpired", "Message TTL elapsed.", null, true));
+                    }
+                    else
+                    {
+                        (toDelete ??= []).Add((entry, null));
+                    }
+
+                    continue;
+                }
+
+                (toActivate ??= []).Add((entry, Math.Max(0, entry.DeliveryCount - 1)));
+            }
+
+            var activateCount = toActivate?.Count ?? 0;
+            var deleteCount = toDelete?.Count ?? 0;
+            var dlqCount = toDeadLetter?.Count ?? 0;
+            if (activateCount == 0 && deleteCount == 0 && dlqCount == 0)
+            {
+                return;
+            }
+
+            var batchDlq = dlqCount > 0 && !HasDeadLetterForwarding;
+            long[]? dlqSequences = null;
+
+            if (_store is not null)
+            {
+                LifecycleUpdate[]? updates = null;
+                if (activateCount > 0)
+                {
+                    updates = new LifecycleUpdate[activateCount];
+                    for (var i = 0; i < activateCount; i++)
+                    {
+                        var (entry, restoredDeliveryCount) = toActivate![i];
+                        updates[i] = new LifecycleUpdate(
+                            entry.SequenceNumber, MessageState.Active, restoredDeliveryCount, null, null);
+                    }
+                }
+
+                long[]? deletes = null;
+                if (deleteCount > 0)
+                {
+                    deletes = new long[deleteCount];
+                    for (var i = 0; i < deleteCount; i++)
+                    {
+                        deletes[i] = toDelete![i].Entry.SequenceNumber;
+                    }
+                }
+
+                (long SourceSequence, PersistedMessage Message)[]? dlqMoves = null;
+                if (batchDlq)
+                {
+                    dlqMoves = new (long, PersistedMessage)[dlqCount];
+                    for (var i = 0; i < dlqCount; i++)
+                    {
+                        var item = toDeadLetter![i];
+                        dlqMoves[i] = (item.Entry.SequenceNumber,
+                            PersistedMessageCodec.ToDeadLetterPersisted(
+                                item.Entry, item.Entry.Message, item.Reason, item.Description));
+                    }
+                }
+
+                _store.RunInTransaction(() =>
+                {
+                    if (updates is not null)
+                    {
+                        _store.UpdateLifecycleBatch(_storageKey, updates);
+                    }
+
+                    if (deletes is not null)
+                    {
+                        _store.DeleteBatch(_storageKey, deletes);
+                    }
+
+                    if (dlqMoves is not null)
+                    {
+                        var activity = ActivityWriter is null
+                            ? null
+                            : PrepareActivity(_time.GetUtcNow().UtcTicks);
+                        dlqSequences = _store.MoveToDeadLetterBatch(
+                            _storageKey, dlqMoves, DeadLetterQueue._storageKey, activity);
+                    }
+                });
+            }
+
+            if (toActivate is not null)
+            {
+                foreach (var (entry, restoredDeliveryCount) in toActivate)
+                {
+                    Transition(entry, MessageState.Active, restoredDeliveryCount, null, null);
+                }
+            }
+
+            if (toDelete is not null)
+            {
+                foreach (var (entry, release) in toDelete)
+                {
+                    TrackRemove(entry.SequenceNumber);
+                    if (release.HasValue)
+                    {
+                        Record(entry, release.Value);
+                    }
+
+                    Record(entry, Expired);
+                    PulseSession(entry.Message.SessionId);
+                }
+            }
+
+            if (toDeadLetter is not null)
+            {
+                if (batchDlq)
+                {
+                    RecordVolatileActivity();
+                    var dlq = DeadLetterQueue;
+                    for (var i = 0; i < dlqCount; i++)
+                    {
+                        var item = toDeadLetter[i];
+                        var sequence = dlqSequences is not null ? dlqSequences[i] : ++dlq._sequence;
+                        ApplyDeadLetterInMemory(dlq, item.Entry, item.Entry.Message, item.Reason, item.Description,
+                            sequence, item.Release, item.Expired);
+                        PulseSession(item.Entry.Message.SessionId);
+                    }
+                }
+                else
+                {
+                    foreach (var item in toDeadLetter)
+                    {
+                        TransferToDeadLetter(item.Entry, item.Reason, item.Description, item.Release, item.Expired);
+                        PulseSession(item.Entry.Message.SessionId);
+                    }
+                }
+            }
+        }
+    }
+
+    internal void RestoreUndeliveredDeleted(IReadOnlyList<ReceivedMessage> messages)
+    {
+        ArgumentNullException.ThrowIfNull(messages);
+        if (messages.Count == 0)
+        {
+            return;
+        }
+
+        lock (_sync)
+        {
+            ThrowIfDisposed();
+            var entries = new List<Entry>(messages.Count);
+            HashSet<long>? seen = null;
+            for (var i = 0; i < messages.Count; i++)
+            {
+                var received = messages[i];
+                if (_messages.ContainsKey(received.SequenceNumber) ||
+                    (messages.Count > 1 && !(seen ??= []).Add(received.SequenceNumber)))
+                {
+                    continue;
+                }
+
+                entries.Add(new Entry
+                {
+                    Message = CloneMessage(received.Message, clonePayload: false, cloneUserProperties: false),
+                    SequenceNumber = received.SequenceNumber,
+                    EnqueuedTime = received.EnqueuedTime,
+                    ExpiresAt = received.ExpiresAt,
+                    ScheduledFor = null,
+                    State = MessageState.Active,
+                    DeliveryCount = received.DeliveryCount,
+                    LockToken = null,
+                    LockedUntil = null,
+                });
+            }
+
+            if (entries.Count == 0)
+            {
+                return;
+            }
+
+            _store?.RunInTransaction(transaction =>
+            {
+                using var insertRow = transaction.Connection!.CreateCommand();
+                insertRow.Transaction = transaction;
+                insertRow.CommandText = """
+                    INSERT INTO queue_messages (
+                        queue_name, sequence_number, payload, message_id, content_type, correlation_id,
+                        subject, partition_key, session_id, time_to_live_ticks, user_properties, enqueued_at, expires_at,
+                        scheduled_for, state, delivery_count, lock_token, locked_until,
+                        dead_letter_reason, dead_letter_description)
+                    VALUES (
+                        $queue, $sequence, X'', $message_id, $content_type, $correlation_id,
+                        $subject, $partition_key, $session_id, $ttl, $user_properties, $enqueued_at, $expires_at,
+                        $scheduled_for, $state, $delivery_count, $lock_token, $locked_until,
+                        $dl_reason, $dl_description);
+                    """;
+                var pQueue = insertRow.Parameters.Add("$queue", SqliteType.Text);
+                var pSeq = insertRow.Parameters.Add("$sequence", SqliteType.Integer);
+                var pMsgId = insertRow.Parameters.Add("$message_id", SqliteType.Text);
+                var pContentType = insertRow.Parameters.Add("$content_type", SqliteType.Text);
+                var pCorrId = insertRow.Parameters.Add("$correlation_id", SqliteType.Text);
+                var pSubject = insertRow.Parameters.Add("$subject", SqliteType.Text);
+                var pPartKey = insertRow.Parameters.Add("$partition_key", SqliteType.Text);
+                var pSessId = insertRow.Parameters.Add("$session_id", SqliteType.Text);
+                var pTtl = insertRow.Parameters.Add("$ttl", SqliteType.Integer);
+                var pUserProps = insertRow.Parameters.Add("$user_properties", SqliteType.Text);
+                var pEnqueued = insertRow.Parameters.Add("$enqueued_at", SqliteType.Integer);
+                var pExpires = insertRow.Parameters.Add("$expires_at", SqliteType.Integer);
+                var pScheduled = insertRow.Parameters.Add("$scheduled_for", SqliteType.Integer);
+                var pState = insertRow.Parameters.Add("$state", SqliteType.Integer);
+                var pDeliveryCount = insertRow.Parameters.Add("$delivery_count", SqliteType.Integer);
+                var pLockToken = insertRow.Parameters.Add("$lock_token", SqliteType.Text);
+                var pLockedUntil = insertRow.Parameters.Add("$locked_until", SqliteType.Integer);
+                var pDlReason = insertRow.Parameters.Add("$dl_reason", SqliteType.Text);
+                var pDlDesc = insertRow.Parameters.Add("$dl_description", SqliteType.Text);
+                pQueue.Value = _storageKey;
+
+                using var upsertPayload = transaction.Connection.CreateCommand();
+                upsertPayload.Transaction = transaction;
+                upsertPayload.CommandText = """
+                    INSERT INTO queue_message_payloads (queue_name, sequence_number, payload)
+                    VALUES ($queue, $sequence, $payload)
+                    ON CONFLICT(queue_name, sequence_number) DO UPDATE SET payload = excluded.payload;
+                    """;
+                var ppQueue = upsertPayload.Parameters.Add("$queue", SqliteType.Text);
+                var ppSeq = upsertPayload.Parameters.Add("$sequence", SqliteType.Integer);
+                var ppPayload = upsertPayload.Parameters.Add("$payload", SqliteType.Blob);
+                ppQueue.Value = _storageKey;
+
+                for (var i = 0; i < entries.Count; i++)
+                {
+                    var entry = entries[i];
+                    var persisted = PersistedMessageCodec.ToPersisted(entry);
+                    pSeq.Value = entry.SequenceNumber;
+                    pMsgId.Value = (object?)persisted.MessageId ?? DBNull.Value;
+                    pContentType.Value = (object?)persisted.ContentType ?? DBNull.Value;
+                    pCorrId.Value = (object?)persisted.CorrelationId ?? DBNull.Value;
+                    pSubject.Value = (object?)persisted.Subject ?? DBNull.Value;
+                    pPartKey.Value = (object?)persisted.PartitionKey ?? DBNull.Value;
+                    pSessId.Value = (object?)persisted.SessionId ?? DBNull.Value;
+                    pTtl.Value = persisted.TimeToLiveTicks is long ttl ? ttl : DBNull.Value;
+                    pUserProps.Value = (object?)persisted.UserPropertiesJson ?? DBNull.Value;
+                    pEnqueued.Value = persisted.EnqueuedAt.UtcTicks;
+                    pExpires.Value = persisted.ExpiresAt is DateTimeOffset expiresAt ? expiresAt.UtcTicks : DBNull.Value;
+                    pScheduled.Value = persisted.ScheduledFor is DateTimeOffset scheduledFor ? scheduledFor.UtcTicks : DBNull.Value;
+                    pState.Value = (int)persisted.State;
+                    pDeliveryCount.Value = persisted.DeliveryCount;
+                    pLockToken.Value = (object?)persisted.LockToken ?? DBNull.Value;
+                    pLockedUntil.Value = persisted.LockedUntil is DateTimeOffset lockedUntil ? lockedUntil.UtcTicks : DBNull.Value;
+                    pDlReason.Value = (object?)persisted.DeadLetterReason ?? DBNull.Value;
+                    pDlDesc.Value = (object?)persisted.DeadLetterDescription ?? DBNull.Value;
+                    insertRow.ExecuteNonQuery();
+
+                    if (persisted.Payload.Length > 0)
+                    {
+                        ppSeq.Value = entry.SequenceNumber;
+                        ppPayload.Value = persisted.Payload;
+                        upsertPayload.ExecuteNonQuery();
+                    }
+                }
+            });
+
+            for (var i = 0; i < entries.Count; i++)
+            {
+                var entry = entries[i];
+                _sequence = Math.Max(_sequence, entry.SequenceNumber);
+                IndexEntryCore(entry);
+                EnqueueDeadlines(entry);
+            }
+
+            Pulse();
+        }
+    }
+
     internal void ReleaseLocks(IReadOnlyList<string> lockTokens)
     {
         if (lockTokens.Count == 0)
@@ -547,6 +870,10 @@ public sealed partial class MessageQueue
         {
             Transition(item.Entry, MessageState.Locked, item.Count, item.Token, until);
             Record(item.Entry, DeferredRetrieved);
+        }
+        if (deliveries.Length > 0)
+        {
+            Pulse();
         }
         return [.. deliveries.Select(item => ToReceived(item.Entry, MessageState.Locked, item.Token, until, clonePayload))];
     }
