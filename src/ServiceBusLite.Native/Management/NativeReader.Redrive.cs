@@ -208,4 +208,115 @@ internal sealed partial class NativeReader
             });
         }
     }
+
+    private Dictionary<long, RedriveResult> RecoverBatch(
+        EntityId entity,
+        Recovery recovery,
+        IReadOnlyList<RemovalPreview.Candidate> items,
+        CancellationToken cancellationToken)
+    {
+        var outcomes = new Dictionary<long, RedriveResult>(items.Count);
+        if (items.Count == 0)
+        {
+            return outcomes;
+        }
+
+        try
+        {
+            WithBroker<object?>(() =>
+            {
+                var source = Resolve(entity, Subqueue.DeadLetter);
+                RequireReceive(source);
+
+                var prepared = new List<(RemovalPreview.Candidate Candidate, IReadOnlyList<(MessageQueue Queue, Broker.Message Message, DateTimeOffset? ScheduledFor)> Batch)>(items.Count);
+                var operations = new List<NativeOperation?>(items.Count);
+                try
+                {
+                    foreach (var item in items)
+                    {
+                        if (cancellationToken.IsCancellationRequested)
+                        {
+                            outcomes[item.Sequence] = new(item.Sequence, RedriveOutcome.Cancelled);
+                            continue;
+                        }
+
+                        var operation = NativeTelemetry.StartOperation("publish", deferTrace: true,
+                            targetKind: recovery.Destination.Kind == EntityKind.Topic ? "topic" : "queue",
+                            targetIdentity: recovery.Destination.Name);
+                        try
+                        {
+                            var batch = PrepareRecovery(recovery, item, operation);
+                            prepared.Add((item, batch));
+                            operations.Add(operation);
+                        }
+                        catch (ManagementException ex)
+                        {
+                            operation?.Dispose();
+                            outcomes[item.Sequence] = new(item.Sequence, ex.Error switch
+                            {
+                                ManagementError.StaleTarget => RedriveOutcome.Skipped,
+                                ManagementError.Uncertain => RedriveOutcome.Unknown,
+                                _ => RedriveOutcome.Failed
+                            });
+                        }
+                    }
+
+                    if (prepared.Count > 0)
+                    {
+                        var batchResults = source.RedriveBatch(prepared);
+                        for (var i = 0; i < batchResults.Length; i++)
+                        {
+                            var sequence = prepared[i].Candidate.Sequence;
+                            var (status, numbers) = batchResults[i];
+                            if (status == RedriveStatus.Committed)
+                            {
+                                operations[i]?.Succeed();
+                            }
+
+                            outcomes[sequence] = status switch
+                            {
+                                RedriveStatus.Committed => new RedriveResult(sequence, RedriveOutcome.Committed,
+                                    recovery.Topic is null ? numbers[0] : null),
+                                RedriveStatus.Conflict => new RedriveResult(sequence, RedriveOutcome.Skipped),
+                                RedriveStatus.Uncertain => new RedriveResult(sequence, RedriveOutcome.Unknown),
+                                RedriveStatus.Cancelled => new RedriveResult(sequence, RedriveOutcome.Cancelled),
+                                _ => new RedriveResult(sequence, RedriveOutcome.Failed)
+                            };
+                        }
+                    }
+                }
+                finally
+                {
+                    foreach (var operation in operations)
+                    {
+                        operation?.Dispose();
+                    }
+                }
+
+                return null;
+            }, cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            foreach (var item in items)
+            {
+                outcomes.TryAdd(item.Sequence, new(item.Sequence, RedriveOutcome.Cancelled));
+            }
+        }
+        catch (ManagementException ex)
+        {
+            var fallback = ex.Error switch
+            {
+                ManagementError.StaleTarget => RedriveOutcome.Skipped,
+                ManagementError.Uncertain => RedriveOutcome.Unknown,
+                _ => RedriveOutcome.Failed
+            };
+            foreach (var item in items)
+            {
+                outcomes.TryAdd(item.Sequence, new(item.Sequence, fallback));
+            }
+        }
+
+        return outcomes;
+    }
 }

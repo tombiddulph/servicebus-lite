@@ -621,6 +621,301 @@ public sealed class SqliteQueueStoreTests : IDisposable
             new MessageQueue("orders", DatabasePath, options: null, clock, (SqliteSynchronousMode)99));
     }
 
+    [Fact]
+    public void Legacy_inline_payloads_are_migrated_and_state_index_is_dropped_on_reopen()
+    {
+        var start = new DateTimeOffset(2026, 1, 1, 12, 0, 0, TimeSpan.Zero);
+        var largePayload = Enumerable.Range(0, 64 * 1024).Select(i => (byte)(i % 251)).ToArray();
+        var smallPayload = new byte[] { 10, 20, 30, 40 };
+
+        using (var database = new SqliteConnection(new SqliteConnectionStringBuilder
+        {
+            DataSource = DatabasePath,
+            Pooling = false
+        }.ToString()))
+        {
+            database.Open();
+            using var create = database.CreateCommand();
+            create.CommandText = """
+                CREATE TABLE queue_sequences (
+                    queue_name TEXT PRIMARY KEY,
+                    last_value INTEGER NOT NULL
+                ) WITHOUT ROWID;
+                CREATE TABLE queue_messages (
+                    queue_name TEXT NOT NULL,
+                    sequence_number INTEGER NOT NULL,
+                    payload BLOB NOT NULL,
+                    message_id TEXT,
+                    content_type TEXT,
+                    correlation_id TEXT,
+                    subject TEXT,
+                    partition_key TEXT,
+                    session_id TEXT,
+                    time_to_live_ticks INTEGER,
+                    user_properties TEXT,
+                    enqueued_at INTEGER NOT NULL,
+                    expires_at INTEGER,
+                    scheduled_for INTEGER,
+                    state INTEGER NOT NULL,
+                    delivery_count INTEGER NOT NULL,
+                    lock_token TEXT,
+                    locked_until INTEGER,
+                    dead_letter_reason TEXT,
+                    dead_letter_description TEXT,
+                    PRIMARY KEY (queue_name, sequence_number)
+                ) WITHOUT ROWID;
+                CREATE INDEX ix_queue_messages_state ON queue_messages (queue_name, state);
+                CREATE TABLE duplicate_history (
+                    entity_name TEXT NOT NULL,
+                    message_id TEXT NOT NULL,
+                    expires_at INTEGER NOT NULL,
+                    PRIMARY KEY (entity_name, message_id)
+                ) WITHOUT ROWID;
+                CREATE TABLE queue_sessions (
+                    queue_name TEXT NOT NULL,
+                    session_id TEXT NOT NULL,
+                    state BLOB,
+                    state_updated_at INTEGER,
+                    PRIMARY KEY (queue_name, session_id)
+                ) WITHOUT ROWID;
+                INSERT INTO queue_sequences (queue_name, last_value) VALUES ('ORDERS', 3);
+                """;
+            create.ExecuteNonQuery();
+
+            using var insert = database.CreateCommand();
+            insert.CommandText = """
+                INSERT INTO queue_messages (
+                    queue_name, sequence_number, payload, message_id, enqueued_at, state, delivery_count)
+                VALUES ('ORDERS', $seq, $payload, $id, $enqueued, 0, 0);
+                """;
+            insert.Parameters.Add("$seq", SqliteType.Integer);
+            insert.Parameters.Add("$payload", SqliteType.Blob);
+            insert.Parameters.Add("$id", SqliteType.Text);
+            insert.Parameters.Add("$enqueued", SqliteType.Integer);
+            foreach (var row in new[]
+                     {
+                         (Seq: 1L, Payload: largePayload, Id: "large"),
+                         (Seq: 2L, Payload: smallPayload, Id: "small"),
+                         (Seq: 3L, Payload: [], Id: "empty"),
+                     })
+            {
+                insert.Parameters["$seq"].Value = row.Seq;
+                insert.Parameters["$payload"].Value = row.Payload;
+                insert.Parameters["$id"].Value = row.Id;
+                insert.Parameters["$enqueued"].Value = start.UtcTicks;
+                insert.ExecuteNonQuery();
+            }
+        }
+
+        var clock = new FakeTimeProvider(start);
+        using (var queue = new MessageQueue("orders", DatabasePath, options: null, clock))
+        {
+            using var verify = new SqliteConnection(new SqliteConnectionStringBuilder
+            {
+                DataSource = DatabasePath,
+                Pooling = false
+            }.ToString());
+            verify.Open();
+            using (var check = verify.CreateCommand())
+            {
+                check.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'ix_queue_messages_state';";
+                Assert.Equal(0L, (long)check.ExecuteScalar()!);
+
+                check.CommandText = "SELECT MAX(length(payload)) FROM queue_messages;";
+                Assert.Equal(0L, (long)check.ExecuteScalar()!);
+
+                check.CommandText = "SELECT COUNT(*) FROM queue_message_payloads;";
+                Assert.Equal(2L, (long)check.ExecuteScalar()!);
+
+                check.CommandText = """
+                    CREATE TRIGGER forbid_payload_touch BEFORE UPDATE ON queue_message_payloads
+                    BEGIN SELECT RAISE(ABORT, 'lifecycle update touched queue_message_payloads'); END;
+                    """;
+                check.ExecuteNonQuery();
+            }
+
+            var first = queue.Receive(ReceiveMode.PeekLock)!;
+            Assert.Equal("large", first.MessageId);
+            Assert.Equal(largePayload, first.Payload);
+            Assert.NotNull(queue.RenewLock(first.LockToken!));
+            Assert.Equal(SettlementResult.Success, queue.Abandon(first.LockToken!));
+
+            first = queue.Receive(ReceiveMode.PeekLock)!;
+            Assert.Equal(SettlementResult.Success, queue.Complete(first.LockToken!));
+
+            using (var dropTrigger = verify.CreateCommand())
+            {
+                dropTrigger.CommandText = "DROP TRIGGER forbid_payload_touch;";
+                dropTrigger.ExecuteNonQuery();
+            }
+
+            var second = queue.Receive(ReceiveMode.PeekLock)!;
+            Assert.Equal("small", second.MessageId);
+            Assert.Equal(smallPayload, second.Payload);
+            var updatedBytes = new byte[] { 77, 88, 99 };
+            Assert.Equal(SettlementResult.Success, queue.Abandon(second.LockToken!, new Message
+            {
+                Payload = updatedBytes,
+                MessageId = "small",
+            }));
+
+            var third = queue.Receive(ReceiveMode.ReceiveAndDelete)!;
+            Assert.Equal("small", third.MessageId);
+            Assert.Equal(updatedBytes, third.Payload);
+
+            var fourth = queue.Receive(ReceiveMode.ReceiveAndDelete)!;
+            Assert.Equal("empty", fourth.MessageId);
+            Assert.Empty(fourth.Payload);
+
+            using var orphans = verify.CreateCommand();
+            orphans.CommandText = "SELECT COUNT(*) FROM queue_message_payloads;";
+            Assert.Equal(0L, (long)orphans.ExecuteScalar()!);
+        }
+    }
+
+    [Fact]
+    public void Nested_RunInTransaction_uses_savepoints_and_rolls_back_inner_failures_cleanly()
+    {
+        var start = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        var clock = new FakeTimeProvider(start);
+        using var store = new SqliteQueueStore(DatabasePath);
+        using var queue = new MessageQueue("orders", null, store, sync: null, timeProvider: clock);
+        var activityWrites = 0;
+        queue.ActivityWriter = (_, _) => activityWrites++;
+
+        clock.Advance(TimeSpan.FromMinutes(1));
+        store.RunInTransaction(() =>
+        {
+            Assert.True(queue.Enqueue(MessageHelpers.New("outer-1")) > 0);
+            Assert.Throws<InvalidOperationException>(() => store.RunInTransaction(() =>
+            {
+                Assert.True(store.Insert("ORDERS", PersistedMessageCodec.ToPersisted(
+                    new MessageQueue.Entry
+                    {
+                        Message = MessageHelpers.New("inner-rolled-back"),
+                        EnqueuedTime = clock.GetUtcNow(),
+                    }),
+                    activity: new QueueActivity(queue, clock.GetUtcNow().AddMinutes(10).UtcTicks)) > 0);
+                throw new InvalidOperationException("inner failure");
+            }));
+            Assert.True(queue.Enqueue(MessageHelpers.New("outer-2")) > 0);
+        });
+
+        Assert.Equal(start.AddMinutes(1), queue.LastActivityUtc);
+        Assert.Equal(3, activityWrites);
+
+        using var reopened = new MessageQueue("orders", DatabasePath, options: null, clock);
+        var ids = reopened.Peek(10).Select(m => m.MessageId!).ToArray();
+        Assert.Equal(["outer-1", "outer-2"], ids);
+
+        Assert.Throws<InvalidOperationException>(() => store.RunInTransaction(() =>
+        {
+            store.RunInTransaction(() =>
+            {
+                Assert.True(store.Insert("ORDERS", PersistedMessageCodec.ToPersisted(
+                    new MessageQueue.Entry
+                    {
+                        Message = MessageHelpers.New("inner-ok-outer-fail"),
+                        EnqueuedTime = clock.GetUtcNow(),
+                    })) > 0);
+            });
+            throw new InvalidOperationException("outer failure");
+        }));
+
+        using var afterOuterRollback = new MessageQueue("orders", DatabasePath, options: null, clock);
+        Assert.Equal(["outer-1", "outer-2"], [.. afterOuterRollback.Peek(10).Select(m => m.MessageId!)]);
+    }
+
+    [Fact]
+    public void Batched_ProcessDue_rolls_back_atomically_and_retains_deadlines_on_store_failure()
+    {
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        var options = new QueueOptions
+        {
+            LockDuration = TimeSpan.FromSeconds(10),
+            DefaultTimeToLive = TimeSpan.FromSeconds(10),
+        };
+        using var queue = new MessageQueue("orders", DatabasePath, options, clock);
+        for (var i = 0; i < 4; i++)
+        {
+            queue.Enqueue(MessageHelpers.New($"expiring-{i}", TimeSpan.FromSeconds(10)));
+        }
+
+        for (var i = 0; i < 4; i++)
+        {
+            queue.Schedule(MessageHelpers.New($"scheduled-{i}", TimeSpan.FromMinutes(10)),
+                clock.GetUtcNow().AddSeconds(10));
+        }
+
+        using var database = new SqliteConnection(new SqliteConnectionStringBuilder
+        {
+            DataSource = DatabasePath,
+            Pooling = false
+        }.ToString());
+        database.Open();
+        using var sql = database.CreateCommand();
+        sql.CommandText = """
+            CREATE TRIGGER fail_mid_batch BEFORE DELETE ON queue_messages
+            WHEN OLD.sequence_number = 3
+            BEGIN
+                SELECT RAISE(ABORT, 'simulated mid-batch failure');
+            END;
+            """;
+        sql.ExecuteNonQuery();
+
+        clock.Advance(TimeSpan.FromSeconds(10));
+        Assert.Throws<SqliteException>(() => _ = queue.Count);
+
+        // Zero in-memory mutations should have occurred before the rollback.
+        sql.CommandText = "DROP TRIGGER fail_mid_batch;";
+        sql.ExecuteNonQuery();
+
+        var snapshot = queue.Inspect(maxMessages: 20);
+        Assert.Equal(4, snapshot.Counts.Active);
+        Assert.Equal(0, snapshot.Counts.Scheduled);
+        Assert.All(snapshot.Messages, m => Assert.StartsWith("scheduled-", m.MessageId, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void ReceiveBatchForDelivery_ReleaseLocks_and_RenewLocks_persist_in_batches()
+    {
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        var options = new QueueOptions { LockDuration = TimeSpan.FromSeconds(30) };
+        using (var queue = new MessageQueue("orders", DatabasePath, options, clock))
+        {
+            for (var i = 0; i < 10; i++)
+            {
+                queue.Enqueue(MessageHelpers.New($"msg-{i}"));
+            }
+
+            var batch = queue.ReceiveBatchForDelivery(ReceiveMode.PeekLock, 6);
+            Assert.Equal(6, batch.Count);
+            Assert.Equal(new QueueCounts(4, 6, 0, 0), queue.Inspect(maxMessages: 0).Counts);
+
+            clock.Advance(TimeSpan.FromSeconds(10));
+            var tokens = batch.Select(m => m.LockToken!).ToArray();
+            var renewed = queue.RenewLocks(tokens);
+            Assert.NotNull(renewed);
+            Assert.All(renewed!, until => Assert.Equal(clock.GetUtcNow().AddSeconds(30), until));
+
+            // Invalid token in batch leaves locks untouched.
+            Assert.Null(queue.RenewLocks([tokens[0], "missing-token"]));
+
+            // Release 4 of the 6 locked tokens back to Active in a single batch.
+            queue.ReleaseLocks(tokens[2..]);
+            Assert.Equal(new QueueCounts(8, 2, 0, 0), queue.Inspect(maxMessages: 0).Counts);
+
+            // Receive remaining 8 active messages in ReceiveAndDelete mode in one batch.
+            var deleted = queue.ReceiveBatchForDelivery(ReceiveMode.ReceiveAndDelete, 10);
+            Assert.Equal(8, deleted.Count);
+            Assert.Equal(new QueueCounts(0, 2, 0, 0), queue.Inspect(maxMessages: 0).Counts);
+        }
+
+        using var reopened = new MessageQueue("orders", DatabasePath, options, clock);
+        Assert.Equal(new QueueCounts(0, 2, 0, 0), reopened.Inspect(maxMessages: 0).Counts);
+        Assert.Equal(["msg-0", "msg-1"], [.. reopened.Inspect(MessageState.Locked).Messages.Select(m => m.MessageId!)]);
+    }
+
     private long CountDuplicateHistory()
     {
         using var database = new SqliteConnection(new SqliteConnectionStringBuilder

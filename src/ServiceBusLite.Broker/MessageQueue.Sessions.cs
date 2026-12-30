@@ -352,6 +352,10 @@ public sealed partial class MessageQueue
             return;
         }
 
+        var now = _time.GetUtcNow();
+        List<(Entry Entry, DiagnosticEventKind Kind)>? toActivate = null;
+        List<(Entry Entry, DiagnosticEventKind? Release)>? toDelete = null;
+        List<(Entry Entry, string Reason, string Description, DiagnosticEventKind? Release, bool Expired)>? toDeadLetter = null;
         foreach (var entry in locked.ToArray())
         {
             if (entry.State != MessageState.Locked)
@@ -359,11 +363,9 @@ public sealed partial class MessageQueue
                 continue;
             }
 
-            if (!ExpireReleased(entry, abandoned))
-            {
-                CommitUpdate(entry, MessageState.Active, entry.DeliveryCount, null, null);
-                Record(entry, Abandoned);
-            }
+            ClassifyReleasedLocked(entry, now, abandoned, ref toActivate, ref toDelete, ref toDeadLetter);
         }
+
+        CommitBulkTransitions(toActivate, toDelete, toDeadLetter, recordActivity: false);
     }
 }

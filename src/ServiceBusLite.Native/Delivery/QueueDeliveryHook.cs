@@ -966,6 +966,63 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
 
             while (link.CanDeliver && link.LinkCredit > 0 && link.HasOutboundCapacity())
             {
+                if (!state.IsSession && Faults is null)
+                {
+                    int available = (int)Math.Min(link.LinkCredit, (uint)link.AvailableOutboundCapacity);
+                    if (available <= 0)
+                    {
+                        break;
+                    }
+
+                    if (available > 1)
+                    {
+                        IReadOnlyList<ReceivedMessage> batch;
+                        try
+                        {
+                            using (MessageQueue.AcquireLock(state.Queue))
+                            {
+                                version = state.Queue.ChangeVersion;
+                                batch = state.Queue.ReceiveBatchForDelivery(state.Mode, Math.Min(available, 256));
+                            }
+                        }
+                        catch (ObjectDisposedException)
+                        {
+                            return;
+                        }
+
+                        if (batch.Count == 0)
+                        {
+                            needWait = allowWait && link.CanDeliver && link.LinkCredit > 0 && link.HasOutboundCapacity();
+                            break;
+                        }
+
+                        bool stopBatch = false;
+                        for (int i = 0; i < batch.Count; i++)
+                        {
+                            if (!link.CanDeliver)
+                            {
+                                ReleaseUndeliveredBatch(state, batch, i);
+                                stopBatch = true;
+                                break;
+                            }
+
+                            if (!SendDelivery(state, batch[i], injectedFault: null))
+                            {
+                                ReleaseUndeliveredBatch(state, batch, i + 1);
+                                stopBatch = true;
+                                break;
+                            }
+                        }
+
+                        if (stopBatch)
+                        {
+                            break;
+                        }
+
+                        continue;
+                    }
+                }
+
                 ReceivedMessage? received = null;
                 bool empty = false;
                 try
@@ -1216,6 +1273,47 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
 
         ReleaseUndelivered(state, received, delivery);
         return false;
+    }
+
+    private static void ReleaseUndeliveredBatch(DeliveryLink state, IReadOnlyList<ReceivedMessage> batch, int startIndex)
+    {
+        if (startIndex >= batch.Count)
+        {
+            return;
+        }
+
+        if (state.Mode == ReceiveMode.PeekLock)
+        {
+            var tokens = new List<string>(batch.Count - startIndex);
+            for (int i = startIndex; i < batch.Count; i++)
+            {
+                if (batch[i].LockToken is { } lockToken)
+                {
+                    tokens.Add(lockToken);
+                }
+            }
+
+            if (tokens.Count == 0)
+            {
+                return;
+            }
+
+            try
+            {
+                state.Queue.ReleaseLocks(tokens);
+            }
+            catch (Exception exception) when (exception is ObjectDisposedException or InvalidOperationException or SqliteException)
+            {
+                // The entity or link is already shutting down.
+            }
+
+            return;
+        }
+
+        for (int i = startIndex; i < batch.Count; i++)
+        {
+            ReleaseUndelivered(state, batch[i], delivery: null);
+        }
     }
 
     private static void ReleaseUndelivered(DeliveryLink state, ReceivedMessage received, AmqpMessage? delivery)

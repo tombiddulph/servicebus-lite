@@ -1,3 +1,4 @@
+using Microsoft.Data.Sqlite;
 using ServiceBusLite.Broker.Diagnostics;
 using static ServiceBusLite.Broker.Diagnostics.DiagnosticEventKind;
 using RoutedTarget = (ServiceBusLite.Broker.MessageQueue Queue, ServiceBusLite.Broker.Message Message, System.DateTimeOffset? ScheduledFor);
@@ -6,6 +7,8 @@ namespace ServiceBusLite.Broker;
 
 public sealed partial class MessageQueue
 {
+    private const int RoutingTransactionChunkSize = 256;
+
     private readonly record struct RoutedPlan(
         IReadOnlyList<RoutedTarget> Targets, Entry?[] Entries, int?[] ItemProbes,
         List<(DuplicateDetectionContext Context, DuplicateProbe Probe)> Probes,
@@ -167,6 +170,141 @@ public sealed partial class MessageQueue
         }
     }
 
+    private static (QueueLockScope Scope, List<RoutedTarget>[] Expanded) LockAndExpandMany(
+        IReadOnlyList<IReadOnlyList<RoutedTarget>> batches, IEnumerable<MessageQueue>? extra = null)
+    {
+        var initialFlows = new (Guid? FlowId, Guid? BranchId, bool FlowStarted)[batches.Count][];
+        for (var b = 0; b < batches.Count; b++)
+        {
+            var batch = batches[b];
+            var flow = new (Guid? FlowId, Guid? BranchId, bool FlowStarted)[batch.Count];
+            for (var index = 0; index < batch.Count; index++)
+            {
+                var message = batch[index].Message;
+                flow[index] = (message.FlowId, message.BranchId, message.FlowStarted);
+            }
+
+            initialFlows[b] = flow;
+        }
+
+        void RestoreFlow()
+        {
+            for (var b = 0; b < batches.Count; b++)
+            {
+                var batch = batches[b];
+                var flow = initialFlows[b];
+                for (var index = 0; index < batch.Count; index++)
+                {
+                    var message = batch[index].Message;
+                    (message.FlowId, message.BranchId, message.FlowStarted) = flow[index];
+                }
+            }
+        }
+
+        while (true)
+        {
+            var previews = new List<RoutedTarget>[batches.Count];
+            try
+            {
+                DiagnosticBatch.Capture(() =>
+                {
+                    for (var b = 0; b < batches.Count; b++)
+                    {
+                        previews[b] = ExpandForwarding(batches[b]);
+                    }
+                });
+            }
+            finally
+            {
+                RestoreFlow();
+            }
+
+            var queues = new List<MessageQueue>(batches.Count * 2 + 8);
+            for (var b = 0; b < batches.Count; b++)
+            {
+                foreach (var item in batches[b])
+                {
+                    queues.Add(item.Queue);
+                }
+
+                foreach (var item in previews[b])
+                {
+                    queues.Add(item.Queue);
+                    for (var hop = item.Message.ForwardedThrough; hop is not null; hop = hop.Previous)
+                    {
+                        queues.Add(hop.Queue);
+                    }
+                }
+            }
+
+            if (extra is not null)
+            {
+                queues.AddRange(extra);
+            }
+
+            var scope = AcquireLocks(queues);
+            try
+            {
+                var expanded = new List<RoutedTarget>[batches.Count];
+                var captured = DiagnosticBatch.Capture(() =>
+                {
+                    for (var b = 0; b < batches.Count; b++)
+                    {
+                        expanded[b] = ExpandForwarding(batches[b]);
+                    }
+                });
+
+                var allCovered = true;
+                for (var b = 0; b < expanded.Length && allCovered; b++)
+                {
+                    foreach (var item in expanded[b])
+                    {
+                        if (!scope.Contains(item.Queue) || !ContainsPath(scope, item.Message))
+                        {
+                            allCovered = false;
+                            break;
+                        }
+                    }
+                }
+
+                if (allCovered)
+                {
+                    var hasOuterBatch = DiagnosticBatch.Current is not null;
+                    captured.Publish();
+                    if (!hasOuterBatch)
+                    {
+                        captured.NotifyObservers();
+                    }
+
+                    return (scope, expanded);
+                }
+
+                RestoreFlow();
+            }
+            catch
+            {
+                RestoreFlow();
+                scope.Dispose();
+                throw;
+            }
+
+            scope.Dispose();
+        }
+
+        static bool ContainsPath(QueueLockScope scope, Message message)
+        {
+            for (var hop = message.ForwardedThrough; hop is not null; hop = hop.Previous)
+            {
+                if (!scope.Contains(hop.Queue))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+    }
+
     private static long[] EnqueueBatch(IReadOnlyList<RoutedTarget> batch, MessageQueue? source, Entry? consumed)
     {
         if (batch.Count == 0 && source is null)
@@ -230,10 +368,20 @@ public sealed partial class MessageQueue
             deadLetter: false, reason: null, description: null, out var plan);
 
         var commit = CommitRoutedPlan(first, plan, source, consumed, batch, keepConsumedWhenNoMessages: false);
+        return ApplyEnqueueBatchInMemory(first, batch, expanded, plan, commit, consumed);
+    }
+
+    private static long[] ApplyEnqueueBatchInMemory(MessageQueue first, IReadOnlyList<RoutedTarget> batch,
+        List<RoutedTarget> expanded, in RoutedPlan plan, in RoutedCommitResult commit, Entry? consumed)
+    {
         var dropped = ApplyAcceptedEntries(first, plan, commit);
 
         RecordVolatilePath(expanded);
-        source?.RecordVolatileActivity();
+        if (consumed is not null)
+        {
+            first.RecordVolatileActivity();
+        }
+
         for (var index = 0; index < batch.Count; index++)
         {
             batch[index].Queue.RecordVolatileActivity();
@@ -257,6 +405,36 @@ public sealed partial class MessageQueue
         RecordBatchDiagnostics(first, batch, plan, commit.Accepted, dropped, consumed);
 
         return sequences;
+    }
+
+    private static bool HasSequenceCollision(in RoutedPlan plan, in RoutedCommitResult commit)
+    {
+        if (commit.StoreSequences is null || plan.InsertRows is null)
+        {
+            return false;
+        }
+
+        for (var index = 0; index < plan.Targets.Count; index++)
+        {
+            if (plan.ItemProbes[index] is { } probe && !commit.Accepted[probe])
+            {
+                continue;
+            }
+
+            if (plan.Entries[index] is null)
+            {
+                continue;
+            }
+
+            var queue = plan.Targets[index].Queue;
+            var sequence = commit.StoreSequences[plan.InsertRows[index]!.Value];
+            if (queue._messages.ContainsKey(sequence))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     internal void PublishDue(Func<Message, List<RoutedTarget>> route)
@@ -299,23 +477,78 @@ public sealed partial class MessageQueue
 
         try
         {
-            foreach (var entry in due)
+            if (_store is null || due.Count == 1)
             {
-                var batch = route(PrepareRoutedInput(entry));
-                var (scope, expanded) = LockAndExpand(batch, [this]);
-                using (scope)
+                foreach (var entry in due)
                 {
-                    lock (_sync)
+                    var batch = route(PrepareRoutedInput(entry));
+                    var (scope, expanded) = LockAndExpand(batch, [this]);
+                    using (scope)
                     {
-                        ThrowIfDisposed();
-                        var currentNow = _time.GetUtcNow();
-                        if (!IsLiveEntry(entry) || entry.State != MessageState.Scheduled ||
-                            entry.ScheduledFor is not { } scheduledFor || scheduledFor > currentNow)
+                        lock (_sync)
                         {
-                            continue;
-                        }
+                            ThrowIfDisposed();
+                            var currentNow = _time.GetUtcNow();
+                            if (!IsLiveEntry(entry) || entry.State != MessageState.Scheduled ||
+                                entry.ScheduledFor is not { } scheduledFor || scheduledFor > currentNow)
+                            {
+                                continue;
+                            }
 
-                        EnqueueBatchLocked(batch, expanded, this, entry);
+                            EnqueueBatchLocked(batch, expanded, this, entry);
+                        }
+                    }
+                }
+            }
+            else
+            {
+                var checkDuplicates = TopicName is not null;
+                for (var offset = 0; offset < due.Count; offset += RoutingTransactionChunkSize)
+                {
+                    var chunkCount = Math.Min(RoutingTransactionChunkSize, due.Count - offset);
+                    var chunkEntries = new Entry[chunkCount];
+                    var chunkBatches = new List<RoutedTarget>[chunkCount];
+                    for (var i = 0; i < chunkCount; i++)
+                    {
+                        var entry = due[offset + i];
+                        chunkEntries[i] = entry;
+                        chunkBatches[i] = route(PrepareRoutedInput(entry));
+                    }
+
+                    var (scope, expandedBatches) = LockAndExpandMany(chunkBatches, [this]);
+                    using (scope)
+                    {
+                        lock (_sync)
+                        {
+                            ThrowIfDisposed();
+                            var currentNow = _time.GetUtcNow();
+                            var committed = new List<(Entry Entry, List<RoutedTarget> Batch, List<RoutedTarget> Expanded, RoutedPlan Plan, RoutedCommitResult Commit)>(chunkCount);
+                            _store.RunInTransaction(() =>
+                            {
+                                for (var i = 0; i < chunkCount; i++)
+                                {
+                                    var entry = chunkEntries[i];
+                                    if (!IsLiveEntry(entry) || entry.State != MessageState.Scheduled ||
+                                        entry.ScheduledFor is not { } scheduledFor || scheduledFor > currentNow)
+                                    {
+                                        continue;
+                                    }
+
+                                    var batch = chunkBatches[i];
+                                    var expanded = expandedBatches[i];
+                                    TryPrepareRoutedPlan(this, expanded, checkDuplicates, isMove: false,
+                                        deadLetter: false, reason: null, description: null, out var plan);
+                                    var commit = CommitRoutedPlan(this, plan, this, entry, batch,
+                                        keepConsumedWhenNoMessages: false);
+                                    committed.Add((entry, batch, expanded, plan, commit));
+                                }
+                            });
+
+                            foreach (var item in committed)
+                            {
+                                ApplyEnqueueBatchInMemory(this, item.Batch, item.Expanded, item.Plan, item.Commit, item.Entry);
+                            }
+                        }
                     }
                 }
             }
@@ -360,6 +593,12 @@ public sealed partial class MessageQueue
                 ActivityWriter is null ? null : PrepareActivity(_time.GetUtcNow().UtcTicks));
         RecordVolatileActivity();
 
+        ApplyDeadLetterInMemory(dlq, entry, message, reason, description, sequence, release, expired);
+    }
+
+    private void ApplyDeadLetterInMemory(MessageQueue dlq, Entry entry, Message message,
+        string reason, string? description, long sequence, DiagnosticEventKind? release, bool expired)
+    {
         var sourceSequence = entry.SequenceNumber;
         TrackRemove(sourceSequence);
         message.DeadLetterReason = reason;
@@ -416,47 +655,114 @@ public sealed partial class MessageQueue
                 return 0;
             }
 
-            var moved = 0;
-            foreach (var entry in _orderedMessages.ToArray())
+            var snapshot = _orderedMessages.ToArray();
+            if (snapshot.Length == 0)
             {
-                if (!_messages.ContainsKey(entry.SequenceNumber))
-                {
-                    continue;
-                }
+                return 0;
+            }
 
-                if (FlowTracker is not null && entry.Message.FlowId is null)
+            var moved = 0;
+            if (_store is null || snapshot.Length == 1)
+            {
+                foreach (var entry in snapshot)
                 {
-                    if (_activeCheckpoints is not null)
+                    if (!_messages.ContainsKey(entry.SequenceNumber))
                     {
-                        RecordEntryMutation(entry);
+                        continue;
                     }
 
-                    Guid flowId = MessageFlowTracker.NewFlowId();
-                    entry.Message.FlowId = flowId;
-                    entry.Message.BranchId ??= flowId;
-                    entry.Message.FlowStarted = true;
+                    EnsureForwardFlow(entry);
+                    if (!TryResolveForwardTargets(entry, out var targets) ||
+                        !MoveEntryToTargets(entry, targets, null, null, null, false, deadLetter: false))
+                    {
+                        break;
+                    }
+
+                    moved++;
                 }
 
-                IReadOnlyList<RoutedTarget> targets;
-                try
-                {
-                    var path = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "queue:" + Name };
-                    targets = Forwarder(this, PrepareRoutedInput(entry),
-                        entry.State == MessageState.Scheduled ? entry.ScheduledFor : null, path);
-                }
-                catch (Exception ex) when (ex is not OutOfMemoryException)
-                {
-                    break;
-                }
-                if (targets.Count == 0 || !MoveEntryToTargets(entry, targets, null, null, null, false, deadLetter: false))
-                {
-                    break;
-                }
+                return moved;
+            }
 
-                moved++;
+            var stopped = false;
+            var committed = new List<(Entry Entry, IReadOnlyList<RoutedTarget> Targets, RoutedPlan Plan, RoutedCommitResult Commit)>(
+                Math.Min(snapshot.Length, RoutingTransactionChunkSize));
+            for (var offset = 0; offset < snapshot.Length && !stopped; offset += RoutingTransactionChunkSize)
+            {
+                var limit = Math.Min(offset + RoutingTransactionChunkSize, snapshot.Length);
+                committed.Clear();
+                _store.RunInTransaction(() =>
+                {
+                    for (var i = offset; i < limit; i++)
+                    {
+                        var entry = snapshot[i];
+                        if (!_messages.ContainsKey(entry.SequenceNumber))
+                        {
+                            continue;
+                        }
+
+                        EnsureForwardFlow(entry);
+                        if (!TryResolveForwardTargets(entry, out var targets) ||
+                            !TryPrepareRoutedPlan(this, targets, checkDuplicates: true, isMove: true,
+                                deadLetter: false, reason: null, description: null, out var plan))
+                        {
+                            stopped = true;
+                            break;
+                        }
+
+                        var commit = CommitRoutedPlan(this, plan, source: this, consumed: entry,
+                            batch: null, keepConsumedWhenNoMessages: true);
+                        if (!commit.Committed)
+                        {
+                            stopped = true;
+                            break;
+                        }
+
+                        committed.Add((entry, targets, plan, commit));
+                    }
+                });
+
+                foreach (var item in committed)
+                {
+                    ApplyMovedEntryInMemory(item.Entry, item.Targets, item.Plan, item.Commit,
+                        reason: null, description: null, release: null, expired: false, deadLetter: false);
+                    moved++;
+                }
             }
 
             return moved;
+        }
+    }
+
+    private void EnsureForwardFlow(Entry entry)
+    {
+        if (FlowTracker is not null && entry.Message.FlowId is null)
+        {
+            if (_activeCheckpoints is not null)
+            {
+                RecordEntryMutation(entry);
+            }
+
+            Guid flowId = MessageFlowTracker.NewFlowId();
+            entry.Message.FlowId = flowId;
+            entry.Message.BranchId ??= flowId;
+            entry.Message.FlowStarted = true;
+        }
+    }
+
+    private bool TryResolveForwardTargets(Entry entry, out IReadOnlyList<RoutedTarget> targets)
+    {
+        try
+        {
+            var path = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "queue:" + Name };
+            targets = Forwarder!(this, PrepareRoutedInput(entry),
+                entry.State == MessageState.Scheduled ? entry.ScheduledFor : null, path);
+            return targets.Count > 0;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            targets = [];
+            return false;
         }
     }
 
@@ -476,6 +782,14 @@ public sealed partial class MessageQueue
             return false;
         }
 
+        ApplyMovedEntryInMemory(sourceEntry, targets, plan, commit, reason, description, release, expired, deadLetter);
+        return true;
+    }
+
+    private void ApplyMovedEntryInMemory(Entry sourceEntry, IReadOnlyList<RoutedTarget> targets,
+        in RoutedPlan plan, in RoutedCommitResult commit,
+        string? reason, string? description, DiagnosticEventKind? release, bool expired, bool deadLetter)
+    {
         var sourceSequence = sourceEntry.SequenceNumber;
         RecordVolatileActivity();
         RecordVolatilePath(targets);
@@ -491,7 +805,6 @@ public sealed partial class MessageQueue
                 : null);
 
         RecordMoveTargetDiagnostics(sourceEntry, plan, dropped, deadLetter);
-        return true;
     }
 
     private Message PrepareRoutedInput(Entry entry, Message? message = null)

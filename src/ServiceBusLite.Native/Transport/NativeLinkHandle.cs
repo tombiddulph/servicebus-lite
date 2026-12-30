@@ -411,6 +411,23 @@ internal sealed class NativeLinkHandle
         }
     }
 
+    internal int AvailableOutboundCapacity
+    {
+        get
+        {
+            lock (_gate)
+            {
+                if (_closedFlag)
+                {
+                    return 0;
+                }
+
+                int remaining = _maxOutboundInFlight - (_outbound.Count + _outboundSettledInFlight);
+                return remaining > 0 ? remaining : 0;
+            }
+        }
+    }
+
     internal bool HasOutboundCapacity()
     {
         lock (_gate)

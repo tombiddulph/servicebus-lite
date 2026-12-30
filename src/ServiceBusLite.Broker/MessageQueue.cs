@@ -112,6 +112,7 @@ public sealed partial class MessageQueue : IDisposable
     // Check permissions and perform the operation under the same lock as live settings
     // updates. Dead-letter receivers follow the parent without copying stale options.
     internal Lock SyncRoot => _sync;
+    internal SqliteQueueStore? Store => _store;
     internal string LockKey => _lockKey;
     internal Guid LockId => _lockId;
     internal MessageQueue RootQueue => _parent ?? this;

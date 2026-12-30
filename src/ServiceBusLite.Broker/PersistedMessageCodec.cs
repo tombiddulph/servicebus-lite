@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using Entry = ServiceBusLite.Broker.MessageQueue.Entry;
@@ -18,7 +19,7 @@ internal static class PersistedMessageCodec
     internal static PersistedMessage ToPersisted(Entry entry, Message message, MessageState state, int deliveryCount,
         string? lockToken, DateTimeOffset? lockedUntil) =>
         new(
-            message.PayloadMemory.ToArray(),
+            ToPayloadArray(message.PayloadMemory),
             message.MessageId,
             message.ContentType,
             message.CorrelationId,
@@ -40,7 +41,7 @@ internal static class PersistedMessageCodec
     internal static PersistedMessage ToDeadLetterPersisted(Entry entry, Message message, string reason,
         string? description) =>
         new(
-            message.PayloadMemory.ToArray(),
+            ToPayloadArray(message.PayloadMemory),
             message.MessageId,
             message.ContentType,
             message.CorrelationId,
@@ -58,6 +59,14 @@ internal static class PersistedMessageCodec
             null,
             reason,
             description);
+
+    private static byte[] ToPayloadArray(ReadOnlyMemory<byte> payload) =>
+        MemoryMarshal.TryGetArray(payload, out var segment) &&
+        segment.Array is not null &&
+        segment.Offset == 0 &&
+        segment.Count == segment.Array.Length
+            ? segment.Array
+            : payload.ToArray();
 
     internal static Entry FromPersisted(LoadedMessage loaded)
     {
