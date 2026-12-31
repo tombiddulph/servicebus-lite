@@ -4,8 +4,8 @@
 This script is intentionally local and deterministic. It checks the
 ServiceBusLite.Native Native AOT restore graph (across linux-x64, linux-arm64,
 osx-arm64, win-x64 and win-arm64), the portable ServiceBusLite.Explorer.Host
-restore/publish graph, the optional ServiceBusLite.Mcp tool restore graph, the
-offline Explorer JavaScript editor bundle and the local NuGet package cache
+restore/publish graph, the optional ServiceBusLite.Mcp and ServiceBusLite tool
+restore graphs, the offline Explorer JavaScript editor bundle and the local NuGet package cache
 against a pinned manifest, extracts the licence and notice files shipped by
 those packages, and renders THIRD-PARTY-NOTICES.md. It does not contact the
 network or publish anything.
@@ -15,8 +15,10 @@ Usage:
   python3 tools/release/generate_notices.py --assets <project.assets.json> --rid <rid> --check
   python3 tools/release/generate_notices.py --explorer-assets <explorer/project.assets.json> --check
   python3 tools/release/generate_notices.py --mcp-assets <mcp/project.assets.json> --check
+  python3 tools/release/generate_notices.py --tool-assets <tool/project.assets.json> --check
   python3 tools/release/generate_notices.py --assets <native/project.assets.json> \\
-    --explorer-assets <explorer/project.assets.json> --mcp-assets <mcp/project.assets.json> --write
+    --explorer-assets <explorer/project.assets.json> --mcp-assets <mcp/project.assets.json> \\
+    --tool-assets <tool/project.assets.json> --write
 """
 
 from __future__ import annotations
@@ -65,6 +67,66 @@ EXPLORER_REQUIRED_WWWROOT_FILES = (
 )
 NOT_BUNDLED_HEADING = "## Not bundled in the broker, tool or OCI application layer"
 MCP_PACKAGES_HEADING = "### Optional `ServiceBusLite.Mcp` tool package"
+
+TOOL_PACKAGES_HEADING = "### Additional `ServiceBusLite` tool dependencies"
+TOOL_PACKAGES = {
+    "Wcwidth": {
+        "version": "4.0.1",
+        "license": "MIT",
+        "authors": "Patrik Svensson and contributors",
+        "copyright": "",
+        "repository": {
+            "type": "git",
+            "url": "https://github.com/spectreconsole/wcwidth",
+            "commit": "64a3f523d5dc27124e04ff9079137ac2c5c72143",
+        },
+        "source_file": "wcwidth-LICENSE.txt",
+        "source_path": "LICENSE.md",
+        "sha256": "29f03aba55e0761c5cb75a266839cd5cd25f013514fbe034bfb5a9b7529e8cce",
+    },
+    "XenoAtom.Ansi": {
+        "version": "1.7.1",
+        "license": "BSD-2-Clause",
+        "authors": "Alexandre Mutel",
+        "copyright": "Alexandre Mutel",
+        "repository": {
+            "type": "git",
+            "url": "https://github.com/XenoAtom/XenoAtom.Ansi",
+            "commit": "e42496fac5fbdc463caefe53ea0790af43621fa3",
+        },
+        "source_file": "xenoatom-ansi-LICENSE.txt",
+        "source_path": "license.txt",
+        "sha256": "b8c2fafe495dde03b26117cc2bc1bba8d85a3276709f0abf30919e0ea7b3892c",
+    },
+    "XenoAtom.Terminal": {
+        "version": "2.7.0",
+        "license": "BSD-2-Clause",
+        "authors": "Alexandre Mutel",
+        "copyright": "Alexandre Mutel",
+        "repository": {
+            "type": "git",
+            "url": "https://github.com/XenoAtom/XenoAtom.Terminal",
+            "commit": "3837bded149cfb11a2d54fcec1fda49e6617802b",
+        },
+        "source_file": "xenoatom-terminal-LICENSE.txt",
+        "source_path": "license.txt",
+        "sha256": "4bb78d0bf4e4d4e6e4156c8cc4a454eb444750b52ba91705daa7ea17c5cd61fd",
+    },
+    "XenoAtom.Terminal.UI": {
+        "version": "3.13.0",
+        "license": "BSD-2-Clause",
+        "authors": "Alexandre Mutel",
+        "copyright": "Alexandre Mutel",
+        "repository": {
+            "type": "git",
+            "url": "https://github.com/XenoAtom/XenoAtom.Terminal.UI",
+            "commit": "97e94999d8407cbb859b8ebd1f02e0d8d8efac09",
+        },
+        "source_file": "xenoatom-terminal-LICENSE.txt",
+        "source_path": "license.txt",
+        "sha256": "4bb78d0bf4e4d4e6e4156c8cc4a454eb444750b52ba91705daa7ea17c5cd61fd",
+    },
+}
 
 # Supported Native AOT target platforms. The restore graph contains exactly one
 # target RID pack set for the platform being built; the rendered notices use a
@@ -1183,6 +1245,53 @@ def verify_explorer_assets(
     return expected, texts
 
 
+def verify_tool_sources() -> None:
+    for name, info in TOOL_PACKAGES.items():
+        source = LICENSE_SOURCE_DIR / info["source_file"]
+        if source.is_symlink() or not source.is_file() or sha256_file(source) != info["sha256"]:
+            raise NoticeError(f"Missing or changed licence source for {name}: {source}")
+
+
+def render_tool_notice() -> str:
+    tool_rows = "\n".join(
+        f"| `{name}` | {info['version']} | {info['license']} | [Upstream licence](https://raw.githubusercontent.com/{info['repository']['url'].removeprefix('https://github.com/')}/{info['repository']['commit']}/{info['source_path']}) | `{info['sha256']}` |"
+        for name, info in TOOL_PACKAGES.items()
+    )
+    tool_licenses = "\n".join(
+        f"#### {label}\n\n{fence((LICENSE_SOURCE_DIR / filename).read_text(encoding='utf-8'))}"
+        for label, filename in (
+            ("Wcwidth MIT licence", "wcwidth-LICENSE.txt"),
+            ("XenoAtom.Ansi BSD licence", "xenoatom-ansi-LICENSE.txt"),
+            ("XenoAtom.Terminal and Terminal.UI BSD licence", "xenoatom-terminal-LICENSE.txt"),
+        )
+    )
+
+    return f"""{TOOL_PACKAGES_HEADING}
+
+The managed `ServiceBusLite` tool includes these four additional runtime packages.
+They are not bundled in the native broker, Explorer or OCI application layer.
+The licence texts below come from the repository commits listed in the NuGet packages.
+
+| Package | Version | Declared licence | Source | SHA-256 |
+| --- | --- | --- | --- | --- |
+{tool_rows}
+
+{tool_licenses}""".rstrip()
+
+
+def verify_tool_assets(assets_path: Path, packages: Path) -> None:
+    data, restored = _read_restore_assets(
+        assets_path, expected_project_name="ServiceBusLite",
+        expected_project_libraries=frozenset({"ServiceBusLite.Native", *NATIVE_PROJECT_LIBRARIES}),
+    )
+    expected = {name: dict(info) for name, info in PACKAGES.items()
+                if name not in {"Microsoft.DotNet.ILCompiler", "Microsoft.NET.ILLink.Tasks"}}
+    expected.update(TOOL_PACKAGES)
+    _verify_restore_inventory(data, restored, expected, packages, "ServiceBusLite tool")
+    verify_packages(packages, expected)
+    verify_tool_sources()
+
+
 def verify_mcp_assets(
     assets_path: Path, packages: Path
 ) -> tuple[dict[str, dict[str, object]], dict[str, dict[str, str]]]:
@@ -1474,6 +1583,7 @@ def render(
             raise NoticeError(
                 f"Verified upstream licence source hash mismatch for {source} ({label})"
             )
+    verify_tool_sources()
     mcp_license_text = MCP_LICENSE_SOURCE.read_text(encoding="utf-8")
     extensions_mit_text = EXTENSIONS_LICENSE_SOURCE.read_text(encoding="utf-8")
 
@@ -1675,6 +1785,8 @@ Explorer packages never include its MCP dependencies.
 #### Verified sources and hashes for the optional MCP tool
 
 {mcp_source_table}
+
+{render_tool_notice()}
 
 ## Required licence texts and notices
 
@@ -1909,7 +2021,8 @@ metadata records `Copyright 2014-2026 SourceGear, LLC` for the native builds.
 - **OCI base image and host runtimes are not covered by the NuGet inventory.**
   This file records the 18 NuGet package dependencies restored for each of the
   five Native AOT broker RIDs (`linux-x64`, `linux-arm64`, `osx-arm64`,
-  `win-x64`, `win-arm64`) and the managed `ServiceBusLite` tool runtime, the
+  `win-x64`, `win-arm64`), the four additional managed `ServiceBusLite` tool
+  dependencies, the
   {len(MCP_PACKAGES)} NuGet package dependencies restored by the optional
   `ServiceBusLite.Mcp` tool, plus the verified
   `Microsoft.AspNetCore.App.Internal.Assets` 11.0.1 and 16-module offline
@@ -1922,7 +2035,8 @@ metadata records `Copyright 2014-2026 SourceGear, LLC` for the native builds.
 - **Packages without a shipped licence file:** `Microsoft.Azure.Amqp`,
   `Microsoft.Data.Sqlite(.Core)`, `Microsoft.DotNet.ILCompiler`,
   `Microsoft.NET.ILLink.Tasks`, `Microsoft.AspNetCore.App.Internal.Assets`,
-  `ModelContextProtocol(.Core)`, `Microsoft.Extensions.AI.Abstractions` and the
+  `ModelContextProtocol(.Core)`, `Microsoft.Extensions.AI.Abstractions`,
+  `Wcwidth`, `XenoAtom.Ansi`, `XenoAtom.Terminal`, `XenoAtom.Terminal.UI` and the
   11.0.1 `Microsoft.Extensions.*`/`System.Diagnostics.EventLog` packages rely on
   verified upstream repository licence files or shipped package third-party
   notices. `runtime.<rid>.Microsoft.DotNet.ILCompiler`,
@@ -1961,15 +2075,17 @@ The generator is local/offline and fails closed if the restore graph, package
 metadata, embedded JS bundle notices or source-file hashes differ from the
 pinned manifest in the script. Restore the native project (for any of
 `linux-x64`, `linux-arm64`, `osx-arm64`, `win-x64` or `win-arm64`), the optional
-MCP tool and/or the portable Explorer host, then check or rewrite this file:
+MCP tool, managed tool and/or the portable Explorer host, then check or rewrite this file:
 
 ```sh
-dotnet restore src/ServiceBusLite.Native/ServiceBusLite.Native.csproj -r linux-x64
+dotnet restore src/ServiceBusLite.Tool/ServiceBusLite.Tool.csproj
 dotnet restore src/ServiceBusLite.Mcp/ServiceBusLite.Mcp.csproj
 dotnet restore src/ServiceBusLite.Explorer.Host/ServiceBusLite.Explorer.Host.csproj
+dotnet restore src/ServiceBusLite.Native/ServiceBusLite.Native.csproj -r linux-x64
 python3 tools/release/generate_notices.py \\
   --assets src/ServiceBusLite.Native/obj/project.assets.json \\
   --mcp-assets src/ServiceBusLite.Mcp/obj/project.assets.json \\
+  --tool-assets src/ServiceBusLite.Tool/obj/project.assets.json \\
   --explorer-assets src/ServiceBusLite.Explorer.Host/obj/project.assets.json \\
   --packages "${{NUGET_PACKAGES:-$HOME/.nuget/packages}}" --check
 # Add --write instead of --check to regenerate THIRD-PARTY-NOTICES.md.
@@ -1981,6 +2097,7 @@ exact RID runtime/compiler packs and native SQLite asset against the same
 checked-in notice file. Pass `--explorer-assets` (and optionally
 `--explorer-publish <dir>`) to verify the portable Explorer dependency graph,
 `deps.json` and static web assets independently or alongside `--assets`. Pass
+`--tool-assets` to verify the managed tool restore graph and its package metadata. Use
 `--mcp-assets` to verify the optional `ServiceBusLite.Mcp` restore graph and
 pinned package metadata/hashes independently or alongside the other graphs. For
 each new dependency version or bundle rebuild, update the pinned package
@@ -2017,6 +2134,7 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="Path to src/ServiceBusLite.Explorer.Host restore project.assets.json",
     )
+    parser.add_argument("--tool-assets", type=Path, default=None, help="Path to ServiceBusLite.Tool restore project.assets.json")
     parser.add_argument(
         "--mcp-assets",
         type=Path,
@@ -2046,8 +2164,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     try:
-        if args.assets is None and args.explorer_assets is None and args.mcp_assets is None:
-            raise NoticeError("Pass --assets, --explorer-assets and/or --mcp-assets")
+        if args.assets is None and args.explorer_assets is None and args.mcp_assets is None and args.tool_assets is None:
+            raise NoticeError("Pass --assets, --explorer-assets, --mcp-assets and/or --tool-assets")
         if args.write and args.assets is None:
             raise NoticeError("--write requires --assets")
         if args.rid is not None and args.assets is None:
@@ -2056,6 +2174,9 @@ def main(argv: list[str] | None = None) -> int:
             raise NoticeError("--explorer-publish requires --explorer-assets")
 
         packages = (args.packages if args.packages is not None else default_packages_path()).resolve()
+
+        if args.tool_assets is not None:
+            verify_tool_assets(args.tool_assets.resolve(), packages)
 
         explorer_expected: dict[str, dict[str, object]] = {}
         explorer_texts: dict[str, dict[str, str]] | None = None
@@ -2081,6 +2202,8 @@ def main(argv: list[str] | None = None) -> int:
             if not NOTICES_PATH.is_file():
                 raise NoticeError(f"Missing notices file: {NOTICES_PATH}")
             notices_text = NOTICES_PATH.read_text(encoding="utf-8")
+            if args.tool_assets is not None and render_tool_notice() not in notices_text:
+                raise NoticeError("Tool dependencies notice section is missing or out of date")
             if explorer_texts is not None:
                 aspnet_notice = explorer_texts["Microsoft.AspNetCore.App.Internal.Assets"][
                     "THIRD-PARTY-NOTICES.TXT"
@@ -2089,6 +2212,8 @@ def main(argv: list[str] | None = None) -> int:
             if mcp_expected:
                 verify_mcp_notices_document(notices_text)
             summary_parts = []
+            if args.tool_assets is not None:
+                summary_parts.append("ServiceBusLite tool dependencies")
             if explorer_texts is not None:
                 summary_parts.append(
                     f"{len(explorer_expected)} portable Explorer NuGet dependency"
@@ -2133,9 +2258,10 @@ def main(argv: list[str] | None = None) -> int:
             if mcp_expected
             else ""
         )
+        tool_summary = f" and {len(TOOL_PACKAGES)} tool-only dependencies" if args.tool_assets else ""
         print(
             f"Verified {len(expected)} restored NuGet dependencies ({sorted(rids)[0]})"
-            f"{explorer_summary}{mcp_summary}, {len(EDITOR_MODULES)} embedded JS modules, "
+            f"{tool_summary}{explorer_summary}{mcp_summary}, {len(EDITOR_MODULES)} embedded JS modules, "
             "source hashes and THIRD-PARTY-NOTICES.md."
         )
         return 0

@@ -72,6 +72,7 @@ jobs:
           python3 tools/release/generate_notices.py --check --rid linux-x64 \
             --assets "$RUNNER_TEMP/notices/obj/ServiceBusLite.Native/project.assets.json" \
             --mcp-assets "$RUNNER_TEMP/notices/obj/ServiceBusLite.Mcp/project.assets.json" \
+            --tool-assets src/ServiceBusLite.Tool/obj/project.assets.json \
             --explorer-assets src/ServiceBusLite.Explorer.Host/obj/project.assets.json \
             --packages "${NUGET_PACKAGES:-$HOME/.nuget/packages}"
       - run: dotnet build --no-restore -c Release -warnaserror

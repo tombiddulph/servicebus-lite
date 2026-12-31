@@ -132,6 +132,101 @@ Explorer packages never include its MCP dependencies.
 | `Microsoft.Extensions.AI.Abstractions` 10.5.2 | `MIT`; `© Microsoft Corporation. All rights reserved.` | Upstream `dotnet/extensions` [`LICENSE`](https://raw.githubusercontent.com/dotnet/extensions/2a86d759c251eee39274c191bd9f8e14c58f875a/LICENSE) at commit `2a86d759c251eee39274c191bd9f8e14c58f875a` (no package licence file) | `47f0ad8ba753eae5de6178291cd8f38bbb42d2368b177f8e11714ad17c701275` |
 | `Microsoft.Extensions.*` 11.0.1 and `System.Diagnostics.EventLog` 11.0.1 | `MIT`; `© Microsoft Corporation. All rights reserved.` | Package `THIRD-PARTY-NOTICES.TXT` (identical CRLF source; same normalised text as the .NET runtime packs) at repository commit `d203efbcc95e6e682202de9bfe890a1bfd20a3f9` | `51fe2cc0347f36b3a22952fc7490e7ced90a557d5ce71344c1692f027285e66d` |
 
+### Additional `ServiceBusLite` tool dependencies
+
+The managed `ServiceBusLite` tool includes these four additional runtime packages.
+They are not bundled in the native broker, Explorer or OCI application layer.
+The licence texts below come from the repository commits listed in the NuGet packages.
+
+| Package | Version | Declared licence | Source | SHA-256 |
+| --- | --- | --- | --- | --- |
+| `Wcwidth` | 4.0.1 | MIT | [Upstream licence](https://raw.githubusercontent.com/spectreconsole/wcwidth/64a3f523d5dc27124e04ff9079137ac2c5c72143/LICENSE.md) | `29f03aba55e0761c5cb75a266839cd5cd25f013514fbe034bfb5a9b7529e8cce` |
+| `XenoAtom.Ansi` | 1.7.1 | BSD-2-Clause | [Upstream licence](https://raw.githubusercontent.com/XenoAtom/XenoAtom.Ansi/e42496fac5fbdc463caefe53ea0790af43621fa3/license.txt) | `b8c2fafe495dde03b26117cc2bc1bba8d85a3276709f0abf30919e0ea7b3892c` |
+| `XenoAtom.Terminal` | 2.7.0 | BSD-2-Clause | [Upstream licence](https://raw.githubusercontent.com/XenoAtom/XenoAtom.Terminal/3837bded149cfb11a2d54fcec1fda49e6617802b/license.txt) | `4bb78d0bf4e4d4e6e4156c8cc4a454eb444750b52ba91705daa7ea17c5cd61fd` |
+| `XenoAtom.Terminal.UI` | 3.13.0 | BSD-2-Clause | [Upstream licence](https://raw.githubusercontent.com/XenoAtom/XenoAtom.Terminal.UI/97e94999d8407cbb859b8ebd1f02e0d8d8efac09/license.txt) | `4bb78d0bf4e4d4e6e4156c8cc4a454eb444750b52ba91705daa7ea17c5cd61fd` |
+
+#### Wcwidth MIT licence
+
+```text
+MIT License
+
+Copyright Patrik Svensson. Phil Scott
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+#### XenoAtom.Ansi BSD licence
+
+```text
+Copyright (c) 2025, Alexandre Mutel
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without modification
+, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+#### XenoAtom.Terminal and Terminal.UI BSD licence
+
+```text
+Copyright (c) 2026, Alexandre Mutel
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without modification
+, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
 ## Required licence texts and notices
 
 ### Apache License 2.0
@@ -3926,7 +4021,8 @@ https://sqlite.org/copyright.html
 - **OCI base image and host runtimes are not covered by the NuGet inventory.**
   This file records the 18 NuGet package dependencies restored for each of the
   five Native AOT broker RIDs (`linux-x64`, `linux-arm64`, `osx-arm64`,
-  `win-x64`, `win-arm64`) and the managed `ServiceBusLite` tool runtime, the
+  `win-x64`, `win-arm64`), the four additional managed `ServiceBusLite` tool
+  dependencies, the
   23 NuGet package dependencies restored by the optional
   `ServiceBusLite.Mcp` tool, plus the verified
   `Microsoft.AspNetCore.App.Internal.Assets` 11.0.1 and 16-module offline
@@ -3939,7 +4035,8 @@ https://sqlite.org/copyright.html
 - **Packages without a shipped licence file:** `Microsoft.Azure.Amqp`,
   `Microsoft.Data.Sqlite(.Core)`, `Microsoft.DotNet.ILCompiler`,
   `Microsoft.NET.ILLink.Tasks`, `Microsoft.AspNetCore.App.Internal.Assets`,
-  `ModelContextProtocol(.Core)`, `Microsoft.Extensions.AI.Abstractions` and the
+  `ModelContextProtocol(.Core)`, `Microsoft.Extensions.AI.Abstractions`,
+  `Wcwidth`, `XenoAtom.Ansi`, `XenoAtom.Terminal`, `XenoAtom.Terminal.UI` and the
   11.0.1 `Microsoft.Extensions.*`/`System.Diagnostics.EventLog` packages rely on
   verified upstream repository licence files or shipped package third-party
   notices. `runtime.<rid>.Microsoft.DotNet.ILCompiler`,
@@ -3978,15 +4075,17 @@ The generator is local/offline and fails closed if the restore graph, package
 metadata, embedded JS bundle notices or source-file hashes differ from the
 pinned manifest in the script. Restore the native project (for any of
 `linux-x64`, `linux-arm64`, `osx-arm64`, `win-x64` or `win-arm64`), the optional
-MCP tool and/or the portable Explorer host, then check or rewrite this file:
+MCP tool, managed tool and/or the portable Explorer host, then check or rewrite this file:
 
 ```sh
-dotnet restore src/ServiceBusLite.Native/ServiceBusLite.Native.csproj -r linux-x64
+dotnet restore src/ServiceBusLite.Tool/ServiceBusLite.Tool.csproj
 dotnet restore src/ServiceBusLite.Mcp/ServiceBusLite.Mcp.csproj
 dotnet restore src/ServiceBusLite.Explorer.Host/ServiceBusLite.Explorer.Host.csproj
+dotnet restore src/ServiceBusLite.Native/ServiceBusLite.Native.csproj -r linux-x64
 python3 tools/release/generate_notices.py \
   --assets src/ServiceBusLite.Native/obj/project.assets.json \
   --mcp-assets src/ServiceBusLite.Mcp/obj/project.assets.json \
+  --tool-assets src/ServiceBusLite.Tool/obj/project.assets.json \
   --explorer-assets src/ServiceBusLite.Explorer.Host/obj/project.assets.json \
   --packages "${NUGET_PACKAGES:-$HOME/.nuget/packages}" --check
 # Add --write instead of --check to regenerate THIRD-PARTY-NOTICES.md.
@@ -3998,6 +4097,7 @@ exact RID runtime/compiler packs and native SQLite asset against the same
 checked-in notice file. Pass `--explorer-assets` (and optionally
 `--explorer-publish <dir>`) to verify the portable Explorer dependency graph,
 `deps.json` and static web assets independently or alongside `--assets`. Pass
+`--tool-assets` to verify the managed tool restore graph and its package metadata. Use
 `--mcp-assets` to verify the optional `ServiceBusLite.Mcp` restore graph and
 pinned package metadata/hashes independently or alongside the other graphs. For
 each new dependency version or bundle rebuild, update the pinned package

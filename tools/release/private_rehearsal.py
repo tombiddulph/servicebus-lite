@@ -1691,10 +1691,11 @@ def prepare(
         raise CheckError("; ".join(explorer_diagnostics))
     explorer_assets = build_explorer / "obj" / Path(EXPLORER_HOST_PROJECT).stem / "project.assets.json"
     mcp_assets = build_mcp / "obj" / Path(PROJECTS["mcp"]).stem / "project.assets.json"
+    tool_assets = build_tool / "obj" / Path(PROJECTS["tool"]).stem / "project.assets.json"
     run(
         [sys.executable, "tools/release/generate_notices.py", "--check", "--assets", str(notice_assets),
          "--explorer-assets", str(explorer_assets), "--explorer-publish", str(explorer_publish),
-         "--mcp-assets", str(mcp_assets),
+         "--mcp-assets", str(mcp_assets), "--tool-assets", str(tool_assets),
          "--explorer-version", version,
          "--packages", json.loads(notice_assets.read_text(encoding="utf-8"))["project"]["restore"]["packagesPath"]],
         repo, env,
