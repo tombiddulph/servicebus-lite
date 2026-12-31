@@ -17,22 +17,19 @@ The package depends only on `Testcontainers` — it carries no dependency on xUn
 
 ## Install
 
-> [!NOTE]
-> `ServiceBusLite.Testcontainers` is prepared for the next release and is not yet published on NuGet.org. Until it is published, pack `src/ServiceBusLite.Testcontainers` from source into a local NuGet feed (see [tests/testcontainers/README.md](../tests/testcontainers/README.md)) or reference the project directly.
-
 Add `ServiceBusLite.Testcontainers` along with `Azure.Messaging.ServiceBus` (the module intentionally omits any client SDK dependency):
 
 **Bash**
 
 ```bash
-dotnet add package ServiceBusLite.Testcontainers --version 0.2.0
+dotnet add package ServiceBusLite.Testcontainers --version 0.3.0
 dotnet add package Azure.Messaging.ServiceBus --version 7.21.0
 ```
 
 **PowerShell**
 
 ```pwsh
-dotnet add package ServiceBusLite.Testcontainers --version 0.2.0
+dotnet add package ServiceBusLite.Testcontainers --version 0.3.0
 dotnet add package Azure.Messaging.ServiceBus --version 7.21.0
 ```
 
@@ -61,7 +58,7 @@ await receiver.CompleteMessageAsync(message);
 
 By default, `new ServiceBusLiteBuilder()` configures:
 
-- Image: `ghcr.io/tombiddulph/servicebus-lite:0.2.0` (override via `new ServiceBusLiteBuilder(string image)` or `new ServiceBusLiteBuilder(IImage image)`)
+- Image: `ghcr.io/tombiddulph/servicebus-lite:0.3.0` (override via `new ServiceBusLiteBuilder(string image)` or `new ServiceBusLiteBuilder(IImage image)`)
 - Environment: `SERVICEBUSLITE_CONTAINER_BIND=true`
 - Dynamic host ports for AMQP (`5672/tcp`) and HTTP administration (`5300/tcp`), with [host addresses selected by the builder](#host-port-publication)
 - Readiness wait strategy: `GET /health` returning HTTP `200` with `{"ready":true}`
@@ -321,7 +318,7 @@ See [Build from source](docker.md#build-from-source) for the `docker build` comm
 
 | Concern | Microsoft `Testcontainers.ServiceBus` (`4.17.0`) | `ServiceBusLite.Testcontainers` |
 | --- | --- | --- |
-| Containers | Emulator plus SQL Server 2022 sidecar | Single headless container (`ghcr.io/tombiddulph/servicebus-lite:0.2.0`) |
+| Containers | Emulator plus SQL Server 2022 sidecar | Single headless container (`ghcr.io/tombiddulph/servicebus-lite:0.3.0`) |
 | EULA | Requires `.WithAcceptLicenseAgreement(true)` | No EULA acceptance required |
 | Topology seeding | `.WithConfig(filePath)` | `.WithConfigFile(filePath)` or `.WithConfigJson(json)` |
 | Connection strings | `GetConnectionString()` (AMQP) and `GetHttpConnectionString()` (HTTP admin) | `GetConnectionString()` (AMQP) and `GetAdministrationConnectionString()` (HTTP admin) |
@@ -336,7 +333,7 @@ Namespace: `ServiceBusLite.Testcontainers`
 
 - **`ServiceBusLiteConfiguration : ContainerConfiguration`** — configuration class backing the builder and container.
 - **`ServiceBusLiteBuilder : ContainerBuilder<ServiceBusLiteBuilder, ServiceBusLiteContainer, ServiceBusLiteConfiguration>`**
-  - Constants: `DefaultImageTag = "0.2.0"`, `DefaultImage = "ghcr.io/tombiddulph/servicebus-lite:0.2.0"`, `AmqpPort = 5672`, `AdministrationPort = 5300`, `ContainerConfigPath = "/app/Config.json"`
+  - Constants: `DefaultImageTag = "0.3.0"`, `DefaultImage = "ghcr.io/tombiddulph/servicebus-lite:0.3.0"`, `AmqpPort = 5672`, `AdministrationPort = 5300`, `ContainerConfigPath = "/app/Config.json"`
   - Constructors: `new ServiceBusLiteBuilder()`, `new ServiceBusLiteBuilder(string image)`, `new ServiceBusLiteBuilder(IImage image)`
   - Helpers: `.WithConfigFile(string filePath)`, `.WithConfigJson(string configJson)`, `.WithLocalImage(string tag = "local")`
   - Inherited: `.WithEnvironment(...)`, `.WithVolumeMount(...)`, `.WithNetwork(...)`, and all standard Testcontainers builder methods

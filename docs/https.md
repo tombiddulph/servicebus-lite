@@ -120,7 +120,7 @@ docker run --rm --name servicebus-lite-https \
   -e SERVICEBUSLITE_ADMIN_HTTPS_PEM=/run/secrets/admin.pem \
   -v "$work/admin.pem:/run/secrets/admin.pem:ro" \
   -p 127.0.0.1:443:5300 -p 127.0.0.1:5672:5672 \
-  ghcr.io/tombiddulph/servicebus-lite:0.2.0
+  ghcr.io/tombiddulph/servicebus-lite:0.3.0
 ```
 
 **PowerShell**
@@ -131,7 +131,7 @@ docker run --rm --name servicebus-lite-https `
   -e SERVICEBUSLITE_ADMIN_HTTPS_PEM=/run/secrets/admin.pem `
   -v "${work}\admin.pem:/run/secrets/admin.pem:ro" `
   -p 127.0.0.1:443:5300 -p 127.0.0.1:5672:5672 `
-  ghcr.io/tombiddulph/servicebus-lite:0.2.0
+  ghcr.io/tombiddulph/servicebus-lite:0.3.0
 ```
 
 Check readiness against the temporary CA:

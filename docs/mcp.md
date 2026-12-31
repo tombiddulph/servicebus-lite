@@ -18,13 +18,13 @@ Install from NuGet.org pinned to your broker version:
 **Bash**
 
 ```bash
-dotnet tool install --global ServiceBusLite.Mcp --version 0.2.0
+dotnet tool install --global ServiceBusLite.Mcp --version 0.3.0
 ```
 
 **PowerShell**
 
 ```pwsh
-dotnet tool install --global ServiceBusLite.Mcp --version 0.2.0
+dotnet tool install --global ServiceBusLite.Mcp --version 0.3.0
 ```
 
 Configure your client to run `servicebus-lite-mcp` (or its absolute path). Against the [bundled Explorer container](management-ui.md#bundled-docker-image), launch `docker exec -i servicebus-lite dotnet /app/mcp/ServiceBusLite.Mcp.dll` (no TTY).
@@ -38,8 +38,8 @@ From the repository root, install into a persistent private folder (uninstall fi
 ```bash
 work="$HOME/.local/share/servicebus-lite/mcp-local"
 mkdir -p "$work/feed"
-dotnet pack src/ServiceBusLite.Mcp -c Release -o "$work/feed" -p:Version=0.2.0-local.1
-dotnet tool install ServiceBusLite.Mcp --version 0.2.0-local.1 \
+dotnet pack src/ServiceBusLite.Mcp -c Release -o "$work/feed" -p:Version=0.3.0-local.1
+dotnet tool install ServiceBusLite.Mcp --version 0.3.0-local.1 \
   --tool-path "$work/bin" --source "$work/feed"
 echo "$work/bin/servicebus-lite-mcp"
 ```
@@ -49,8 +49,8 @@ echo "$work/bin/servicebus-lite-mcp"
 ```pwsh
 $work = Join-Path $env:LOCALAPPDATA 'ServiceBusLite\mcp-local'
 New-Item -ItemType Directory -Force -Path "$work\feed" | Out-Null
-dotnet pack src/ServiceBusLite.Mcp -c Release -o "$work\feed" -p:Version=0.2.0-local.1
-dotnet tool install ServiceBusLite.Mcp --version 0.2.0-local.1 `
+dotnet pack src/ServiceBusLite.Mcp -c Release -o "$work\feed" -p:Version=0.3.0-local.1
+dotnet tool install ServiceBusLite.Mcp --version 0.3.0-local.1 `
   --tool-path "$work\bin" --source "$work\feed"
 Join-Path $work 'bin\servicebus-lite-mcp.exe'
 ```
@@ -166,7 +166,7 @@ Expected preview results (with both subscriptions remaining empty):
 
 | Tool | Arguments | Example result excerpt |
 | --- | --- | --- |
-| `get_namespace` | `{}` | `{"ready":true,"storageMode":"in-memory","version":"0.2.0","clockMode":"system","brokerUtcNow":"..."}` |
+| `get_namespace` | `{}` | `{"ready":true,"storageMode":"in-memory","version":"0.3.0","clockMode":"system","brokerUtcNow":"..."}` |
 | `list_entities` | `kind`, `topic` (subscriptions), optional `search`, `limit`, `cursor` | `{"items":[{"id":{"name":"west","topic":"events"}}]}` |
 | `get_entity` | Entity target | `{"ruleCount":1,"rules":[{"name":"western","sqlFilter":"region = 'west'"}]}` |
 | `get_message_counts` | Entity target | `{"active":0,"locked":0,"deferred":0,"scheduled":0,"deadLetter":0}` |

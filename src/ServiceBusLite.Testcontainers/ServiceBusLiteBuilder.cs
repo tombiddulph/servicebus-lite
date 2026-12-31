@@ -13,7 +13,7 @@ namespace ServiceBusLite.Testcontainers;
 public sealed class ServiceBusLiteBuilder : ContainerBuilder<ServiceBusLiteBuilder, ServiceBusLiteContainer, ServiceBusLiteConfiguration>
 {
     /// <summary>The default image tag.</summary>
-    public const string DefaultImageTag = "0.3.0-preview.2";
+    public const string DefaultImageTag = "0.3.0";
 
     /// <summary>The default image.</summary>
     public const string DefaultImage = "ghcr.io/tombiddulph/servicebus-lite:" + DefaultImageTag;

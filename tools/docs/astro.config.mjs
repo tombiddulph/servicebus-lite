@@ -93,6 +93,7 @@ export default defineConfig({
           label: 'Release notes',
           collapsed: true,
           items: [
+            { label: '0.3.0', slug: 'release-notes/0.3.0' },
             { label: '0.2.0', slug: 'release-notes/0.2.0' },
             { label: '0.1.1', slug: 'release-notes/0.1.1' },
             { label: '0.1.0', slug: 'release-notes/0.1.0' },

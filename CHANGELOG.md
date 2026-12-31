@@ -5,6 +5,24 @@ Unreleased entries describe work merged on `main`; published releases follow
 
 ## [Unreleased]
 
+## [0.3.0](https://github.com/tombiddulph/servicebus-lite/releases/tag/v0.3.0)
+
+### Added
+
+- Start the .NET tool with `--tui` to browse entities and inspect messages and dead letters.
+- Run containerised broker tests with `ServiceBusLite.Testcontainers` on .NET 10 and 11.
+- Search messages in Explorer, page through missing entities in MCP and follow the MassTransit and Wolverine integration guides.
+
+### Changed
+
+- Improved throughput for transactions, forwarding, topic routing and SQLite writes.
+- **Back up SQLite before upgrading from 0.2.0.** Startup migrates message bodies to a separate table. Rollback requires the pre-upgrade backup. See the [upgrade notes](docs/release-notes/0.3.0.md#upgrade-notes).
+
+### Fixed
+
+- Preserve delivery attempts on unclaimed AMQP transfers and handle .NET decimal and DateTimeOffset properties consistently in SQL routing.
+- Enforce exclusive SQLite writer access across hosts and preserve session delivery order after restart.
+
 ## [0.3.0-preview.2](https://github.com/tombiddulph/servicebus-lite/releases/tag/v0.3.0-preview.2)
 
 ### Added

@@ -10,15 +10,15 @@ Run directly with `dnx`, install globally, or pin in a local tool manifest:
 
 ```bash
 # Run without installing
-dnx ServiceBusLite@0.2.0
+dnx ServiceBusLite@0.3.0
 
 # Or install globally
-dotnet tool install -g ServiceBusLite --version 0.2.0
+dotnet tool install -g ServiceBusLite --version 0.3.0
 servicebus-lite
 
 # Or pin in a repo manifest
 dotnet new tool-manifest
-dotnet tool install ServiceBusLite --version 0.2.0
+dotnet tool install ServiceBusLite --version 0.3.0
 dotnet tool run servicebus-lite
 ```
 
@@ -26,15 +26,15 @@ dotnet tool run servicebus-lite
 
 ```pwsh
 # Run without installing
-dnx ServiceBusLite@0.2.0
+dnx ServiceBusLite@0.3.0
 
 # Or install globally
-dotnet tool install -g ServiceBusLite --version 0.2.0
+dotnet tool install -g ServiceBusLite --version 0.3.0
 servicebus-lite
 
 # Or pin in a repo manifest
 dotnet new tool-manifest
-dotnet tool install ServiceBusLite --version 0.2.0
+dotnet tool install ServiceBusLite --version 0.3.0
 dotnet tool run servicebus-lite
 ```
 
@@ -42,7 +42,7 @@ Wait for `http://127.0.0.1:5300/health` to return HTTP 200 (`{"ready":true}`) be
 
 ## Terminal dashboard
 
-Run `dnx ServiceBusLite@0.3.0-preview.2 --tui` in an interactive terminal to try the dashboard. To run from source, use the repository root.
+Run `dnx ServiceBusLite@0.3.0 --tui` in an interactive terminal to try the dashboard. To run from source, use the repository root.
 
 **Bash**
 
@@ -76,7 +76,7 @@ Omit `--tui` when redirecting input or output or using [JSON operation logs](tel
 
 ## Use with Explorer
 
-The tool runs headless by default. To use [Explorer](management-ui.md), enable the [local management channel](configuration.md#local-management-channel) and start the Explorer host in another terminal as the same OS user (from the [portable Explorer ZIP](https://github.com/tombiddulph/servicebus-lite/releases/download/v0.2.0/servicebus-lite-0.2.0-explorer.zip) or repository source):
+The tool runs headless by default. To use [Explorer](management-ui.md), enable the [local management channel](configuration.md#local-management-channel) and start the Explorer host in another terminal as the same OS user (from the [portable Explorer ZIP](https://github.com/tombiddulph/servicebus-lite/releases/download/v0.3.0/servicebus-lite-0.3.0-explorer.zip) or repository source):
 
 **Bash**
 

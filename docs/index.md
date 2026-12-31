@@ -9,7 +9,7 @@ Service Bus Lite is a lightweight, clean-room Azure Service Bus emulator for loc
 
 ## 1. Start the broker
 
-Choose how you want to run the `0.2.0` broker:
+Choose how you want to run the `0.3.0` broker:
 
 ### Option A — .NET tool
 
@@ -18,18 +18,18 @@ Requires the [.NET 11 SDK](../global.json). Run directly with `dnx` or install g
 **Bash**
 
 ```bash
-dnx ServiceBusLite@0.2.0
+dnx ServiceBusLite@0.3.0
 # or install globally:
-dotnet tool install -g ServiceBusLite --version 0.2.0
+dotnet tool install -g ServiceBusLite --version 0.3.0
 servicebus-lite
 ```
 
 **PowerShell**
 
 ```pwsh
-dnx ServiceBusLite@0.2.0
+dnx ServiceBusLite@0.3.0
 # or install globally:
-dotnet tool install -g ServiceBusLite --version 0.2.0
+dotnet tool install -g ServiceBusLite --version 0.3.0
 servicebus-lite
 ```
 
@@ -37,7 +37,7 @@ See the [.NET tool guide](dotnet-tool.md) for local tool manifests and multi-ins
 
 ### Option B — Docker
 
-Headless Native AOT image for Linux AMD64 and ARM64 (also mirrored on Docker Hub as `tombiddulph/servicebus-lite:0.2.0`):
+Headless Native AOT image for Linux AMD64 and ARM64 (also mirrored on Docker Hub as `tombiddulph/servicebus-lite:0.3.0`):
 
 **Bash**
 
@@ -45,7 +45,7 @@ Headless Native AOT image for Linux AMD64 and ARM64 (also mirrored on Docker Hub
 docker run --rm --name servicebus-lite \
   -e SERVICEBUSLITE_CONTAINER_BIND=true \
   -p 127.0.0.1:5672:5672 -p 127.0.0.1:5300:5300 \
-  ghcr.io/tombiddulph/servicebus-lite:0.2.0
+  ghcr.io/tombiddulph/servicebus-lite:0.3.0
 ```
 
 **PowerShell**
@@ -54,7 +54,7 @@ docker run --rm --name servicebus-lite \
 docker run --rm --name servicebus-lite `
   -e SERVICEBUSLITE_CONTAINER_BIND=true `
   -p 127.0.0.1:5672:5672 -p 127.0.0.1:5300:5300 `
-  ghcr.io/tombiddulph/servicebus-lite:0.2.0
+  ghcr.io/tombiddulph/servicebus-lite:0.3.0
 ```
 
 See the [Docker guide](docker.md) for SQLite persistence and the bundled Explorer container.
@@ -153,7 +153,7 @@ The same connection string works across all [tested SDKs](compatibility.md#sdks)
 
 ## 4. Optional: open Explorer or connect MCP
 
-Explorer is a separate offline Blazor app that connects over the [local management channel](configuration.md#local-management-channel). Enable the channel on a host-process broker, then start Explorer from the [portable ZIP](https://github.com/tombiddulph/servicebus-lite/releases/download/v0.2.0/servicebus-lite-0.2.0-explorer.zip) (requires the ASP.NET Core 11 runtime) or from source:
+Explorer is a separate offline Blazor app that connects over the [local management channel](configuration.md#local-management-channel). Enable the channel on a host-process broker, then start Explorer from the [portable ZIP](https://github.com/tombiddulph/servicebus-lite/releases/download/v0.3.0/servicebus-lite-0.3.0-explorer.zip) (requires the ASP.NET Core 11 runtime) or from source:
 
 **Bash**
 
@@ -186,4 +186,4 @@ Open `http://127.0.0.1:5301/$explorer/`. See the [Explorer guide](management-ui.
 | Run isolated .NET integration tests with virtual time | [In-process testing](testing.md) |
 | Wire into an Aspire AppHost | [Aspire overview](aspire.md) |
 | Use with MassTransit, Wolverine, or NServiceBus | [.NET messaging frameworks](integrations/index.md) |
-| Migrate from Microsoft's emulator or upgrade from `0.1.x` | [Migration & troubleshooting](migration.md) · [0.2.0 release notes](release-notes/0.2.0.md) |
+| Migrate from Microsoft's emulator or upgrade to `0.3.0` | [Migration & troubleshooting](migration.md) · [0.3.0 release notes](release-notes/0.3.0.md) |

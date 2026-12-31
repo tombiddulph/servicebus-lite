@@ -1,6 +1,6 @@
 # Aspire CLI discovery and TypeScript AppHosts
 
-`ServiceBusLite.Aspire.Hosting` (`0.2.0`) ships `net11.0` (C#) and `net10.0` (TypeScript restore) assemblies.
+`ServiceBusLite.Aspire.Hosting` (`0.3.0`) ships `net11.0` (C#) and `net10.0` (TypeScript restore) assemblies.
 
 ## Install with Aspire CLI
 
@@ -9,13 +9,13 @@ Install directly from NuGet.org with Aspire CLI 17.0.2:
 **Bash**
 
 ```bash
-aspire add ServiceBusLite.Aspire.Hosting --version 0.2.0 --non-interactive
+aspire add ServiceBusLite.Aspire.Hosting --version 0.3.0 --non-interactive
 ```
 
 **PowerShell**
 
 ```pwsh
-aspire add ServiceBusLite.Aspire.Hosting --version 0.2.0 --non-interactive
+aspire add ServiceBusLite.Aspire.Hosting --version 0.3.0 --non-interactive
 ```
 
 ### Use a local feed
@@ -55,7 +55,7 @@ Then discover, add, and restore:
 
 ```bash
 aspire integration search ServiceBusLite --non-interactive
-aspire add ServiceBusLite.Aspire.Hosting --version 0.2.0 --non-interactive
+aspire add ServiceBusLite.Aspire.Hosting --version 0.3.0 --non-interactive
 aspire restore --non-interactive
 ```
 
@@ -63,7 +63,7 @@ aspire restore --non-interactive
 
 ```pwsh
 aspire integration search ServiceBusLite --non-interactive
-aspire add ServiceBusLite.Aspire.Hosting --version 0.2.0 --non-interactive
+aspire add ServiceBusLite.Aspire.Hosting --version 0.3.0 --non-interactive
 aspire restore --non-interactive
 ```
 

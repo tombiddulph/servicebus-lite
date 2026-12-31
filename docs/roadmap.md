@@ -1,6 +1,6 @@
 # Roadmap
 
-[0.2.0](release-notes/0.2.0.md) is the current stable release. Core messaging, sessions, local transactions, duplicate detection, auto-forwarding, SQLite persistence, Native AOT binaries (Windows, Linux, Apple Silicon macOS), the separate offline Explorer, read-only MCP server, and Aspire 17 integration are implemented.
+[0.3.0](release-notes/0.3.0.md) is the current stable release. Core messaging, sessions, local transactions, duplicate detection, auto-forwarding, SQLite persistence, Native AOT binaries (Windows, Linux, Apple Silicon macOS), the separate offline Explorer, read-only MCP server, and Aspire 17 integration are implemented.
 
 See [Project scope](scope.md) for the feature matrix and [SDK compatibility](compatibility.md) for tested versions.
 

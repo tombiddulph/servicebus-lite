@@ -26,14 +26,14 @@ never accepts endpoints or credentials from tool arguments.
 Pin the tool to the same version as your broker. For example:
 
 ```sh
-dotnet tool install ServiceBusLite.Mcp --version 0.2.0 --tool-path "./local tools"
+dotnet tool install ServiceBusLite.Mcp --version 0.3.0 --tool-path "./local tools"
 ```
 
 Alternatively, from the repository root, pack and install a local build:
 
 ```sh
-dotnet pack src/ServiceBusLite.Mcp/ServiceBusLite.Mcp.csproj -c Release -o "./local feed" -p:Version=0.2.0-local.1
-dotnet tool install ServiceBusLite.Mcp --version 0.2.0-local.1 \
+dotnet pack src/ServiceBusLite.Mcp/ServiceBusLite.Mcp.csproj -c Release -o "./local feed" -p:Version=0.3.0-local.1
+dotnet tool install ServiceBusLite.Mcp --version 0.3.0-local.1 \
   --source "./local feed" --tool-path "./local tools"
 ```
 
