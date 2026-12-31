@@ -34,7 +34,7 @@ Pick one option:
   dnx ServiceBusLite@0.2.0
   ```
 
-  Building from source? The [.NET tool's terminal dashboard](docs/dotnet-tool.md#terminal-dashboard) shows live counts and lets you inspect messages and dead letters.
+  Using `0.3.0-preview.2`? The [.NET tool's terminal dashboard](docs/dotnet-tool.md#terminal-dashboard) shows live counts and lets you inspect messages and dead letters.
 
 - **Docker** (Linux AMD64 and ARM64; also on Docker Hub as `tombiddulph/servicebus-lite:0.2.0`):
 

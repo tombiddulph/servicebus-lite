@@ -45,7 +45,7 @@ curl -fsS http://127.0.0.1:5300/health
 
 ## Terminal dashboard
 
-With a source build, run `servicebus-lite --tui` in an interactive terminal to
+With `0.3.0-preview.2` installed, run `servicebus-lite --tui` in an interactive terminal to
 start the broker with a read-only dashboard. Leave JSON operation logs off.
 Press `q` or Ctrl+C to stop both the dashboard and the broker.
 
