@@ -223,6 +223,52 @@ public sealed class QueueDeliveryTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Unclaimed_deliveries_between_batch_receives_do_not_consume_delivery_attempts(bool requiresSession)
+    {
+        using var queue = new MessageQueue("replies", new QueueOptions
+        {
+            RequiresSession = requiresSession,
+            MaxDeliveryCount = 2,
+        });
+        using var fixture = new SessionDeliveryFixture(queue);
+        var connection = await ConnectAsync(fixture.Port);
+        try
+        {
+            var session = await OpenSessionAsync(connection);
+            var receiver = requiresSession
+                ? await SessionDeliveryClient.OpenSessionReceiverAsync(session, "replies-link", "replies", "alpha", credit: 0)
+                : (ReceivingAmqpLink)await OpenLinkAsync(session, ReceiverSettings("replies", credit: 0, autoSendFlow: false));
+
+            // Leave credit outstanding with no receive pending, as after a batch timeout.
+            // The on-demand AMQP receiver returns each transfer with a settled Released.
+            receiver.IssueCredit(3, drain: false, AmqpConstants.NullBinary);
+            await UntilAsync(() => fixture.Hook.WaitingLinkCount == 1, "credit on the empty queue");
+            long sequence = queue.Enqueue(requiresSession
+                ? SessionDeliveryClient.CreateMessage("reply", "alpha")
+                : AmqpMessageCodec.DecodeSingle(EncodeMessage("reply", "reply")));
+            await UntilAsync(() => queue.DeadLetterQueue.Count > 0 || (receiver.LinkCredit == 0 && queue.Count == 1),
+                "unclaimed transfers returned to the queue");
+            Assert.Equal(0, queue.DeadLetterQueue.Count);
+
+            using var first = await ReceiveAsync(receiver);
+            Assert.Equal(sequence, Envelope(first).MessageAnnotations!["x-opt-sequence-number"]);
+            Assert.Equal(0u, Envelope(first).Header!.DeliveryCount);
+            Assert.IsType<Modified>(await DisposeAsync(receiver, first, new Modified()));
+            using var retry = await ReceiveAsync(receiver);
+            Assert.Equal(1u, Envelope(retry).Header!.DeliveryCount);
+            Assert.IsType<Accepted>(await DisposeAsync(receiver, retry, new Accepted()));
+            Assert.Equal(0, queue.Count);
+            Assert.Equal(0, queue.DeadLetterQueue.Count);
+        }
+        finally
+        {
+            await connection.CloseAsync(TimeSpan.FromSeconds(5));
+        }
+    }
+
     [Fact]
     public async Task Receive_and_delete_removes_without_settlement_and_uses_random_tags()
     {

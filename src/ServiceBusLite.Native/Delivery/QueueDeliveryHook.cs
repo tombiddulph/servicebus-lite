@@ -569,6 +569,11 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
             return;
         }
 
+        // A batch timeout can leave credit on a link with receiver settle mode
+        // "second". With no pending receive, the SDK sends a settled Released
+        // before the consumer sees the message.
+        bool unclaimed = delivery is { Settled: true, State: Released } &&
+            link.SettleType == SettleMode.SettleOnDispose;
         DeliveryState requested = delivery.State ?? AmqpConstants.ReleasedOutcome;
         Error? error = null;
         DeliveryState? sessionAcknowledgement = null;
@@ -638,7 +643,7 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
                     if (!injectedHandled && state.IsSession)
                     {
                         NativeSessionSettlementResult result = _sessions!.Settle(
-                            state.Link, outstanding.LockToken, requested, Transactions);
+                            state.Link, outstanding.LockToken, requested, Transactions, unclaimed);
                         error = result.Error;
                         sessionAcknowledgement = result.Acknowledgement;
                         closeLockLost = result.LockLost;
@@ -722,6 +727,7 @@ internal sealed class QueueDeliveryHook : NativeDeliveryHook, IDisposable
                                     updatedMessage),
                                 Modified { UndeliverableHere: true } => outstanding.Queue.Defer(
                                     outstanding.LockToken, updatedMessage),
+                                Released when unclaimed => outstanding.Queue.RollbackUndeliveredLock(outstanding.LockToken),
                                 _ => outstanding.Queue.Abandon(outstanding.LockToken, updatedMessage),
                             };
                             error = result switch

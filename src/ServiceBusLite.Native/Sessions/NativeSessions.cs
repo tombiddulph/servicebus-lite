@@ -366,7 +366,8 @@ internal sealed class NativeSessions : NativeSessionAttachHook, IDisposable
         NativeLinkHandle link,
         string lockToken,
         DeliveryState? disposition,
-        NativeTransactions? transactions = null)
+        NativeTransactions? transactions = null,
+        bool unclaimed = false)
     {
         ArgumentNullException.ThrowIfNull(link);
         ArgumentException.ThrowIfNullOrWhiteSpace(lockToken);
@@ -463,6 +464,7 @@ internal sealed class NativeSessions : NativeSessionAttachHook, IDisposable
                             DeadLetterInfo(rejected, "DeadLetterErrorDescription"),
                             updatedMessage),
                         Modified { UndeliverableHere: true } => lease.Queue.Defer(lockToken, updatedMessage),
+                        Released when unclaimed => lease.Queue.RollbackUndeliveredLock(lockToken),
                         _ => lease.Queue.Abandon(lockToken, updatedMessage),
                     };
                     error = result switch
