@@ -142,7 +142,7 @@ public static class Program
     }
 
     /// <summary>Runs until the host stops or the optional interactive session returns.</summary>
-    public static async Task<int> RunBrokerAsync(string[] args,
+    internal static async Task<int> RunBrokerAsync(string[] args,
         Func<IManagementReader, IActivityReader, Func<string?>, CancellationToken, Task>? onReady = null)
     {
         try

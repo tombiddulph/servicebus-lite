@@ -11,9 +11,9 @@ internal static class Program
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static Task<int> RunInteractiveAsync(string[] args)
     {
-        if (bool.TryParse(Environment.GetEnvironmentVariable("SERVICEBUSLITE_OPERATION_LOGS"), out var logs) && logs)
+        if (Telemetry.OperationLogsEnabled)
         {
-            return Fail("--tui cannot be used with SERVICEBUSLITE_OPERATION_LOGS=true.");
+            return Fail($"--tui cannot be used with {Telemetry.OperationLogsEnvironmentVariable}=true.");
         }
         if (Console.IsInputRedirected || Console.IsOutputRedirected)
         {
