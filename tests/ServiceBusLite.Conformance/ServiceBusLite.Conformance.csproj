@@ -12,6 +12,7 @@
     <AssemblyMetadata Include="LifecycleWorkerPath" Value="$(MSBuildThisFileDirectory)../LifecycleWorker/bin/$(Configuration)/net11.0/LifecycleWorker.dll" />
     <ProjectReference Include="../LifecycleWorker/LifecycleWorker.csproj" ReferenceOutputAssembly="false" />
     <ProjectReference Include="../../src/ServiceBusLite.Native/ServiceBusLite.Native.csproj" />
+    <ProjectReference Include="../../src/ServiceBusLite.Tool/ServiceBusLite.Tool.csproj" />
     <ProjectReference Include="../../src/ServiceBusLite.Explorer.Host/ServiceBusLite.Explorer.Host.csproj" />
     <Using Include="ServiceBusLite.Native.Administration.NativeAdministrationServer" Alias="QueueAdministrationServer" />
     <!-- Independent wire client for low-level protocol tests. -->

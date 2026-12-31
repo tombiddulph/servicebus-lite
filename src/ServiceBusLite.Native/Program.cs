@@ -10,10 +10,11 @@ using ServiceBusLite.Administration;
 using ServiceBusLite.Broker;
 using ServiceBusLite.Broker.Configuration;
 using ServiceBusLite.Broker.Filters;
+using ServiceBusLite.Management;
+using ServiceBusLite.Management.Local;
 using ServiceBusLite.Native.Administration;
 using ServiceBusLite.Native.Clock;
 using ServiceBusLite.Native.Faults;
-using ServiceBusLite.Management.Local;
 using ServiceBusLite.Security;
 
 namespace ServiceBusLite.Native;
@@ -30,29 +31,19 @@ public static class Program
         "SERVICEBUSLITE_ADMIN_HTTPS_PEM",
     ];
 
-    public static async Task<int> Main(string[] args)
+    public static Task<int> Main(string[] args)
     {
         if (args.Length > 0 && args[0] == "validate")
         {
-            return await ConfigurationValidationCommand.RunAsync(args).ConfigureAwait(false);
+            return ConfigurationValidationCommand.RunAsync(args);
         }
 
         if (args.Length == 1 && args[0] is FoundationSmokeArgument or ListenerSmokeArgument)
         {
-            return await RunSmokeAsync(args[0] == ListenerSmokeArgument).ConfigureAwait(false);
+            return RunSmokeAsync(args[0] == ListenerSmokeArgument);
         }
 
-        ManualClockCliArgs cli;
-        try
-        {
-            cli = ManualClockEnvironment.ParseArguments(args);
-        }
-        catch (ManualClockUsageException ex)
-        {
-            return Fail(ex.Message, 2);
-        }
-
-        return await RunBrokerAsync(cli).ConfigureAwait(false);
+        return RunBrokerAsync(args);
     }
 
     private static async Task<int> RunSmokeAsync(bool listen)
@@ -150,10 +141,13 @@ public static class Program
         return 0;
     }
 
-    private static async Task<int> RunBrokerAsync(ManualClockCliArgs cli)
+    /// <summary>Runs until the host stops or the optional interactive session returns.</summary>
+    internal static async Task<int> RunBrokerAsync(string[] args,
+        Func<IManagementReader, IActivityReader, Func<string?>, CancellationToken, Task>? onReady = null)
     {
         try
         {
+            var cli = ManualClockEnvironment.ParseArguments(args);
             var amqp = ReadPort("SERVICEBUSLITE_AMQP_PORT", 5672);
             var admin = ReadPort("SERVICEBUSLITE_ADMIN_PORT", 5300);
             var container = ReadFlag("SERVICEBUSLITE_CONTAINER_BIND");
@@ -247,14 +241,18 @@ public static class Program
                     // Bind before the listeners accept traffic so the first scrape includes earlier operations.
                     MetricsWriter = prometheusEnabled ? host.DiagnosticsSource.Prometheus.WriteResponseAsync : null,
                     StartOperation = Diagnostics.NativeTelemetry.StartHttpOperation,
+                    SuppressConsoleLogging = onReady is not null,
                     WebSocketListener = webSockets ? host.Listener : null,
                     Faults = host.Faults
                 },
                 httpsCertificatePath: Environment.GetEnvironmentVariable("SERVICEBUSLITE_ADMIN_HTTPS_PEM")).ConfigureAwait(false);
             host.LocalAdministration = container ? null : server.Endpoint;
             host.Start();
+            string? latestNotice = null;
+            void Notice(string message) => Volatile.Write(ref latestNotice, message);
             using var configWatcher = watchConfig
-                ? new ConfigFileWatcher(configPath!, store, Console.Error.WriteLine, Console.WriteLine)
+                ? new ConfigFileWatcher(configPath!, store, onReady is null ? Console.Error.WriteLine : Notice,
+                    onReady is null ? Console.WriteLine : Notice)
                 : null;
             configWatcher?.Start();
             await using var channel = localManagement
@@ -275,8 +273,34 @@ public static class Program
             Console.Error.WriteLine(host.IsSasValidationEnabled || identity is not null
                 ? "AMQP authorization enabled. Administration remains unauthenticated."
                 : "Development credentials are accepted without validation. Use synthetic data only.");
-            await server.WaitForShutdownAsync().ConfigureAwait(false);
+            if (onReady is null)
+            {
+                await server.WaitForShutdownAsync().ConfigureAwait(false);
+            }
+            else
+            {
+                try
+                {
+                    await onReady(host.CreateManagementReader(config is not null), host.DiagnosticsSource,
+                        () => Volatile.Read(ref latestNotice), server.ApplicationStopping).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (server.ApplicationStopping.IsCancellationRequested)
+                {
+                }
+                catch (Exception ex)
+                {
+                    return Fail($"Interactive session failed ({ex.GetType().Name}).", 1);
+                }
+                finally
+                {
+                    await server.StopAsync().ConfigureAwait(false);
+                }
+            }
             return 0;
+        }
+        catch (ManualClockUsageException ex)
+        {
+            return Fail(ex.Message, 2);
         }
         catch (Exception ex) when (ex is LocalSecurityConfigurationException or InvalidOperationException)
         {

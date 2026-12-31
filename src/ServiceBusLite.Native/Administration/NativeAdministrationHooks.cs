@@ -20,6 +20,7 @@ public sealed record NativeAdministrationHooks
     /// </summary>
     public Func<string, string, INativeAdministrationOperation?>? StartOperation { get; init; }
 
+    internal bool SuppressConsoleLogging { get; init; }
     internal Transport.NativeListener? WebSocketListener { get; init; }
     internal Faults.NativeFaultManager? Faults { get; init; }
     internal Action<ServiceBusLite.Management.MissingEntityOperation, ServiceBusLite.Management.MissingEntityType, string>? RecordMissingEntity { get; init; }

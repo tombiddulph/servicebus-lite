@@ -1301,6 +1301,8 @@ class ManagedReusePrepareTests(unittest.TestCase):
         self.assertIn("--explorer-publish", notice_cmds[0])
         self.assertIn(str(staging / "publish-explorer-host"), notice_cmds[0])
         self.assertIn("--explorer-assets", notice_cmds[0])
+        self.assertIn("--tool-assets", notice_cmds[0])
+        self.assertIn(str(staging / "build-tool" / "obj" / "ServiceBusLite.Tool" / "project.assets.json"), notice_cmds[0])
         self.assertIn("--mcp-assets", notice_cmds[0])
         self.assertIn(str(staging / "build-mcp" / "obj" / "ServiceBusLite.Mcp" / "project.assets.json"), notice_cmds[0])
         self.assertEqual(

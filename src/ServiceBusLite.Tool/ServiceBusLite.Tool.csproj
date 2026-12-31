@@ -11,7 +11,9 @@
     <PackageReadmeFile>README.md</PackageReadmeFile>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="ServiceBusLite.Conformance" />
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <PackageReference Include="XenoAtom.Terminal.UI" />
     <ProjectReference Include="../ServiceBusLite.Native/ServiceBusLite.Native.csproj" />
     <None Update="README.md" Pack="true" PackagePath="/" />
   </ItemGroup>

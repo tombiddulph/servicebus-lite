@@ -546,14 +546,19 @@ class GenerateNoticesTests(unittest.TestCase):
             self.skipTest("Offline NuGet cache is not populated on this host")
         if not (home_packages / "microsoft.aspnetcore.app.runtime.linux-x64/11.0.1").is_dir():
             self.skipTest("linux-x64 runtime pack is not cached on this host")
+        if any(not (home_packages / name.lower() / str(info["version"])).is_dir()
+               for name, info in gn.TOOL_PACKAGES.items()):
+            self.skipTest("Tool dependencies are not cached on this host")
 
         native_art = self.temp / "live-native"
         explorer_art = self.temp / "live-explorer"
         mcp_art = self.temp / "live-mcp"
+        tool_art = self.temp / "live-tool"
         for project, extra, art in (
             ("src/ServiceBusLite.Native/ServiceBusLite.Native.csproj", ["-r", "linux-x64"], native_art),
             ("src/ServiceBusLite.Explorer.Host/ServiceBusLite.Explorer.Host.csproj", [], explorer_art),
             ("src/ServiceBusLite.Mcp/ServiceBusLite.Mcp.csproj", [], mcp_art),
+            ("src/ServiceBusLite.Tool/ServiceBusLite.Tool.csproj", [], tool_art),
         ):
             subprocess.run(
                 [
@@ -578,6 +583,7 @@ class GenerateNoticesTests(unittest.TestCase):
         native_assets = native_art / "obj/ServiceBusLite.Native/project.assets.json"
         explorer_assets = explorer_art / "obj/ServiceBusLite.Explorer.Host/project.assets.json"
         mcp_assets = mcp_art / "obj/ServiceBusLite.Mcp/project.assets.json"
+        tool_assets = tool_art / "obj/ServiceBusLite.Tool/project.assets.json"
         # Preserve existing Linux/offline invocation (--assets only) and combined invocation.
         self.assertEqual(
             gn.main(["--check", "--assets", str(native_assets), "--packages", str(home_packages)]),
@@ -595,12 +601,15 @@ class GenerateNoticesTests(unittest.TestCase):
                     str(explorer_assets),
                     "--mcp-assets",
                     str(mcp_assets),
+                    "--tool-assets",
+                    str(tool_assets),
                     "--packages",
                     str(home_packages),
                 ]
             ),
             0,
         )
+        self.assertEqual(gn.main(["--check", "--tool-assets", str(tool_assets), "--packages", str(home_packages)]), 0)
 
 
 if __name__ == "__main__":
