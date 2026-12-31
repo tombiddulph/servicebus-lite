@@ -6,6 +6,7 @@ import sys
 
 SDKS = ("java", "python", "javascript", "go", "rust")
 ALL = ("dotnet", *SDKS)
+ALL_WITH_BROWSER = (*ALL, "browser")
 DOTNET_TESTS = {
     "ServiceBusLite.Tests",
     "ServiceBusLite.Testcontainers.Tests",
@@ -20,6 +21,23 @@ DOTNET_TESTS = {
     "LifecycleWorker",
     "identity",
     "architecture",
+}
+NON_UI_SRC_PROJECTS = {
+    "ServiceBusLite",
+    "ServiceBusLite.Broker",
+    "ServiceBusLite.Native",
+    "ServiceBusLite.Tool",
+    "ServiceBusLite.Mcp",
+    "ServiceBusLite.Testing",
+    "ServiceBusLite.Testcontainers",
+    "ServiceBusLite.Aspire.Hosting",
+    "ServiceBusLite.Aspire.Hosting.Azure",
+    "ServiceBusLite.Aspire.Hosting.InProcess",
+}
+UI_SRC_PROJECTS = {
+    "ServiceBusLite.Explorer",
+    "ServiceBusLite.Explorer.Host",
+    "ServiceBusLite.Management",
 }
 
 PURE_ROOT_DOCS = {
@@ -54,14 +72,14 @@ def safe_path(path):
 
 def classify(paths):
     if not paths:
-        return ALL
+        return ALL_WITH_BROWSER
     selected = set()
     for path in paths:
         if not safe_path(path):
-            return ALL
+            return ALL_WITH_BROWSER
         parts = path.split("/")
         if path in {"docs/testing.md", "CHANGELOG.md"}:
-            # Testing package readme and release input; neither affects the broker.
+            # Testing package readme and release input; neither affects the broker or UI.
             selected.add("dotnet")
         elif ordinary_doc(path):
             continue
@@ -72,14 +90,19 @@ def classify(paths):
             selected.add(parts[1])
         elif len(parts) >= 3 and parts[0] == "tests" and parts[1] in DOTNET_TESTS:
             selected.add("dotnet")
+        elif len(parts) >= 3 and parts[0] == "tests" and parts[1] == "ServiceBusLite.UI.Tests":
+            selected.update(("dotnet", "browser"))
+        elif len(parts) >= 3 and parts[0] == "src" and parts[1] in NON_UI_SRC_PROJECTS:
+            # Broker/SDK/hosting source changes run .NET + SDK suites, without Playwright UI.
+            selected.update(ALL)
         else:
-            return ALL
+            return ALL_WITH_BROWSER
     return selected
 
 
 if __name__ == "__main__":
     paths = [os.fsdecode(item) for item in sys.stdin.buffer.read().split(b"\0") if item]
     selected = classify(paths)
-    for name in ALL:
+    for name in (*ALL, "browser"):
         print(f"{name}={str(name in selected).lower()}")
     print(f"pack={str(any(name in selected for name in SDKS)).lower()}")

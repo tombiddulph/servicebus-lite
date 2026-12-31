@@ -110,6 +110,16 @@ access if discovery fails. If repository settings prevent Actions from
 creating PRs, leave `dry_run` enabled and use [local preparation](#local-preparation)
 for the PR. Resolve open PRs changing the central version first.
 
+Before opening or merging a preview version-bump PR, check whether container
+(`Dockerfile*`), Aspire, Testcontainers, or framework integration (`samples/*`,
+`tests/masstransit/*`, `tests/wolverine/*`, `tests/integration.cs`) paths have
+changed on `main` since the last green **Integration** run. If any of those
+paths changed, dispatch **Integration** (`lane=all` and `lane=arm64`) on `main`
+first so `main` is proven release-ready before cutting and merging the preview
+PR (`docs/testing.md` embedded consumer snippets via `tests/embedded/run.sh`
+and path-filtered Explorer Playwright UI checks already run automatically in
+**Test**).
+
 1. Run [preview preparation](../../.github/workflows/preview.yml) from
    `main` as the repository owner with `dry_run` enabled. Inspect the
    proposed version, source commit and diff. The dry run reserves no number.

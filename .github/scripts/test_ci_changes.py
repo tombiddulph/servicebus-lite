@@ -13,8 +13,9 @@ ROOT = SCRIPT.resolve().parents[2]
 SPEC = importlib.util.spec_from_file_location("ci_changes", SCRIPT)
 ci_changes = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(ci_changes)
-KEYS = ("dotnet", "java", "python", "javascript", "go", "rust", "pack")
+KEYS = ("dotnet", "java", "python", "javascript", "go", "rust", "browser", "pack")
 ALL = {key: True for key in KEYS}
+ALL_NO_BROWSER = {key: key != "browser" for key in KEYS}
 NONE = {key: False for key in KEYS}
 
 
@@ -44,7 +45,7 @@ def run(paths, trailing_nul=True):
 def sdk(*names):
     selected = set(names)
     result = {key: key in selected for key in KEYS if key != "pack"}
-    result["pack"] = bool(selected - {"dotnet"})
+    result["pack"] = bool(selected & set(ci_changes.SDKS))
     return result
 
 
@@ -102,19 +103,56 @@ class CiChangesTests(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertMapped(path, sdk("dotnet"))
 
+    def test_ui_tests_select_dotnet_and_browser_only(self):
+        for path in (
+            "tests/ServiceBusLite.UI.Tests/OverviewTests.cs",
+            "tests/ServiceBusLite.UI.Tests/ServiceBusLite.UI.Tests.csproj",
+            "tests/ServiceBusLite.UI.Tests/README.md",
+        ):
+            with self.subTest(path=path):
+                self.assertMapped(path, sdk("dotnet", "browser"))
+
+    def test_non_ui_src_projects_skip_browser(self):
+        for path in (
+            "src/ServiceBusLite/README.md",
+            "src/ServiceBusLite/Program.cs",
+            "src/ServiceBusLite.Broker/MessageQueue.cs",
+            "src/ServiceBusLite.Native/Program.cs",
+            "src/ServiceBusLite.Tool/ServiceBusLite.Tool.csproj",
+            "src/ServiceBusLite.Mcp/Program.cs",
+            "src/ServiceBusLite.Testing/EmbeddedServiceBus.cs",
+            "src/ServiceBusLite.Testcontainers/ServiceBusLiteBuilder.cs",
+            "src/ServiceBusLite.Aspire.Hosting/README.md",
+            "src/ServiceBusLite.Aspire.Hosting/ServiceBusLiteResource.cs",
+            "src/ServiceBusLite.Aspire.Hosting.Azure/AzureServiceBusLiteExtensions.cs",
+            "src/ServiceBusLite.Aspire.Hosting.InProcess/InProcessServiceBusLiteExtensions.cs",
+        ):
+            with self.subTest(path=path):
+                self.assertMapped(path, ALL_NO_BROWSER)
+
+    def test_ui_src_projects_trigger_browser(self):
+        for path in (
+            "src/ServiceBusLite.Explorer/Pages/Index.razor",
+            "src/ServiceBusLite.Explorer.Host/Program.cs",
+            "src/ServiceBusLite.Management/MessageSearch.cs",
+        ):
+            with self.subTest(path=path):
+                self.assertMapped(path, ALL)
+
     def test_sensitive_docs_and_release_inputs_are_full(self):
         for path in (
             "docs/release-notes/0.1.0-preview.1.md",
             "docs/maintainers/release-policy.md",
             "docs/maintainers/release-runbook.md",
-            "src/ServiceBusLite/README.md",
-            "src/ServiceBusLite.Aspire.Hosting/README.md",
             "THIRD-PARTY-NOTICES.md",
             "LICENSE",
             "Dockerfile",
             ".dockerignore",
             "global.json",
             "Directory.Build.props",
+            "Directory.Packages.props",
+            "NuGet.config",
+            "NuGet.Config",
             "ServiceBusLite.slnx",
             "tools/release/generate_notices.py",
             "tools/json-editor/package.json",
@@ -122,12 +160,13 @@ class CiChangesTests(unittest.TestCase):
             ".github/workflows/test.yml",
             ".github/workflows/docs.yml",
             ".github/scripts/ci_changes.py",
-            "src/ServiceBusLite/Program.cs",
+            ".github/scripts/test_ci_changes.py",
+            "src/container-supervisor.c",
+            "src/ServiceBusLite.Unknown/Program.cs",
             "tests/Fixtures/ManagementExamples.cs",
             "tests/aspire-distributed/Program.cs",
             "tests/native/archive.cs",
             "tests/native-baseline/corpus/legacy-corpus.json",
-            "tests/ServiceBusLite.UI.Tests/OverviewTests.cs",
             "tests/integration.cs",
             "tests/benchmarks/README.md",
             "samples/Aspire/README.md",
@@ -168,7 +207,32 @@ class CiChangesTests(unittest.TestCase):
             sdk("dotnet", "rust"),
         )
         self.assertMapped(
+            [
+                "tests/ServiceBusLite.UI.Tests/OverviewTests.cs",
+                "tests/python/smoke_test.py",
+            ],
+            sdk("dotnet", "browser", "python"),
+        )
+        self.assertMapped(
             ["tests/java/pom.xml", "src/ServiceBusLite/Program.cs"],
+            ALL_NO_BROWSER,
+        )
+        self.assertMapped(
+            ["README.md", "src/ServiceBusLite.Broker/MessageQueue.cs"],
+            ALL_NO_BROWSER,
+        )
+        self.assertMapped(
+            [
+                "src/ServiceBusLite.Broker/MessageQueue.cs",
+                "src/ServiceBusLite.Explorer/Pages/Index.razor",
+            ],
+            ALL,
+        )
+        self.assertMapped(
+            [
+                "src/ServiceBusLite.Native/Program.cs",
+                "tests/ServiceBusLite.UI.Tests/OverviewTests.cs",
+            ],
             ALL,
         )
         self.assertMapped(
@@ -225,6 +289,13 @@ class CiChangesTests(unittest.TestCase):
             "tests/Python/x.py",
             "tests/ServiceBusLite.Native.Tests",
             "tests/ServiceBusLite.Native.Tests/",
+            "tests/ServiceBusLite.UI.Tests",
+            "tests/ServiceBusLite.UI.Tests/",
+            "src/ServiceBusLite.Broker",
+            "src/ServiceBusLite.Broker/",
+            "src/ServiceBusLite.Broker//Queue.cs",
+            "src/ServiceBusLite.Broker/../ServiceBusLite.Explorer/Index.razor",
+            "src/ServiceBusLite.Broker-extra/Queue.cs",
             "tools/docs",
             "tools/docs/",
             "tools/docs//package.json",
@@ -242,20 +313,40 @@ class CiChangesTests(unittest.TestCase):
             trailing_nul=False,
         )
 
-    def test_solution_test_projects_and_selector_directories(self):
-        for name in (*ci_changes.SDKS, *ci_changes.DOTNET_TESTS):
-            with self.subTest(directory=name):
+    def test_solution_projects_and_selector_directories(self):
+        for name in (*ci_changes.SDKS, *ci_changes.DOTNET_TESTS, "ServiceBusLite.UI.Tests"):
+            with self.subTest(directory=f"tests/{name}"):
                 self.assertTrue((ROOT / "tests" / name).is_dir())
+        for name in (ci_changes.NON_UI_SRC_PROJECTS - {"ServiceBusLite"}) | ci_changes.UI_SRC_PROJECTS:
+            with self.subTest(directory=f"src/{name}"):
+                self.assertTrue((ROOT / "src" / name).is_dir())
+        self.assertTrue(ci_changes.NON_UI_SRC_PROJECTS.isdisjoint(ci_changes.UI_SRC_PROJECTS))
+
         solution = ET.parse(ROOT / "ServiceBusLite.slnx").getroot()
-        projects = [
+        test_projects = [
             node.attrib["Path"]
             for node in solution.findall(".//Project")
             if node.attrib.get("Path", "").startswith("tests/")
         ]
-        self.assertGreaterEqual(len(projects), 9)
-        for project in projects:
+        self.assertGreaterEqual(len(test_projects), 9)
+        for project in test_projects:
             with self.subTest(project=project):
                 self.assertMapped(project, sdk("dotnet"))
+
+        src_projects = [
+            node.attrib["Path"]
+            for node in solution.findall(".//Project")
+            if node.attrib.get("Path", "").startswith("src/")
+        ]
+        self.assertGreaterEqual(len(src_projects), 12)
+        for project in src_projects:
+            project_dir = project.split("/")[1]
+            with self.subTest(project=project):
+                if project_dir in ci_changes.UI_SRC_PROJECTS:
+                    self.assertMapped(project, ALL)
+                else:
+                    self.assertIn(project_dir, ci_changes.NON_UI_SRC_PROJECTS)
+                    self.assertMapped(project, ALL_NO_BROWSER)
 
     def test_workflow_keeps_full_main_and_emits_pack_version_once(self):
         workflow = (ROOT / ".github/workflows/test.yml").read_text(encoding="utf-8")
@@ -270,6 +361,15 @@ class CiChangesTests(unittest.TestCase):
         self.assertIn('test -n "$ARTIFACT" && test -n "$VERSION"', workflow)
         self.assertIn("VERSION: ${{ needs.pack.outputs.version }}", workflow)
         self.assertIn('--version "$VERSION"', workflow)
+        self.assertIn("name: Explorer UI (Playwright)", workflow)
+        self.assertIn(
+            "if: \"!cancelled() && (github.event_name == 'push' || needs.changes.result != 'success' || needs.changes.outputs.browser == 'true')\"",
+            workflow,
+        )
+        self.assertIn("LANE: browser", workflow)
+        self.assertIn("dotnet run --file tests/integration.cs -c Release", workflow)
+        self.assertIn("if: matrix.os == 'ubuntu-24.04'", workflow)
+        self.assertIn("bash tests/embedded/run.sh", workflow)
         for key in KEYS:
             self.assertIn(f"{key}: ${{{{ steps.select.outputs.{key} }}}}", workflow)
 
