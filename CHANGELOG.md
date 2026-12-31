@@ -5,6 +5,10 @@ Unreleased entries describe work merged on `main`; published releases follow
 
 ## [Unreleased]
 
+## [0.3.0-preview.1](https://github.com/tombiddulph/servicebus-lite/releases/tag/v0.3.0-preview.1) - DRAFT
+
+Human review required: summarize changes since 0.2.0 in the [release notes](docs/release-notes/0.3.0-preview.1.md).
+
 ## [0.2.0](https://github.com/tombiddulph/servicebus-lite/releases/tag/v0.2.0)
 
 ### Added
