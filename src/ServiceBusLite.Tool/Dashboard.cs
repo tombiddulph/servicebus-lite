@@ -1,26 +1,29 @@
 using System.Data;
+using System.Globalization;
 using System.Text;
 using ServiceBusLite.Management;
 using XenoAtom.Terminal;
 using XenoAtom.Terminal.UI;
 using XenoAtom.Terminal.UI.Controls;
 using XenoAtom.Terminal.UI.DataGrid;
+using XenoAtom.Terminal.UI.Hosting;
 using XenoAtom.Terminal.UI.Input;
 
 namespace ServiceBusLite.Tool;
 
-internal sealed partial class Dashboard
+internal sealed partial class Dashboard : ContentVisual
 {
     private readonly IManagementReader _reader;
     private readonly IActivityReader _activity;
     private readonly Func<string?> _latestNotice;
     private readonly CancellationToken _cancellationToken;
-    private readonly TextBlock _heading = new();
-    private readonly TextBlock _status = new();
+    private readonly TextBlock _heading = new("ServiceBusLite — starting");
+    private readonly TextBlock _status = new("Loading…");
     private readonly TextBlock _notice = new();
     private readonly TextBlock _events = new();
     private readonly TextBlock _detailView = new() { Wrap = true, MaxHeight = 6 };
-    private readonly TextBlock _footer = new("q quit  Tab switch  Enter open  Esc back  n/p");
+    private const string EntityHelp = "q quit  Tab switch  Enter open  Esc back  n/p";
+    private readonly TextBlock _footer = new(EntityHelp);
     private readonly DataGridControl _grid = new() { ReadOnly = true, IsSelectable = false, AutoFocus = true };
     private readonly List<string?> _pages = [null];
     private IReadOnlyList<EntitySummary> _entities = [];
@@ -29,10 +32,8 @@ internal sealed partial class Dashboard
     private EntityKind _kind = EntityKind.Queue;
     private EntityId? _parent;
     private int _generation;
-    private Task _refreshTask = Task.CompletedTask;
-    private long _activityPosition = -1;
-    private Guid _activityInstance;
-    private string _activityText = "";
+    private Task? _refreshTask;
+    private ActivityStatus? _lastActivity;
 
     internal Dashboard(IManagementReader reader, IActivityReader activity, Func<string?> latestNotice, CancellationToken cancellationToken)
     {
@@ -40,17 +41,14 @@ internal sealed partial class Dashboard
         _activity = activity;
         _latestNotice = latestNotice;
         _cancellationToken = cancellationToken;
-        Root = new DashboardLayout(new DockLayout(
+        Content = new DockLayout(
             new VStack(_heading, _status, _notice),
             _grid,
-            new VStack(_detailView, _events, _footer)), OnKeyDown);
+            new VStack(_detailView, _events, _footer));
+        AddHandler(KeyDownEvent, OnKeyDown, handledEventsToo: true);
         _grid.VerticalAlignment = Align.Stretch;
         _grid.RemoveCommand("DataGrid.Copy");
-        _heading.Text = "ServiceBusLite — starting";
-        _status.Text = "Loading…";
     }
-
-    internal Visual Root { get; }
 
     internal static async Task RunAsync(IManagementReader reader, IActivityReader activity, Func<string?> latestNotice, CancellationToken cancellationToken)
     {
@@ -60,185 +58,179 @@ internal sealed partial class Dashboard
         // The Unix input worker can save its terminal settings after the app enters raw mode.
         // Keep the original settings until both the app and the worker have stopped.
         using var mode = session.Instance.UseRawMode();
-        await using var app = new TerminalApp(dashboard.Root, session.Instance, new TerminalAppOptions { HostKind = XenoAtom.Terminal.UI.Hosting.TerminalHostKind.Fullscreen });
-        Task polling = dashboard.PollAsync(stop.Token);
+        await using var app = new TerminalApp(dashboard, session.Instance, new TerminalAppOptions { HostKind = TerminalHostKind.Fullscreen });
+        await using var timer = new Timer(_ => app.Post(() => dashboard.Refresh()), null, TimeSpan.Zero, TimeSpan.FromSeconds(1));
         try
         {
-            await app.RunAsync(cancellationToken);
+            app.Run(cancellationToken);
         }
         finally
         {
-            await session.Instance.StopInputAsync(CancellationToken.None);
             await stop.CancelAsync();
-            try
+            await session.Instance.StopInputAsync(CancellationToken.None);
+            if (dashboard._refreshTask is { } pending)
             {
-                await polling;
+                await pending;
             }
-            catch (OperationCanceledException)
-            {
-            }
-            await dashboard._refreshTask;
-        }
-    }
-
-    private async Task PollAsync(CancellationToken token)
-    {
-        while (!token.IsCancellationRequested)
-        {
-            Root.App?.Post(() => _ = Refresh());
-            await Task.Delay(TimeSpan.FromSeconds(1), token);
         }
     }
 
     internal Task Refresh()
     {
-        if (!_refreshTask.IsCompleted || _cancellationToken.IsCancellationRequested)
+        if (_refreshTask != null || _cancellationToken.IsCancellationRequested || App is not { } app)
         {
-            return _refreshTask;
+            return _refreshTask ?? Task.CompletedTask;
         }
 
-        var app = Root.App;
-        if (app == null)
-        {
-            return Task.CompletedTask;
-        }
-        int requestGeneration = _generation;
-        long lastActivity = _activityPosition;
-        Guid lastInstance = _activityInstance;
-        var query = new EntityQuery(_kind, _parent, Continuation: _pages[Page], Limit: 50, IncludeCounts: true);
-        var messageQuery = _inspectedEntity == null ? null : new MessageQuery(_inspectedEntity, _subqueue, FromSequence: _messagePages[MessagePageIndex], Limit: 50);
+        // Capture the visible page on the UI thread. Local reads can take broker locks.
+        int generation = _generation;
+        var previousActivity = _lastActivity;
+        var entities = new EntityQuery(_kind, _parent, Continuation: _pages[Page], Limit: 50, IncludeCounts: true);
+        var messages = _inspectedEntity == null ? null
+            : new MessageQuery(_inspectedEntity, _subqueue, FromSequence: _messagePages[MessagePageIndex], Limit: 50);
         var detailKey = _detailPending ? _selectedMessage : null;
-        _refreshTask = Task.Run(async () =>
+
+        return _refreshTask = Task.Run(async () =>
         {
+            Action apply;
             try
             {
                 var broker = await _reader.GetBrokerAsync(_cancellationToken);
-                var result = messageQuery == null ? await _reader.ListEntitiesAsync(query, _cancellationToken) : null;
-                var messageResult = messageQuery == null ? null : await _reader.ListMessagesAsync(messageQuery, _cancellationToken);
+                var entityPage = messages == null ? await _reader.ListEntitiesAsync(entities, _cancellationToken) : null;
+                var messagePage = messages == null ? null : await _reader.ListMessagesAsync(messages, _cancellationToken);
                 var detail = detailKey == null ? null : await _reader.GetMessageAsync(detailKey, _cancellationToken);
-                var activityStatus = _activity.GetActivityStatus();
-                string? newActivity = null;
-                if (!activityStatus.Enabled)
+                var activity = _activity.GetActivityStatus();
+                string? recent = activity == previousActivity ? null : RecentActivity(activity);
+
+                apply = () =>
                 {
-                    newActivity = "Activity capture disabled";
-                }
-                else if (activityStatus.Latest != lastActivity || activityStatus.BrokerInstanceId != lastInstance)
-                {
-                    var recent = _activity.ReadActivity(new ActivityQuery(activityStatus.BrokerInstanceId, activityStatus.Latest));
-                    string events = string.Join(" | ", recent.Events.Take(3).Select(e => $"{Safe(e.Result)} {Safe(e.EntityPath)}"));
-                    newActivity = events.Length == 0 ? "" : "Recent: " + events;
-                }
-                string? currentNotice = _latestNotice();
-                app.Post(() =>
-                {
-                    if (requestGeneration != _generation)
+                    _heading.Text = $"ServiceBusLite {(broker.Ready ? "ready" : "not ready")} | AMQP {Number(broker.LocalAmqpPort)} | admin {Number(broker.LocalAdminPort)} | {Safe(broker.StorageMode)}";
+                    _notice.Text = Safe(_latestNotice());
+                    _lastActivity = activity;
+                    if (recent != null)
                     {
-                        return;
+                        _events.Text = recent;
                     }
 
-                    _activityPosition = activityStatus.Latest;
-                    _activityInstance = activityStatus.BrokerInstanceId;
-                    if (newActivity != null)
+                    if (messagePage != null)
                     {
-                        _activityText = newActivity;
-                    }
-
-                    _heading.Text = $"ServiceBusLite {(broker.Ready ? "ready" : "not ready")} | AMQP {broker.LocalAmqpPort?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "-"} | admin {broker.LocalAdminPort?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "-"} | {Safe(broker.StorageMode)}";
-                    _status.Text = $"{(_parent is null ? _kind.ToString() + "s" : "Subscriptions: " + Safe(_parent.Name))}  page {Page + 1}" + (result?.Items.Count == 0 ? " (empty)" : "");
-                    _notice.Text = string.IsNullOrEmpty(currentNotice) ? "" : Safe(currentNotice);
-                    _events.Text = _activityText;
-                    if (messageResult != null)
-                    {
-                        ApplyMessages(messageResult);
+                        ApplyMessages(messagePage);
                         if (detail != null && _selectedMessage == detail.Summary.Key)
                         {
                             _detailPending = false;
                             ShowDetail(detail);
                         }
                     }
-                    else if (result != null)
+                    else if (entityPage != null)
                     {
-                        ApplyEntities(result);
+                        string title = _parent == null ? $"{_kind}s" : $"Subscriptions: {Safe(_parent.Name)}";
+                        _status.Text = $"{title}  page {Page + 1}" + (entityPage.Items.Count == 0 ? " (empty)" : "");
+                        ApplyEntities(entityPage);
                     }
-                });
+                };
             }
             catch (OperationCanceledException) when (_cancellationToken.IsCancellationRequested)
             {
+                return;
             }
             catch (Exception ex)
             {
-                app.Post(() =>
-                {
-                    if (requestGeneration != _generation)
-                    {
-                        return;
-                    }
+                apply = () => ShowError(ex);
+            }
 
-                    if (_inspectedEntity != null && ex is ManagementException { Error: ManagementError.NotFound or ManagementError.StaleTarget })
-                    {
-                        _messages = [];
-                        _nextSequence = null;
-                        ClearGrid();
-                    }
-                    if (detailKey != null || (_inspectedEntity != null && ex is ManagementException { Error: ManagementError.NotFound or ManagementError.StaleTarget }))
-                    {
-                        _selectedMessage = null;
-                        _detailPending = false;
-                        _detailView.Text = ex is ManagementException { Error: ManagementError.NotFound or ManagementError.StaleTarget }
-                            ? "Message disappeared or entity was recreated."
-                            : "Message detail unavailable.";
-                    }
-                    _status.Text = $"Stale data: {Safe(ex.Message)}";
-                });
-            }
-        });
-        _ = _refreshTask.ContinueWith(_ => app.Post(() =>
-        {
-            if (!_cancellationToken.IsCancellationRequested && requestGeneration != _generation)
+            app.Post(() =>
             {
-                _ = Refresh();
-            }
-        }), CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
-        return _refreshTask;
+                _refreshTask = null;
+                if (generation == _generation)
+                {
+                    apply();
+                }
+                else
+                {
+                    // Navigation overtook this read. Fetch the new page immediately.
+                    _ = Refresh();
+                }
+            });
+        });
+    }
+
+    private string RecentActivity(ActivityStatus status)
+    {
+        if (!status.Enabled)
+        {
+            return "Activity capture disabled";
+        }
+        var recent = _activity.ReadActivity(new ActivityQuery(status.BrokerInstanceId, status.Latest));
+        var events = recent.Events.Take(3).Select(e => $"{Safe(e.Result)} {Safe(e.EntityPath)}");
+        return recent.Events.Count == 0 ? "" : "Recent: " + string.Join(" | ", events);
+    }
+
+    private void ShowError(Exception ex)
+    {
+        bool missing = _inspectedEntity != null && ex is ManagementException { Error: ManagementError.NotFound or ManagementError.StaleTarget };
+        if (missing)
+        {
+            _messages = [];
+            _nextSequence = null;
+            ClearGrid();
+        }
+        if (_detailPending || missing)
+        {
+            _selectedMessage = null;
+            _detailPending = false;
+            _detailView.Text = missing ? "Message disappeared or entity was recreated." : "Message detail unavailable.";
+        }
+        _status.Text = ex is ManagementException ? $"Stale data: {Safe(ex.Message)}" : "Stale data: broker read failed.";
     }
 
     private void ApplyEntities(EntityPage result)
     {
-        EntityId? selected = _grid.CurrentCell.Row >= 0 && _grid.CurrentCell.Row < _entities.Count ? _entities[_grid.CurrentCell.Row].Id : null;
+        EntityId? selected = _returnEntity ?? Selected(_entities)?.Id;
+        _returnEntity = null;
         _entities = result.Items;
         _nextPage = result.Continuation;
-        var table = new DataTable();
-        foreach (string column in new[] { "Name", "Act", "Dead", "Lock", "Def", "Sched", "Recv", "Note" })
-        {
-            table.Columns.Add(column);
-        }
+        var table = CreateTable("Name", "Active", "Dead", "Locked", "Deferred", "Scheduled", "Receivers", "Note");
 
         foreach (var item in _entities)
         {
-            var counts = item.Counts;
-            bool topic = item.Id.Kind == EntityKind.Topic;
-            table.Rows.Add(Short(item.Id.Name, 20), topic ? "-" : Number(counts?.Active), topic ? "-" : Number(counts?.DeadLetter),
-                topic ? "-" : Number(counts?.Locked), topic ? "-" : Number(counts?.Deferred), Number(counts?.Scheduled),
-                topic ? "-" : Number(counts?.AttachedReceivers), counts is { Active: > 0, AttachedReceivers: 0 } ? "No receivers" : "");
+            var counts = item.Id.Kind == EntityKind.Topic ? null : item.Counts;
+            table.Rows.Add(Short(item.Id.Name, 20), Number(counts?.Active), Number(counts?.DeadLetter),
+                Number(counts?.Locked), Number(counts?.Deferred), Number(item.Counts?.Scheduled),
+                Number(counts?.AttachedReceivers), counts is { Active: > 0, AttachedReceivers: 0 } ? "No receivers" : "");
         }
-        _grid.Document = new DataGridDataTableDocument(table);
-        int index = selected is null ? 0 : FindIndex(_entities, e => e.Id == selected);
-        if (_entities.Count > 0)
-        {
-            _grid.CurrentCell = new DataGridCell(Math.Max(0, index), 0);
-        }
+        ShowGrid(table, _entities, e => e.Id == selected);
     }
 
-    private static int FindIndex<T>(IReadOnlyList<T> items, Func<T, bool> matches)
+    private T? Selected<T>(IReadOnlyList<T> items) where T : class => items.ElementAtOrDefault(_grid.CurrentCell.Row);
+
+    private static DataTable CreateTable(params string[] columns)
     {
+        var table = new DataTable();
+        foreach (string column in columns)
+        {
+            table.Columns.Add(column);
+        }
+        return table;
+    }
+
+    private void ShowGrid<T>(DataTable table, IReadOnlyList<T> items, Func<T, bool> matches)
+    {
+        int column = Math.Max(0, _grid.CurrentCell.Column);
+        _grid.Document = new DataGridDataTableDocument(table);
+        if (items.Count == 0)
+        {
+            return;
+        }
+        int index = 0;
         for (int i = 0; i < items.Count; i++)
         {
             if (matches(items[i]))
             {
-                return i;
+                index = i;
+                break;
             }
         }
-        return -1;
+        _grid.CurrentCell = new DataGridCell(index, Math.Min(column, table.Columns.Count - 1));
     }
 
     private static string Short(string? value, int limit)
@@ -257,10 +249,11 @@ internal sealed partial class Dashboard
         return text[..length] + "…";
     }
 
-    private static string Number(int? number) => number?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "-";
+    private static string Number(int? number) => number?.ToString(CultureInfo.InvariantCulture) ?? "-";
 
     private void Navigate()
     {
+        _returnEntity = null;
         _pages.Clear();
         _pages.Add(null);
         ChangePage();
@@ -269,19 +262,14 @@ internal sealed partial class Dashboard
     private void ChangePage()
     {
         _generation++;
-        if (_inspectedEntity == null)
-        {
-            _entities = [];
-            _nextPage = null;
-        }
-        else
-        {
-            _messages = [];
-            _nextSequence = null;
-            _selectedMessage = null;
-            _detailPending = false;
-            _detailView.Text = "";
-        }
+        _entities = [];
+        _nextPage = null;
+        _messages = [];
+        _nextSequence = null;
+        _selectedMessage = null;
+        _detailPending = false;
+        _detailView.Text = "";
+        _footer.Text = _inspectedEntity == null ? EntityHelp : "q quit  Enter inspect  d DLQ  Esc back  n/p";
         ClearGrid();
         Refresh();
     }
@@ -322,40 +310,71 @@ internal sealed partial class Dashboard
     {
         if (e.Char is 'q' or 'Q' or '\x03' || (e.Char is 'c' or 'C' && e.Modifiers.HasFlag(TerminalModifiers.Ctrl)))
         {
-            Root.App?.Stop();
-            e.Handled = true;
-            return;
+            App?.Stop();
         }
-        if (e.Key == TerminalKey.Tab && _inspectedEntity == null)
+        else if (e.Char is 'n' or 'N' or 'p' or 'P')
+        {
+            MovePage(e.Char is 'n' or 'N');
+        }
+        else if (e.Key == TerminalKey.Tab && _inspectedEntity == null)
         {
             _parent = null;
             _kind = _kind == EntityKind.Queue ? EntityKind.Topic : EntityKind.Queue;
             Navigate();
-            e.Handled = true;
         }
-        else if (HandleInspectorKey(e))
+        else if (e.Key == TerminalKey.Enter && Selected(_messages) is { } message)
         {
-            return;
+            _selectedMessage = message.Key;
+            _detailView.Text = "Loading message…";
+            _detailPending = true;
+            _generation++;
+            Refresh();
         }
-        else if (e.Key == TerminalKey.Enter && _grid.CurrentCell.Row >= 0 && _grid.CurrentCell.Row < _entities.Count && _entities[_grid.CurrentCell.Row].Id.Kind == EntityKind.Topic)
+        else if (e.Key == TerminalKey.Enter && Selected(_entities) is { } entity)
         {
-            _parent = _entities[_grid.CurrentCell.Row].Id;
-            _kind = EntityKind.Subscription;
-            Navigate();
-            e.Handled = true;
+            if (entity.Id.Kind == EntityKind.Topic)
+            {
+                _parent = entity.Id;
+                _kind = EntityKind.Subscription;
+                Navigate();
+            }
+            else
+            {
+                _inspectedEntity = entity.Id;
+                _subqueue = Subqueue.Main;
+                ResetMessages();
+            }
+        }
+        else if (e.Key == TerminalKey.Escape && _selectedMessage != null)
+        {
+            _selectedMessage = null;
+            _detailPending = false;
+            _detailView.Text = "";
+            _generation++;
+            Refresh();
+        }
+        else if (e.Key == TerminalKey.Escape && _inspectedEntity != null)
+        {
+            _returnEntity = _inspectedEntity;
+            _inspectedEntity = null;
+            ChangePage();
         }
         else if (e.Key == TerminalKey.Escape && _parent != null)
         {
             _parent = null;
             _kind = EntityKind.Topic;
             Navigate();
-            e.Handled = true;
         }
-        else if (e.Char is 'n' or 'N' or 'p' or 'P')
+        else if (e.Char is 'd' or 'D' && _inspectedEntity != null)
         {
-            MovePage(e.Char is 'n' or 'N');
-            e.Handled = true;
+            _subqueue = _subqueue == Subqueue.Main ? Subqueue.DeadLetter : Subqueue.Main;
+            ResetMessages();
         }
+        else
+        {
+            return;
+        }
+        e.Handled = true;
     }
 
     private void ClearGrid()
@@ -364,16 +383,7 @@ internal sealed partial class Dashboard
         _status.Text = "Loading…";
     }
 
-    private sealed class DashboardLayout : ContentVisual
-    {
-        public DashboardLayout(Visual content, EventHandler<KeyEventArgs> onKeyDown)
-        {
-            Content = content;
-            AddHandler(KeyDownEvent, onKeyDown, handledEventsToo: true);
-        }
-    }
-
-    internal static string Safe(string? value)
+    private static string Safe(string? value)
     {
         if (value == null)
         {
@@ -383,9 +393,9 @@ internal sealed partial class Dashboard
         var result = new StringBuilder(value.Length);
         foreach (char ch in value)
         {
-            if (char.IsControl(ch) || ch is >= '\u007f' and <= '\u009f' || char.GetUnicodeCategory(ch) == System.Globalization.UnicodeCategory.Format)
+            if (char.GetUnicodeCategory(ch) is UnicodeCategory.Control or UnicodeCategory.Format)
             {
-                result.Append(System.Globalization.CultureInfo.InvariantCulture, $"\\u{(int)ch:x4}");
+                result.Append(CultureInfo.InvariantCulture, $"\\u{(int)ch:x4}");
             }
             else
             {
