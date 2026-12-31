@@ -42,7 +42,7 @@ Wait for `http://127.0.0.1:5300/health` to return HTTP 200 (`{"ready":true}`) be
 
 ## Terminal dashboard
 
-The dashboard is available in source builds. To try it from the repository root, run the tool project in an interactive terminal.
+Run `dnx ServiceBusLite@0.3.0-preview.2 --tui` in an interactive terminal to try the dashboard. To run from source, use the repository root.
 
 **Bash**
 
