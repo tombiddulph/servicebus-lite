@@ -1088,46 +1088,11 @@ public static class AmqpMessageCodec
         {
             messageId = Guid.NewGuid().ToString("N");
             payload = AddMessageId(envelope, payload, messageId);
-            // Only these properties can gain a zero-width constructor (ulong0 or
-            // uint0) during re-encoding. Recheck the message-wide budget in that
-            // case without materializing data sections.
-            if (envelope.Properties is { CorrelationId: 0UL } or { GroupSequence: 0 })
-            {
-                envelope = Parse(payload, materializeData: false);
-                cachedEnvelope = envelope;
-            }
-            else
-            {
-                AmqpProperties? original = envelope.Properties;
-                cachedEnvelope = new AmqpEnvelope
-                {
-                    RawBytes = payload,
-                    Sections = envelope.Sections,
-                    Header = envelope.Header,
-                    DeliveryAnnotations = envelope.DeliveryAnnotations,
-                    MessageAnnotations = envelope.MessageAnnotations,
-                    Properties = new AmqpProperties
-                    {
-                        MessageId = messageId,
-                        UserId = original?.UserId,
-                        To = original?.To,
-                        Subject = original?.Subject,
-                        ReplyTo = original?.ReplyTo,
-                        CorrelationId = original?.CorrelationId,
-                        ContentType = original?.ContentType,
-                        ContentEncoding = original?.ContentEncoding,
-                        AbsoluteExpiryTime = original?.AbsoluteExpiryTime,
-                        CreationTime = original?.CreationTime,
-                        GroupId = original?.GroupId,
-                        GroupSequence = original?.GroupSequence,
-                        ReplyToGroupId = original?.ReplyToGroupId,
-                        FieldMask = (original?.FieldMask ?? 0) | 1u,
-                    },
-                    ApplicationProperties = envelope.ApplicationProperties,
-                    Body = envelope.Body,
-                    Footer = envelope.Footer,
-                };
-            }
+            // Re-parse section spans without materializing data sections so cached
+            // section offsets stay aligned after inserting the message-id property
+            // and the message-wide zero-width element budget is re-validated.
+            envelope = Parse(payload, materializeData: false);
+            cachedEnvelope = envelope;
         }
 
         IReadOnlyDictionary<string, object?>? applicationProperties = envelope.ApplicationProperties;

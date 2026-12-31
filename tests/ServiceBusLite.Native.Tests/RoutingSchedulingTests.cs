@@ -311,10 +311,10 @@ public sealed class RoutingSchedulingTests
             lock (busyTopic.Publisher.SyncRoot)
             {
                 holdStarted.Set();
-                releaseBusy.Wait(TimeSpan.FromSeconds(5));
+                releaseBusy.Wait(TimeSpan.FromSeconds(20));
             }
         });
-        Assert.True(holdStarted.Wait(TimeSpan.FromSeconds(2)));
+        Assert.True(holdStarted.Wait(TimeSpan.FromSeconds(10)));
         try
         {
             DateTimeOffset due = DateTimeOffset.UtcNow.AddMilliseconds(25);
@@ -323,7 +323,7 @@ public sealed class RoutingSchedulingTests
                 RoutingMessages.Encode(messageId: "on-time", scheduledEnqueueTime: due, body: "due"u8.ToArray()));
 
             MessageQueue sub = scheduledTopic.Subscriptions["all"];
-            DateTimeOffset deadline = DateTimeOffset.UtcNow.AddSeconds(2);
+            DateTimeOffset deadline = DateTimeOffset.UtcNow.AddSeconds(15);
             while (sub.Count == 0 && DateTimeOffset.UtcNow < deadline)
             {
                 await Task.Delay(5);

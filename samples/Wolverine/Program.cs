@@ -90,8 +90,10 @@ if (mode != "send")
         throw new InvalidOperationException("Expected exactly one retry.");
     if (mode == "flow")
     {
+        Console.WriteLine($"FAIL SEND {id}");
         await orders.SendAsync(new FailOrder(id));
         await WaitForMessage(amqpPort, "wolverine-order-errors", id);
+        Console.WriteLine($"ERROR DESTINATION wolverine-order-errors {id}");
         var reply = await orders.InvokeAsync<OrderReply>(
             new OrderQuery(id),
             timeout: TimeSpan.FromSeconds(30)
@@ -112,7 +114,6 @@ if (mode != "send")
         if (scheduled != id)
             throw new InvalidOperationException("Incorrect scheduled message correlation.");
         Console.WriteLine($"SCHEDULED OK {id}");
-        Console.WriteLine($"ERROR DESTINATION wolverine-order-errors {id}");
     }
     Console.WriteLine($"FLOW OK {id}");
 }
@@ -180,6 +181,7 @@ static async Task WaitForMessage(int port, string queue, string id)
             }
         }
     }
+    Console.WriteLine($"WAIT TIMEOUT {queue} {id}");
     throw new TimeoutException($"Message {id} not found in {queue}.");
 }
 
@@ -213,6 +215,7 @@ public static class OrderQueryHandler
     {
         if (envelope.Listener?.Address.ToString() != "asb://queue/wolverine-orders")
             throw new InvalidOperationException("Request was not received from the queue.");
+        Console.WriteLine($"QUERY HANDLED {query.OrderId}");
         return new OrderReply(query.OrderId);
     }
 }
@@ -253,6 +256,7 @@ public static class FailureHandler
             || envelope.Listener?.Address.ToString() != "asb://queue/wolverine-orders"
         )
             throw new InvalidOperationException("Unexpected failed order or listener.");
+        Console.WriteLine($"FAIL HANDLED {order.OrderId}");
         throw new TerminalOrderException();
     }
 }
