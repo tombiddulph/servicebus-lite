@@ -24,6 +24,7 @@ jobs:
       javascript: ${{ steps.select.outputs.javascript }}
       go: ${{ steps.select.outputs.go }}
       rust: ${{ steps.select.outputs.rust }}
+      browser: ${{ steps.select.outputs.browser }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -166,6 +167,29 @@ jobs:
         run: bash .github/scripts/mcp-package-smoke.sh
       - name: Verify MCP notices against the platform checkout
         run: python tools/release/generate_notices.py --check --mcp-assets src/ServiceBusLite.Mcp/obj/project.assets.json
+      - name: Verify embedded Testing package and docs/testing.md examples
+        if: matrix.os == 'ubuntu-24.04'
+        shell: bash
+        run: bash tests/embedded/run.sh
+
+  browser:
+    name: Explorer UI (Playwright)
+    needs: changes
+    if: "!cancelled() && (github.event_name == 'push' || needs.changes.result != 'success' || needs.changes.outputs.browser == 'true')"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - if: needs.changes.result != 'success'
+        run: exit 1
+      - *checkout
+      - *dotnet
+      - name: Run Explorer Playwright UI suite
+        env:
+          LANE: browser
+          NUGET_PACKAGES: ${{ runner.temp }}/packages
+          NUGET_HTTP_CACHE_PATH: ${{ runner.temp }}/http-cache
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/browsers
+        run: dotnet run --file tests/integration.cs -c Release
 
   java-sdk:
     name: Java SDK live suite

@@ -94,18 +94,20 @@ if (mode != "send")
         await WaitForMessage(amqpPort, "wolverine-order-errors", id);
         var reply = await orders.InvokeAsync<OrderReply>(
             new OrderQuery(id),
-            timeout: TimeSpan.FromSeconds(15)
+            timeout: TimeSpan.FromSeconds(30)
         );
         if (reply.OrderId != id)
             throw new InvalidOperationException("Incorrect request/reply correlation.");
         Console.WriteLine($"REQUEST REPLY OK {id}");
-        var due = DateTimeOffset.UtcNow.AddSeconds(4);
+        var due = DateTimeOffset.FromUnixTimeMilliseconds(
+            DateTimeOffset.UtcNow.AddSeconds(4).ToUnixTimeMilliseconds()
+        );
         await orders.SendAsync(
             new ScheduledOrder(id, due),
             new DeliveryOptions { ScheduledTime = due }
         );
         var scheduled = await ScheduledOrderHandler.Completed.Task.WaitAsync(
-            TimeSpan.FromSeconds(20)
+            TimeSpan.FromSeconds(30)
         );
         if (scheduled != id)
             throw new InvalidOperationException("Incorrect scheduled message correlation.");
@@ -123,20 +125,60 @@ if (mode == "send")
 
 static async Task WaitForMessage(int port, string queue, string id)
 {
-    await using var client = new ServiceBusClient(Connection(port));
-    await using var receiver = client.CreateReceiver(queue);
-    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+    var expected = System.Text.Json.JsonSerializer.Serialize(id);
+    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
     while (!timeout.IsCancellationRequested)
     {
-        var message = await receiver.PeekMessageAsync(cancellationToken: timeout.Token);
-        if (
-            message is not null
-            && message
-                .Body.ToString()
-                .Contains(System.Text.Json.JsonSerializer.Serialize(id), StringComparison.Ordinal)
-        )
-            return;
-        await Task.Delay(200, timeout.Token);
+        try
+        {
+            await using var client = new ServiceBusClient(Connection(port));
+            await using var receiver = client.CreateReceiver(queue);
+            while (!timeout.IsCancellationRequested)
+            {
+                long fromSequenceNumber = 0;
+                while (!timeout.IsCancellationRequested)
+                {
+                    var messages = await receiver.PeekMessagesAsync(
+                        maxMessages: 20,
+                        fromSequenceNumber: fromSequenceNumber,
+                        cancellationToken: timeout.Token
+                    );
+                    if (messages.Count == 0)
+                        break;
+                    foreach (var message in messages)
+                    {
+                        if (message.Body.ToString().Contains(expected, StringComparison.Ordinal))
+                            return;
+                    }
+                    fromSequenceNumber = messages[^1].SequenceNumber + 1;
+                }
+                await Task.Delay(200, timeout.Token);
+            }
+        }
+        catch (OperationCanceledException) when (timeout.IsCancellationRequested)
+        {
+            break;
+        }
+        catch (Exception ex)
+            when (
+                !timeout.IsCancellationRequested
+                && (
+                    ex is ServiceBusException { IsTransient: true }
+                    || ex is ServiceBusException { Reason: ServiceBusFailureReason.MessagingEntityNotFound }
+                    || ex is IOException
+                    || ex is System.Net.Sockets.SocketException
+                )
+            )
+        {
+            try
+            {
+                await Task.Delay(200, timeout.Token);
+            }
+            catch (OperationCanceledException) when (timeout.IsCancellationRequested)
+            {
+                break;
+            }
+        }
     }
     throw new TimeoutException($"Message {id} not found in {queue}.");
 }
@@ -183,9 +225,10 @@ public static class ScheduledOrderHandler
 
     public static void Handle(ScheduledOrder order, Envelope envelope)
     {
+        var dueUtc = DateTimeOffset.FromUnixTimeMilliseconds(order.Due.ToUnixTimeMilliseconds());
         if (
             envelope.Listener?.Address.ToString() != "asb://queue/wolverine-orders"
-            || DateTimeOffset.UtcNow < order.Due
+            || DateTimeOffset.UtcNow < dueUtc
         )
             Completed.TrySetException(
                 new InvalidOperationException(

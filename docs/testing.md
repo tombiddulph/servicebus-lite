@@ -35,6 +35,7 @@ host.AdvanceTime(TimeSpan.FromHours(2));
 
 // Non-consuming broker-state assertion (wakes on AdvanceTime or send)
 var inspected = await host.WaitForMessageAsync("orders", m => m.MessageId == "order-1");
+Console.WriteLine(inspected.Body);
 var message = await receiver.ReceiveMessageAsync(TimeSpan.FromSeconds(5))
     ?? throw new TimeoutException();
 await receiver.CompleteMessageAsync(message);
@@ -67,9 +68,9 @@ Only one host can use a database path at a time. The test host, standalone broke
 var fixture = Directory.CreateTempSubdirectory();
 try
 {
-    await using var host = await ServiceBusLiteHost.StartAsync(options =>
+    await using var durableHost = await ServiceBusLiteHost.StartAsync(options =>
         options.DatabasePath = Path.Combine(fixture.FullName, "broker.db"));
-    await host.Administration.CreateQueueAsync("orders");
+    await durableHost.Administration.CreateQueueAsync("orders");
 }
 finally
 {
@@ -116,6 +117,7 @@ Console.WriteLine(comparison.ToJson(indented: true));
 Opt in explicitly with `EnableFaultInjection = true` (and optional `FaultInjectionSeed` for deterministic probabilities):
 
 ```csharp
+using Azure.Messaging.ServiceBus;
 using ServiceBusLite.Management;
 using ServiceBusLite.Testing;
 

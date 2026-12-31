@@ -1,6 +1,6 @@
 # CI entry points
 
-**Test** runs automatically on PRs and pushes to `main` across fresh `ubuntu-24.04` VMs. On PRs, `ci_changes.py` compares the tested merge tree with the base commit. Ordinary documentation and pure `tools/docs` site changes (covered by **Docs**) run only change detection and its tests. `docs/testing.md` and `CHANGELOG.md` also run the .NET checks. SDK test changes select the affected SDKs, and isolated .NET test changes (`ServiceBusLite.Tests`, `ServiceBusLite.Native.Tests`, `ServiceBusLite.Management.Tests`, `ServiceBusLite.Mcp.Tests`, `ServiceBusLite.Explorer.Host.Tests`, `ServiceBusLite.Aspire.Hosting.Tests`, `ServiceBusLite.Aspire.Hosting.Azure.Tests`, `ServiceBusLite.Aspire.Hosting.InProcess.Tests`, `ServiceBusLite.Testcontainers.Tests`, `ServiceBusLite.Conformance`, `identity` and `architecture`) select the Release build, solution tests and isolated Docker identity probe. Shared or unknown paths and every push to `main` run all checks.
+**Test** runs automatically on PRs and pushes to `main` across fresh `ubuntu-24.04` VMs. On PRs, `ci_changes.py` compares the tested merge tree with the base commit. Ordinary documentation and pure `tools/docs` site changes (covered by **Docs**) run only change detection and its tests. `docs/testing.md` and `CHANGELOG.md` also run the .NET checks (including `mcp-package` on Linux, which verifies `docs/testing.md` via `tests/embedded/run.sh`). SDK test changes select the affected SDKs, and isolated .NET test changes (`ServiceBusLite.Tests`, `ServiceBusLite.Native.Tests`, `ServiceBusLite.Management.Tests`, `ServiceBusLite.Mcp.Tests`, `ServiceBusLite.Explorer.Host.Tests`, `ServiceBusLite.Aspire.Hosting.Tests`, `ServiceBusLite.Aspire.Hosting.Azure.Tests`, `ServiceBusLite.Aspire.Hosting.InProcess.Tests`, `ServiceBusLite.Testcontainers.Tests`, `ServiceBusLite.Conformance`, `identity` and `architecture`) select the Release build, solution tests and isolated Docker identity probe. Isolated `tests/ServiceBusLite.UI.Tests` changes select the .NET checks and the parallel **Explorer UI (Playwright)** job (`browser`) without running the five non-.NET SDK suites. Non-UI `src/` project changes run the .NET and SDK checks without `browser`, while Explorer/Management UI changes (`src/ServiceBusLite.Explorer`, `src/ServiceBusLite.Explorer.Host`, `src/ServiceBusLite.Management`), shared fixtures (`tests/Fixtures`), `tools/json-editor`, global build/CI/release inputs, unknown paths, and every push to `main` run all checks including **Explorer UI (Playwright)**.
 
 `pack` shares the tool package across SDK jobs. PRs keep the tool for one day.
 On `main`, `managed` contains the five release packages in `feed/` and the
@@ -17,7 +17,9 @@ and Rust build outputs.
 `ServiceBusLite.Mcp` tool into a local feed, installs both into isolated
 directories and runs the MCP tests against the installed command and real
 broker, including Explorer, restart and (when present) installed-tool billing
-coverage. It never publishes. Hosted macOS is not used; on trusted public `main`
+coverage. On `ubuntu-24.04`, it also runs `bash tests/embedded/run.sh` to pack
+`ServiceBusLite.Testing` and execute the consumer examples extracted from
+`docs/testing.md` in parallel with the `dotnet` job. It never publishes. Hosted macOS is not used; on trusted public `main`
 the private hybrid coordinator can run the same steps on native macOS arm64 with
 the stable no-argument wrapper:
 
@@ -27,6 +29,15 @@ bash .github/scripts/mcp-macos-smoke.sh
 
 See [`tools/release/README.md`](../../tools/release/README.md#optional-mcp-tool-package)
 for the manual optional-package release check.
+
+### Explorer UI (Playwright)
+
+`browser` (`Explorer UI (Playwright)`) runs in parallel on `ubuntu-24.04` on
+every push to `main` and on pull requests when `ci_changes.py` emits
+`browser=true` (Explorer/Management UI source, `tests/ServiceBusLite.UI.Tests`,
+`tests/Fixtures`, `tools/json-editor`, or global build/CI/release inputs). It
+invokes `dotnet run --file tests/integration.cs -c Release` with `LANE=browser`
+using temporary runner paths for NuGet caches and Playwright browsers.
 
 ### .NET checks
 

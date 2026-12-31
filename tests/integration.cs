@@ -736,7 +736,10 @@ string Run(string name, string command, params string[] arguments)
     process.WaitForExit();
     if (process.ExitCode != 0)
     {
-        var log = output + errors.Result;
+        var stderr = errors.Result;
+        var log = string.IsNullOrEmpty(stderr) ? output
+            : string.IsNullOrEmpty(output) ? stderr
+            : $"{output}\n{stderr}";
         if (ci && command == "dotnet" && arguments.FirstOrDefault() == "probe/smoke.dll")
         {
             // Exclude raw probe output, which can contain credentials, URLs or payloads.
@@ -746,6 +749,31 @@ string Run(string name, string command, params string[] arguments)
                 {
                     Console.Error.WriteLine(line);
                 }
+            }
+        }
+        else if (ci && command == "bash" && arguments.FirstOrDefault() is { } script &&
+            Regex.IsMatch(script, @"^tests/(?:masstransit|wolverine)/[A-Za-z0-9_-]+\.sh\z"))
+        {
+            // Forward only fixed stage markers, harness statuses and allowlisted exception tokens.
+            foreach (var line in output.Split('\n', StringSplitOptions.TrimEntries))
+            {
+                if (Regex.IsMatch(line, @"^(PROVISIONED queue topic billing shipping|(?:ORDER HANDLED|REQUEST REPLY OK|SCHEDULED OK|FLOW OK|PENDING) wolverine-[0-9-]+-(?:first|second|pending)|EVENT HANDLED wolverine-[0-9-]+-(?:first|second|pending) asb://topic/wolverine-order-events/(?:billing|shipping)|ERROR DESTINATION wolverine-order-errors wolverine-[0-9-]+-(?:first|second)|wolverine: OK|MassTransit [^:\n]{1,60}: OK)\z"))
+                {
+                    Console.Error.WriteLine(line);
+                }
+            }
+            foreach (var line in log.Split('\n', StringSplitOptions.TrimEntries))
+            {
+                var status = Regex.Match(line, @"^(?:wolverine|masstransit): (?:broker exited before readiness|timed out waiting for broker readiness|broker did not stop)\b");
+                if (status.Success)
+                {
+                    Console.Error.WriteLine(status.Value);
+                }
+            }
+            foreach (var exception in Regex.Matches(log, @"\b(?:TimeoutException|InvalidOperationException|ArgumentException|ServiceBusException|TaskCanceledException|OperationCanceledException|SocketException|HttpRequestException|TransientOrderException|TerminalOrderException)\b")
+                .Select(m => m.Value).Distinct())
+            {
+                Console.Error.WriteLine(exception);
             }
         }
         if (!ci)
