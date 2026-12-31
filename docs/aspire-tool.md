@@ -1,6 +1,6 @@
 # Aspire tool hosting (Docker-free)
 
-Use `AddServiceBusLiteTool` in a .NET 11 Aspire 17.0.2 AppHost to run the headless `ServiceBusLite` .NET tool directly on the host without Docker. By default it resolves `ServiceBusLite@0.2.0` from configured NuGet feeds (NuGet.org):
+Use `AddServiceBusLiteTool` in a .NET 11 Aspire 17.0.2 AppHost to run the headless `ServiceBusLite` .NET tool directly on the host without Docker. By default it resolves `ServiceBusLite@0.3.0` from configured NuGet feeds (NuGet.org):
 
 ```csharp
 using Aspire.Hosting;

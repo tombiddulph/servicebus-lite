@@ -2,8 +2,8 @@
 
 The default image is a **headless Native AOT broker** for Linux AMD64 and ARM64. It contains only the native executable and SQLite library — no Explorer, shell, or `.NET` runtime.
 
-- GHCR: `ghcr.io/tombiddulph/servicebus-lite:0.2.0`
-- Docker Hub: `tombiddulph/servicebus-lite:0.2.0`
+- GHCR: `ghcr.io/tombiddulph/servicebus-lite:0.3.0`
+- Docker Hub: `tombiddulph/servicebus-lite:0.3.0`
 
 ## Run the headless broker
 
@@ -15,7 +15,7 @@ Set `SERVICEBUSLITE_CONTAINER_BIND=true` to bind AMQP (`5672`) and HTTP administ
 docker run --rm --name servicebus-lite \
   -e SERVICEBUSLITE_CONTAINER_BIND=true \
   -p 127.0.0.1:5672:5672 -p 127.0.0.1:5300:5300 \
-  ghcr.io/tombiddulph/servicebus-lite:0.2.0
+  ghcr.io/tombiddulph/servicebus-lite:0.3.0
 ```
 
 **PowerShell**
@@ -24,7 +24,7 @@ docker run --rm --name servicebus-lite \
 docker run --rm --name servicebus-lite `
   -e SERVICEBUSLITE_CONTAINER_BIND=true `
   -p 127.0.0.1:5672:5672 -p 127.0.0.1:5300:5300 `
-  ghcr.io/tombiddulph/servicebus-lite:0.2.0
+  ghcr.io/tombiddulph/servicebus-lite:0.3.0
 ```
 
 Map different host ports (such as `-p 127.0.0.1:15672:5672 -p 127.0.0.1:15300:5300`) to run alongside another broker. Check readiness:
@@ -52,7 +52,7 @@ Because the [local management channel](configuration.md#local-management-channel
 ```bash
 docker run --rm --name sbl-explorer \
   -p 127.0.0.1:5672:5672 -p 127.0.0.1:5300:5300 -p 127.0.0.1:5301:5301 \
-  ghcr.io/tombiddulph/servicebus-lite-explorer:0.2.0
+  ghcr.io/tombiddulph/servicebus-lite-explorer:0.3.0
 ```
 
 **PowerShell**
@@ -60,7 +60,7 @@ docker run --rm --name sbl-explorer \
 ```pwsh
 docker run --rm --name sbl-explorer `
   -p 127.0.0.1:5672:5672 -p 127.0.0.1:5300:5300 -p 127.0.0.1:5301:5301 `
-  ghcr.io/tombiddulph/servicebus-lite-explorer:0.2.0
+  ghcr.io/tombiddulph/servicebus-lite-explorer:0.3.0
 ```
 
 Open `http://127.0.0.1:5301/$explorer/`. Only use trusted Docker networks — other containers on the same network can reach container listeners directly. See [Explorer](management-ui.md#bundled-docker-image) for MCP access via `docker exec`.
@@ -79,7 +79,7 @@ docker run --rm \
   -v "$PWD/samples/Config.json:/app/Config.json:ro" \
   -v servicebus-lite-data:/data \
   -p 127.0.0.1:5672:5672 -p 127.0.0.1:5300:5300 \
-  ghcr.io/tombiddulph/servicebus-lite:0.2.0
+  ghcr.io/tombiddulph/servicebus-lite:0.3.0
 ```
 
 **PowerShell**
@@ -92,7 +92,7 @@ docker run --rm `
   -v "${PWD}/samples/Config.json:/app/Config.json:ro" `
   -v servicebus-lite-data:/data `
   -p 127.0.0.1:5672:5672 -p 127.0.0.1:5300:5300 `
-  ghcr.io/tombiddulph/servicebus-lite:0.2.0
+  ghcr.io/tombiddulph/servicebus-lite:0.3.0
 ```
 
 Run one broker per database file (the broker holds an exclusive file lock). The container runs as the non-root `app` user (UID `1654`); Docker initialises empty named volumes with that ownership, while bind mounts must be writable by UID `1654`.

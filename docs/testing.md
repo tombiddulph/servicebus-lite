@@ -7,13 +7,13 @@ Start an isolated .NET 11 broker inside an integration test with dynamic IPv4 lo
 **Bash**
 
 ```bash
-dotnet add package ServiceBusLite.Testing --version 0.2.0
+dotnet add package ServiceBusLite.Testing --version 0.3.0
 ```
 
 **PowerShell**
 
 ```pwsh
-dotnet add package ServiceBusLite.Testing --version 0.2.0
+dotnet add package ServiceBusLite.Testing --version 0.3.0
 ```
 
 ## Quick start

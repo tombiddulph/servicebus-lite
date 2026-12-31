@@ -6,13 +6,13 @@ Explorer is a separate offline Blazor application for inspecting queues, topics,
 
 ### From release downloads
 
-1. Download and verify the [native broker](native-binaries.md) and the [Explorer 0.2.0 ZIP](https://github.com/tombiddulph/servicebus-lite/releases/download/v0.2.0/servicebus-lite-0.2.0-explorer.zip) (requires the ASP.NET Core 11 runtime), extracting them into separate folders.
+1. Download and verify the [native broker](native-binaries.md) and the [Explorer 0.3.0 ZIP](https://github.com/tombiddulph/servicebus-lite/releases/download/v0.3.0/servicebus-lite-0.3.0-explorer.zip) (requires the ASP.NET Core 11 runtime), extracting them into separate folders.
 2. Start the broker with local management enabled, then launch Explorer:
 
 **Bash**
 
 ```bash
-# Terminal 1: broker (or `SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED=true dnx ServiceBusLite@0.2.0`)
+# Terminal 1: broker (or `SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED=true dnx ServiceBusLite@0.3.0`)
 SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED=true ./ServiceBusLite.Native
 
 # Terminal 2: Explorer (from the extracted Explorer folder)
@@ -22,7 +22,7 @@ dotnet ServiceBusLite.Explorer.Host.dll
 **PowerShell**
 
 ```pwsh
-# Terminal 1: broker (or set the env var and run `dnx ServiceBusLite@0.2.0`)
+# Terminal 1: broker (or set the env var and run `dnx ServiceBusLite@0.3.0`)
 $env:SERVICEBUSLITE_LOCAL_MANAGEMENT_ENABLED = 'true'
 .\ServiceBusLite.Native.exe
 
@@ -59,14 +59,14 @@ For multiple concurrent brokers and Explorers, set a matching `SERVICEBUSLITE_LO
 
 ## Bundled Docker image
 
-The optional `ghcr.io/tombiddulph/servicebus-lite-explorer:0.2.0` image runs the native broker and Explorer together as the same unprivileged user with local IPC enabled automatically:
+The optional `ghcr.io/tombiddulph/servicebus-lite-explorer:0.3.0` image runs the native broker and Explorer together as the same unprivileged user with local IPC enabled automatically:
 
 **Bash**
 
 ```bash
 docker run --rm --name servicebus-lite \
   -p 127.0.0.1:5672:5672 -p 127.0.0.1:5300:5300 -p 127.0.0.1:5301:5301 \
-  ghcr.io/tombiddulph/servicebus-lite-explorer:0.2.0
+  ghcr.io/tombiddulph/servicebus-lite-explorer:0.3.0
 ```
 
 **PowerShell**
@@ -74,7 +74,7 @@ docker run --rm --name servicebus-lite \
 ```pwsh
 docker run --rm --name servicebus-lite `
   -p 127.0.0.1:5672:5672 -p 127.0.0.1:5300:5300 -p 127.0.0.1:5301:5301 `
-  ghcr.io/tombiddulph/servicebus-lite-explorer:0.2.0
+  ghcr.io/tombiddulph/servicebus-lite-explorer:0.3.0
 ```
 
 Open `http://127.0.0.1:5301/$explorer/`. Publish all ports on host loopback only and use a trusted Docker network — see [Browser safety](browser-safety.md) and the [container Explorer design note](design/container-explorer-design.md).

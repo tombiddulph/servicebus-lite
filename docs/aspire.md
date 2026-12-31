@@ -1,6 +1,6 @@
 # Aspire overview
 
-`ServiceBusLite.Aspire.Hosting` (`0.2.0`) runs a local **headless native broker** container in an Aspire 17.0.2 AppHost and injects official SDK connection strings. It is run-mode only and rejects publish — guard registrations with `builder.ExecutionContext.IsRunMode` in deployable AppHosts.
+`ServiceBusLite.Aspire.Hosting` (`0.3.0`) runs a local **headless native broker** container in an Aspire 17.0.2 AppHost and injects official SDK connection strings. It is run-mode only and rejects publish — guard registrations with `builder.ExecutionContext.IsRunMode` in deployable AppHosts.
 
 ```csharp
 using Aspire.Hosting;
@@ -16,7 +16,7 @@ builder.AddDotnetProject("worker", "../Worker/Worker.csproj")
 builder.Build().Run();
 ```
 
-`AddServiceBusLite` pulls `ghcr.io/tombiddulph/servicebus-lite:0.2.0` (`ImagePullPolicy.Missing`) by default. Chain `.WithLocalImage()` (or `.WithLocalImage(tag)`) to use a local `servicebus-lite:local` build with `ImagePullPolicy.Never`.
+`AddServiceBusLite` pulls `ghcr.io/tombiddulph/servicebus-lite:0.3.0` (`ImagePullPolicy.Missing`) by default. Chain `.WithLocalImage()` (or `.WithLocalImage(tag)`) to use a local `servicebus-lite:local` build with `ImagePullPolicy.Never`.
 
 ## Endpoints and connection strings
 

@@ -7,7 +7,7 @@ namespace Aspire.Hosting;
 /// <summary>Registers the local .NET tool without a container runtime.</summary>
 public static class ServiceBusLiteToolResourceBuilderExtensions
 {
-    private const string Version = "0.3.0-preview.2";
+    private const string Version = "0.3.0";
 
     /// <summary>Runs the pinned ServiceBus Lite tool on dynamic loopback ports using the .NET 11 SDK.</summary>
     /// <param name="builder">The AppHost builder.</param>

@@ -1,6 +1,6 @@
 # servicebus-lite
 
-> **[Service Bus Lite 0.2.0](https://github.com/tombiddulph/servicebus-lite/releases/tag/v0.2.0)** — [Download the native broker](docs/native-binaries.md) for Windows, Linux, or Apple Silicon macOS, or read the [release notes](docs/release-notes/0.2.0.md).
+> **[Service Bus Lite 0.3.0](https://github.com/tombiddulph/servicebus-lite/releases/tag/v0.3.0)** — [Download the native broker](docs/native-binaries.md) for Windows, Linux, or Apple Silicon macOS, or read the [release notes](docs/release-notes/0.3.0.md).
 
 [![Test](https://github.com/tombiddulph/servicebus-lite/actions/workflows/test.yml/badge.svg)](https://github.com/tombiddulph/servicebus-lite/actions/workflows/test.yml)
 [![Docs](https://github.com/tombiddulph/servicebus-lite/actions/workflows/docs.yml/badge.svg)](https://github.com/tombiddulph/servicebus-lite/actions/workflows/docs.yml)
@@ -31,12 +31,12 @@ Pick one option:
 - **.NET tool** (requires the [.NET 11 SDK](global.json)):
 
   ```bash
-  dnx ServiceBusLite@0.2.0
+  dnx ServiceBusLite@0.3.0
   ```
 
-  Using `0.3.0-preview.2`? The [.NET tool's terminal dashboard](docs/dotnet-tool.md#terminal-dashboard) shows live counts and lets you inspect messages and dead letters.
+  Add `--tui` to start the broker with a read-only dashboard. The [.NET tool's terminal dashboard](docs/dotnet-tool.md#terminal-dashboard) shows live counts and lets you inspect messages and dead letters.
 
-- **Docker** (Linux AMD64 and ARM64; also on Docker Hub as `tombiddulph/servicebus-lite:0.2.0`):
+- **Docker** (Linux AMD64 and ARM64; also on Docker Hub as `tombiddulph/servicebus-lite:0.3.0`):
 
   **Bash**
 
@@ -44,7 +44,7 @@ Pick one option:
   docker run --rm --name servicebus-lite \
     -e SERVICEBUSLITE_CONTAINER_BIND=true \
     -p 127.0.0.1:5672:5672 -p 127.0.0.1:5300:5300 \
-    ghcr.io/tombiddulph/servicebus-lite:0.2.0
+    ghcr.io/tombiddulph/servicebus-lite:0.3.0
   ```
 
   **PowerShell**
@@ -53,7 +53,7 @@ Pick one option:
   docker run --rm --name servicebus-lite `
     -e SERVICEBUSLITE_CONTAINER_BIND=true `
     -p 127.0.0.1:5672:5672 -p 127.0.0.1:5300:5300 `
-    ghcr.io/tombiddulph/servicebus-lite:0.2.0
+    ghcr.io/tombiddulph/servicebus-lite:0.3.0
   ```
 
 - **Native binary** (no .NET or Docker required): download the Windows, Linux, or Apple Silicon macOS archive from the [native downloads guide](docs/native-binaries.md).
@@ -105,15 +105,15 @@ See [Getting started](docs/index.md) for the full walkthrough, starting [Explore
 
 ## Packages and images
 
-| Mode | Package / image (`0.2.0`) | Guide |
+| Mode | Package / image (`0.3.0`) | Guide |
 | --- | --- | --- |
-| **.NET tool** | `ServiceBusLite` on NuGet.org (`dnx ServiceBusLite@0.2.0`) | [.NET tool](docs/dotnet-tool.md) |
-| **Docker** | `ghcr.io/tombiddulph/servicebus-lite:0.2.0` · `tombiddulph/servicebus-lite:0.2.0` | [Docker](docs/docker.md) |
+| **.NET tool** | `ServiceBusLite` on NuGet.org (`dnx ServiceBusLite@0.3.0`) | [.NET tool](docs/dotnet-tool.md) |
+| **Docker** | `ghcr.io/tombiddulph/servicebus-lite:0.3.0` · `tombiddulph/servicebus-lite:0.3.0` | [Docker](docs/docker.md) |
 | **Native binary** | Windows, Linux, and Apple Silicon macOS archives | [Native downloads](docs/native-binaries.md) |
-| **Explorer** | Portable Explorer ZIP · `ghcr.io/tombiddulph/servicebus-lite-explorer:0.2.0` | [Explorer guide](docs/management-ui.md) |
+| **Explorer** | Portable Explorer ZIP · `ghcr.io/tombiddulph/servicebus-lite-explorer:0.3.0` | [Explorer guide](docs/management-ui.md) |
 | **MCP server** | `ServiceBusLite.Mcp` on NuGet.org | [MCP guide](docs/mcp.md) |
 | **In-process tests** | `ServiceBusLite.Testing` on NuGet.org | [Testing guide](docs/testing.md) |
-| **Testcontainers** | `ServiceBusLite.Testcontainers` (next release; pack from source until published) | [Testcontainers guide](docs/testcontainers.md) |
+| **Testcontainers** | `ServiceBusLite.Testcontainers` | [Testcontainers guide](docs/testcontainers.md) |
 | **Aspire** | `ServiceBusLite.Aspire.Hosting` on NuGet.org | [Aspire guide](docs/aspire.md) |
 
 ## Documentation

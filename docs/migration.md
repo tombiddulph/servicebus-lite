@@ -31,10 +31,18 @@ docker compose down
 
 Keep AMQP and HTTP administration connection strings separate — messaging clients use port `5672` and `ServiceBusAdministrationClient` uses port `5300`.
 
-### Upgrading from 0.1.x or 0.2.0 previews
+### Upgrading from 0.2.0
+
+Stop the broker and back up the SQLite database with its `-wal` and `-shm` sidecars.
+On first startup, 0.3.0 moves message bodies into a separate table that 0.2.0 cannot read.
+To roll back, restore the backup before starting the older broker.
+Upgrade the broker, Explorer, tools, packages and image tags together.
+See the [0.3.0 release notes](release-notes/0.3.0.md) for details.
+
+### Additional steps for 0.1.x and 0.2.0 previews
 
 1. Stop clients and the broker, and back up your SQLite file together with its `-wal`/`-shm` sidecars.
-2. Upgrade the broker, Explorer, MCP tool, and NuGet packages together to `0.2.0`.
+2. Upgrade the broker, Explorer, MCP tool, and NuGet packages together to `0.3.0`.
 3. Remove `SERVICEBUSLITE_UI_ENABLED=true` (rejected by the headless broker) and move Explorer/JSON API clients from port `5300` to `5301`.
 4. For Aspire MCP setups, switch saved instance names to `--apphost "/absolute/path/to/AppHost" --resource <name>` (see [MCP](mcp.md#discover-an-aspire-host-process-broker)).
 

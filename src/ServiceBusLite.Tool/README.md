@@ -6,8 +6,8 @@ SQLite storage and supports a separate offline Explorer, with no Azure subscript
 SQL Server required. This independent project is not affiliated with or endorsed
 by Microsoft.
 
-**Version:** [0.2.0 on NuGet.org](https://www.nuget.org/packages/ServiceBusLite/0.2.0).
-For Windows, Linux or Apple Silicon macOS without .NET, see the [native downloads](https://github.com/tombiddulph/servicebus-lite/releases/tag/v0.2.0).
+**Version:** [0.3.0 on NuGet.org](https://www.nuget.org/packages/ServiceBusLite/0.3.0).
+For Windows, Linux or Apple Silicon macOS without .NET, see the [native downloads](https://github.com/tombiddulph/servicebus-lite/releases/tag/v0.3.0).
 
 ## Install and quick start
 
@@ -17,20 +17,20 @@ runtimes).
 Run in one command with `dnx`:
 
 ```sh
-dnx ServiceBusLite@0.2.0
+dnx ServiceBusLite@0.3.0
 ```
 
 Or install globally:
 
 ```sh
-dotnet tool install -g ServiceBusLite --version 0.2.0
+dotnet tool install -g ServiceBusLite --version 0.3.0
 servicebus-lite
 ```
 
 To install into a private local tool directory from an offline feed instead:
 
 ```sh
-dotnet tool install ServiceBusLite --version 0.2.0 \
+dotnet tool install ServiceBusLite --version 0.3.0 \
   --source "/path/to/local feed" --tool-path "./local tools"
 "./local tools/servicebus-lite"
 ```
@@ -45,7 +45,7 @@ curl -fsS http://127.0.0.1:5300/health
 
 ## Terminal dashboard
 
-With `0.3.0-preview.2` installed, run `servicebus-lite --tui` in an interactive terminal to
+With `0.3.0` installed, run `servicebus-lite --tui` in an interactive terminal to
 start the broker with a read-only dashboard. Leave JSON operation logs off.
 Press `q` or Ctrl+C to stop both the dashboard and the broker.
 
