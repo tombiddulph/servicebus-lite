@@ -40,6 +40,9 @@ public sealed class PackagedToolTests
             await CheckFailure("SERVICEBUSLITE_TLS_KEY_PATH", "secret.key", "SERVICEBUSLITE_TLS_CERT_PATH");
             await CheckFailure("SERVICEBUSLITE_TLS_CERT_PATH", "secret.pem", "TLS certificate");
 
+            await CheckTuiFailure("false", "interactive terminal");
+            await CheckTuiFailure("true", "SERVICEBUSLITE_OPERATION_LOGS");
+
             const string database = "first broker.db";
             var first = Broker(tool, directory.FullName, amqp, adminPort);
             first.Environment["SERVICEBUSLITE_METADATA_PATH"] = database;
@@ -123,6 +126,16 @@ public sealed class PackagedToolTests
                 var shutdown = await secured.StopAsync(ct);
                 Assert.DoesNotContain(syntheticKey, shutdown.Output + shutdown.Error, StringComparison.Ordinal);
                 Assert.DoesNotContain("SharedAccessSignature", shutdown.Output + shutdown.Error, StringComparison.Ordinal);
+            }
+
+            async Task CheckTuiFailure(string logs, string hint)
+            {
+                var start = Broker(tool, directory.FullName, amqp, adminPort);
+                start.ArgumentList.Add("--tui");
+                start.Environment["SERVICEBUSLITE_OPERATION_LOGS"] = logs;
+                using var child = new Child(start);
+                var (_, error) = await child.WaitForExitAsync(2, ct);
+                Assert.Contains(hint, error);
             }
 
             async Task CheckFailure(string variable, string value, string hint, bool namesVariable = true)
