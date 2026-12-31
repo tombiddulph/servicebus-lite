@@ -5,6 +5,103 @@ Unreleased entries describe work merged on `main`; published releases follow
 
 ## [Unreleased]
 
+## [0.3.0-preview.1](https://github.com/tombiddulph/servicebus-lite/releases/tag/v0.3.0-preview.1)
+
+### Added
+
+- `ServiceBusLite.Testcontainers` NuGet package targeting `.NET 10` (LTS) and
+  `.NET 11`, depending only on `Testcontainers` and defaulting to
+  `ghcr.io/tombiddulph/servicebus-lite:0.3.0-preview.1` with dynamic loopback AMQP
+  and HTTP administration ports, `/health` readiness checks and `Config.json` seeding.
+- Cursor-based pagination for `get_missing_entities` in `ServiceBusLite.Mcp`
+  (`includeResolved`, `limit`, `cursor`, `totalCount`, `unresolvedCount` and
+  truncation flags).
+- Scoped and incremental local management metrics (`LocalMetricsQuery` with entity
+  scope and `SinceUtc`), inline entity counts (`EntityQuery.IncludeCounts`),
+  in-place UTF-8 message body and property search (`IMessageSearch`), and inline
+  custom property columns on Explorer message summary pages.
+- Isolated .NET messaging framework integration suites and compatibility guides for
+  MassTransit `8.5.13` and Wolverine `6.68.4`, plus documented NServiceBus
+  prerequisites.
+
+### Changed
+
+- Aspire defaults `AddServiceBusLite` to
+  `ghcr.io/tombiddulph/servicebus-lite:0.3.0-preview.1`, `AddServiceBusLiteTool`
+  resolves `ServiceBusLite@0.3.0-preview.1`, and `ServiceBusLiteBuilder` defaults
+  to `DefaultImageTag = "0.3.0-preview.1"`.
+- SQLite persistence separates message bodies into `queue_message_payloads`
+  (automatically migrating legacy inline `queue_messages.payload` blobs on startup
+  and dropping the unused `ix_queue_messages_state` index), coordinates in-process
+  write transactions across `QueueMetadataStore` and `SqliteQueueStore` with
+  `PRAGMA busy_timeout=5000` configured ahead of WAL setup, and batches scheduled
+  activations, TTL and lock expiry, multi-credit AMQP delivery, lock renewals,
+  forwarding drains, dead-letter redrives and dirty-tracked activity flushes.
+- Replaced full-queue cloning on transactions and topology reloads with an
+  incremental copy-on-write undo journal across `MessageQueue` and
+  `DuplicateHistory`, raised default `MaxOutboundInFlight` to `10,000` with
+  re-entrancy-guarded `ReceiveAndDelete` delivery, lossless unsent batch rollback
+  and opportunistic inbound send coalescing, added unlocked-session, per-session
+  and message-state queue indexes, pre-compiled `TopicRoutingIndex` equality
+  buckets with zero-allocation filter evaluation and exact-case collision fallback,
+  instance-scoped `RoutingVersion` forwarding tracking with indexed
+  `QueueMetadataStore` forwarding graphs, and multiplexed async local management
+  IPC in `Explorer.Host`.
+
+### Fixed
+
+- Evaluate `.NET` SDK `decimal` (`decimal128` scale `0–28`) and `DateTimeOffset`
+  (`com.microsoft:datetime-offset` UTC ticks) application properties consistently
+  across live SQL routing and `preview_routing`.
+- Share the exclusive `<database>.lock` SQLite writer lease across standalone,
+  `ServiceBusLite.Testing` and in-process Aspire hosts; recover unlocked SQLite
+  session deliveries in sequence order after restart; preserve live queues when a
+  SQLite snapshot restore fails; and persist `AutoDeleteOnIdle` activity across
+  abrupt SQLite restarts while honouring `SERVICEBUSLITE_SQLITE_SYNCHRONOUS`.
+- Apply `Config.json` reloads atomically against final forwarding routes while
+  locking newly registered entities during backlog drains, re-verify transaction
+  forwarding closures after lock acquisition, keep branched forwarding paths
+  independent, validate scheduled enqueue times before staging, roll back
+  intermediate in-memory duplicate history when a forwarded move inserts zero
+  messages, and prevent retrying scheduled topic deliveries from delaying due
+  messages on other topics.
+- Enforce FIFO ordering between pipelined sender `TRANSFER(txn-id)` frames and
+  `$coordinator` `Discharge` requests, drain clean peer `DETACH` inbound transfers,
+  wake sleeping receivers when retrieved deferred `PeekLock` messages expire, fix
+  administration and delete/restore lock ordering, enforce local management
+  deadlines and concurrency slots without oversized metric frames, decouple
+  `ServiceBusLite.Testing` flow tracking from diagnostic ring-buffer eviction, and
+  record Prometheus `/metrics` counters and durations from standalone startup.
+
+### Compatibility
+
+- `ServiceBusLite.Testcontainers` binds loopback host ports on local Docker daemons
+  and requires a loopback `Hostname` for host-side HTTP administration (or
+  `SERVICEBUSLITE_ADMIN_ALIAS` on a shared Docker network). `.NET` SDK `decimal`
+  values outside 96-bit scale `0–28` and invalid `DateTimeOffset` ticks remain
+  opaque for ordering and equality. See [compatibility](docs/compatibility.md),
+  [filters](docs/filters.md) and [framework integrations](docs/integrations/index.md).
+
+### Upgrade notes
+
+- Stop clients, AppHosts, containers, Explorer, MCP and brokers, and back up each
+  SQLite database together with its `-wal` and `-shm` sidecars before upgrading.
+  `0.3.0-preview.1` automatically migrates inline payloads to
+  `queue_message_payloads` on startup; rolling back to `0.2.0` requires restoring
+  the pre-upgrade SQLite backup.
+- Pin matching `0.3.0-preview.1` versions across `ServiceBusLite`,
+  `ServiceBusLite.Mcp`, `ServiceBusLite.Aspire.Hosting`, `ServiceBusLite.Testing`,
+  `ServiceBusLite.Testcontainers`, container images, native archives and Explorer.
+  Dispose `ServiceBusLiteHost` instances before reopening the same SQLite
+  `DatabasePath`. See the [release notes](docs/release-notes/0.3.0-preview.1.md).
+
+### Documentation
+
+- Added the [Testcontainers guide](docs/testcontainers.md), [configuration reference](docs/configuration.md)
+  and [.NET messaging framework compatibility matrix](docs/integrations/index.md),
+  added Bash/PowerShell command tabs, and standardised documentation on British
+  English.
+
 ## [0.2.0](https://github.com/tombiddulph/servicebus-lite/releases/tag/v0.2.0)
 
 ### Added
