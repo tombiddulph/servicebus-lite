@@ -241,6 +241,7 @@ public static class Program
                     // Bind before the listeners accept traffic so the first scrape includes earlier operations.
                     MetricsWriter = prometheusEnabled ? host.DiagnosticsSource.Prometheus.WriteResponseAsync : null,
                     StartOperation = Diagnostics.NativeTelemetry.StartHttpOperation,
+                    SuppressConsoleLogging = onReady is not null,
                     WebSocketListener = webSockets ? host.Listener : null,
                     Faults = host.Faults
                 },

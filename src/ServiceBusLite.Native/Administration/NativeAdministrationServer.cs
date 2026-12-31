@@ -9,6 +9,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Console;
 using ServiceBusLite.Administration;
 using ServiceBusLite.Management;
 using ServiceBusLite.Native.Diagnostics;
@@ -99,6 +100,11 @@ public sealed class NativeAdministrationServer : IAsyncDisposable
             builder.Configuration.Sources.Clear();
             // Hosting diagnostics include request URLs; keep them out of routine request logs.
             builder.Logging.AddFilter("Microsoft.AspNetCore.Hosting.Diagnostics", LogLevel.Warning);
+            if (effectiveHooks.SuppressConsoleLogging)
+            {
+                // An interactive session owns the terminal, including during health probes.
+                builder.Logging.AddFilter<ConsoleLoggerProvider>(null, LogLevel.None);
+            }
 
             if (httpsCertificatePath is not null)
             {
