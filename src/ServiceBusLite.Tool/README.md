@@ -43,6 +43,17 @@ Check readiness (returns HTTP 200 and `{"ready":true}` once AMQP is ready):
 curl -fsS http://127.0.0.1:5300/health
 ```
 
+## Terminal dashboard
+
+With a source build, run `servicebus-lite --tui` in an interactive terminal to
+start the broker with a read-only dashboard. Leave JSON operation logs off.
+Press `q` or Ctrl+C to stop both the dashboard and the broker.
+
+Use Tab to switch between queues and topics, the arrow keys to select a row,
+Enter to open it and Esc to go back. Press `n` or `p` to change pages and `d`
+to switch between main and dead-letter messages. Opening a message previews up
+to 4 KiB of text or shows the size of a binary body.
+
 ## Endpoints and clients
 
 The broker starts on loopback with a default `orders` queue:
