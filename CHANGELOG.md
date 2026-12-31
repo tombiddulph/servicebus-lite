@@ -5,6 +5,10 @@ Unreleased entries describe work merged on `main`; published releases follow
 
 ## [Unreleased]
 
+### Added
+
+- The .NET tool can start the broker with a [read-only terminal dashboard](docs/dotnet-tool.md#terminal-dashboard) using `servicebus-lite --tui`. Browse queues, topics and subscriptions, watch recent activity and inspect messages and dead letters.
+
 ## [0.3.0-preview.1](https://github.com/tombiddulph/servicebus-lite/releases/tag/v0.3.0-preview.1)
 
 ### Added

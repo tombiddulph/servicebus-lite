@@ -1,6 +1,8 @@
 # A read-only terminal dashboard for the .NET tool
 
-**Proposal.** Run `servicebus-lite --tui` to start the broker and see why messages are piling up. Running `servicebus-lite` without arguments stays headless.
+> **Implemented in source.** See the [terminal dashboard guide](../../dotnet-tool.md#terminal-dashboard) for commands and keyboard controls. The original plan and release checks follow.
+
+Run `servicebus-lite --tui` to start the broker and see why messages are piling up. Running `servicebus-lite` without arguments stays headless.
 
 Keep the first release to one dashboard and a message inspector. Leave sending, settlement, redrive, topology editing and other writes in [Explorer](../../management-ui.md).
 
