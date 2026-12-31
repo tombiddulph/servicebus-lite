@@ -1,7 +1,7 @@
 @page "/dependencies"
 @implements IDisposable
-@inject IManagementReader Reader
-@inject IServiceProvider Services
+@using Microsoft.Extensions.DependencyInjection
+@inject IServiceScopeFactory ScopeFactory
 
 <h1>Messaging dependencies</h1>
 <p>Configured routes are not attached applications. An attached link does not prove processing succeeded;
@@ -120,6 +120,8 @@
         busy = true;
         try
         {
+            await using var scope = ScopeFactory.CreateAsyncScope();
+            var reader = scope.ServiceProvider.GetRequiredService<IManagementReader>();
             var nextEntities = new List<EntitySummary>();
             var seen = new HashSet<EntityId>();
             bool partial = false;
@@ -141,7 +143,7 @@
             do
             {
                 bool includeCounts = search is null && displayedMatches < DisplayLimit;
-                var page = await Reader.ListEntitiesAsync(
+                var page = await reader.ListEntitiesAsync(
                     new(EntityKind.Queue, Continuation: queueContinuation, IncludeCounts: includeCounts), stop.Token);
                 bool stopScan = false;
                 foreach (var entity in page.Items)
@@ -168,7 +170,7 @@
             string? topicContinuation = null;
             do
             {
-                var page = await Reader.ListEntitiesAsync(
+                var page = await reader.ListEntitiesAsync(
                     new(EntityKind.Topic, Continuation: topicContinuation), stop.Token);
                 foreach (var topic in page.Items)
                 {
@@ -193,7 +195,7 @@
                 do
                 {
                     bool includeCounts = search is null && displayedMatches < DisplayLimit;
-                    var page = await Reader.ListEntitiesAsync(
+                    var page = await reader.ListEntitiesAsync(
                         new(EntityKind.Subscription, topic.Id, Search: subSearch, Continuation: subContinuation,
                             IncludeCounts: includeCounts), stop.Token);
                     bool stopSubScan = false;
@@ -243,7 +245,7 @@
                     await gate.WaitAsync(stop.Token);
                     try
                     {
-                        return (entity.Id, Counts: (MessageCounts?)await Reader.GetCountsAsync(entity.Id, stop.Token));
+                        return (entity.Id, Counts: (MessageCounts?)await reader.GetCountsAsync(entity.Id, stop.Token));
                     }
                     catch (ManagementException)
                     {
@@ -260,7 +262,7 @@
                 }
             }
 
-            var nextActivity = ExplorerServices.Resolve<IActivityReader>(Services, Reader)?.GetConnections();
+            var nextActivity = ExplorerServices.Resolve<IActivityReader>(scope.ServiceProvider, reader)?.GetConnections();
             entities = nextEntities;
             counts = nextCounts;
             activity = nextActivity;

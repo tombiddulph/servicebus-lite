@@ -1,6 +1,8 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Reflection;
 using System.Text.Json;
+using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Web;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -182,6 +184,168 @@ public sealed class ExplorerPerformanceAndConcurrencyTests
         Assert.True(query.ScopeFiltered);
         Assert.Null(query.EntityScope);
         Assert.Null(query.SinceUtc);
+    }
+
+    [Fact]
+    public async Task Dependencies_recovers_after_management_server_restarts()
+    {
+        var instance = $"deprec-{Guid.NewGuid():N}"[..16];
+        var clientOptions = new LocalManagementClientOptions
+        {
+            Instance = instance,
+            ConnectTimeout = TimeSpan.FromSeconds(1)
+        };
+        var server = await LocalManagementServer.StartAsync(new LocalManagementServerOptions
+        {
+            Enabled = true,
+            Instance = instance,
+            Reader = new SingleQueueReader("before-000", "target-before"),
+            ActivityReader = new StaticActivityReader("before-worker", "before-000")
+        });
+
+        try
+        {
+            var activator = new CapturingComponentActivator();
+            await using var rootServices = new ServiceCollection()
+                .AddLogging()
+                .AddSingleton<IComponentActivator>(activator)
+                .AddScoped(_ => new ScopedManagementClient(clientOptions))
+                .AddScoped<ReaderOnlyManagement>()
+                .AddScoped<IManagementReader>(services => services.GetRequiredService<ReaderOnlyManagement>())
+                .AddScoped<IActivityReader>(services => services.GetRequiredService<ScopedManagementClient>())
+                .AddSingleton<IExplorerCapabilitySource>(new ReaderAndActivityCapabilities())
+                .BuildServiceProvider(validateScopes: true);
+
+            // Simulate a long-lived Blazor circuit scope whose Dependencies component survives broker restarts.
+            await using var circuitScope = rootServices.CreateAsyncScope();
+            await using var renderer = new HtmlRenderer(
+                circuitScope.ServiceProvider,
+                circuitScope.ServiceProvider.GetRequiredService<ILoggerFactory>());
+
+            var root = await renderer.Dispatcher.InvokeAsync(() => renderer.RenderComponentAsync<Dependencies>());
+            var initialHtml = await renderer.Dispatcher.InvokeAsync(root.ToHtmlString);
+            Assert.Contains("before-000", initialHtml, StringComparison.Ordinal);
+            Assert.Contains("target-before", initialHtml, StringComparison.Ordinal);
+            Assert.Contains("before-worker", initialHtml, StringComparison.Ordinal);
+            Assert.DoesNotContain("Could not refresh dependencies.", initialHtml, StringComparison.Ordinal);
+
+            var component = Assert.IsType<Dependencies>(activator.LastComponent);
+            var refreshMethod = typeof(Dependencies).GetMethod("RefreshAsync", BindingFlags.Instance | BindingFlags.NonPublic);
+            Assert.NotNull(refreshMethod);
+            var refresh = refreshMethod.CreateDelegate<Func<Task>>(component);
+
+            await server.DisposeAsync();
+
+            await renderer.Dispatcher.InvokeAsync(() =>
+                ((IHandleEvent)component).HandleEventAsync(new EventCallbackWorkItem(refresh), null));
+            var failedHtml = await renderer.Dispatcher.InvokeAsync(root.ToHtmlString);
+            Assert.Contains("Could not refresh dependencies.", failedHtml, StringComparison.Ordinal);
+            Assert.DoesNotContain("before-000", failedHtml, StringComparison.Ordinal);
+
+            server = await LocalManagementServer.StartAsync(new LocalManagementServerOptions
+            {
+                Enabled = true,
+                Instance = instance,
+                Reader = new SingleQueueReader("after-000", "target-after"),
+                ActivityReader = new StaticActivityReader("after-worker", "after-000")
+            });
+
+            await renderer.Dispatcher.InvokeAsync(() =>
+                ((IHandleEvent)component).HandleEventAsync(new EventCallbackWorkItem(refresh), null));
+            var recoveredHtml = await renderer.Dispatcher.InvokeAsync(root.ToHtmlString);
+            Assert.Contains("after-000", recoveredHtml, StringComparison.Ordinal);
+            Assert.Contains("target-after", recoveredHtml, StringComparison.Ordinal);
+            Assert.Contains("after-worker", recoveredHtml, StringComparison.Ordinal);
+            Assert.DoesNotContain("before-000", recoveredHtml, StringComparison.Ordinal);
+            Assert.DoesNotContain("Could not refresh dependencies.", recoveredHtml, StringComparison.Ordinal);
+        }
+        finally
+        {
+            await server.DisposeAsync();
+        }
+    }
+
+    private sealed class CapturingComponentActivator : IComponentActivator
+    {
+        public IComponent? LastComponent { get; private set; }
+
+        public IComponent CreateInstance(Type componentType)
+        {
+            var instance = (IComponent)Activator.CreateInstance(componentType)!;
+            LastComponent = instance;
+            return instance;
+        }
+    }
+
+    private sealed class ReaderAndActivityCapabilities : IExplorerCapabilitySource
+    {
+        public bool Supports(Type serviceType) =>
+            serviceType == typeof(IManagementReader) || serviceType == typeof(IActivityReader);
+    }
+
+    private sealed class SingleQueueReader(string queueName, string forwardTo) : IManagementReader
+    {
+        private readonly DateTimeOffset _now = new(2026, 7, 1, 18, 0, 0, TimeSpan.Zero);
+
+        public Task<BrokerSummary> GetBrokerAsync(CancellationToken cancellationToken) =>
+            Task.FromResult(new BrokerSummary(true, "test", "in-memory", _now));
+
+        public Task<EntityPage> ListEntitiesAsync(EntityQuery query, CancellationToken cancellationToken)
+        {
+            if (query.Kind != EntityKind.Queue || !string.IsNullOrEmpty(query.Continuation))
+            {
+                return Task.FromResult(new EntityPage([]));
+            }
+
+            if (!string.IsNullOrEmpty(query.Search) &&
+                !queueName.Contains(query.Search, StringComparison.OrdinalIgnoreCase))
+            {
+                return Task.FromResult(new EntityPage([]));
+            }
+
+            var entity = new EntitySummary(
+                new EntityId(EntityKind.Queue, queueName, Guid.Empty),
+                false, true, true, true,
+                new EntitySettings(Status: "Active"),
+                ForwardTo: forwardTo,
+                Counts: query.IncludeCounts ? new MessageCounts(0, 0, 0, 0, 0, _now) : null);
+            return Task.FromResult(new EntityPage([entity]));
+        }
+
+        public Task<MessageCounts> GetCountsAsync(EntityId entity, CancellationToken cancellationToken) =>
+            Task.FromResult(new MessageCounts(0, 0, 0, 0, 0, _now));
+
+        public Task<MessagePage> ListMessagesAsync(MessageQuery query, CancellationToken cancellationToken) =>
+            Task.FromResult(new MessagePage([]));
+
+        public Task<MessageDetail> GetMessageAsync(MessageKey key, CancellationToken cancellationToken) =>
+            throw new NotSupportedException();
+    }
+
+    private sealed class StaticActivityReader(string workerLabel, string entityPath) : IActivityReader
+    {
+        private readonly DateTimeOffset _now = DateTimeOffset.UtcNow;
+
+        public ActivityStatus GetActivityStatus() => new(Guid.Empty, 0, 0, false);
+
+        public ActivityPage ReadActivity(ActivityQuery query) => new([], null);
+
+        public ConnectionActivity GetConnections() =>
+            new(
+                [new ActivityConnection(1, null, _now, _now, workerLabel)],
+                1,
+                [new ActivityLink(1, 1, 1, "Receiver", entityPath, _now, 1)],
+                false);
+
+        public MissingEntitiesSnapshot GetMissingEntities() => new([], false, 128);
+
+        public byte[]? ReadCapturedBody(Guid brokerInstanceId, long position) => null;
+
+        public MessageTraceResult TraceMessage(MessageTraceQuery query) =>
+            throw new NotSupportedException();
+
+        public DeadLetterDeliveryHistory GetDeadLetterDeliveryHistory(DeadLetterDeliveryQuery query) =>
+            throw new NotSupportedException();
     }
 
     private sealed class CountingBatchReader : IManagementReader
