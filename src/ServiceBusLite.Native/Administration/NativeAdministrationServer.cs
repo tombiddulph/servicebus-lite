@@ -47,6 +47,7 @@ public sealed class NativeAdministrationServer : IAsyncDisposable
     public QueueMetadataStore Store { get; }
     public Uri Endpoint { get; }
     public int Port => Endpoint.Port;
+    internal CancellationToken ApplicationStopping => _app.Lifetime.ApplicationStopping;
 
     public Task WaitForShutdownAsync(CancellationToken cancellationToken = default) =>
         _app.WaitForShutdownAsync(cancellationToken);
