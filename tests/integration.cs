@@ -757,10 +757,15 @@ string Run(string name, string command, params string[] arguments)
             // Forward only fixed stage markers, harness statuses and allowlisted exception tokens.
             foreach (var line in output.Split('\n', StringSplitOptions.TrimEntries))
             {
-                if (Regex.IsMatch(line, @"^(PROVISIONED queue topic billing shipping|(?:ORDER HANDLED|REQUEST REPLY OK|SCHEDULED OK|FLOW OK|PENDING) wolverine-[0-9-]+-(?:first|second|pending)|EVENT HANDLED wolverine-[0-9-]+-(?:first|second|pending) asb://topic/wolverine-order-events/(?:billing|shipping)|ERROR DESTINATION wolverine-order-errors wolverine-[0-9-]+-(?:first|second)|wolverine: OK|MassTransit [^:\n]{1,60}: OK)\z"))
+                if (Regex.IsMatch(line, @"^(PROVISIONED queue topic billing shipping|(?:ORDER HANDLED|FAIL SEND|FAIL HANDLED|QUERY HANDLED|REQUEST REPLY OK|SCHEDULED OK|FLOW OK|PENDING) wolverine-[0-9-]+-(?:first|second|pending)|WAIT TIMEOUT (?:wolverine-orders|wolverine-order-errors) wolverine-[0-9-]+-(?:first|second|pending)|EVENT HANDLED wolverine-[0-9-]+-(?:first|second|pending) asb://topic/wolverine-order-events/(?:billing|shipping)|ERROR DESTINATION wolverine-order-errors wolverine-[0-9-]+-(?:first|second)|wolverine: OK|MassTransit [^:\n]{1,60}: OK)\z"))
                 {
                     Console.Error.WriteLine(line);
                 }
+            }
+            foreach (var phrase in Regex.Matches(log, @"(?:was moved to the error queue|Could not move envelope|Failure while trying to move message|Error while trying to retrieve messages|The Azure Service Bus entity|Timed out waiting for expected response)")
+                .Select(m => m.Value).Distinct())
+            {
+                Console.Error.WriteLine($"wolverine-log: {phrase}");
             }
             foreach (var line in log.Split('\n', StringSplitOptions.TrimEntries))
             {
