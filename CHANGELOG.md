@@ -50,6 +50,9 @@ Unreleased entries describe work merged on `main`; published releases follow
 
 ### Fixed
 
+- Preserve delivery attempts when an AMQP receiver returns a transfer between
+  batch receives. This prevents unclaimed Wolverine replies from reaching the
+  dead-letter queue before the caller can receive them.
 - Evaluate `.NET` SDK `decimal` (`decimal128` scale `0–28`) and `DateTimeOffset`
   (`com.microsoft:datetime-offset` UTC ticks) application properties consistently
   across live SQL routing and `preview_routing`.

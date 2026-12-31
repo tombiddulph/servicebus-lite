@@ -11,6 +11,7 @@ Implementation contract for broker state transitions; verify Azure edge cases ag
 | Active | Peek-lock | Issue an exclusive delivery token and UTC deadline |
 | Locked | Renew | Extend the current unexpired lock |
 | Locked | Complete | Remove the message |
+| Locked | Return an unclaimed transfer | Invalidate the token and restore the previous delivery count, subject to TTL |
 | Locked | Abandon or expire lock | Invalidate token, increment delivery count; return for delivery or dead-letter at the limit |
 | Locked | Defer | Keep by sequence number, invisible to ordinary receives |
 | Deferred | Receive by sequence number | Lock or remove according to receive mode |
@@ -18,6 +19,14 @@ Implementation contract for broker state transitions; verify Azure edge cases ag
 | Active | TTL elapsed | Remove or move to DLQ according to entity settings |
 | Send or publish | Local forwarding | Resolve `ForwardTo` chains to terminal local queues or topics in the same commit; preserve order and retain no source copy |
 | Dead-letter | Forwarded dead-letter | Move atomically to `ForwardDeadLetteredMessagesTo` with reason; fall back to the source DLQ if the target cannot accept it |
+
+After a batch receive times out, a link can still have credit. The
+[on-demand AMQP receiver](https://github.com/Azure/azure-amqp/blob/v2.7.0/Microsoft.Azure.Amqp/Amqp/ReceivingAmqpLink.cs#L600-L621)
+returns unclaimed transfers with a settled `Released` outcome. On a link using
+receiver settle mode `second`, the broker restores the previous delivery count
+for ordinary and session queues. An unsettled `Released` or an
+[explicit SDK abandon](https://github.com/Azure/azure-sdk-for-net/blob/Azure.Messaging.ServiceBus_7.20.1/sdk/servicebus/Azure.Messaging.ServiceBus/src/Amqp/AmqpReceiver.cs#L934-L944)
+still counts toward the delivery limit.
 
 The DLQ uses its own receive/settlement path; abandoning a DLQ delivery keeps it in the DLQ, and DLQ messages never expire or recursively dead-letter.
 
